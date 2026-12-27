@@ -34,6 +34,7 @@ layout(push_constant) uniform Draw {
     // which holds the number of boxes and the layers.
     uint first_leaf, leaf_count, first_visible, boxes;
     uvec2 layers;
+    uint side; // 1 keeps the plain instances, 2 the mirrored ones, 0 both.
 };
 
 #if BOX || LOCAL
@@ -55,9 +56,13 @@ layout(location=2) out vec4 paint;
 #endif
 #elif !DEPTH
 layout(location = 0) out vec3 lit_color;
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || SURFACE
 layout(location = 1) out vec3 world_position;
 layout(location = 2) out vec3 world_normal;
+#endif
+#if SURFACE
+layout(location = 5) flat out uint material; // Row of the table of materials, or zero.
+layout(location = 6) out vec3 local_position;
 #endif
 #if LOCAL
 layout(location = 3) flat out uvec2 mesh_layers;
@@ -87,9 +92,13 @@ void main() {
         vec2 point = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
         gl_Position = vec4(point * 2 - 1, 0, 1);
         lit_color = eye_or_clear.rgb;
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || SURFACE
         world_normal = vec3(0);
         world_position = vec3(0);
+#endif
+#if SURFACE
+        material = 0;
+        local_position = vec3(0);
 #endif
 #if LOCAL
         mesh_layers = uvec2(0);
@@ -129,6 +138,13 @@ void main() {
         scale = cell.scale * item.scale;
         center = cell.position + rotate(p, cell.scale * item.position);
     }
+#if !BOX
+    // A mirrored scale swaps the front and the back of every triangle.
+    if (side != 0 && (scale.x < 0 ^^ scale.y < 0 ^^ scale.z < 0) != (side == 2)) {
+        gl_Position = vec4(2, 2, 0, 1);
+        return;
+    }
+#endif
 #if BOX
 #if DEPTH
     vec3 toward = eye_or_clear.xyz - center * eye_or_clear.w;
@@ -169,11 +185,22 @@ void main() {
 #endif
 #elif !DEPTH
     vec3 color = vec3(unpackHalf2x16(item.color_rg), unpackHalf2x16(item.color_ba).x);
-#if !BOX
+#if SURFACE
+    // Bit 7 tells whether the part has a color, the others name its material.
+    material = item.color_ba >> 16;
+#if BOX
+    local_position = side * corners[corner] * extent;
+#else
+    local_position = scale * (vec3(whole) * uintBitsToFloat((position.y >> 25) + 45 << 23));
+    uint part = uint(part_color.a * 255 + 0.5);
+    if ((part & 128) != 0) color = linear(part_color.rgb);
+    if ((part & 127) != 0 && (part & 127) != 127) material = part & 127;
+#endif
+#elif !BOX
     if (part_color.a > 0)
         color = linear(part_color.rgb);
 #endif
-#if LOCAL || SHADOW
+#if LOCAL || SHADOW || SURFACE
     world_position = world;
     world_normal = normal;
     lit_color = color;
@@ -194,7 +221,7 @@ void main() {
     uvec2 packed_glow = item.bloom.xy;
     vec2 bloom_bi = unpackHalf2x16(packed_glow.y);
     emission = vec4(vec3(unpackHalf2x16(packed_glow.x), bloom_bi.x) * bloom_bi.y, bloom_bi.y);
-#if !LOCAL && !SHADOW
+#if !LOCAL && !SHADOW && !SURFACE
     lit_color = max(lit_color, color * min(bloom_bi.y, 1.0));
 #endif
 #endif

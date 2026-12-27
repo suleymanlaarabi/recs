@@ -61,6 +61,7 @@ sun : DirectionalLight {
     intensity: 1.12
     shadows: true
     shadow_distance: 160
+    ContactShadow: {radius: 1.2}
 }
 
 // One city of Port Soleil, placed at `origin`.

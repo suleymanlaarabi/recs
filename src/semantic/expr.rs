@@ -1836,6 +1836,7 @@ impl Checker<'_, '_> {
                     "floor" => Some(Builtin::Floor),
                     "fract" => Some(Builtin::Fract),
                     "hash" => Some(Builtin::Hash),
+                    "__stir" => Some(Builtin::Stir),
                     "rand01" => Some(Builtin::Rand01),
                     "trailing_zeros" => Some(Builtin::TrailingZeros),
                     "leading_zeros" => Some(Builtin::LeadingZeros),
@@ -2222,7 +2223,7 @@ impl Checker<'_, '_> {
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
             Builtin::Abs => expected.filter(|ty| ty.is_numeric() || ty.is_simd()),
             Builtin::Hash => self.contextual_number(first).map(|_| U32),
-            Builtin::Rand01 => Some(U32),
+            Builtin::Rand01 | Builtin::Stir => Some(U32),
             Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => None,
             Builtin::Clamp | Builtin::Fma | Builtin::Select => {
                 unreachable!("ternary builtins are handled separately")
@@ -2247,7 +2248,7 @@ impl Checker<'_, '_> {
                 Builtin::Sin | Builtin::Cos | Builtin::Atan2 => !matches!(ty, Type::Float { .. }),
                 Builtin::Min | Builtin::Max | Builtin::Abs => !ty.is_numeric() && !ty.is_simd(),
                 Builtin::Hash => ty != U32 && ty != Type::Entity,
-                Builtin::Rand01 => ty != U32,
+                Builtin::Rand01 | Builtin::Stir => ty != U32,
                 Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
                     !ty.is_integer()
                 }
@@ -2266,9 +2267,11 @@ impl Checker<'_, '_> {
         let operands = self.operands([left].into_iter().chain(right));
         let ty = match op {
             Builtin::Seconds => F64,
-            Builtin::Hash | Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
-                U32
-            }
+            Builtin::Hash
+            | Builtin::Stir
+            | Builtin::TrailingZeros
+            | Builtin::LeadingZeros
+            | Builtin::CountOnes => U32,
             Builtin::Rand01 => Type::Float { bits: 32 },
             _ => ty,
         };

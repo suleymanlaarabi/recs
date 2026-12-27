@@ -36,7 +36,7 @@ Read the PNG: four angles, then every level at the size where the game switches 
 
 ## Recipes
 
-Every part takes `position`, `rotation`, `scale`, `look_at` and `color`. A part without `color` takes the `color` of the entity, white by default. Round parts pick their own number of sides. `facets: 6` forces a hexagon.
+Every part takes `position`, `rotation`, `scale`, `look_at`, `color`, `occlusion` and any `surface`. `Spatial { occlusion: 1 ... }` bakes the shade that colored parts cast on each other, free at run time. A part without `color` takes the `color` of the entity, white by default. Round parts pick their own number of sides. `facets: 6` forces a hexagon.
 
 | Object | Part |
 | --- | --- |

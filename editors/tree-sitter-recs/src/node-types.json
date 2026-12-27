@@ -88,6 +88,10 @@
         "named": true
       },
       {
+        "type": "surface_declaration",
+        "named": true
+      },
+      {
         "type": "system_declaration",
         "named": true
       },
@@ -28456,6 +28460,42 @@
     }
   },
   {
+    "type": "surface_declaration",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "fields": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "field_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "system_declaration",
     "named": true,
     "fields": {
@@ -29400,6 +29440,10 @@
   },
   {
     "type": "struct",
+    "named": false
+  },
+  {
+    "type": "surface",
     "named": false
   },
   {

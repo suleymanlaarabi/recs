@@ -105,6 +105,7 @@ typedef struct eng_effect_view {
     eng_view_lights local;
     eng_shadow_map maps[4];
     eng_shadow_uniforms shadow;
+    gpu_image *contact; // Half the size of the view.
 #if ENG_BLOOM_LAYOUT
     eng_glow_targets glow;
 #endif
@@ -802,6 +803,42 @@ static void eng_beams(gpu_target target, gpu_image *depth, const eng_view *view,
     gpu_end_pass();
 }
 
+// Darken the opaque scene where near solids hide the light.
+static void eng_contact_view(const gpu_target *color, gpu_image *depth, const eng_view *view, eng_effect_view *effects,
+    uint32_t x, uint32_t y, bool encode, bool offscreen)
+{
+    if (!view->contact) return;
+    const uint32_t width = (view->width + 1) / 2, height = (view->height + 1) / 2;
+    if (effects->contact && (effects->contact->width != width || effects->contact->height != height))
+        gpu_retire_image(&effects->contact);
+    if (!effects->contact)
+        effects->contact = gpu_new_image(VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, width, height);
+    const float data[12] = {
+        view->contact->radius, view->contact->strength, view->lens.near, view->lens.far,
+        1 / view->focal_x, 1 / view->focal_y, view->focal_y * view->height * 0.5f, encode,
+        x, y, 1.0f / view->width, 1.0f / view->height};
+    gpu_uniform(GPU_CAMERA, data, sizeof(data));
+    gpu_transition(depth, GPU_SAMPLED, false);
+    gpu_begin_pass(&(gpu_target){.image = effects->contact, .load = GPU_OVERWRITE}, 1, NULL);
+    eng_bind_pipeline(ENG_CONTACT, false, false);
+    gpu_bind_image(GPU_TEXTURE, depth);
+    gpu_viewport(0, 0, width, height);
+    gpu_scissor(0, 0, width, height);
+    gpu_draw(3, 1);
+    gpu_end_pass();
+    gpu_transition(effects->contact, GPU_SAMPLED, false);
+    gpu_target target = *color;
+    target.load = GPU_LOAD;
+    gpu_begin_pass(&target, 1, NULL);
+    eng_bind_pipeline(ENG_CONTACT_APPLY, offscreen, false);
+    gpu_bind_image(GPU_TEXTURE, depth);
+    gpu_bind_image(GPU_TEXTURE_2, effects->contact);
+    gpu_viewport(x, y, view->width, view->height);
+    gpu_scissor(x, y, view->width, view->height);
+    gpu_draw(3, 1);
+    gpu_end_pass();
+}
+
 // Blend the fog of a view over the opaque scene and its background, and leave
 // its uniform bound for the surfaces and beams that follow.
 static void eng_fog_view(const gpu_target *colors, unsigned count, gpu_image *depth, const eng_view *view,
@@ -844,6 +881,7 @@ static void eng_release_effects(eng_effect_view *effects)
 {
     if (!effects)
         return;
+    gpu_retire_image(&effects->contact);
     if (ENG_EFFECTS & 1) {
     eng_release_view_lights(&effects->local);
     }
@@ -903,7 +941,7 @@ static unsigned eng_prepare_effects(const eng_view *view,
 static void eng_bind_effects(const eng_view *view,
     const eng_effect_view *effects, unsigned features, uint32_t x, uint32_t y, bool encode)
 {
-    float output[20] = {encode, 0, (float)x, (float)y};
+    float output[24] = {encode, 0, (float)x, (float)y};
     if (ENG_EFFECTS & 1) {
     if (features & ENG_LOCAL_LIGHTS) {
         const eng_view_lights *local = &effects->local;
@@ -923,10 +961,12 @@ static void eng_bind_effects(const eng_view *view,
         gpu_uniform(GPU_SHADOWS, &effects->shadow, sizeof(effects->shadow));
     }
     }
-    if (eng_scene.model_count || (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS))) {
+    if (eng_scene.model_count || eng_scene.surface_count || (features & (ENG_LOCAL_LIGHTS | ENG_SHADOWS))) {
         memcpy(output + 4, view->uniforms.light_direction, sizeof(view->uniforms.light_direction));
         memcpy(output + 8, view->uniforms.light_color, sizeof(view->uniforms.light_color));
         memcpy(output + 12, view->uniforms.ambient_sky, 2 * sizeof(view->uniforms.ambient_sky));
+        memcpy(output + 20, view->uniforms.eye_or_clear, 3 * sizeof(float));
+        output[23] = eng_paint_time;
         gpu_uniform(GPU_OUTPUT, output, sizeof(output));
     } else {
         gpu_uniform(GPU_OUTPUT, output, 4 * sizeof(*output));
@@ -980,7 +1020,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     if (ENG_EFFECTS & 56) {
     if (eng_has_surfaces()) depth.transient = false;
     }
-    if (view->fog) depth.transient = false;
+    if (view->fog || view->contact) depth.transient = false;
     if (ENG_PERSISTENT) {
     if (effects->fixed.active) {
         gpu_transition(effects->fixed.surface, GPU_SAMPLED, false);
@@ -1007,6 +1047,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     eng_draw_panels(view,true);
     gpu_end_pass();
     GPU_MARK(opaque);
+    eng_contact_view(&targets[0], depth.image, view, effects, 0, 0, false, true);
     eng_fog_view(targets, 2, depth.image, view, 0, 0, false, true);
     if (ENG_EFFECTS & 56) {
     eng_surfaces(targets[0], depth.image, view, effects, features, 0, 0, false, true);

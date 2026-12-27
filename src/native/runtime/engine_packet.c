@@ -14,10 +14,10 @@
 
 typedef struct { char *data; size_t count, capacity; } eng_stream;
 
-// The tree, styles, UI and shapes of dynamic meshes hold changes. Every other section replaces its
+// The tree, styles, paints, UI and shapes of dynamic meshes hold changes. Every other section replaces its
 // predecessor. Mesh rows are placed once, the last three are kept: a pose that
 // moves in the renderer replays them without the simulation.
-enum { ENG_TREE, ENG_STYLES, ENG_OVERLAY, ENG_MESHES, ENG_SURFACES, ENG_LAMPS, ENG_VIEWS, ENG_SHAPES, ENG_SECTIONS };
+enum { ENG_TREE, ENG_STYLES, ENG_OVERLAY, ENG_MESHES, ENG_SURFACES, ENG_LAMPS, ENG_VIEWS, ENG_SHAPES, ENG_PAINTS, ENG_SECTIONS };
 
 typedef struct {
     uint64_t id, refresh;
@@ -42,11 +42,11 @@ static eng_packet *eng_recording = &eng_packets[0];
 
 enum {
     ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
-    ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM,
+    ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM, ENG_OP_PAINT,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
     ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_VOLUME, ENG_OP_SHELTER, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC, ENG_OP_BEND,
     ENG_OP_PAGES,
-    ENG_OP_LIGHT, ENG_OP_LOCAL_LIGHT, ENG_OP_FOG,
+    ENG_OP_LIGHT, ENG_OP_LOCAL_LIGHT, ENG_OP_FOG, ENG_OP_CONTACT,
     ENG_OP_VIEW, ENG_OP_DISPLAY,
 };
 
@@ -63,6 +63,8 @@ typedef struct {
 typedef struct { uint8_t op; eng_color from, to; uint64_t id; double progress; } eng_tween_op;
 typedef struct { uint8_t op; eng_color color; uint64_t id; } eng_color_op;
 typedef struct { uint8_t op; eng_bloom bloom; uint64_t id; } eng_bloom_op;
+// A row of the table of materials follows it.
+typedef struct { uint8_t op; uint64_t id; } eng_paint_op;
 // The rows of a new run follow it. Later passes only name the run.
 typedef struct { uint8_t op; bool fresh; eng_mesh_run *run; } eng_run_op;
 
@@ -89,6 +91,7 @@ typedef struct {
 } eng_volume_op;
 typedef struct { uint8_t op; uint64_t id, layers; eng_pose pose; } eng_shelter_op;
 typedef struct { uint8_t op; eng_color color; uint64_t id, layers; float density, height; eng_pose pose; } eng_fog_op;
+typedef struct { uint8_t op; uint64_t id, layers; float radius, strength; } eng_contact_op;
 typedef struct { uint8_t op; bool casts; uint32_t model; uint64_t id, layers; eng_pose pose; } eng_avatar_op;
 typedef struct { uint8_t op; bool loop; uint32_t clip; uint64_t id; float speed, offset, fade; } eng_animate_op;
 typedef struct {
@@ -198,6 +201,36 @@ ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom)
     ENG_RECORD(ENG_STYLES, eng_bloom_op, ENG_OP_BLOOM, bloom, id);
 }
 
+static float eng_linear(uint8_t value);
+
+ENG_API void eng_forget_paints(void)
+{
+    ENG_RECORD(ENG_PAINTS, eng_reset_op, ENG_OP_RESET);
+}
+
+ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component)
+{
+    const uint32_t *words = eng_scene.surfaces + eng_scene.surfaces[2 * surface], count = eng_scene.surfaces[2 * surface + 1];
+    const size_t bytes = eng_scene.material_stride * sizeof(uint32_t);
+    eng_paint_op *op = eng_append(ENG_PAINTS, sizeof(*op) + bytes);
+    *op = (eng_paint_op){ENG_OP_PAINT, id};
+    uint32_t *out = memset(op + 1, 0, bytes);
+    *out++ = surface;
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *at = (const char *)component + words[i] / 8;
+        float linear;
+        // The kinds of `Word::code` in surface.rs.
+        switch (words[i] % 8) {
+        case 0: memcpy(&out[i], at, 4); break;
+        case 1: out[i] = *(const uint8_t *)at; break;
+        case 2: out[i] = *(const uint16_t *)at; break;
+        case 3: out[i] = (uint32_t)*(const int8_t *)at; break;
+        case 4: out[i] = (uint32_t)*(const int16_t *)at; break;
+        default: linear = eng_linear(*(const uint8_t *)at); memcpy(&out[i], &linear, 4);
+        }
+    }
+}
+
 // True when the renderer already keeps the rows of this run.
 ENG_API bool eng_reuse_meshes(eng_mesh_run *run)
 {
@@ -256,6 +289,11 @@ ENG_API void eng_add_shelter(uint64_t id, eng_pose pose, uint64_t layers)
 ENG_API void eng_add_fog(uint64_t id, eng_pose pose, uint64_t layers, eng_color color, float density, float height)
 {
     ENG_RECORD_POSED(ENG_LAMPS, eng_fog_op, &pose, ENG_OP_FOG, color, id, layers, density, height);
+}
+
+ENG_API void eng_add_contact(uint64_t id, uint64_t layers, float radius, float strength)
+{
+    ENG_RECORD(ENG_LAMPS, eng_contact_op, ENG_OP_CONTACT, id, layers, radius, strength);
 }
 
 ENG_API void eng_add_avatar(uint64_t id, eng_pose pose, uint64_t layers, uint32_t model, bool casts)

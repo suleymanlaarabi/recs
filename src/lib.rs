@@ -10,6 +10,7 @@ pub mod ir;
 #[cfg(feature = "native")]
 pub mod native;
 pub mod semantic;
+mod surface;
 
 pub use semantic::{analyze, analyze_recovering, check};
 

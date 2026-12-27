@@ -4,6 +4,7 @@ pub(super) const BASE: &str = include_str!("engine.ecs");
 pub(super) const TREE: &str = concat!(include_str!("engine.ecs"), include_str!("engine_tree.ecs"));
 
 pub(super) const TWEEN: &str = include_str!("tween.ecs");
+pub(super) const SURFACE: &str = include_str!("surface.ecs");
 pub(super) const UI: &str = concat!(
     include_str!("engine.ecs"),
     include_str!("engine_tree.ecs"),
@@ -14,6 +15,7 @@ pub(super) const SOURCE: &str = concat!(
     include_str!("engine.ecs"),
     include_str!("engine_tree.ecs"),
     include_str!("ui.ecs"),
+    include_str!("surface.ecs"),
     include_str!("persist.ecs"),
     include_str!("tween.ecs")
 );
@@ -111,8 +113,10 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_show",
         "__engine_tint",
         "__engine_glow",
+        "__engine_surface",
         "__engine_light",
         "__engine_fog",
+        "__engine_contact",
         "__engine_point",
         "__engine_spot",
         "__engine_view",
@@ -154,7 +158,8 @@ pub const MESH_PARTS: [(&str, &[&str]); 12] = [
 ];
 
 /// Properties of every part of a mesh.
-pub const PART_PROPERTIES: [&str; 5] = ["position", "rotation", "scale", "look_at", "color"];
+pub const PART_PROPERTIES: [&str; 6] =
+    ["position", "rotation", "scale", "look_at", "color", "occlusion"];
 
 /// Components whose fields are available directly on engine scene instances.
 pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static str] {

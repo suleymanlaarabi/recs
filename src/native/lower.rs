@@ -427,6 +427,7 @@ fn lower_bodies<'a, 'p>(
             engine: hir.engine.as_ref(),
             engine_graphics,
             engine_cells: Default::default(),
+            surfaces: Default::default(),
             engine_effects: hir
                 .engine
                 .as_ref()

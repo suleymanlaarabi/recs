@@ -17,6 +17,9 @@ struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i
 // Fades the scene and its sky into `color`. The density is per world unit at the
 // entity. Above it, it falls by a factor of e every `height`; zero keeps it even.
 struct Fog(color: Color = Color {}, density: f32 = 0.01, height: f32 = 0)
+// Darkens the corners and the foot of solids that touch. `radius` is how far a
+// solid hides the light of another, in units of the world.
+struct ContactShadow(radius: f32 = 0.6, strength: f32 = 1)
 struct PointLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0)
 struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0,
                  outer_angle_degrees: f32 = 60, shadows: bool = false, volumetric: f32 = 0)
@@ -189,6 +192,7 @@ fn __engine_mesh(id: entity, transform: &Transform3d, color: &Color, layers: u64
 fn __engine_text(id: entity, transform: &Transform3d, text: &Text3d, layers: u64, bloom: &Bloom, casts: bool) {}
 fn __engine_light(id: entity, transform: &Transform3d, light: &DirectionalLight, layers: u64) {}
 fn __engine_fog(id: entity, transform: &Transform3d, fog: &Fog, layers: u64) {}
+fn __engine_contact(id: entity, shade: &ContactShadow, layers: u64) {}
 fn __engine_point(id: entity, transform: &Transform3d, light: &PointLight, layers: u64) {}
 fn __engine_spot(id: entity, transform: &Transform3d, light: &SpotLight, layers: u64) {}
 fn __engine_view(window: entity, camera: entity, transform: &Transform3d, lens: &Camera3d, view: &View) {}
@@ -227,6 +231,7 @@ query __engine_text_rows(id: entity, transform: Transform3d, text: Text3d, layer
 query __engine_text_uncast_rows(id: entity, transform: Transform3d, text: Text3d, layers: ?RenderLayers, bloom: ?Bloom, NoShadowCast)
 query __engine_light_rows(id: entity, transform: Transform3d, light: DirectionalLight, layers: ?RenderLayers)
 query __engine_fog_rows(id: entity, transform: Transform3d, fog: Fog, layers: ?RenderLayers)
+query __engine_contact_rows(id: entity, shade: ContactShadow, layers: ?RenderLayers)
 query __engine_point_rows(id: entity, transform: Transform3d, light: PointLight, layers: ?RenderLayers)
 query __engine_spot_rows(id: entity, transform: Transform3d, light: SpotLight, layers: ?RenderLayers)
 query __engine_view_rows(window: entity, view: (View, as __engine_target_camera))
@@ -479,6 +484,11 @@ system __engine_lights in __engine_frame {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
         __engine_fog(id, &transform, &fog, mask);
+    }
+    for id, shade, layers in __engine_contact_rows {
+        mut mask: u64 = 1;
+        if let source = layers { mask = source.mask; }
+        __engine_contact(id, &shade, mask);
     }
     for id, transform, light, layers in __engine_point_rows {
         mut mask: u64 = 1;

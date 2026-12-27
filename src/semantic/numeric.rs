@@ -397,6 +397,11 @@ pub(crate) fn builtin(
         (Builtin::Fract, F64(x), _) => Some(F64(x - x.floor())),
         (Builtin::Fract, Simd4(v), _) => Some(Simd4(v.map(|x| x - x.floor()))),
         (Builtin::Fract, Simd8(v), _) => Some(Simd8(v.map(|x| x - x.floor()))),
+        (Builtin::Stir, Int(x), _) => {
+            let x = *x as u32;
+            let x = (x ^ (x >> 15)).wrapping_mul(0x2c1b3c6d);
+            Some(Int(i128::from(x ^ (x >> 14))))
+        }
         (Builtin::Hash | Builtin::Rand01, Int(x), _) => {
             let mut x = *x as u32;
             x = (x ^ (x >> 16)).wrapping_mul(0x7feb352d);

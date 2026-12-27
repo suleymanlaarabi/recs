@@ -185,6 +185,21 @@ static void eng_replay_styles(const eng_stream *stream)
     }
 }
 
+static void eng_replay_paints(const eng_stream *stream)
+{
+    for (const char *at = stream->data, *end = at + stream->count; at < end;) {
+        if (*(const uint8_t *)at == ENG_OP_RESET) {
+            eng_drop_paints();
+            at += eng_align(sizeof(eng_reset_op));
+        } else {
+            const eng_paint_op *op = (const void *)at;
+            eng_paint_entity(op->id, (const uint32_t *)(op + 1));
+            at += eng_align(sizeof(*op) + eng_scene.material_stride * sizeof(uint32_t));
+        }
+    }
+    if (stream->count || eng_scene.surfaces_animated) eng_stale_views();
+}
+
 static void eng_replay_surfaces(const eng_stream *stream)
 {
     // Consumer 1 is the surfaces pass.
@@ -273,6 +288,11 @@ static void eng_replay_lights(const eng_stream *stream)
             if (ENG_EFFECTS & ENG_FOGGED)
                 eng_place_fog(op->id, eng_replay_pose(op->id, 4, &op->pose), op->layers, op->color, op->density, op->height);
             at += ENG_POSED(eng_fog_op);
+        } else if (*(const uint8_t *)at == ENG_OP_CONTACT) {
+            const eng_contact_op *op = (const void *)at;
+            if (ENG_EFFECTS & ENG_CONTACTS)
+                eng_place_contact(op->id, op->layers, op->radius, op->strength);
+            at += eng_align(sizeof(*op));
         } else {
             const eng_local_light_op *op = (const void *)at;
             // An unlit light needs no pose until the program lights it.
@@ -332,6 +352,11 @@ static void eng_replay(eng_packet *packet)
 #endif
     if (ENG_ANCHORS) eng_bind_anchors();
     if (eng_scene.dynamic) eng_replay_shapes(&packet->sections[ENG_SHAPES]);
+    if (eng_scene.surface_count) {
+        // Seconds, from zero again before a float gets coarse.
+        eng_paint_time = (float)((double)(packet->clock % UINT64_C(3600000000000)) * 1e-9);
+        eng_replay_paints(&packet->sections[ENG_PAINTS]);
+    }
     if (eng_section_due(packet, ENG_SURFACES, 256)) {
         eng_reset_surfaces();
         eng_replay_surfaces(&eng_kept[ENG_SURFACES]);

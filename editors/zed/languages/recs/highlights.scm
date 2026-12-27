@@ -95,7 +95,7 @@
 ; ----- keywords ------------------------------------------------------------------------
 
 [
-  "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "fn" "inline" "query"
+  "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "surface" "fn" "inline" "query"
   "state" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 

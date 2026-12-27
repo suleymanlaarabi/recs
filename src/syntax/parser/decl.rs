@@ -24,6 +24,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.word("mesh") && self.next.kind == Kind::Name {
             return self.mesh_declaration();
         }
+        if self.word("surface") && self.next.kind == Kind::Name {
+            return self.surface_declaration();
+        }
         let token = self.bump();
         match token.kind {
             Kind::Name => {

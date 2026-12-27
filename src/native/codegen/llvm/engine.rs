@@ -178,10 +178,18 @@ impl Gen<'_> {
                 ("model_count", U32),
                 ("animation_count", U32),
                 ("mesh_count", U32),
+                ("surfaces", PVOID),
+                ("materials", PVOID),
+                ("shaders", PVOID),
+                ("shader_words", PVOID),
+                ("surface_count", U32),
+                ("material_stride", U32),
+                ("material_count", U32),
+                ("surfaces_animated", BOOL),
             ],
         );
         // engine_api.c asserts the same layouts.
-        assert_eq!(self.size_of(program), 216, "eng_program layout");
+        assert_eq!(self.size_of(program), 264, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 40, "eng_mesh_run layout");
         self.ui_types();
@@ -677,11 +685,14 @@ impl Gen<'_> {
             ("eng_tween_color", BOOL, vec![U64, color, color, F64]),
             ("eng_restyle_color", VOID, vec![U64, color]),
             ("eng_restyle_bloom", VOID, vec![U64, bloom]),
+            ("eng_forget_paints", VOID, vec![]),
+            ("eng_paint", VOID, vec![U64, U32, PVOID]),
             (
                 "eng_add_light",
                 VOID,
                 vec![U64, pose, color, F32, I32, U64, BOOL, F32, F32, color, color],
             ),
+            ("eng_add_contact", VOID, vec![U64, U64, F32, F32]),
             ("eng_add_fog", VOID, vec![U64, pose, U64, color, F32, F32]),
             (
                 "eng_add_local_light",
@@ -805,6 +816,18 @@ impl Gen<'_> {
                 self.table_global(name, U32, &files.concat(), true);
             }
         }
+        let surfaces = &self.module.surfaces;
+        for (name, words) in [
+            ("eng_surface_table", &surfaces.table),
+            ("eng_surface_shaders", &surfaces.shaders),
+            ("eng_materials", &surfaces.materials),
+            ("eng_surface_code", &surfaces.code),
+        ] {
+            if !words.is_empty() {
+                let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                self.table_global(name, U32, &bytes, true);
+            }
+        }
         let address = |g: &Self, name: &str| {
             if g.has_global(name) {
                 V {
@@ -855,6 +878,14 @@ impl Gen<'_> {
             ("animations", address(self, "eng_animations")),
             ("model_count", self.u32(models.len() as u64)),
             ("animation_count", self.u32(animations.len() as u64)),
+            ("surfaces", address(self, "eng_surface_table")),
+            ("shaders", address(self, "eng_surface_shaders")),
+            ("shader_words", address(self, "eng_surface_code")),
+            ("materials", address(self, "eng_materials")),
+            ("material_count", self.u32(engine.materials.len() as u64)),
+            ("surface_count", self.u32(engine.surfaces.len() as u64)),
+            ("material_stride", self.u32(surfaces.stride.into())),
+            ("surfaces_animated", self.bool(surfaces.animated)),
         ];
         if !cells.sets.is_empty() {
             fields.push(("leaf_count", self.u32(leaves as u64)));
@@ -1249,6 +1280,10 @@ impl Gen<'_> {
         {
             return Engine::STYLE | self.render_mask(component) & Engine::SURFACES_DIRTY;
         }
+        // The entity keeps its row: only its material changes.
+        if engine.hierarchy() && engine.surface(component).is_some() {
+            return Engine::PAINT;
+        }
         match self.render_mask(component) {
             Engine::TREE => Engine::LOCAL,
             mask => mask,
@@ -1381,8 +1416,10 @@ impl Gen<'_> {
         let windows = self.get("eng_window_count");
         let open = self.ne(windows, self.size(0));
         self.if_(open, |g| {
-            if engine.hierarchy() {
+            if engine.hierarchy() || !engine.surfaces.is_empty() {
                 g.call("eng_set_clock", &[simulation]);
+            }
+            if engine.hierarchy() {
                 let scene = g.g("eng_scene");
                 let nodes = g.load(g.member(scene, "node_count"));
                 let unbaked = g.eq(nodes, g.u32(0));
@@ -1412,6 +1449,28 @@ impl Gen<'_> {
                     let restyle = g.eq(bits, g.u32(128));
                     g.if_(restyle, |g| g.engine_invoke(Engine::RESTYLE));
                 }
+            }
+            if !engine.surfaces.is_empty() {
+                // Mesh rows look up the material of their entity.
+                let painted = g.dirty_any(Engine::PAINT.into());
+                g.if_(painted, |g| {
+                    let full = g.dirty_any(2);
+                    g.if_else(
+                        full,
+                        |g| {
+                            g.call("eng_forget_paints", &[]);
+                            for surface in &engine.surfaces {
+                                g.invocation(surface.works[0]);
+                            }
+                        },
+                        |g| {
+                            for surface in &engine.surfaces {
+                                g.invocation(surface.works[1]);
+                            }
+                        },
+                    );
+                    g.clear_dirty(Engine::PAINT.into());
+                });
             }
             // The section numbers of engine_packet.c. Surfaces follow both
             // their own changes and a full mesh pass, which flat programs use

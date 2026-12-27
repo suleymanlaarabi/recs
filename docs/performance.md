@@ -123,3 +123,14 @@ The writer scans the page directory and appends changed blocks for fields of at 
 ## Weather
 
 `scenes/night-train` at 1280 by 800, `ENG_STATS` compiler, `-O3 --ticks 1200`, measured on 2026-12-26 on mains power. 7,000 snow cubes moved by a system became one `ParticleVolume` of 26,000 particles, with a `Fog`. Simulation went from 0.25–0.62 ms to 0.01–0.02 ms per frame, pose propagation and replay from 0.4–0.9 ms to 0.02 ms. At equal GPU clocks the surfaces pass, which includes the fog, went from 0.12 to 0.31–0.37 ms.
+
+## Surfaces and contact shadows
+
+`scenes/night-train` at 1280 by 800, integrated Arc GPU, `ENG_STATS` compiler, `-O3 --ticks 900`, lowest of two runs, measured on 2026-12-27 from the view of the viaduct. `surface Mountain` covers the slopes with two or three `fbm`, two stretched `noise` and one `cells`.
+
+| Pass | Without | With `Mountain` and `ContactShadow` |
+| --- | --- | --- |
+| Opaque | 0.54 ms | 2.23 ms |
+| Fog, snow and contact shadows | 0.28 ms | 0.51 ms |
+
+A surface that returns a constant costs nothing measurable: the time goes to noise. Products of integers dominate it on this GPU, so `noise` uses one per corner of its cell and one per side. That and searching 8 cells instead of 27 in `cells` halved the pass, from 5.3 to 2.7 ms. Branches on what shows, as `if cover < 1`, also pay.

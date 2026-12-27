@@ -8,6 +8,7 @@ use crate::syntax::ast::DeclId;
 
 /// One engine function with its parameters resolved to places.
 struct Call<'a> {
+    id: DeclId,
     name: &'static str,
     engine: &'a Engine,
     args: Vec<(L, Type)>,
@@ -108,6 +109,7 @@ impl Gen<'_> {
             })
             .collect();
         let call = Call {
+            id: DeclId::from_index(index),
             name,
             engine,
             args,
@@ -707,6 +709,17 @@ impl Gen<'_> {
                 let bloom = self.literal(ty, &[Init::V(color), Init::V(intensity)]);
                 self.call("eng_restyle_bloom", &[id, bloom]);
             }
+            "__engine_surface" => {
+                let surfaces = &call.engine.surfaces;
+                let index = surfaces.iter().position(|s| s.paint == call.id).unwrap();
+                let id = call.value(self, 0);
+                let index = self.u32(index as u64);
+                let value = V {
+                    v: call.args[1].0.p,
+                    t: PVOID,
+                };
+                self.call("eng_paint", &[id, index, value]);
+            }
             "__engine_parent" => {
                 let (a, b) = (call.value(self, 0), call.value(self, 1));
                 self.call("eng_parent", &[a, b]);
@@ -801,6 +814,18 @@ impl Gen<'_> {
                     call.value(self, 2),
                 ];
                 self.call("eng_add_shelter", &arguments);
+            }
+            "__engine_contact" => {
+                if module.engine_effects & Engine::CONTACTS == 0 {
+                    return;
+                }
+                let arguments = [
+                    call.value(self, 0),
+                    call.value(self, 2),
+                    call.scalar(self, 1, 0),
+                    call.scalar(self, 1, 1),
+                ];
+                self.call("eng_add_contact", &arguments);
             }
             "__engine_fog" => {
                 if module.engine_effects & Engine::FOG == 0 {

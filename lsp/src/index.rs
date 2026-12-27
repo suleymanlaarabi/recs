@@ -568,6 +568,7 @@ impl<'a, 's> Walk<'a, 's> {
         for index in 0..count {
             self.members(index);
         }
+        self.ix.surfaces = self.ast.surfaces().map(|id| id.index() as DefId).collect();
         if let Some((_, scenes)) = self.ast.editor_scenes() {
             // The compiler has already applied prefab inheritance and placed
             // slots. Expose children only under their concrete parent.
@@ -1395,6 +1396,14 @@ impl<'a, 's> Walk<'a, 's> {
             };
             let text = self.name_text(key).to_owned();
             let known = listed.clone();
+            if let Some(surface) = self.ix.lookup(&text).filter(|id| self.ix.surfaces.contains(id)) {
+                self.global(key, Want::Component, |_| Role::PartProperty { properties: Vec::new() });
+                if let Some(value) = entry.value {
+                    self.expr_record(value, Ctx::value(Type::Error), Some(surface));
+                }
+                listed.push(text);
+                continue;
+            }
             self.note(key, |_| Role::PartProperty {
                 properties: PART_PROPERTIES
                     .iter()

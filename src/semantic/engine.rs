@@ -57,6 +57,9 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
         } else if resource == engine.fog {
             (!(1..=2).all(|i| float(i) >= 0.0 && float(i).is_finite()))
                 .then_some("Fog needs a finite nonnegative density and height")
+        } else if resource == engine.contact {
+            (!(float(0) > 0.0 && float(1) >= 0.0 && float(0).is_finite() && float(1).is_finite()))
+                .then_some("ContactShadow needs a finite positive radius and a finite nonnegative strength")
         } else if resource == engine.trail {
             (!(float(1) > 0.0 && float(2) > 0.0 && float(3) >= 0.0 && float(4) >= 0.0
                 && (1..=4).all(|i| float(i).is_finite())))

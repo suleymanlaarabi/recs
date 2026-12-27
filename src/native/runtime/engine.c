@@ -127,6 +127,11 @@ typedef struct {
 } eng_fog;
 
 typedef struct {
+    uint64_t id, layers;
+    float radius, strength;
+} eng_contact;
+
+typedef struct {
     uint64_t window, camera;
     eng_pose transform;
     eng_lens lens;
@@ -138,6 +143,7 @@ typedef struct {
     eng_uniforms uniforms;
     const eng_light *sun;
     const eng_fog *fog;
+    const eng_contact *contact;
 } eng_view;
 
 ENG_API bool eng_keep_alive, eng_any_close;
@@ -383,6 +389,7 @@ ENG_API void eng_start(bool finite, const char *screenshot, const char *input)
 #endif
     eng_dirty |= (ENG_HIERARCHY && !eng_scene.node_count ? 63u : 15u) | 256u;
     if (ENG_EFFECTS & ENG_VISIBLE) eng_dirty |= 4096u;
+    if (eng_scene.surface_count) eng_dirty |= 8192u;
     if (ENG_HIERARCHY) {
     if (eng_scene.node_count) {
         eng_nodes = eng_scene.nodes;
@@ -1075,7 +1082,129 @@ static uint32_t eng_half(float value)
 static void eng_item_color(eng_item *item, eng_color color)
 {
     item->color_rg = eng_half(eng_linear(color.r)) | eng_half(eng_linear(color.g)) << 16;
-    item->color_ba = eng_half(eng_linear(color.b)) | UINT32_C(0x3c00) << 16;
+    // The high half names the material.
+    item->color_ba = eng_half(eng_linear(color.b)) | (item->color_ba & UINT32_C(0xffff0000));
+}
+
+// Materials. Entities with the same values share one row, so a million equal
+// ones upload a single row. A free row keeps its values until another needs
+// it: the next full pass finds most rows as the last one left them.
+typedef struct { uint32_t uses, hash, next; bool listed; } eng_material;
+typedef struct { uint64_t id; uint32_t row; } eng_painted;
+static uint32_t *eng_material_words;
+static eng_material *eng_material_rows;
+static uint32_t eng_material_count, *eng_material_free, eng_material_heads[4096];
+static size_t eng_material_words_capacity, eng_material_capacity, eng_material_free_capacity, eng_material_free_count;
+static eng_painted *eng_paints; // by entity slot
+static size_t eng_paint_capacity;
+static gpu_mirror eng_material_mirror;
+static gpu_slice eng_materials_gpu;
+static float eng_paint_time;
+
+static uint32_t eng_material_of(uint64_t id)
+{
+    const uint32_t slot = (uint32_t)id;
+    return slot < eng_paint_capacity && eng_paints[slot].row && eng_paints[slot].id == id ? eng_paints[slot].row : 0;
+}
+
+static void eng_item_material(eng_item *item, uint32_t row)
+{
+    item->color_ba = (item->color_ba & 0xffff) | row << 16;
+}
+
+static uint32_t eng_add_material(void)
+{
+    const uint32_t row = eng_material_count++;
+    if (row > UINT16_MAX) eng_error("more than 65535 different surfaces are shown at once");
+    const size_t stride = eng_scene.material_stride;
+    eng_material_words = eng_reserve(eng_material_words, &eng_material_words_capacity, (row + 1) * stride, sizeof(uint32_t));
+    eng_material_rows = eng_reserve(eng_material_rows, &eng_material_capacity, row + 1, sizeof(*eng_material_rows));
+    eng_material_rows[row] = (eng_material){0};
+    gpu_touch(&eng_material_mirror, row);
+    return row;
+}
+
+static void eng_begin_materials(void)
+{
+    if (eng_material_count || !eng_scene.surface_count) return;
+    const size_t stride = eng_scene.material_stride;
+    // The constant rows are in no list: nothing shares or frees them.
+    for (uint32_t i = 0; i <= eng_scene.material_count; ++i) eng_add_material();
+    memset(eng_material_words, 0, stride * sizeof(uint32_t));
+    if (eng_scene.material_count)
+        memcpy(eng_material_words + stride, eng_scene.materials, eng_scene.material_count * stride * sizeof(uint32_t));
+}
+
+static void eng_release_material(uint32_t row)
+{
+    eng_material *material = &eng_material_rows[row];
+    if (--material->uses || material->listed) return;
+    material->listed = true;
+    eng_material_free = eng_reserve(eng_material_free, &eng_material_free_capacity, eng_material_free_count + 1, sizeof(uint32_t));
+    eng_material_free[eng_material_free_count++] = row;
+}
+
+static uint32_t eng_use_material(const uint32_t *words)
+{
+    const size_t stride = eng_scene.material_stride;
+    uint32_t hash = 0;
+    for (size_t i = 0; i < stride; ++i) hash = (hash ^ words[i]) * 0x9e3779b1u, hash ^= hash >> 15;
+    uint32_t *head = &eng_material_heads[hash % SDL_arraysize(eng_material_heads)];
+    for (uint32_t row = *head; row; row = eng_material_rows[row].next)
+        if (eng_material_rows[row].hash == hash && !memcmp(eng_material_words + row * stride, words, stride * sizeof(uint32_t))) {
+            ++eng_material_rows[row].uses;
+            return row;
+        }
+    uint32_t row = 0;
+    while (!row && eng_material_free_count) {
+        const uint32_t old = eng_material_free[--eng_material_free_count];
+        eng_material_rows[old].listed = false;
+        if (eng_material_rows[old].uses) continue;
+        uint32_t *link = &eng_material_heads[eng_material_rows[old].hash % SDL_arraysize(eng_material_heads)];
+        while (*link != old) link = &eng_material_rows[*link].next;
+        *link = eng_material_rows[old].next;
+        row = old;
+    }
+    if (!row) row = eng_add_material();
+    head = &eng_material_heads[hash % SDL_arraysize(eng_material_heads)];
+    eng_material_rows[row] = (eng_material){.uses = 1, .hash = hash, .next = *head};
+    *head = row;
+    memcpy(eng_material_words + row * stride, words, stride * sizeof(uint32_t));
+    gpu_touch(&eng_material_mirror, row);
+    return row;
+}
+
+static void eng_drop_paints(void)
+{
+    for (size_t i = 0; i < eng_paint_capacity; ++i) {
+        if (eng_paints[i].row) eng_release_material(eng_paints[i].row);
+        eng_paints[i].row = 0;
+    }
+}
+
+static eng_item *eng_styled_item(uint64_t id);
+static eng_item *eng_style_dynamic(uint64_t id);
+static uint32_t eng_styled_rows(uint64_t id);
+
+static void eng_paint_entity(uint64_t id, const uint32_t *words)
+{
+    eng_begin_materials();
+    const uint32_t slot = (uint32_t)id;
+    if (slot >= eng_paint_capacity) {
+        const size_t old = eng_paint_capacity;
+        eng_paints = eng_reserve(eng_paints, &eng_paint_capacity, (size_t)slot + 1, sizeof(*eng_paints));
+        memset(eng_paints + old, 0, (eng_paint_capacity - old) * sizeof(*eng_paints));
+    }
+    // Take the new row first: equal values keep their row.
+    const uint32_t row = eng_use_material(words), old = eng_paints[slot].row;
+    if (old) eng_release_material(old);
+    const bool same = old == row && eng_paints[slot].id == id;
+    eng_paints[slot] = (eng_painted){id, row};
+    if (same) return;
+    eng_item *item = eng_styled_item(id);
+    for (uint32_t i = 0; item && i < eng_styled_rows(id); ++i) eng_item_material(&item[i], row);
+    item = eng_style_dynamic(id);
+    if (item) eng_item_material(item, row);
 }
 
 static void eng_place_item(eng_item *item, eng_item moved)
@@ -1255,7 +1384,7 @@ static bool eng_keep_run(eng_mesh_run *run, bool placed)
     return true;
 }
 
-static void eng_add_row(eng_pose pose, const eng_glide_span *span, eng_color color, uint64_t layers, uint16_t mesh, eng_bloom bloom, bool casts)
+static void eng_add_row(eng_pose pose, const eng_glide_span *span, eng_color color, uint32_t material, uint64_t layers, uint16_t mesh, eng_bloom bloom, bool casts)
 {
     if (!eng_finite_vec(pose.position) || !eng_finite_vec(pose.scale))
         eng_error("Mesh position and scale must be finite");
@@ -1266,6 +1395,7 @@ static void eng_add_row(eng_pose pose, const eng_glide_span *span, eng_color col
     }
     eng_item item = eng_pose_item(pose);
     eng_item_color(&item, color);
+    eng_item_material(&item, material);
 #if ENG_BLOOM_LAYOUT
     if (!(bloom.intensity >= 0 && bloom.intensity <= 16))
         eng_error("Bloom intensity must be between zero and sixteen");
@@ -1347,7 +1477,7 @@ static void eng_place_mesh(uint64_t id, const eng_pose *transform, eng_color col
         eng_bind_rows(id, casts);
     eng_glide_span span;
     const bool moving = eng_read_span((uint32_t)id, &span);
-    eng_add_row(pose, moving ? &span : NULL, color, layers, mesh, bloom, casts);
+    eng_add_row(pose, moving ? &span : NULL, color, eng_material_of(id), layers, mesh, bloom, casts);
 }
 
 static eng_pose eng_glyph_pose(eng_pose text, eng_glyph_row glyph)
@@ -1434,7 +1564,7 @@ static void eng_place_text(uint64_t id, const eng_pose *transform, const char *t
         row->position.z = 0;
         eng_glide_span glyph = span;
         if (moving) glyph.from = eng_glyph_pose(span.from, *row);
-        eng_add_row(eng_glyph_pose(pose, *row), moving ? &glyph : NULL, color, layers, mesh, bloom, casts);
+        eng_add_row(eng_glyph_pose(pose, *row), moving ? &glyph : NULL, color, eng_material_of(id), layers, mesh, bloom, casts);
     }
 }
 
@@ -1476,9 +1606,21 @@ static void eng_place_fog(uint64_t id, eng_pose pose, uint64_t layers, eng_color
     };
 }
 
+static eng_contact *eng_contacts;
+static size_t eng_contact_count, eng_contact_capacity;
+
+static void eng_place_contact(uint64_t id, uint64_t layers, float radius, float strength)
+{
+    if (!(radius > 0 && strength >= 0) || !isfinite(radius) || !isfinite(strength))
+        eng_error("ContactShadow needs a finite positive radius and a finite nonnegative strength");
+    if (eng_hidden(id) || !strength) return;
+    eng_contacts = eng_reserve(eng_contacts, &eng_contact_capacity, eng_contact_count + 1, sizeof(*eng_contacts));
+    eng_contacts[eng_contact_count++] = (eng_contact){id, layers, radius, strength};
+}
+
 static void eng_begin_lights(void)
 {
-    eng_light_count = eng_fog_count = 0;
+    eng_light_count = eng_fog_count = eng_contact_count = 0;
     if (ENG_EFFECTS & 1) {
     eng_previous_local_count = eng_local_count;
     eng_local_count = 0;
@@ -1639,6 +1781,11 @@ static eng_item *eng_styled_item(uint64_t id)
     return &eng_items[row];
 }
 
+static uint32_t eng_styled_rows(uint64_t id)
+{
+    return eng_refs[(uint32_t)id].count;
+}
+
 // Interpolate in linear light, directly into the row.
 static void eng_tween_item(eng_item *item, eng_color from, eng_color to, double progress)
 {
@@ -1646,10 +1793,8 @@ static void eng_tween_item(eng_item *item, eng_color from, eng_color to, double 
     const float t = (float)progress;
     const float r = eng_linear(from.r), g = eng_linear(from.g), b = eng_linear(from.b);
     item->color_rg = eng_half(r + (eng_linear(to.r) - r) * t) | eng_half(g + (eng_linear(to.g) - g) * t) << 16;
-    item->color_ba = eng_half(b + (eng_linear(to.b) - b) * t) | UINT32_C(0x3c00) << 16;
+    item->color_ba = eng_half(b + (eng_linear(to.b) - b) * t) | (item->color_ba & UINT32_C(0xffff0000));
 }
-
-static eng_item *eng_style_dynamic(uint64_t id);
 
 static void eng_style_tween(uint64_t id, eng_color from, eng_color to, double progress)
 {
@@ -1987,6 +2132,10 @@ static void eng_update_lighting(void)
         for (size_t j = 0; j < eng_fog_count; ++j)
             if ((eng_fogs[j].layers & view->rect.layers) && (!view->fog || eng_fogs[j].id < view->fog->id))
                 view->fog = &eng_fogs[j];
+        view->contact = NULL;
+        for (size_t j = 0; j < eng_contact_count; ++j)
+            if ((eng_contacts[j].layers & view->rect.layers) && (!view->contact || eng_contacts[j].id < view->contact->id))
+                view->contact = &eng_contacts[j];
     }
 }
 
@@ -2047,6 +2196,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_FOG_PASS, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_SWARM, ENG_RELIGHT = 24 };
 enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_AVATAR_INK, ENG_AVATAR_INK_GLOW,
+       ENG_CONTACT, ENG_CONTACT_APPLY,
        // The forward, depth and cache pipelines again, for boxes.
        ENG_BOXES, ENG_PIPELINES = ENG_BOXES + ENG_OCCLUDERS + 1 };
 // Boxes per instance and indices per box. See engine.vert.
@@ -2087,6 +2237,8 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 #endif
     if (pipeline == ENG_PANEL || pipeline == ENG_PANEL_GLOW)
         return !offscreen && (effects & 64) && (pipeline == ENG_PANEL || (effects & 4));
+    if (pipeline == ENG_CONTACT || pipeline == ENG_CONTACT_APPLY)
+        return (effects & ENG_CONTACTS) && (!offscreen || (pipeline == ENG_CONTACT_APPLY && (effects & 4)));
     if (pipeline >= ENG_AVATAR_INK)
         return eng_scene.model_count && !offscreen && (pipeline == ENG_AVATAR_INK || (effects & 4));
     if (pipeline >= ENG_AVATARS)
@@ -2102,13 +2254,13 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
         case ENG_PARTICLES: case ENG_SWARM: return effects & 32;
         case ENG_SWARM + 1: return (effects & 33) == 33;
         case ENG_FOG_PASS: return effects & ENG_FOGGED;
-        case ENG_CACHE: return ENG_PERSISTENT && !offscreen;
+        case ENG_CACHE: return ENG_PERSISTENT && !offscreen && !eng_scene.surface_count;
         case ENG_OCCLUDERS: return box && ENG_PERSISTENT && !offscreen;
         default: break;
     }
     if (lighting & ~effects) return false;
     if (pipeline >= ENG_WATER && pipeline < ENG_CACHE) return effects & 8;
-    return pipeline >= ENG_RELIGHT && pipeline < ENG_RELIGHT + 4 && ENG_PERSISTENT && !offscreen;
+    return pipeline >= ENG_RELIGHT && pipeline < ENG_RELIGHT + 4 && ENG_PERSISTENT && !offscreen && !eng_scene.surface_count;
 }
 
 static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
@@ -2163,6 +2315,10 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
             vertex_code = features == ENG_SWARM ? ENG_CODE(eng_swarm_vert_0) : ENG_CODE(eng_swarm_vert_1);
             fragment_code = ENG_CODE(eng_particle_frag);
             break;
+        case ENG_CONTACT: case ENG_CONTACT_APPLY:
+            vertex_code = ENG_CODE(eng_post_vert);
+            fragment_code = features == ENG_CONTACT ? ENG_CODE(eng_contact_frag) : ENG_CODE(eng_contact_apply_frag);
+            break;
         case ENG_FOG_PASS:
             vertex_code = ENG_CODE(eng_fog_vert);
             fragment_code = ENG_CODE(eng_fog_frag);
@@ -2209,12 +2365,19 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
 #endif
         default: eng_error("unavailable engine pipeline");
     }
+    // The compiler wrote these shaders for the surfaces of the program.
+    if (eng_scene.surface_count && features < ENG_DEPTH_PASS) {
+        const uint32_t *range = eng_scene.shaders + 4 * (2 * features + box);
+        vertex_code = (eng_shader_code){eng_scene.shader_words + range[0], range[1] * sizeof(uint32_t)};
+        fragment_code = (eng_shader_code){eng_scene.shader_words + range[2], range[3] * sizeof(uint32_t)};
+    }
 #if ENG_UI
     const bool quads = features == ENG_QUADS;
 #else
     const bool quads = false;
 #endif
-    const bool avatar = features >= ENG_AVATARS, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
+    const bool contact = features == ENG_CONTACT || features == ENG_CONTACT_APPLY;
+    const bool avatar = features >= ENG_AVATARS && !contact, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
     const VkBool32 cut = features >= ENG_AVATAR_CUT && features < ENG_AVATAR_DEPTH;
     const bool depth_only = shadow || features == ENG_OCCLUDERS;
     const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
@@ -2224,14 +2387,14 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const bool fog = features == ENG_FOG_PASS;
     const bool glow = (fog && offscreen) || features == ENG_PANEL_GLOW || features == ENG_AVATAR_INK_GLOW || relight || ((features < ENG_DEPTH_PASS || (avatar && !shadow)) && (features & ENG_BLOOM));
     const bool surface = water || ribbon;
-    const bool depth = !post || relight || surface || features >= ENG_PANEL;
+    const bool depth = !post || relight || surface || (features >= ENG_PANEL && !contact);
     const VkShaderModule vertex = eng_shader(vertex_code), fragment = eng_shader(fragment_code);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
-         .pSpecializationInfo = features >= ENG_AVATARS && features < ENG_AVATAR_DEPTH ? &(VkSpecializationInfo){
+         .pSpecializationInfo = avatar && features < ENG_AVATAR_DEPTH ? &(VkSpecializationInfo){
             1, &(VkSpecializationMapEntry){0, 0, sizeof(cut)}, sizeof(cut), &cut} : NULL}
     };
     const VkVertexInputBindingDescription buffer = {0, avatar ? 28 : 16, VK_VERTEX_INPUT_RATE_VERTEX};
@@ -2248,6 +2411,8 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
         formats[0] = eng_surface_format();
     else if (features == ENG_DOWNSAMPLE || features == ENG_BLUR)
         formats[0] = gpu.glow_format;
+    else if (features == ENG_CONTACT)
+        formats[0] = VK_FORMAT_R16G16_SFLOAT;
     else if (quads && offscreen)
         formats[0] = VK_FORMAT_R8G8B8A8_UNORM;
     else if (glow || offscreen)
@@ -2255,9 +2420,9 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
         | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     const VkPipelineColorBlendAttachmentState blend = {
-        .blendEnable = features == ENG_BEAM || ribbon || fog || quads,
-        .srcColorBlendFactor = ribbon || fog ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = ribbon || fog || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .blendEnable = features == ENG_BEAM || ribbon || fog || quads || features == ENG_CONTACT_APPLY,
+        .srcColorBlendFactor = contact ? VK_BLEND_FACTOR_ZERO : ribbon || fog ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = contact ? VK_BLEND_FACTOR_SRC_COLOR : ribbon || fog || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .srcAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .colorWriteMask = all
@@ -3151,7 +3316,20 @@ static void eng_cull_view(eng_view *view, eng_visibility *out)
     view->stale = false;
 }
 
-typedef struct { uint32_t first_leaf, leaf_count, first_visible, boxes; uint64_t layers; } eng_draw_constants;
+typedef struct { uint32_t first_leaf, leaf_count, first_visible, boxes; uint64_t layers; uint32_t side; } eng_draw_constants;
+
+// Without mirrored instances, one draw culls the back of the triangles. With
+// them, a second draw culls the front: the vertex shader keeps the instances of
+// one `side` in each. Culling nothing would show both faces of open meshes.
+static unsigned eng_first_side(bool cull, bool boxes) { return cull || boxes ? 0 : 1; }
+static bool eng_next_side(unsigned *side) { return *side == 1 && ++*side; }
+
+static void eng_set_side(eng_draw_constants *constants, unsigned side)
+{
+    constants->side = side;
+    if (side) vkCmdSetCullMode(gpu.commands, side == 1 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT);
+    gpu_constants(constants, sizeof(*constants));
+}
 
 // `pipeline` is bound. Boxes have their own version of it and always pick the
 // faces that point to the eye, so they need no culling.
@@ -3176,15 +3354,18 @@ static void eng_draw_view(const eng_visibility *visibility, unsigned pipeline, b
                 : draw.source == ENG_ANCHOR_ROWS ? eng_anchor_gpu : eng_instances_gpu);
             gpu_bind(GPU_VISIBLE, visibility->visible);
         }
-        const eng_draw_constants constants = {
-            draw.first_leaf, draw.leaf_count, draw.first_visible, boxes ? draw.visible * draw.leaf_count : 1, draw.layers
+        eng_draw_constants constants = {
+            draw.first_leaf, draw.leaf_count, draw.first_visible, boxes ? draw.visible * draw.leaf_count : 1, draw.layers, 0
         };
-        gpu_constants(&constants, sizeof(constants));
         const eng_range range = eng_scene.meshes[draw.mesh][draw.level];
         const uint32_t count = boxes ? ENG_BOX_INDICES : range.count;
         const uint32_t instances = draw.visible * draw.leaf_count;
-        if (boxes) eng_draw_boxes(instances);
-        else gpu_draw_indexed(count, instances, range.first, range.vertex);
+        unsigned side = eng_first_side(cull, boxes);
+        do {
+            eng_set_side(&constants, side);
+            if (boxes) eng_draw_boxes(instances);
+            else gpu_draw_indexed(count, instances, range.first, range.vertex);
+        } while (eng_next_side(&side));
         #ifdef ENG_STATS
         eng_stats.triangles += (uint64_t)instances * (count / 3);
         eng_stats.instances += instances;
@@ -3212,6 +3393,7 @@ static void eng_bind_geometry(void)
     gpu_bind(GPU_ROWS, eng_leaves_gpu);
     gpu_bind(GPU_VISIBLE, eng_leaves_gpu);
     gpu_bind(GPU_DRAWS, eng_leaves_gpu);
+    if (eng_scene.surface_count) gpu_bind(GPU_MATERIALS, eng_materials_gpu);
     gpu_constants(&(eng_draw_constants){0}, sizeof(eng_draw_constants));
 }
 
@@ -3459,14 +3641,14 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         if (ENG_EFFECTS & 56) {
         if (eng_has_surfaces()) depth.transient = false;
         }
-        if (view->fog) depth.transient = false;
+        if (view->fog || view->contact) depth.transient = false;
         gpu_begin_pass(&target, 1, &depth);
         target.load = GPU_LOAD;
         eng_bind_pipeline(features, false, !mirrored);
         eng_bind_geometry();
         gpu_viewport(x, y, w, h);
         gpu_scissor(x, y, w, h);
-        if (ENG_EFFECTS || eng_scene.model_count) {
+        if (ENG_EFFECTS || eng_scene.model_count || eng_scene.surface_count) {
         eng_bind_effects(view, effects, features, x, y, encode);
         } else {
         gpu_uniform(GPU_OUTPUT, (float[4]){encode, 0, 0, 0}, 16);
@@ -3487,6 +3669,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         gpu_end_pass();
         GPU_MARK(opaque);
         if (ENG_EFFECTS) {
+        eng_contact_view(&target, depth.image, view, effects, x, y, encode, false);
         eng_fog_view(&target, 1, depth.image, view, x, y, encode, false);
         }
         if (ENG_EFFECTS & 56) {
@@ -3545,6 +3728,7 @@ static void eng_release_device(void)
     eng_release_avatars();
     eng_release_dynamics();
     gpu_release_mirror(&eng_item_mirror);
+    gpu_release_mirror(&eng_material_mirror);
     gpu_release_mirror(&eng_anchor_mirror);
     gpu_release_mirror(&eng_row_glides.mirror);
     gpu_release_mirror(&eng_anchor_glides.mirror);
@@ -3632,6 +3816,11 @@ static void eng_render_frame(void)
     }
     if (eng_item_count)
         eng_instances_gpu = gpu_sync(&eng_item_mirror, eng_items, eng_item_count, sizeof(eng_item));
+    if (eng_scene.surface_count) {
+        eng_begin_materials();
+        eng_materials_gpu = gpu_sync(&eng_material_mirror, eng_material_words, eng_material_count,
+                                     eng_scene.material_stride * sizeof(uint32_t));
+    }
     eng_dispatch_glides();
     eng_visibilities = eng_reserve(eng_visibilities, &eng_visibility_capacity, eng_view_count,
                                    sizeof(*eng_visibilities));
@@ -3783,6 +3972,10 @@ ENG_API void eng_shutdown(void)
     if (eng_video)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(eng_items);
+    free(eng_material_words);
+    free(eng_material_rows);
+    free(eng_material_free);
+    free(eng_paints);
     eng_free_glides();
     free(eng_anchor_items);
     for (size_t i = 0; i < eng_canvas_count; i++) eng_destroy_window(&eng_canvases[i]);

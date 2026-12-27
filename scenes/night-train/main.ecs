@@ -19,6 +19,7 @@ moonlight : DirectionalLight {
     ambient_ground: #46557c
     shadows: true
     shadow_distance: 220
+    ContactShadow: {radius: 1.2}
 }
 
 camera : Camera3d {

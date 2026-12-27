@@ -1,0 +1,143 @@
+// `surface Name(fields) { body }` declares the component `Name` and the function
+// `shade(self: Name, p: SurfacePoint) -> Material`, which others can call.
+// One visible point of an entity with a `surface`. `position` and `normal` are
+// in the world, `local` in the axes of the entity, in units of the world.
+// `pixel` is the width that one pixel covers there. `time` is in seconds and
+// starts again every hour.
+struct SurfacePoint(position: Vec3 = Vec3 {}, local: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {0, 1, 0},
+                    color: Color = Color {}, pixel: f32 = 0, distance: f32 = 0, time: f32 = 0)
+// What a `surface` answers. `bump` is a height in units of the world: its slope
+// bends the light. `roughness` at one has no highlight. `sparkle` is the share
+// of tiny mirrors, `glow` the light the point gives by itself.
+struct Material(color: Color = Color {}, bump: f32 = 0, roughness: f32 = 1, metallic: f32 = 0,
+                sparkle: f32 = 0, glow: f32 = 0)
+
+// The GPU keeps colors linear and unrounded. These bodies answer for the CPU.
+inline const fn __linear(v: u8) -> f32 {
+    let c = v as f32 / 255;
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+inline const fn __coded(v: f32) -> u8 {
+    let a = sqrt(clamp(v, 0, 1));
+    let b = sqrt(a);
+    let c = sqrt(b);
+    return (clamp(0.585122381 * a + 0.783140355 * b - 0.368262736 * c, 0, 1) * 255 + 0.5) as u8;
+}
+const fn __color_lerp(a: Color, b: Color, t: f32) -> Color {
+    return Color {__coded(lerp(__linear(a.r), __linear(b.r), t)), __coded(lerp(__linear(a.g), __linear(b.g), t)), __coded(lerp(__linear(a.b), __linear(b.b), t))};
+}
+const fn __color_scale(a: Color, k: f32) -> Color {
+    return Color {__coded(__linear(a.r) * k), __coded(__linear(a.g) * k), __coded(__linear(a.b) * k)};
+}
+// Mixes and dims in linear light.
+inline const fn lerp(a: Color, b: Color, t: f32) -> Color { return __color_lerp(a, b, t); }
+inline const operator * (a: Color, k: f32) -> Color { return __color_scale(a, k); }
+
+// The same point, with patterns that move and turn with the entity.
+inline const fn on_object(p: SurfacePoint) -> SurfacePoint {
+    return SurfacePoint {p.local, p.local, p.normal, p.color, p.pixel, p.distance, p.time};
+}
+
+// The corners of a lattice share one product for each side, then each corner
+// needs a single one: products of integers are the slow part on a GPU.
+// `other` keeps the axes apart.
+inline const fn __side(v: f32, other: u32) -> u32 {
+    return __stir((clamp(v, -1000000, 1000000) as i32 + 1000001) as u32 + other);
+}
+inline const fn __slope(h: u32, x: f32, y: f32, z: f32) -> f32 {
+    return ((h & 1023) as f32 / 511.5 - 1) * x + (((h >> 10) & 1023) as f32 / 511.5 - 1) * y
+         + ((h >> 20) as f32 / 2047.5 - 1) * z;
+}
+inline const fn __ease(t: f32) -> f32 { return t * t * t * (t * (t * 6 - 15) + 10); }
+// Smooth noise in about -1..1, with one hill or hollow per unit.
+const fn noise(at: Vec3) -> f32 {
+    let fx = floor(at.x);
+    let fy = floor(at.y);
+    let fz = floor(at.z);
+    let x = at.x - fx;
+    let y = at.y - fy;
+    let z = at.z - fz;
+    let ax = __side(fx, 0);
+    let ay = __side(fy, 4000000);
+    let az = __side(fz, 8000000);
+    let bx = __side(fx + 1, 0);
+    let by = __side(fy + 1, 4000000);
+    let bz = __side(fz + 1, 8000000);
+    let u = __ease(x);
+    let v = __ease(y);
+    let near = lerp(lerp(__slope(__stir(ax ^ ay ^ az), x, y, z), __slope(__stir(bx ^ ay ^ az), x - 1, y, z), u),
+                    lerp(__slope(__stir(ax ^ by ^ az), x, y - 1, z), __slope(__stir(bx ^ by ^ az), x - 1, y - 1, z), u), v);
+    let far = lerp(lerp(__slope(__stir(ax ^ ay ^ bz), x, y, z - 1), __slope(__stir(bx ^ ay ^ bz), x - 1, y, z - 1), u),
+                   lerp(__slope(__stir(ax ^ by ^ bz), x, y - 1, z - 1), __slope(__stir(bx ^ by ^ bz), x - 1, y - 1, z - 1), u), v);
+    return 1.25 * lerp(near, far, __ease(z));
+}
+// How much of a pattern of this size the pixel can show.
+inline const fn detail(p: SurfacePoint, size: f32) -> f32 { return clamp(2 - 4 * p.pixel / size, 0, 1); }
+// Noise with hills `size` apart. It fades before it is too fine to see.
+const fn noise(p: SurfacePoint, size: f32) -> f32 {
+    let shown = detail(p, size);
+    if shown <= 0 { return 0; }
+    return shown * noise(p.position / size);
+}
+// Five octaves of noise, from `size` down to a sixteenth of it, in about -1..1.
+const fn fbm(p: SurfacePoint, size: f32) -> f32 {
+    mut sum: f32 = 0;
+    mut width = size;
+    mut weight: f32 = 0.55;
+    mut away: f32 = 0;
+    while away < 5 * 17.3 {
+        let shown = detail(p, width);
+        if shown <= 0 { break; }
+        // Octaves must not share the corners of their cells.
+        sum += weight * shown * noise(Vec3 {p.position.x / width + away, p.position.y / width + away, p.position.z / width});
+        width *= 0.5;
+        weight *= 0.5;
+        away += 17.3;
+    }
+    return sum;
+}
+// Distance to the nearest of points scattered `size` apart, in units of `size`:
+// pebbles, scales or cracks. A pixel too wide to show them reads 0.5.
+const fn cells(p: SurfacePoint, size: f32) -> f32 {
+    let shown = detail(p, size);
+    if shown <= 0 { return 0.5; }
+    // Points stay near the middle of their cell: the eight closest cells hold
+    // the nearest one.
+    let x = p.position.x / size - 0.5;
+    let y = p.position.y / size - 0.5;
+    let z = p.position.z / size - 0.5;
+    let fx = floor(x);
+    let fy = floor(y);
+    let fz = floor(z);
+    let ax = __side(fx, 0);
+    let ay = __side(fy, 4000000);
+    let az = __side(fz, 8000000);
+    let bx = __side(fx + 1, 0);
+    let by = __side(fy + 1, 4000000);
+    let bz = __side(fz + 1, 8000000);
+    let dx = x - fx;
+    let dy = y - fy;
+    let dz = z - fz;
+    let near = min(min(__apart(__stir(ax ^ ay ^ az), dx, dy, dz), __apart(__stir(bx ^ ay ^ az), dx - 1, dy, dz)),
+                   min(__apart(__stir(ax ^ by ^ az), dx, dy - 1, dz), __apart(__stir(bx ^ by ^ az), dx - 1, dy - 1, dz)));
+    let far = min(min(__apart(__stir(ax ^ ay ^ bz), dx, dy, dz - 1), __apart(__stir(bx ^ ay ^ bz), dx - 1, dy, dz - 1)),
+                  min(__apart(__stir(ax ^ by ^ bz), dx, dy - 1, dz - 1), __apart(__stir(bx ^ by ^ bz), dx - 1, dy - 1, dz - 1)));
+    return lerp(0.5, sqrt(min(near, far)), shown);
+}
+// Squared distance to the point of a cell, up to 0.32 from its middle.
+inline const fn __apart(h: u32, x: f32, y: f32, z: f32) -> f32 {
+    let dx = x + 0.32 - (h & 1023) as f32 / 1598;
+    let dy = y + 0.32 - ((h >> 10) & 1023) as f32 / 1598;
+    let dz = z + 0.32 - (h >> 20) as f32 / 6398;
+    return dx * dx + dy * dy + dz * dz;
+}
+// Repeated for every `surface`: hands its values to the renderer.
+fn __engine_surface(id: entity, value: &__Component) {}
+query __surface_rows(id: entity, value: __Component)
+query __surface_changes(id: entity, value: changed __Component)
+system __surface_paint in __engine_frame {
+    for id, value in __surface_rows { __engine_surface(id, &value); }
+}
+system __surface_repaint in __engine_frame {
+    for id, value in __surface_changes { __engine_surface(id, &value); }
+}

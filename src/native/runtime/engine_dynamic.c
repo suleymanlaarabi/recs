@@ -923,6 +923,7 @@ static void eng_place_dynamic(uint64_t id, uint64_t shape, eng_pose pose, eng_co
     const bool shown = s.x && s.y && s.z && !eng_hidden(id);
     eng_item item = eng_pose_item(pose);
     eng_item_color(&item, color);
+    eng_item_material(&item, eng_material_of(id));
 #if ENG_BLOOM_LAYOUT
     eng_item_bloom(&item, bloom);
 #else
@@ -1271,7 +1272,7 @@ static void eng_cull_placed(uint32_t first, uint32_t last, void *context)
 
 static void eng_draw_faces(const eng_placed *placed, uint32_t count, uint32_t instances, uint32_t first, uint32_t row)
 {
-    gpu_constants(&(eng_draw_constants){0, 1, row, 1, placed->layers}, sizeof(eng_draw_constants));
+    gpu_constants(&(eng_draw_constants){0, 1, row, 1, placed->layers, 0}, sizeof(eng_draw_constants));
     gpu_draw_indexed(count * 3, instances, first * 3, 0);
 #ifdef ENG_STATS
     eng_stats.triangles += (uint64_t)count * instances;

@@ -257,7 +257,7 @@ impl Gen<'_> {
                 });
                 observed = true;
             }
-            if matches!(slot, SlotKind::Work(id) if module.engine.is_some_and(|engine| engine.host_work.contains(&Some(id))))
+            if matches!(slot, SlotKind::Work(id) if module.engine.is_some_and(|engine| engine.is_host_work(id)))
             {
                 if let Some(first) = pending.take() {
                     self.run_ready(first..rank);

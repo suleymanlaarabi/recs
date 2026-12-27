@@ -5,6 +5,7 @@ mod scene;
 
 pub use scene::{Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
+mod surface;
 mod tween;
 
 use crate::hash::HashMap;
@@ -318,6 +319,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         self.ast = parser.ast;
         self.symbols = parser.symbols;
         self.scenes.roots.extend(parser.scenes.roots);
+        self.expand_surfaces(anchor);
         self.expand_tweens(anchor);
     }
 
@@ -461,7 +463,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             Kind::Mut => true,
             Kind::Name => {
                 matches!(self.next.kind, Kind::LBrace | Kind::Colon)
-                    || self.word("mesh") && self.next.kind == Kind::Name
+                    || (self.word("mesh") || self.word("surface")) && self.next.kind == Kind::Name
             }
             kind => declaration_keyword(kind),
         }

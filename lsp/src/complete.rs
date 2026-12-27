@@ -804,6 +804,11 @@ impl Collector<'_> {
                         990,
                     );
                 }
+                for def in self.defs(&[DefKind::Struct]) {
+                    if self.ix.surfaces.contains(&def) {
+                        self.def_item(def, 980);
+                    }
+                }
             }
             Role::OnTrigger => self.triggers(),
             Role::EntityTrigger => self.entity_triggers(false),
@@ -977,6 +982,13 @@ impl Collector<'_> {
         self.keyword("relation", "relation ${1:Name}()", 940);
         self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
         self.keyword("mesh", "mesh ${1:Name} {\n\t$0\n}", 932);
+        if self.ix.engine_import.is_some() {
+            self.keyword(
+                "surface",
+                "surface ${1:Name}(${2:tint}: ${3:Color} = ${4:#808080}) {\n\treturn Material { color: ${2:tint}$0 };\n}",
+                931,
+            );
+        }
         self.keyword("derive", "derive ${1:name} = $0;", 930);
         self.keyword("phase", "phase ${1:Name} after ${2:Update}", 925);
         self.snippet(

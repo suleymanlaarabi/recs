@@ -342,9 +342,12 @@ static void eng_draw_indirect(const eng_indirect *d, unsigned pipeline)
         if (!i || draw.source != d->draws[i - 1].source)
             gpu_bind(GPU_ROWS, draw.source == ENG_ANCHOR_ROWS ? eng_anchor_gpu : eng_instances_gpu);
         if (boxes != !draw.mesh) eng_bind_kind(pipeline, boxes = !draw.mesh, !d->mirrored);
-        const eng_draw_constants constants = {draw.first_leaf, i, draw.mesh ? 0 : draw.first_visible, 0, draw.layers};
-        gpu_constants(&constants, sizeof(constants));
-        gpu_draw_indirect(d->commands, i * sizeof(eng_command), count, sizeof(eng_command));
+        eng_draw_constants constants = {draw.first_leaf, i, draw.mesh ? 0 : draw.first_visible, 0, draw.layers, 0};
+        unsigned side = eng_first_side(!d->mirrored, boxes);
+        do {
+            eng_set_side(&constants, side);
+            gpu_draw_indirect(d->commands, i * sizeof(eng_command), count, sizeof(eng_command));
+        } while (eng_next_side(&side));
 #ifdef ENG_STATS
         ++eng_stats.draws;
 #endif
@@ -401,7 +404,7 @@ static void eng_draw_occluders(eng_static_view *f, const eng_uniforms *view)
     eng_uniforms uniforms = *view;
     uniforms.eye_or_clear[3] = 1;
     gpu_uniform(GPU_VIEW, &uniforms, sizeof(uniforms));
-    gpu_constants(&(eng_draw_constants){0, 1, 0, f->occluder_count, 0}, sizeof(eng_draw_constants));
+    gpu_constants(&(eng_draw_constants){0, 1, 0, f->occluder_count, 0, 0}, sizeof(eng_draw_constants));
     if (f->occluder_count) eng_draw_boxes(f->occluder_count);
     gpu_end_pass();
     eng_depth_pyramid(f);
@@ -439,7 +442,8 @@ static bool eng_cached_view(eng_view *view, eng_visibility *out, eng_effect_view
     const float focal = view->focal_y * view->height * 0.5f;
     const eng_sight sight = eng_camera_sight(fixed, view);
     eng_prepare_indirect(&fixed->indirect, fixed->layers, false, mirrored);
-    const bool moved = memcmp(fixed->matrix, view->uniforms.matrix, sizeof(fixed->matrix));
+    // Surfaces are shaded as they are drawn: their pixels are not kept.
+    const bool moved = eng_scene.surface_count || memcmp(fixed->matrix, view->uniforms.matrix, sizeof(fixed->matrix));
     if (moved) {
         memcpy(fixed->matrix, view->uniforms.matrix, sizeof(fixed->matrix));
         fixed->ready = false;

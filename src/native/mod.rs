@@ -14,6 +14,7 @@ mod persist;
 mod pose;
 pub use persist::persistence_schema;
 mod publication;
+mod surfaces;
 mod relations;
 mod rows;
 mod support;
@@ -149,6 +150,7 @@ fn with_verified<T>(
                 | (u16::from(light.shadows) * crate::ir::Engine::SHADOWS);
         }
         low.engine_cells = instances::RenderPlan::new(cells);
+        low.surfaces = surfaces::Plan::new(hir, &low.layouts, low.engine_effects);
     }
     let verified = verify::verify(&ecs, &low).map_err(CompileError::Defect)?;
     emit(verified)

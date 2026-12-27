@@ -5,6 +5,7 @@ mod curve;
 mod polygon;
 #[cfg(feature = "native")]
 mod primitives;
+mod shade;
 #[cfg(test)]
 mod tests;
 mod vector;
@@ -84,6 +85,10 @@ pub(crate) struct Part {
     pub shape: Shape,
     pub matrix: Matrix,
     pub color: Option<[u8; 3]>,
+    /// The row of its surface in the table of materials, or zero.
+    pub material: u8,
+    /// How much of the light that the mesh hides its color loses.
+    pub occlusion: f64,
     /// A number of sides that every level keeps.
     pub facets: Option<u32>,
     /// The sharpest angle that still looks round, in radians.
@@ -121,11 +126,13 @@ pub(crate) struct Vertex {
     pub normal: [f32; 3],
     /// The entity's color when absent.
     pub color: Option<[u8; 3]>,
+    pub material: u8,
 }
 
 impl Vertex {
     /// Three signed 19-bit fractions of a shared power of two, an octahedral
-    /// normal, then a color whose alpha tells whether the part has one.
+    /// normal, then a color. The high bit of its alpha tells whether the part has
+    /// one, the others name its material, with 0 and 127 for none.
     #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
     pub fn encode(&self) -> [u8; VERTEX_BYTES] {
         let mut out = [0; VERTEX_BYTES];
@@ -135,6 +142,9 @@ impl Vertex {
         }
         if let Some([r, g, b]) = self.color {
             out[12..].copy_from_slice(&[r, g, b, 255]);
+        }
+        if self.material != 0 {
+            out[15] = out[15] & 128 | self.material;
         }
         out
     }
@@ -251,6 +261,7 @@ struct Corner {
     point: u32,
     normal: V3,
     color: Option<[u8; 3]>,
+    material: u8,
     /// The part whose points have colors of their own. They blend.
     graded: Option<u32>,
 }
@@ -417,6 +428,7 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
                 point: soup.points.len() as u32,
                 normal,
                 color: raw.colors.get(i).copied().or(color),
+                material: parts[*part].material,
                 graded,
             });
             soup.points.push(p);
@@ -565,7 +577,7 @@ impl Soup {
         }
         let group = |c: &Corner| {
             let color = if c.graded.is_some() { None } else { c.color };
-            (c.point, c.graded, color, side(c.normal))
+            (c.point, c.graded, color, c.material, side(c.normal))
         };
         for (corner, _) in self.corners.iter().zip(&live).filter(|(_, l)| **l) {
             let sum = sums
@@ -585,22 +597,44 @@ impl Soup {
     }
 
     /// Weld, order and round.
-    fn finish(&self) -> Mesh {
-        let mut ids: HashMap<(u64, [i16; 2], Option<[u8; 3]>), u32> = HashMap::new();
+    fn finish(&self, parts: &[Part], radius: f64) -> Mesh {
+        let shade = parts
+            .iter()
+            .any(|part| part.occlusion > 0.)
+            .then(|| shade::Shade::new(self, radius));
+        let mut colors: Vec<_> = self.corners.iter().map(|c| c.color).collect();
+        if let Some(shade) = &shade {
+            let mut done = vec![false; colors.len()];
+            for (t, part) in &self.triangles {
+                let occlusion = parts[*part as usize].occlusion;
+                for i in t.map(|i| i as usize) {
+                    if occlusion > 0. && !std::mem::replace(&mut done[i], true) {
+                        let corner = &self.corners[i];
+                        let light = shade.light(self.points[corner.point as usize], corner.normal);
+                        let light = 1. - occlusion * (1. - light);
+                        colors[i] = colors[i].map(|color| shade::darken(color, light));
+                    }
+                }
+            }
+        }
+        type Key = (u64, [i16; 2], Option<[u8; 3]>, u8);
+        let mut ids: HashMap<Key, u32> = HashMap::new();
         let mut vertices = Vec::new();
         let mut indices: Vec<[u32; 3]> = Vec::with_capacity(self.triangles.len());
         for (t, _) in &self.triangles {
             let t = t.map(|i| {
                 let corner = &self.corners[i as usize];
+                let color = colors[i as usize];
                 let position = self.points[corner.point as usize].map(|v| v as f32);
                 let normal = corner.normal.map(|v| v as f32);
                 let packed = pack_position(position);
-                *ids.entry((packed, pack_normal(normal), corner.color))
+                *ids.entry((packed, pack_normal(normal), color, corner.material))
                     .or_insert_with(|| {
                         vertices.push(Vertex {
                             position: unpack_position(packed),
                             normal,
-                            color: corner.color,
+                            color,
+                            material: corner.material,
                         });
                         vertices.len() as u32 - 1
                     })
@@ -713,7 +747,7 @@ pub(crate) fn fine(parts: &[Part]) -> Result<Fine, Failure> {
     if soup.triangles.len() > TRIANGLES[0] {
         return Err(Failure::Triangles(share));
     }
-    let mesh = soup.finish();
+    let mesh = soup.finish(parts, radius);
     if mesh.indices.is_empty() {
         return Err(Failure::Empty);
     }
@@ -725,7 +759,7 @@ pub(crate) fn fine(parts: &[Part]) -> Result<Fine, Failure> {
     let (center, sharp) = sphere(points());
     // Coarser levels cut round shapes at other places of the same circle.
     let radius = (sharp + radius * error) * (1. + 1e-6);
-    let cube = matches!(parts, [Part { shape: Shape::Cube { half, bevel: 0. }, matrix, color: None, .. }]
+    let cube = matches!(parts, [Part { shape: Shape::Cube { half, bevel: 0. }, matrix, color: None, material: 0, .. }]
         if *half == [0.5; 3] && *matrix == Matrix::IDENTITY);
     Ok(Fine {
         overlaps: overlaps(parts, &soup, radius),
@@ -779,7 +813,7 @@ pub(crate) fn coarse(parts: &[Part], fine: &Mesh) -> [Option<Mesh>; LEVELS.len()
         if count == 0 || count * 4 > previous * 3 {
             return None;
         }
-        let mesh = soup.finish();
+        let mesh = soup.finish(parts, radius);
         previous = mesh.triangles();
         Some(mesh)
     })
@@ -864,6 +898,7 @@ fn overlaps(parts: &[Part], soup: &Soup, radius: f64) -> Vec<Overlap> {
                 let known = found.iter().position(|(parts, _)| *parts == pair);
                 if a == b
                     || parts[*a].color == parts[*b].color
+                        && parts[*a].material == parts[*b].material
                         && !parts[*a].graded()
                         && !parts[*b].graded()
                     || known.is_some_and(|i| found[i].1.iter().any(|m| dot(*m, *n).abs() > 0.99))

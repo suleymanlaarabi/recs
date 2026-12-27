@@ -98,6 +98,15 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
                 }
             }
         }
+        if diagnostics.is_empty()
+            && let Some(engine) = &hir.engine
+            && !engine.surfaces.is_empty()
+        {
+            match crate::surface::translate(&hir, engine, crate::surface::PLAIN) {
+                Ok(shader) => hir.engine.as_mut().unwrap().animated = shader.animated,
+                Err(errors) => errors.into_iter().for_each(|error| diagnostics.push(error)),
+            }
+        }
     }
     if diagnostics.is_empty()
         && let Err(error) = hir.verify(source)
@@ -520,7 +529,7 @@ pub(crate) enum Expect {
 }
 
 /// The content of a constant, without its types.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Data {
     Number(f64),
     Bool(bool),
@@ -1206,6 +1215,24 @@ impl Checker<'_, '_> {
             engine.curves.clone_from(&ast.curves);
             engine.tweens.clone_from(&ast.tweens);
             engine.shapes = ast.meshes.clone();
+            engine.surfaces = ast
+                .surfaces
+                .iter()
+                .map(|surface| {
+                    let next = |offset| DeclId::from_index(surface.paint.index() + offset);
+                    crate::ir::Surface {
+                        component: DeclId::from_index(surface.shade.index() - 1),
+                        shade: surface.shade,
+                        paint: surface.paint,
+                        works: [next(3), next(4)],
+                    }
+                })
+                .collect();
+            engine.materials.clone_from(&ast.materials);
+            for surface in &engine.surfaces {
+                let passes = 2 | Engine::SURFACES_DIRTY | Engine::PAINT;
+                engine.resources.insert(surface.component, passes);
+            }
         }
         for (id, node) in ast.declarations() {
             let kind = declaration_kind(node.kind);
@@ -1284,6 +1311,8 @@ impl Checker<'_, '_> {
                         engine.resources.insert(id, 2);
                     }
                     match builtin {
+                        "__color_lerp" => engine.color_math[0] = Some(id),
+                        "__color_scale" => engine.color_math[1] = Some(id),
                         "__Shape" => engine.shape = Some(id),
                         "SpawnParticleBurst" => engine.burst = Some(id),
                         "PlaySound" => engine.play_sound = Some(id),
@@ -1302,6 +1331,7 @@ impl Checker<'_, '_> {
                         "ParticleVolume" => engine.volume = Some(id),
                         "ShelterBox" => engine.shelter = Some(id),
                         "Fog" => engine.fog = Some(id),
+                        "ContactShadow" => engine.contact = Some(id),
                         "Trail" => engine.trail = Some(id),
                         "Avatar" => engine.avatar = Some(id),
                         "MeshData" => engine.mesh_data = Some(id),
@@ -1348,7 +1378,7 @@ impl Checker<'_, '_> {
                         | "MeshPose" | "ShapeOf" => {
                             Engine::SURFACES_DIRTY
                         },
-                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" => 4,
+                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" | "ContactShadow" => 4,
                         "View" | "CameraDisplay" => 8,
                         "CameraCanvas" | "Camera3d" => 9,
                         "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,

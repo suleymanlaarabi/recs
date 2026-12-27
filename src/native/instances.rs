@@ -334,12 +334,14 @@ fn plan(
                 engine.volume,
                 engine.shelter,
                 engine.fog,
+                engine.contact,
                 engine.avatar,
                 engine.mesh_data,
                 engine.mesh_pose,
                 engine.shape_of,
             ]
             .contains(&Some(id))
+                || engine.surface(id).is_some()
             {
                 return None;
             }

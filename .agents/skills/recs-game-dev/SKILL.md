@@ -119,6 +119,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | "Press E" focus, indoor walkers, raycasts | `use interaction;`, `use navigation;`, `use picking;` |
 | Snow, rain, dust, mist | `ParticleVolume`, `ParticleShelter`, `Fog` ([engine.md](references/engine.md), Weather) |
 | People | `use characters;` (`Figure`, `Stride`), or `Avatar` + `Animator` for mz2 models |
+| Rock, snow, bark, lava, metal: any look | `surface Name(fields) { return Material {...}; }` ([engine.md](references/engine.md), Surfaces) |
 | Any shape beyond the primitives | `mesh Name { Lathe {...} Sweep {...} }`, seen with `recs mesh game.ecs Name -o /tmp/m.png` |
 | Show or hide a branch, 3D lettering, camera-facing marker | `Visible`, `Text3d`, `Billboard` |
 | Recoil, pop, flash, UI pulse | `tween(e[C].f, to: ..., over: ...)`, or `animation` + `play(e, Clip)` |

@@ -385,6 +385,17 @@ pub enum Decl {
     },
 }
 
+/// A declared `surface`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Surface {
+    pub component: Name,
+    /// The function that shades a point.
+    pub shade: DeclId,
+    /// The function that hands the values of an entity to the renderer. Two
+    /// queries follow it, then the systems for all rows and for changed rows.
+    pub paint: DeclId,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GroupBinding {
     pub name: Name,
@@ -807,6 +818,9 @@ pub struct Ast<'source> {
     pub(crate) animations: Vec<DeclId>,
     pub(crate) tweens: Vec<Tween>,
     pub(crate) curves: Vec<[f64; 3]>,
+    pub(crate) surfaces: Vec<Surface>,
+    /// The surfaces of mesh parts, by number, with their values.
+    pub(crate) materials: Vec<(usize, crate::semantic::Data)>,
     pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
     pub(crate) ui_sites: Vec<Span>,
     pub(crate) ui_sources: std::collections::HashSet<Symbol>,
@@ -930,6 +944,13 @@ impl Ast<'_> {
             };
             (*count..end, scenes)
         })
+    }
+
+    /// The components that `surface` declares.
+    pub fn surfaces(&self) -> impl Iterator<Item = DeclId> {
+        self.surfaces
+            .iter()
+            .map(|surface| DeclId::from_index(surface.shade.index() - 1))
     }
 
     pub fn declarations(&self) -> impl ExactSizeIterator<Item = (DeclId, &Node<Decl>)> {

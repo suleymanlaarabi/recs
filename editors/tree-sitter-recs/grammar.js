@@ -96,6 +96,7 @@ module.exports = grammar({
         $.scene_defaults,
         $.prefab_declaration,
         $.mesh_declaration,
+        $.surface_declaration,
         $.function_declaration,
         $.query_declaration,
         $.state_declaration,
@@ -194,6 +195,9 @@ module.exports = grammar({
     mesh_declaration: ($) =>
       seq('mesh', field('name', $._type_name),
         optional(seq('(', commaSep($.prefab_parameter), ')')), field('body', $.world_block)),
+
+    surface_declaration: ($) =>
+      seq('surface', field('name', $._type_name), field('fields', $.field_list), field('body', $.block)),
 
     // `Lamp(arms: 5).size`
     mesh_variant: ($) => seq(field('mesh', $._type_name), '(', commaSep1($.field_initializer), ')'),

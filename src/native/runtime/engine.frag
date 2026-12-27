@@ -1,6 +1,8 @@
 #version 450
-#if WATER
+#if WATER || SURFACE
 #extension GL_GOOGLE_include_directive : require
+#endif
+#if WATER
 #include "engine_waves.glsl"
 #include "engine_fog.glsl"
 #endif
@@ -48,9 +50,14 @@ vec3 world_position;
 #else
 #define FACE
 #endif
+#if SURFACE
+layout(location = 0) FACE in vec3 vertex_color;
+vec3 lit_color;
+#else
 layout(location = 0) FACE in vec3 lit_color;
+#endif
 
-#if LOCAL || SHADOW || WATER
+#if LOCAL || SHADOW || WATER || SURFACE
 layout(location = 1) in vec3 world_position;
 layout(location = 2) FACE in vec3 world_normal;
 #endif
@@ -59,6 +66,10 @@ layout(location = 4) flat in vec4 emission;
 
 #endif
 
+#endif
+#if SURFACE
+layout(location = 5) flat in uint material;
+layout(location = 6) in vec3 local_position;
 #endif
 #if LOCAL && !RELIGHT
 layout(location = 3) flat in uvec2 mesh_layers;
@@ -91,13 +102,21 @@ layout(binding = 15, std430) readonly buffer Lights { Light lights[]; };
 
 layout(binding = 5, std140) uniform Output {
     vec4 output_options; // Encode, tile columns, pixel origin x/y.
-#if LOCAL || SHADOW || RELIGHT || AVATAR
+#if LOCAL || SHADOW || RELIGHT || AVATAR || SURFACE
     vec4 light_direction;
     vec4 light_color;
     vec4 ambient_sky, ambient_ground;
 #endif
+#if SURFACE
+    vec4 eye_time;
+#endif
 };
-#if LOCAL || SHADOW || RELIGHT || AVATAR
+#if SURFACE
+#include "engine_material.glsl"
+#else
+#define shape normal
+#endif
+#if LOCAL || SHADOW || RELIGHT || AVATAR || SURFACE
 // The uniform light, from the color above to the color below.
 vec3 ambient(vec3 normal) {
     return ambient_ground.rgb + (ambient_sky.rgb - ambient_ground.rgb) * (0.5 + 0.5 * normal.y);
@@ -208,6 +227,9 @@ void main() {
 #if LOCAL && !RELIGHT
     float view_depth = 1 / gl_FragCoord.w;
 #endif
+#if SURFACE
+    lit_color = vertex_color;
+#endif
     vec3 color = lit_color;
 #if WATER
     // The depth test has already rejected hidden water.
@@ -243,7 +265,7 @@ void main() {
     color *= sky+sunlight*max(0,sun.y);
 #endif
 #endif
-#if LOCAL || SHADOW || AVATAR
+#if LOCAL || SHADOW || AVATAR || SURFACE
     // The full-screen clear triangle carries a zero normal.
     if (dot(world_normal, world_normal) > 0) {
         vec3 normal = normalize(world_normal);
@@ -300,12 +322,34 @@ void main() {
             + light_color.rgb * (mix(shade.rgb * 0.7, vec3(1), tone) + rim.rgb * (edge * edge * edge * edge)))
             / max(1, max(full.r, max(full.g, full.b)));
 #else
+#if SURFACE
+        // The shape casts the shadows, the relief only bends the light.
+        const vec3 shape = normal;
+        vec3 view = vec3(0), shine = vec3(0);
+        if (material != 0) {
+            view = normalize(eye_time.xyz - world_position);
+            normal = shade_material(normal);
+        }
+#endif
         float diffuse = max(dot(normal, light_direction.xyz), 0);
 #if SHADOW
-        if (shadow_enabled.x + shadow_enabled.y > 0)
+        if (shadow_enabled.x + shadow_enabled.y > 0) {
+#if SURFACE
+            float toward = dot(shape, light_direction.xyz);
+            diffuse *= clamp(toward * 8, 0, 1);
+            if (diffuse > 0) diffuse *= sun_visibility(shape, toward);
+#else
             diffuse *= sun_visibility(normal, diffuse);
 #endif
+        }
+#endif
         vec3 lighting = ambient(normal) + light_color.rgb * diffuse;
+#if SURFACE
+        if (recs_shiny) {
+            shine = light_color.rgb * diffuse * highlight(normal, view, light_direction.xyz)
+                + ambient(reflect(-view, normal)) * lit_color * recs_metallic;
+        }
+#endif
 #endif
 #if LOCAL
         uvec2 tile = uvec2(gl_FragCoord.xy - output_options.zw) / 32u;
@@ -339,15 +383,23 @@ void main() {
 #if SHADOW
             int slot = int(light.color_slot.w);
             if (slot >= 0 && cone > 0 && shadow_enabled[slot] > 0)
-                lambert *= shadow_at(slot, normal, lambert);
+                lambert *= shadow_at(slot, shape, lambert);
 #endif
             lighting += light.color_slot.rgb * (lambert * falloff * falloff * cone);
+#if SURFACE
+            if (recs_shiny)
+                shine += light.color_slot.rgb * (lambert * falloff * falloff * cone) * highlight(normal, view, direction);
+#endif
         }
 #endif
 #if AVATAR
         color = lit_color;
 #endif
+#if SURFACE
+        color = lit_color * (lighting * (1 - recs_metallic) + recs_glow) + shine;
+#else
         color *= lighting;
+#endif
 #if GLOW
         color = max(color, lit_color * min(emission.w, 1));
 #endif

@@ -6,6 +6,8 @@ fn part(shape: Shape) -> Part {
         shape,
         matrix: Matrix::IDENTITY,
         color: None,
+        material: 0,
+        occlusion: 0.,
         facets: None,
         smooth: 30f64.to_radians(),
     }
@@ -418,6 +420,8 @@ fn flat_overlaps_of_two_colors_are_reported() {
     let slab = |x: f64, color| Part {
         matrix: Matrix::pose([x, 0., 0.], [0., 0., 0., 1.], [1.; 3]),
         color: Some(color),
+        material: 0,
+        occlusion: 0.,
         ..part(Shape::Cube {
             half: [0.5; 3],
             bevel: 0.,
@@ -532,4 +536,23 @@ fn polygons_blend_the_colors_of_their_points() {
         other => panic!("{other:?}"),
     };
     assert_eq!(message, "the shape has 961 points and 960 colors");
+}
+
+#[test]
+fn occlusion_darkens_the_corners_of_a_mesh_only() {
+    let block = |x: f64, occlusion| Part {
+        color: Some([200; 3]),
+        occlusion,
+        matrix: Matrix::pose([x, 0., 0.], [0., 0., 0., 1.], [1.; 3]),
+        ..part(Shape::Cube { half: [0.5; 3], bevel: 0. })
+    };
+    let tones = |parts: &[Part]| {
+        let mesh = super::fine(parts).unwrap().mesh;
+        let tones: Vec<_> = mesh.vertices.iter().map(|v| v.color.unwrap()[0]).collect();
+        (*tones.iter().min().unwrap(), *tones.iter().max().unwrap())
+    };
+    assert_eq!(tones(&[block(0., 1.)]), (200, 200));
+    assert_eq!(tones(&[block(0., 0.), block(1.2, 0.)]), (200, 200));
+    let (dark, light) = tones(&[block(0., 1.), block(1.2, 1.)]);
+    assert!(dark < 192 && light == 200, "{dark} {light}");
 }

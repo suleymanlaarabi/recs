@@ -6,6 +6,7 @@
 (entity_declaration name: (_) @name) @item
 (prefab_declaration "prefab" @context name: (_) @name) @item
 (mesh_declaration "mesh" @context name: (_) @name) @item
+(surface_declaration "surface" @context name: (_) @name) @item
 (function_declaration "fn" @context name: (_) @name) @item
 (query_declaration "query" @context name: (_) @name) @item
 (state_declaration "state" @context name: (_) @name) @item

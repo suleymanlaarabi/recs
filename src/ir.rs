@@ -179,6 +179,8 @@ pub enum Builtin {
     Floor,
     Fract,
     Hash,
+    /// One round of a hash, for the noise of surfaces.
+    Stir,
     Rand01,
     TrailingZeros,
     LeadingZeros,
@@ -692,6 +694,17 @@ pub(crate) struct UiBinding {
     pub span: Span,
 }
 
+/// A component whose entities are shaded by a function of the program.
+#[derive(Clone, Copy)]
+pub(crate) struct Surface {
+    pub component: DeclId,
+    pub shade: DeclId,
+    /// Hands the values of one entity to the renderer.
+    pub paint: DeclId,
+    /// The systems that paint every row, then the changed ones.
+    pub works: [DeclId; 2],
+}
+
 #[derive(Default)]
 pub(crate) struct Engine {
     pub canvas: Option<DeclId>,
@@ -702,6 +715,13 @@ pub(crate) struct Engine {
     pub tween_targets: std::collections::HashMap<DeclId, Vec<DeclId>>,
     pub curves: Vec<[f64; 3]>,
     pub tweens: Vec<crate::syntax::ast::Tween>,
+    pub surfaces: Vec<Surface>,
+    /// Some surface reads the time.
+    pub animated: bool,
+    /// The surfaces of mesh parts, by number, with their values.
+    pub materials: Vec<(usize, crate::semantic::Data)>,
+    /// `__color_lerp` and `__color_scale`: exact on the GPU.
+    pub color_math: [Option<DeclId>; 2],
     pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
@@ -722,6 +742,7 @@ pub(crate) struct Engine {
     pub volume: Option<DeclId>,
     pub shelter: Option<DeclId>,
     pub fog: Option<DeclId>,
+    pub contact: Option<DeclId>,
     pub trail: Option<DeclId>,
     pub avatar: Option<DeclId>,
     /// The points and faces a program writes. Its last field tells which
@@ -801,6 +822,7 @@ impl Engine {
     pub const TRAIL: u16 = 16;
     pub const BLOOM: u16 = 4;
     pub const FOG: u16 = 256;
+    pub const CONTACTS: u16 = 512;
     pub const PRIMITIVES: [(&str, &str); 6] = [
         ("Cube", "BoxMesh"),
         ("Cylinder", "CylinderMesh"),
@@ -834,10 +856,22 @@ impl Engine {
     pub const VISIBILITY: usize = 15;
     /// A store into Visible: refresh flags, then propagate them.
     pub const VISIBLE_DIRTY: u16 = 4096;
+    /// A surface: send its values to the table of materials.
+    pub const PAINT: u16 = 8192;
     pub const UI_COLLECTION: u16 = 2048;
     pub const UI_DIRTY: u16 = 512;
     /// A store into Color or Bloom: patch the instance's style in place.
     pub const STYLE: u16 = 128;
+
+    /// Whether the renderer runs this system itself.
+    pub fn is_host_work(&self, id: DeclId) -> bool {
+        self.host_work.contains(&Some(id)) || self.surfaces.iter().any(|s| s.works.contains(&id))
+    }
+
+    /// The surface with this component, by number.
+    pub fn surface(&self, component: DeclId) -> Option<usize> {
+        self.surfaces.iter().position(|s| s.component == component)
+    }
 
     pub fn hierarchy(&self) -> bool {
         self.host_work[Self::TOPOLOGY].is_some()
@@ -994,6 +1028,7 @@ impl Engine {
                 self.canvas
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::CANVAS)
+            | (u16::from(self.contact.is_some_and(|id| Self::can_have_component(hir, id))) * Self::CONTACTS)
             | (u16::from(self.fog.is_some_and(|id| Self::can_have_component(hir, id))) * Self::FOG)
             | (u16::from(bloom) * Self::BLOOM)
     }

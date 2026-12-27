@@ -279,6 +279,9 @@ impl<T: TokenStream> Parser<'_, T> {
             for (constructor, _) in &mut self.ast.spawn_constructors {
                 *constructor = DeclId::from_index(constructor.index() - moved);
             }
+            for surface in &mut self.ast.surfaces {
+                surface.paint = DeclId::from_index(surface.paint.index() + extra);
+            }
             for track in &mut self.ast.tweens {
                 track.start = DeclId::from_index(track.start.index() + extra);
                 track.tick = DeclId::from_index(track.tick.index() + extra);

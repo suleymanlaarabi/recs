@@ -273,7 +273,7 @@ pub(super) fn row_effects(
     if f.blocks.is_empty()
         || !h.works[id].change_queries.is_empty()
         || m.engine.is_some_and(|e| {
-            e.host_work.contains(&Some(work))
+            e.is_host_work(work)
                 || e.bindings.iter().any(|b| b.writer == work)
                 || (e.functions.contains_key(&work) && e.math(work).is_none())
                 || e.tweens
@@ -344,7 +344,7 @@ pub(super) fn row_effects(
     // A transform write to a reference parameter cannot be deferred by
     // this function's caller. Keep the existing path for those helpers.
     let flags = m.engine_changes.get(id).copied().unwrap_or(0);
-    let allowed = Engine::LOCAL | Engine::VISIBLE_DIRTY | Engine::SURFACES_DIRTY | 2 | 4 | 8;
+    let allowed = Engine::LOCAL | Engine::VISIBLE_DIRTY | Engine::SURFACES_DIRTY | Engine::PAINT | 2 | 4 | 8;
     if flags != 0 && (flags & !allowed != 0 || !effects.render_changes) {
         return Err("unsupported render mutation");
     }

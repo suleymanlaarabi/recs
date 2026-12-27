@@ -118,6 +118,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                 || has(engine.trail)
                 || has(engine.avatar)
                 || has(engine.mesh_data)
+                || engine.surfaces.iter().any(|s| storage.contains(s.component))
                 || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table]))
             {
                 continue;
@@ -212,6 +213,7 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(engine.surfaces.iter().map(|surface| surface.component))
                 .any(|id| table.contains(id))
             {
                 continue;

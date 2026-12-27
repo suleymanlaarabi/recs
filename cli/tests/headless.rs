@@ -122,26 +122,28 @@ fn a_screenshot_has_the_size_of_the_window() {
     assert_eq!(png[16..24], [0, 0, 1, 64, 0, 0, 0, 200]);
 }
 
+/// What a small window shows of `body`, or `None` without a GPU.
+fn shot(name: &str, body: &str) -> Option<Vec<u8>> {
+    let fixture = fixture(name);
+    fs::write(
+        fixture.0.join("game.ecs"),
+        format!(
+            "use engine;\nscreen : Window {{ size: {{160, 100}} clear: #102030 camera : Camera3d {{}} }}\n{body}"
+        ),
+    )
+    .unwrap();
+    let result = run(&fixture, &["--ticks", "3", "--screenshot", "shot.png"]);
+    let errors = String::from_utf8_lossy(&result.stderr).into_owned();
+    if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
+        eprintln!("skipped without a GPU or SDL 3.4: {errors}");
+        return None;
+    }
+    assert!(result.status.success(), "{errors}");
+    Some(fs::read(fixture.0.join("shot.png")).unwrap())
+}
+
 #[test]
 fn particle_volumes_stay_out_of_shelters_and_fog_hides_the_scene() {
-    let shot = |name: &str, body: &str| {
-        let fixture = fixture(name);
-        fs::write(
-            fixture.0.join("game.ecs"),
-            format!(
-                "use engine;\nscreen : Window {{ size: {{160, 100}} clear: #102030 camera : Camera3d {{}} }}\n{body}"
-            ),
-        )
-        .unwrap();
-        let result = run(&fixture, &["--ticks", "3", "--screenshot", "shot.png"]);
-        let errors = String::from_utf8_lossy(&result.stderr).into_owned();
-        if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
-            eprintln!("skipped without a GPU or SDL 3.4: {errors}");
-            return None;
-        }
-        assert!(result.status.success(), "{errors}");
-        Some(fs::read(fixture.0.join("shot.png")).unwrap())
-    };
     let snow = "ParticleVolume { scale: 20 follow_view: true count: 4000 velocity: {1, -2, 0} size: 0.2 }";
     let Some(empty) = shot("volume-empty", "") else {
         return;
@@ -153,4 +155,119 @@ fn particle_volumes_stay_out_of_shelters_and_fog_hides_the_scene() {
     // Dense fog of the color of the background leaves nothing else.
     let hidden = "Fog { color: #102030 density: 40 }\nCube { position: {0, 0, -5} }";
     assert!(shot("fog", hidden).unwrap() == empty);
+}
+
+#[test]
+fn a_mirrored_entity_leaves_the_shading_of_open_meshes_alone() {
+    // The mirrored entity stands behind the camera, then the mesh itself is mirrored.
+    let scene = |sheet: &str, other: &str, shadows: bool| {
+        format!(
+            "sun : DirectionalLight {{ rotation: {{-60deg, 30deg, 0}} shadows: {shadows} }}
+mesh Sheet() {{ Polygons {{ points: [{{-1, 0, -1}}, {{-1, 0, 1}}, {{1, 0, 1}}, {{1, 0, -1}}] faces: [0, 1, 2, 3] }} }}
+mesh Ball() {{ Sphere {{ scale: 0.5 }} }}
+Sheet() {{ position: {{0, -1, -4}} {sheet} }}
+Ball() {{ position: {{0, 0, 9}} {other} }}"
+        )
+    };
+    for shadows in [false, true] {
+        let Some(plain) = shot("mirror-none", &scene("", "", shadows)) else {
+            return;
+        };
+        let beside = shot("mirror-beside", &scene("", "scale: {-1, 1, 1}", shadows)).unwrap();
+        assert!(beside == plain, "beside, shadows: {shadows}");
+        let itself = shot("mirror-itself", &scene("scale: {-1, 1, 1}", "", shadows)).unwrap();
+        assert!(itself == plain, "itself, shadows: {shadows}");
+    }
+}
+
+#[test]
+fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
+    let light = "sun : DirectionalLight { rotation: {-50deg, 30deg, 0} ambient: 0.4 }\n\
+        surface Flat(tint: Color = #ffffff) { return Material {color: tint}; }\n\
+        fn sheet(m: &mut MeshData) { m.points.push(Vec3 {-1, -1, 0}); m.points.push(Vec3 {1, -1, 0}); m.points.push(Vec3 {0, 1, 0}); m.faces.push([0, 1, 2]); }\n";
+    let shapes = [
+        ("cube", "a : Cube { rotation: {30deg, 40deg, 0} position: {0, 0, -4} @ }", ""),
+        ("sphere", "a : Sphere { position: {0, 0, -4} @ }", ""),
+        ("text", "a : Text3d { value: \"RECS\" position: {0, 0, -4} @ }", ""),
+        ("child", "Spatial { position: {0, 0, -4} rotation: {0, 20deg, 0} a : Cube { @ } }", ""),
+        (
+            "dynamic",
+            "a : DynamicMesh { position: {0, 0, -4} @ }",
+            "system build in Startup { if let &mut m = a[MeshData] { sheet(&mut m); } }",
+        ),
+        (
+            "spawned",
+            "prefab Late { Sphere { position: {0, 0, -4} @ } }",
+            "system build in Startup { spawn Late {}; }",
+        ),
+        ("part", "mesh Ball() { Sphere { @ } }\nBall() { position: {0, 0, -4} }", ""),
+    ];
+    std::thread::scope(|threads| {
+        for (name, shape, system) in shapes {
+            threads.spawn(move || {
+                // Both programs run the same shader.
+                let look = |look: &str| {
+                    let shape = shape.replace('@', look);
+                    let scene = format!("{light}{shape}\n{system}\nCube {{ position: {{0, 0, 9}} Flat: {{}} }}");
+                    shot(&format!("surface-{name}"), &scene)
+                };
+                let Some(painted) = look("color: #ffffff") else {
+                    return;
+                };
+                assert!(look("Flat: {}").unwrap() == painted, "{name}");
+                assert!(look("Flat: {tint: #d02020}").unwrap() != painted, "{name}");
+            });
+        }
+    });
+    // A field that a system writes reaches the screen.
+    let moved = "a : Sphere { position: {0, 0, -4} Flat: {tint: #000000} }\n";
+    let write = "system Paint { if let &mut flat = a[Flat] { flat.tint = #ffffff; } }";
+    let steady = "a : Sphere { position: {0, 0, -4} Flat: {} }\n";
+    assert!(shot("surface-written", &format!("{light}{moved}{write}")) == shot("surface-steady", &format!("{light}{steady}")));
+}
+
+#[test]
+fn the_gpu_and_the_cpu_answer_the_same_noise() {
+    // Green where both agree. The point is far from the origin, on both sides.
+    let scene = |ok: &str, bad: &str| {
+        format!(
+            "const P: SurfacePoint = SurfacePoint {{position: Vec3 {{-41.3, 7.62, 118.9}}}};
+surface Same(n: f32 = 0, f: f32 = 0, c: f32 = 0) {{
+    let far = abs(noise(Vec3 {{-41.3, 7.62, 118.9}}) - n) + abs(fbm(P, 3) - f) + abs(cells(P, 1.7) - c);
+    return Material {{color: if far < 0.0005 {{ {ok} }} else {{ {bad} }}}};
+}}
+Cube {{ position: {{0, 0, -3}} Same: {{n: noise(Vec3 {{-41.3, 7.62, 118.9}}), f: fbm(P, 3), c: cells(P, 1.7)}} }}"
+        )
+    };
+    let Some(same) = shot("noise-same", &scene("#00ff00", "#ff0000")) else {
+        return;
+    };
+    assert!(same == shot("noise-green", &scene("#00ff00", "#00ff00")).unwrap());
+    assert!(same != shot("noise-red", &scene("#ff0000", "#ff0000")).unwrap());
+}
+
+#[test]
+fn contact_shadows_darken_corners_only() {
+    let scene = |shapes: &str, contact: &str| {
+        format!("sun : DirectionalLight {{ rotation: {{-50deg, 30deg, 0}} ambient: 0.4 {contact} }}\n{shapes}")
+    };
+    let wall = "Cube { position: {0, 0, -6} scale: {90, 90, 1} }";
+    let corner = "Cube { position: {0, 0, -6} scale: {90, 90, 1} }\nCube { position: {0, 0, -5} }";
+    let Some(plain) = shot("contact-none", &scene(corner, "")) else {
+        return;
+    };
+    assert!(plain != shot("contact", &scene(corner, "ContactShadow: {radius: 2}")).unwrap());
+    assert!(
+        shot("contact-wall", &scene(wall, "ContactShadow: {}")).unwrap()
+            == shot("contact-bare", &scene(wall, "")).unwrap()
+    );
+}
+
+#[test]
+fn surfaces_and_the_interface_share_a_program() {
+    let ui = "use ui;\noverlay : Window { size: {160, 100} Root { Button { label: \"Go\" } } }\n";
+    let surface = "surface Flat(tint: Color = #30c060) { return Material {color: tint}; }\nSphere { position: {0, 0, -4} Flat: {} }";
+    if shot("ui-alone", ui).is_some() {
+        shot("ui-surface", &format!("{ui}{surface}")).unwrap();
+    }
 }

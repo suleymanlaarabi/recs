@@ -50,6 +50,8 @@ struct Build {
 struct Around {
     matrix: Matrix,
     color: Option<[u8; 3]>,
+    material: u8,
+    occlusion: f64,
     bindings: Bindings,
     defaults: Vec<Entry>,
     root: Option<usize>,
@@ -414,6 +416,8 @@ impl<T: TokenStream> Parser<'_, T> {
         let around = Around {
             matrix: Matrix::IDENTITY,
             color: None,
+            material: 0,
+            occlusion: 0.,
             bindings: bindings.clone(),
             defaults: Vec::new(),
             root: None,
@@ -668,7 +672,18 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         Self::overlay(&mut entries, written);
         let mut values: Vec<(&'static str, ExprId, Span)> = Vec::new();
+        let mut material = around.material;
         for entry in entries {
+            if let WorldKey::Component(name) = entry.key
+                && let Some(surface) = self
+                    .ast
+                    .surfaces
+                    .iter()
+                    .position(|surface| surface.component.symbol == name.symbol)
+            {
+                material = self.material(expansion, surface, name, entry)?;
+                continue;
+            }
             let known = PLACEMENT.iter().chain(own);
             let key = match entry.key {
                 WorldKey::Component(name) => known
@@ -700,10 +715,20 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             None => around.color,
         };
+        let mut occlusion = around.occlusion;
+        if let Some((value, span)) = find("occlusion") {
+            occlusion = self.number(expansion, value)?;
+            if !(0. ..=1.).contains(&occlusion) {
+                self.issue(span, "occlusion must be between 0 and 1");
+                return None;
+            }
+        }
         if group {
             let inner = Around {
                 matrix: around.matrix.then(&Matrix::pose(local.0, local.1, scale)),
                 color,
+                material,
+                occlusion,
                 bindings: around.bindings.clone(),
                 defaults: Vec::new(),
                 // Its parts are named separately in reports.
@@ -741,6 +766,8 @@ impl<T: TokenStream> Parser<'_, T> {
             let inner = Around {
                 matrix: around.matrix.then(&Matrix::pose(local.0, local.1, scale)),
                 color,
+                material,
+                occlusion,
                 bindings,
                 defaults: Vec::new(),
                 root: Some(root),
@@ -798,6 +825,13 @@ impl<T: TokenStream> Parser<'_, T> {
             ),
             shape => (shape, matrix),
         };
+        if occlusion > 0.
+            && color.is_none()
+            && !matches!(&shape, Shape::Polygons { colors, .. } if !colors.is_empty())
+        {
+            self.issue(kind.span, "occlusion darkens the color of a part: give it one");
+            return None;
+        }
         if expansion.constants.steps > MAX_STEPS {
             let used = expansion.constants.steps - steps;
             self.fail(
@@ -813,6 +847,8 @@ impl<T: TokenStream> Parser<'_, T> {
             shape,
             matrix,
             color,
+            material,
+            occlusion,
             facets,
             smooth,
         });
@@ -822,6 +858,31 @@ impl<T: TokenStream> Parser<'_, T> {
             root,
         });
         Some(())
+    }
+
+    /// The row of a surface with these values in the table of materials.
+    fn material(
+        &mut self,
+        expansion: &mut Expansion,
+        surface: usize,
+        name: Name,
+        entry: Entry,
+    ) -> Option<u8> {
+        let Some(value) = entry.value else {
+            self.issue(entry.span, "expected the values of the surface: write {}");
+            return None;
+        };
+        let data = self.data(expansion, value, Expect::Record(name.symbol))?;
+        let known = self.ast.materials.iter().position(|m| *m == (surface, data.clone()));
+        let row = known.unwrap_or_else(|| {
+            self.ast.materials.push((surface, data));
+            self.ast.materials.len() - 1
+        });
+        if row >= 126 {
+            self.fail(entry.span, "the parts of meshes have more than 126 different surfaces");
+            return None;
+        }
+        Some(row as u8 + 1)
     }
 
     fn unknown_part(&mut self, expansion: &Expansion, kind: Name) {

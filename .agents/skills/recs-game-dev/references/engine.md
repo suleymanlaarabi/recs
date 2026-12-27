@@ -16,6 +16,7 @@
 | `Water` | XZ sheet (`scale.x/z`): `shallow_color deep_color foam_color wave_height .04 wave_length 2 wave_speed 1 foam_width .08`. Depth-based shallows & contact foam; wave displacement fades 4–8 wavelengths from eye. |
 | `ParticleEmitter` | `color lifetime 4 rise .6 drift_x drift_z spread .25 size .16 end_size 1 opacity .45 duty 1` (0 = hidden). World axes; Y scale multiplies travel/size. |
 | `Fog` | `color, density .01, height 0`. Position Y = base; `height` = falloff upward, also gives the sky a gradient. Start at `density: 1.5 / view distance`, `color` = horizon, near `clear`. |
+| `ContactShadow` | `radius .6, strength 1`. One on the sun: grounds objects, darkens corners. ~0.25 ms. |
 | `ParticleVolume` | Weather, dust, fireflies: one entity, GPU only, never one entity per flake. `count velocity turbulence size stretch color opacity glow follow_view`. `scale` = box. |
 | `ParticleShelter` | Box (`scale`) that volumes avoid. Child of a car or house keeps it dry. 16 nearest. |
 | `Trail` | `color lifetime 2 spacing .12 width .1 end_width .7 foam false`. 32 distance-spaced points; jump ≥ 32 spacings resets. `foam: true` spreads horizontally and samples nearby `Water` waves. |
@@ -37,8 +38,7 @@ snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 veloc
 // Fireflies (fixed box): count: 200 turbulence: 0.6 size: 0.1 color: #d0ff60 glow: 1
 // Gust, without a jump: if let &mut v = snow[ParticleVolume] { v.velocity.x = 3; }
 ```
-- Full example: `scenes/night-train/weather.ecs`, snowy slopes: `cover` in `terrain.ecs`.
-- Never mirror with a negative `scale`: one such entity makes open meshes (`Polygons`, `Surface`) shade wrong in the whole view. Rotate by `180deg`.
+- Full example: `scenes/night-train/weather.ecs`, snowy slopes: `surface Mountain` in `terrain.ecs`.
 
 **Field animation**
 
@@ -53,3 +53,20 @@ snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 veloc
 - Prefabs: `PhysicsBox(at, size, kind, mass)` and `PhysicsBall(at, radius, velocity, mass)` (plus `friction`, `restitution`, `sensor: true`). Or compose `RigidBody` + `Collider: cuboid(size)` / `sphere(r)` / `capsule(r, h)` / `cylinder(r, h)`. `Collider` also has `enabled`, `layer` and `mask`.
 - Write world-space `RigidBody.position`/`rotation` on root entities; `force` (N) and `impulse` (N·s) clear each step. Scale time with `physicsSpeed` (0.1–1) or set `gravity` / `gravity_scale`.
 - Contact events (zero cost when unsubscribed): `CollisionStarted(hit)`, `CollisionStayed(hit)`, `CollisionEnded(hit)` — `hit.a`, `hit.b`, normal from `a` to `b`, pre-solve `hit.speed` (m/s).
+
+**Surfaces**
+
+```ecs
+surface Rock(tint: Color = #707680, moss: f32 = 0.4) {
+    let grain = fbm(p, 2);                                   // hills 2 units apart, about -1..1
+    let top = smoothstep(0.5, 0.7, p.normal.y * moss + 0.2 * grain + 0.3);
+    return Material { color: lerp(tint * (1 + 0.4 * grain), #4c6a34, top), bump: 0.12 * grain, roughness: 0.8 };
+}
+Sphere { Rock: {moss: 0.8} }                                 // component: systems can write its fields
+mesh Tree() { Cylinder { Bark: {} } Cone { Leaf: {} color: #2c5a34 } } // constant on parts
+```
+- `p`: `position local normal color pixel distance time`. `Material`: `color bump roughness 1 metallic sparkle glow`. `bump` is a height: keep it under a tenth of the pattern size.
+- `noise(p, size)`, `fbm(p, size)`, `cells(p, size)` (cracks, pebbles), `detail(p, size)` fade with distance. Raw `noise(Vec3)` stretches patterns: multiply it by `detail`. Moving or rotating object: `let q = on_object(p);`.
+- Combine: `let under = shade(Rock {}, p);`. Animate with `p.time`.
+- Cost per pixel: `fbm` ≈ 5 `noise`, `cells` ≈ 1.5. Put what only shows sometimes behind `if`. Two `fbm` full screen ≈ 2 ms on an integrated GPU.
+- `E348` = the GPU lacks it (64-bit numbers, text, recursion). No world access.

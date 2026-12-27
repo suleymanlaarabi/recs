@@ -5,15 +5,19 @@ import subprocess
 import tempfile
 
 
-def emit(lines, folder, module, source, **defines):
-    output = folder / "shader.spv"
+def compile(output, source, *flags, **defines):
     subprocess.run(
-        ["glslangValidator", "-V", "-Os", *(f"-D{k}={v}" for k, v in defines.items()),
+        ["glslangValidator", "-V", *flags, *(f"-D{k}={v}" for k, v in defines.items()),
          source, "-o", output],
         check=True,
         cwd=ROOT,
     )
     subprocess.run(["spirv-val", output], check=True)
+
+
+def emit(lines, folder, module, source, **defines):
+    output = folder / "shader.spv"
+    compile(output, source, "-Os", **defines)
     words = [f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", output.read_bytes())]
     lines.append(f"static const uint32_t {module}[] = {{")
     lines.extend("    " + ", ".join(words[i:i + 8]) + "," for i in range(0, len(words), 8))
@@ -68,6 +72,9 @@ with tempfile.TemporaryDirectory() as temporary:
     lines.append("/* shader 256 2 */")
     emit(lines, folder, "eng_fog_vert", "engine_post.vert")
     emit(lines, folder, "eng_fog_frag", "engine_fog.frag")
+    lines.append("/* shader 512 2 */")
+    emit(lines, folder, "eng_contact_frag", "engine_contact.frag", APPLY=0)
+    emit(lines, folder, "eng_contact_apply_frag", "engine_contact.frag", APPLY=1)
     lines.append("/* shader 16 2 */")
     emit(lines, folder, "eng_trail_vert", "engine_trail.vert")
     emit(lines, folder, "eng_trail_frag", "engine_trail.frag")
@@ -109,3 +116,15 @@ with tempfile.TemporaryDirectory() as temporary:
     for stage in ("vert", "frag"):
         emit(lines, pathlib.Path(temporary), f"ui_{stage}", f"ui.{stage}")
 (ROOT / "ui_shaders.inc").write_text("\n".join(lines))
+
+# The compiler completes these with the surfaces of a program. It reads names,
+# so they are not optimized.
+folder = ROOT / "surfaces"
+folder.mkdir(exist_ok=True)
+for box in range(2):
+    for mask in range(8):
+        compile(folder / f"{'box' if box else 'mesh'}_{mask}.spv", "engine.frag", SURFACE=1, LOCAL=mask & 1,
+                SHADOW=(mask >> 1) & 1, GLOW=mask >> 2, **({"BOX": 1} if box else {}))
+    for local, glow, stride in ((0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)):
+        compile(folder / f"{'box' if box else 'mesh'}_vert_{local | 4 * glow}_{stride}.spv", "engine.vert", "-Os",
+                SURFACE=1, ITEM_BLOOM=stride, LOCAL=local, GLOW=glow, **({"BOX": 1} if box else {}))

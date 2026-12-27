@@ -282,6 +282,7 @@ impl Builder {
                     position,
                     normal,
                     color: None,
+                    material: 0,
                 })
                 .collect(),
             indices: self.indices,

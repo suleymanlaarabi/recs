@@ -881,6 +881,9 @@ impl<'a> Verifier<'a, '_> {
                     Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
                         a.is_integer() && out == crate::ir::U32 && b.is_none()
                     }
+                    Builtin::Stir => {
+                        a == crate::ir::U32 && out == crate::ir::U32 && b.is_none()
+                    }
                     Builtin::Rand01 => {
                         a == crate::ir::U32 && out == (Type::Float { bits: 32 }) && b.is_none()
                     }

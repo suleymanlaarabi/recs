@@ -13,7 +13,7 @@ enum { ENG_LODS = 5 };
 
 typedef struct { uint8_t r, g, b; } eng_color;
 typedef struct { eng_color color; float intensity; } eng_bloom;
-enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128, ENG_FOGGED = 256 };
+enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128, ENG_FOGGED = 256, ENG_CONTACTS = 512 };
 typedef struct { float fov, near, far; } eng_lens;
 typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
 typedef struct { bool focused; float x, y, dx, dy; } eng_input;
@@ -154,10 +154,20 @@ typedef struct {
     const char *models, *animations;
     uint32_t model_count, animation_count;
     uint32_t mesh_count;
+    // The surfaces of the program, see src/surface.rs. The table holds where
+    // the values of each one start and their number, then every value as its
+    // offset in the component times eight plus its kind.
+    const uint32_t *surfaces;
+    // Rows of `material_stride` words. Row zero is empty, mesh parts name the others.
+    const uint32_t *materials;
+    // Start and size of each shader: lighting, then box, then stage.
+    const uint32_t *shaders, *shader_words;
+    uint32_t surface_count, material_stride, material_count;
+    bool surfaces_animated;
 } eng_program;
 
 // The program object builds these tables with the same layouts.
-_Static_assert(sizeof(eng_program) == 216 && offsetof(eng_program, stop) == 144
+_Static_assert(sizeof(eng_program) == 264 && offsetof(eng_program, stop) == 144
                && offsetof(eng_program, ui) == 160, "program layout");
 _Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
                && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
@@ -192,6 +202,7 @@ ENG_API void eng_add_particles(uint64_t, eng_pose, uint64_t, eng_color, float, f
 ENG_API void eng_add_volume(uint64_t, eng_pose, uint64_t layers, uint32_t count, eng_vec velocity, float turbulence,
                             float size, float stretch, eng_color, float opacity, float glow, bool follow);
 ENG_API void eng_add_shelter(uint64_t, eng_pose, uint64_t layers);
+ENG_API void eng_add_contact(uint64_t, uint64_t layers, float radius, float strength);
 ENG_API void eng_add_fog(uint64_t, eng_pose, uint64_t layers, eng_color, float density, float height);
 ENG_API void eng_add_trail(uint64_t, eng_pose, uint64_t, eng_color, float, float, float, float, bool);
 ENG_API void eng_add_avatar(uint64_t, eng_pose, uint64_t layers, uint32_t model, bool casts);
@@ -218,6 +229,9 @@ ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double p
 // Restyle one instance in place.
 ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
+// The surface of an entity. A full pass starts by forgetting every one.
+ENG_API void eng_forget_paints(void);
+ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component);
 // A mesh instance follows its node: propagation records it for patching.
 enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,

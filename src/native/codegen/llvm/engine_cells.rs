@@ -463,7 +463,7 @@ impl Gen<'_> {
             words
                 .next()
                 .unwrap()
-                .copy_from_slice(&half_pair(b, 1.).to_le_bytes());
+                .copy_from_slice(&half_pair(b, 0.).to_le_bytes());
             if bloom {
                 let [r, g, b] = leaf.bloom.color.map(linear);
                 words

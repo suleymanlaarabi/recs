@@ -858,6 +858,15 @@ fn meshes_complete_parts_and_their_properties() {
     assert!(own.iter().any(|label| label == "bevel:"), "{own:?}");
     let keyword = labels("use engine;\nme§");
     assert!(keyword.iter().any(|label| label == "mesh"), "{keyword:?}");
+    let source = "use engine;\nsurface Moss(tint: Color = #808080) { return Material {color: tint}; }\n";
+    let keyword = labels("use engine;\nsur§");
+    assert!(keyword.iter().any(|label| label == "surface"), "{keyword:?}");
+    let component = labels(&format!("{source}Cube {{ Mo§ }}"));
+    assert!(component.iter().any(|label| label.starts_with("Moss")), "{component:?}");
+    let part = labels(&format!("{source}mesh Rock {{ Cube {{ Mo§ }} }}"));
+    assert!(part.iter().any(|label| label.starts_with("Moss")), "{part:?}");
+    let inside = labels("use engine;\nsurface Moss() { let near = p.po§; return Material {}; }");
+    assert!(inside.iter().any(|label| label == "position"), "{inside:?}");
 }
 
 #[test]

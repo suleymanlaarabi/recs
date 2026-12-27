@@ -355,6 +355,13 @@ impl Gen<'_> {
                 let v = self.select(below, low, capped);
                 self.convert(v, target)
             }
+            Builtin::Stir => {
+                let top = self.shr(x, self.u32(15));
+                let mixed = self.arith(Arith::Xor, x, top);
+                let mixed = self.mul(mixed, self.u32(0x2c1b3c6d));
+                let top = self.shr(mixed, self.u32(14));
+                self.arith(Arith::Xor, mixed, top)
+            }
             Builtin::Hash | Builtin::Rand01 => {
                 let mut n = if x.t == U64 {
                     let lo = self.convert(x, U32);

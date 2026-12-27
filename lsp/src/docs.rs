@@ -77,6 +77,9 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         "mesh" => {
             "Declares a shape made of parts: `mesh Lamp(const arms: u32 = 3) { Cylinder { ... } }`.\n\nThe compiler builds it once with its levels of detail. Place it, spawn it or use it as a prefab base like `Cube`. Inspect it with `recs mesh`."
         }
+        "surface" => {
+            "Declares what a material looks like: `surface Rock(tint: Color = #808080) { return Material { color: tint * (1 + 0.3 * fbm(p, 2)), bump: 0.1 * fbm(p, 1) }; }`.\n\nThe body runs on the GPU for every visible point `p`. `Rock` is a component of any shape and a property of the parts of a mesh. `shade(Rock {}, p)` reuses it in another surface."
+        }
         "fn" => {
             "Declares a function: `fn name(a: T, b: &T, c: &mut T) -> R { ... }`.\n\n`T` passes a value, `&T` a read borrow, `&mut T` an exclusive borrow. Result and effects are inferred; recursive functions annotate their result."
         }
@@ -315,6 +318,9 @@ pub fn engine(name: &str) -> Option<&'static str> {
         }
         "Fog" => {
             "Fades the scene and its sky into `color`. `density` is per world unit at the height of the entity. It falls by a factor of e every `height` units above, zero keeps it even."
+        }
+        "ContactShadow" => {
+            "Darkens corners and the foot of solids that touch, in every view of its layers. `radius` is how far a solid hides the light, in world units."
         }
         "ParticleVolume" => {
             "Fills the box of the entity with particles computed on the GPU, for snow, rain or dust. `follow_view: true` centers it on each camera. `glow` goes from lit by the scene to lit by itself."

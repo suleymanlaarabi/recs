@@ -177,6 +177,10 @@ impl<'a> Module<'a> {
 
     pub fn engine_work_enabled(&self, work: DeclId) -> bool {
         use crate::ir::Engine;
+        let engine = self.hir.engine.as_ref();
+        if engine.is_some_and(|e| e.surfaces.iter().any(|s| s.works.contains(&work))) {
+            return self.engine_graphics;
+        }
         let Some(kind) = self
             .hir
             .engine
