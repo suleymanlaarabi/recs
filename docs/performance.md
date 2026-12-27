@@ -124,6 +124,32 @@ The writer scans the page directory and appends changed blocks for fields of at 
 
 `scenes/night-train` at 1280 by 800, `ENG_STATS` compiler, `-O3 --ticks 1200`, measured on 2026-12-26 on mains power. 7,000 snow cubes moved by a system became one `ParticleVolume` of 26,000 particles, with a `Fog`. Simulation went from 0.25–0.62 ms to 0.01–0.02 ms per frame, pose propagation and replay from 0.4–0.9 ms to 0.02 ms. At equal GPU clocks the surfaces pass, which includes the fog, went from 0.12 to 0.31–0.37 ms.
 
+## Turning the camera in a dense scene
+
+`scenes/port-soleil`, integrated Arc GPU, laptop on battery, `ENG_STATS` compiler, `--ticks 700`, two interleaved runs per build, measured on 2026-12-27 while the camera turns. Measure at the size in pixels of the real window: a 1280 by 720 window on a display scaled by 1.67 holds 2133 by 1200 pixels, 2.8 times as many.
+
+| 2880 by 1800, GPU at 1,550–1,600 MHz | Before | After |
+| --- | --- | --- |
+| Mean rate, turning | 169 fps | 219 fps |
+| Mean rate, still | 208 fps | 234 fps |
+| Occluders, depth pyramid and selection, turning | 0.89 ms | 0.70 ms |
+| Opaque, turning | 2.23 ms | 1.56 ms |
+| Contact shadows and water, turning | 1.96 ms | 1.54 ms |
+
+Walking and turning at once (`4-END:W 4-END:Look@1,0`), which meets denser views than turning on the spot:
+
+| Time under 240 fps | Before | After |
+| --- | --- | --- |
+| 2133 by 1200 | 18 % | 1 % |
+| 2880 by 1800 | 100 % | 88 % |
+
+- At 1.5 pixels or more per logical pixel, one color covers two by two pixels in the forward passes (`eng_takes_rate`). Edges and depth stay exact. Water keeps every pixel: its waves lose their rims otherwise. Headless windows have one pixel per logical pixel: force `eng_dense` to measure it.
+- Tried without gain: selecting rows from occluders drawn at half the size. The selection halves, the overdraw it no longer prevents costs as much.
+- `INTEL_DEBUG=perf` names slow paths of the driver. Reversed depth clears to zero, which is fast on Intel only for images that also have a stencil plane.
+- What has no `Bloom` is drawn first and never writes the glow target. An entity with `Bloom` at zero glows without a rebuild when its intensity rises.
+- The depth range of the sun maps is centered on the camera, so turning never redraws a whole map.
+- Compare images while the camera turns as well as still: both draw through different passes.
+
 ## Surfaces and contact shadows
 
 `scenes/night-train` at 1280 by 800, integrated Arc GPU, `ENG_STATS` compiler, `-O3 --ticks 900`, lowest of two runs, measured on 2026-12-27 from the view of the viaduct. `surface Mountain` covers the slopes with two or three `fbm`, two stretched `noise` and one `cells`.

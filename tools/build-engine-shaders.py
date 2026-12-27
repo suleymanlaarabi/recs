@@ -73,8 +73,8 @@ with tempfile.TemporaryDirectory() as temporary:
     emit(lines, folder, "eng_fog_vert", "engine_post.vert")
     emit(lines, folder, "eng_fog_frag", "engine_fog.frag")
     lines.append("/* shader 512 2 */")
-    emit(lines, folder, "eng_contact_frag", "engine_contact.frag", APPLY=0)
-    emit(lines, folder, "eng_contact_apply_frag", "engine_contact.frag", APPLY=1)
+    for stage, name in enumerate(("depth", "light", "smooth", "apply")):
+        emit(lines, folder, f"eng_contact_{name}_frag", "engine_contact.frag", STAGE=stage)
     lines.append("/* shader 16 2 */")
     emit(lines, folder, "eng_trail_vert", "engine_trail.vert")
     emit(lines, folder, "eng_trail_frag", "engine_trail.frag")

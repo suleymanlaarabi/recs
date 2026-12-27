@@ -294,7 +294,7 @@ system __engine_surfaces in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_dynamic(id, &transform, &tint, mask, &glow, true, &data);
         if let source = pose { __engine_mesh_pose(id, &source); }
@@ -304,7 +304,7 @@ system __engine_surfaces in __engine_frame {
         mut mask: u64 = 1;
         if let value = color { tint = copy(value); }
         if let value = layers { mask = value.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let value = bloom { glow = copy(value); }
         __engine_instance(id, source, &transform, &tint, mask, &glow, true);
         if let value = pose { __engine_mesh_pose(id, &value); }
@@ -314,7 +314,7 @@ system __engine_surfaces in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_dynamic(id, &transform, &tint, mask, &glow, false, &data);
         if let source = pose { __engine_mesh_pose(id, &source); }
@@ -324,7 +324,7 @@ system __engine_surfaces in __engine_frame {
         mut mask: u64 = 1;
         if let value = color { tint = copy(value); }
         if let value = layers { mask = value.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let value = bloom { glow = copy(value); }
         __engine_instance(id, source, &transform, &tint, mask, &glow, false);
         if let value = pose { __engine_mesh_pose(id, &value); }
@@ -337,7 +337,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 0, &glow, true);
     }
@@ -346,7 +346,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 0, &glow, false);
     }
@@ -355,7 +355,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 1, &glow, true);
     }
@@ -364,7 +364,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 1, &glow, false);
     }
@@ -373,7 +373,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 2, &glow, true);
     }
@@ -382,7 +382,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 2, &glow, false);
     }
@@ -391,7 +391,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 3, &glow, true);
     }
@@ -400,7 +400,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 3, &glow, false);
     }
@@ -409,7 +409,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 4, &glow, true);
     }
@@ -418,7 +418,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 4, &glow, false);
     }
@@ -427,7 +427,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 5, &glow, true);
     }
@@ -436,7 +436,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, 5, &glow, false);
     }
@@ -445,7 +445,7 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, shape.id, &glow, true);
     }
@@ -454,21 +454,21 @@ system __engine_meshes in __engine_frame {
         mut mask: u64 = 1;
         if let source = color { tint = copy(source); }
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_mesh(id, &transform, &tint, mask, shape.id, &glow, false);
     }
     for id, transform, text, layers, bloom in __engine_text_rows {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_text(id, &transform, &text, mask, &glow, true);
     }
     for id, transform, text, layers, bloom in __engine_text_uncast_rows {
         mut mask: u64 = 1;
         if let source = layers { mask = source.mask; }
-        mut glow = Bloom {intensity: 0};
+        mut glow = Bloom {intensity: -0.0};
         if let source = bloom { glow = copy(source); }
         __engine_text(id, &transform, &text, mask, &glow, false);
     }

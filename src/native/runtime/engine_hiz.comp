@@ -9,9 +9,11 @@ void main() {
     ivec2 size = textureSize(depth,0);
     ivec2 p = ivec2(gl_GlobalInvocationID.xy)*4;
     float z = 1;
-    for (int j=0;j<4;++j)
-        for (int i=0;i<4;++i)
-            z = min(z,texelFetch(depth,min(p+ivec2(i,j),size-1),0).x);
+    // Each gather reads four samples. Those past the edge repeat the last one.
+    for (int i=0;i<4;++i) {
+        vec4 four = textureGather(depth,(vec2(p)+vec2(1+2*(i&1),1+(i&2)))/vec2(size));
+        z = min(z,min(min(four.x,four.y),min(four.z,four.w)));
+    }
     uvec2 at = gl_LocalInvocationID.xy, cell = gl_GlobalInvocationID.xy;
     uvec2 extent = gl_NumWorkGroups.xy*8;
     uint base = 0;

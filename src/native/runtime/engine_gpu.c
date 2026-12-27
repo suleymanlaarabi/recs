@@ -49,7 +49,7 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) \
     X(vkCmdPushConstants) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdCopyBufferToImage) \
-    X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) GPU_STATS_FUNCTIONS(X)
+    X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdSetFragmentShadingRateKHR) GPU_STATS_FUNCTIONS(X)
 #define GPU_DECLARE(name) static PFN_##name name;
 GPU_INSTANCE_FUNCTIONS(GPU_DECLARE)
 GPU_DEVICE_FUNCTIONS(GPU_DECLARE)
@@ -107,7 +107,8 @@ static struct {
     uint32_t family;
     bool lost, readable; // `readable` window images can be copied to the CPU
     VkPhysicalDeviceMemoryProperties memory;
-    VkFormat surface_format, glow_format;
+    VkFormat surface_format, glow_format, depth_format;
+    bool rates; // One color can cover several pixels.
     VkSampler nearest, linear, mipmapped, compare;
     VkDescriptorSetLayout graphics_set, compute_set;
     VkPipelineLayout graphics_layout, compute_layout;
@@ -233,7 +234,8 @@ static bool gpu_alive(VkResult result, const char *operation)
 
 /* Memory. */
 
-static VkDeviceMemory gpu_allocate(VkMemoryRequirements need, unsigned pool)
+// `image` is the only content of its memory, or VK_NULL_HANDLE.
+static VkDeviceMemory gpu_allocate(VkMemoryRequirements need, unsigned pool, VkImage image)
 {
     // Integrated GPUs and resizable BARs expose mapped device memory. Any
     // other device falls back to coherent host memory for the same pool.
@@ -251,6 +253,9 @@ static VkDeviceMemory gpu_allocate(VkMemoryRequirements need, unsigned pool)
             VkDeviceMemory memory;
             result = vkAllocateMemory(gpu.device, &(VkMemoryAllocateInfo){
                 .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                // Drivers compress the images that they know to be alone.
+                .pNext = image ? &(VkMemoryDedicatedAllocateInfo){
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image} : NULL,
                 .allocationSize = need.size, .memoryTypeIndex = type}, NULL, &memory);
             if (result == VK_SUCCESS)
                 return memory;
@@ -271,7 +276,7 @@ static gpu_slice gpu_new_chunk(uint32_t size, unsigned pool)
         "cannot create a GPU buffer");
     VkMemoryRequirements need;
     vkGetBufferMemoryRequirements(gpu.device, chunk.buffer, &need);
-    chunk.memory = gpu_allocate(need, pool);
+    chunk.memory = gpu_allocate(need, pool, VK_NULL_HANDLE);
     gpu_check(vkBindBufferMemory(gpu.device, chunk.buffer, chunk.memory, 0), "cannot bind GPU memory");
     if (pool == GPU_MAPPED)
         gpu_check(vkMapMemory(gpu.device, chunk.memory, 0, VK_WHOLE_SIZE, 0, (void **)&slice.data),
@@ -451,9 +456,14 @@ static void gpu_release_mirror(gpu_mirror *mirror)
 
 /* Images and barriers. */
 
+static bool gpu_is_depth(VkFormat format)
+{
+    return format == gpu.depth_format || format == VK_FORMAT_D16_UNORM;
+}
+
 static VkImageView gpu_view(VkImage image, VkFormat format)
 {
-    const bool depth = format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM;
+    const bool depth = gpu_is_depth(format);
     VkImageView view;
     gpu_check(vkCreateImageView(gpu.device, &(VkImageViewCreateInfo){
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
@@ -476,7 +486,7 @@ static gpu_image *gpu_new_mipmaps(VkFormat format, VkImageUsageFlags usage, uint
         "cannot create an engine image");
     VkMemoryRequirements need;
     vkGetImageMemoryRequirements(gpu.device, image->handle, &need);
-    image->memory = gpu_allocate(need, GPU_LOCAL);
+    image->memory = gpu_allocate(need, GPU_LOCAL, image->handle);
     gpu_check(vkBindImageMemory(gpu.device, image->handle, image->memory, 0), "cannot bind image memory");
     image->view = gpu_view(image->handle, format);
     return image;
@@ -491,7 +501,7 @@ typedef struct { VkImageLayout layout; VkPipelineStageFlags2 stages; VkAccessFla
 
 static gpu_access gpu_image_access(const gpu_image *image, gpu_use use)
 {
-    const bool depth = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D16_UNORM;
+    const bool depth = gpu_is_depth(image->format);
     switch (use) {
         case GPU_ATTACHMENT:
             return depth ? (gpu_access){VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
@@ -545,7 +555,9 @@ static void gpu_transition(gpu_image *image, gpu_use use, bool discard)
         return;
     if (gpu.barrier_count == sizeof(gpu.barriers) / sizeof(*gpu.barriers))
         gpu_flush_barriers();
-    const bool depth = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D16_UNORM;
+    // A barrier names every aspect of its image.
+    const VkImageAspectFlags aspects = !gpu_is_depth(image->format) ? VK_IMAGE_ASPECT_COLOR_BIT
+        : VK_IMAGE_ASPECT_DEPTH_BIT | (image->format == VK_FORMAT_D32_SFLOAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     gpu.barriers[gpu.barrier_count++] = (VkImageMemoryBarrier2){
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .srcStageMask = before.stages, .srcAccessMask = before.writes,
@@ -553,7 +565,7 @@ static void gpu_transition(gpu_image *image, gpu_use use, bool discard)
         .oldLayout = discard ? VK_IMAGE_LAYOUT_UNDEFINED : before.layout, .newLayout = after.layout,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = image->handle,
-        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1}
+        .subresourceRange = {aspects, 0, VK_REMAINING_MIP_LEVELS, 0, 1}
     };
     image->use = use;
 }
@@ -648,7 +660,7 @@ static void gpu_bind(unsigned binding, gpu_slice slice)
 static void gpu_bind_image(unsigned binding, const gpu_image *image)
 {
     // Integer and depth images are fetched by texel, except shadow maps.
-    const bool fetched = image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_R32G32_UINT
+    const bool fetched = image->format == gpu.depth_format || image->format == VK_FORMAT_R32G32_UINT
         || image->format == VK_FORMAT_R32G32B32A32_UINT;
     gpu.bindings[binding].image = (VkDescriptorImageInfo){
         binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : image->levels > 1 ? gpu.mipmapped : gpu.linear,
@@ -797,6 +809,26 @@ static VkPipelineLayout gpu_layout(VkDescriptorSetLayout *set, const VkDescripto
     return layout;
 }
 
+static bool gpu_has_rates(VkPhysicalDevice device)
+{
+    uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
+    VkExtensionProperties *extensions = calloc(count + 1, sizeof(*extensions));
+    if (!extensions)
+        eng_error("cannot allocate engine storage");
+    vkEnumerateDeviceExtensionProperties(device, NULL, &count, extensions);
+    bool found = false;
+    for (uint32_t i = 0; i < count; ++i)
+        found |= !strcmp(extensions[i].extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+    free(extensions);
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR rates = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    if (found)
+        vkGetPhysicalDeviceFeatures2(device, &(VkPhysicalDeviceFeatures2){
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &rates});
+    return rates.pipelineFragmentShadingRate;
+}
+
 // Score one adapter. Zero means it cannot run the renderer.
 static unsigned gpu_rate(VkPhysicalDevice device, uint32_t *family)
 {
@@ -807,7 +839,7 @@ static unsigned gpu_rate(VkPhysicalDevice device, uint32_t *family)
     VkPhysicalDeviceVulkan11Features features11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11};
     vkGetPhysicalDeviceFeatures2(device, &features);
-    if (!features.features.depthClamp || !features.features.multiDrawIndirect
+    if (!features.features.depthClamp || !features.features.independentBlend || !features.features.multiDrawIndirect
         || !features.features.drawIndirectFirstInstance || !features11.shaderDrawParameters)
         return 0;
     uint32_t count = 0;
@@ -877,8 +909,11 @@ static void gpu_open(void)
                   "shaderDrawParameters and presentation");
     vkGetPhysicalDeviceMemoryProperties(gpu.physical, &gpu.memory);
 
+    gpu.rates = gpu_has_rates(gpu.physical);
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR rates = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR, .pipelineFragmentShadingRate = true};
     VkPhysicalDeviceVulkan13Features features13 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = gpu.rates ? &rates : NULL,
         .synchronization2 = true, .dynamicRendering = true
     };
     VkPhysicalDeviceVulkan11Features features11 = {
@@ -893,9 +928,10 @@ static void gpu_open(void)
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &features12, .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &(VkDeviceQueueCreateInfo){.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
             .queueFamilyIndex = gpu.family, .queueCount = 1, .pQueuePriorities = (float[]){1}},
-        .enabledExtensionCount = 2, .ppEnabledExtensionNames = (const char *[]){
-            VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME},
-        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true, .multiDrawIndirect = true,
+        .enabledExtensionCount = gpu.rates ? 3 : 2, .ppEnabledExtensionNames = (const char *[]){
+            VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+            VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME},
+        .pEnabledFeatures = &(VkPhysicalDeviceFeatures){.depthClamp = true, .independentBlend = true, .multiDrawIndirect = true,
             .drawIndirectFirstInstance = true,
             .textureCompressionBC = eng_scene.model_count != 0}}, NULL, &gpu.device),
         "cannot initialize the Vulkan device");
@@ -919,6 +955,12 @@ static void gpu_open(void)
     gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false, 0);
     gpu.mipmapped = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE);
     gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true, 0);
+    // Reversed depth clears to zero. Intel drivers clear to zero quickly only
+    // when the image also has a stencil plane. Nothing else uses that plane.
+    VkFormatProperties stencil;
+    vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_D32_SFLOAT_S8_UINT, &stencil);
+    const VkFormatFeatureFlags depth = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    gpu.depth_format = (stencil.optimalTilingFeatures & depth) == depth ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT;
     VkFormatProperties glow;
     vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &glow);
     const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT

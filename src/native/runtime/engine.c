@@ -64,9 +64,7 @@ typedef struct {
     uint8_t level;
     enum { ENG_MESH_ROWS, ENG_CELL_ROWS, ENG_ANCHOR_ROWS } source;
     uint64_t layers;
-#if ENG_BLOOM_LAYOUT
     bool bloom;
-#endif
 } eng_draw;
 
 typedef struct {
@@ -1228,7 +1226,7 @@ static eng_item eng_pose_item(eng_pose pose)
 static void eng_item_bloom(eng_item *item, eng_bloom bloom)
 {
     item->bloom_rg = eng_half(eng_linear(bloom.color.r)) | (eng_half(eng_linear(bloom.color.g)) << 16);
-    item->bloom_bi = eng_half(eng_linear(bloom.color.b)) | (eng_half(bloom.intensity) << 16);
+    item->bloom_bi = eng_half(eng_linear(bloom.color.b)) | (eng_half(fabsf(bloom.intensity)) << 16);
 }
 #endif
 
@@ -1417,7 +1415,9 @@ static void eng_add_row(eng_pose pose, const eng_glide_span *span, eng_color col
         eng_instance_batches = eng_reserve(eng_instance_batches, &eng_batches_capacity,
                                            eng_instance_count + 1, sizeof(*eng_instance_batches));
     }
-    const uint16_t batch = eng_batch_of(mesh, layers, (ENG_EFFECTS & 2) && casts, (ENG_EFFECTS & 4) && bloom.intensity > 0);
+    // Minus zero tells an entity without Bloom. One at zero can start to glow
+    // without a new row, so it already belongs to a batch that glows.
+    const uint16_t batch = eng_batch_of(mesh, layers, (ENG_EFFECTS & 2) && casts, (ENG_EFFECTS & 4) && !signbit(bloom.intensity));
     ++eng_batches[batch].count;
     eng_instance_batches[eng_instance_count] = batch;
     eng_instance_bounds[eng_instance_count] = bounds;
@@ -2196,7 +2196,7 @@ typedef struct { const uint32_t *words; size_t bytes; } eng_shader_code;
 
 enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, ENG_RIBBON, ENG_PARTICLES, ENG_FOG_PASS, ENG_WATER = 16, ENG_CACHE = 20, ENG_OCCLUDERS, ENG_SWARM, ENG_RELIGHT = 24 };
 enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_AVATAR_INK, ENG_AVATAR_INK_GLOW,
-       ENG_CONTACT, ENG_CONTACT_APPLY,
+       ENG_CONTACT_DEPTH, ENG_CONTACT_LIGHT, ENG_CONTACT_SMOOTH, ENG_CONTACT_APPLY,
        // The forward, depth and cache pipelines again, for boxes.
        ENG_BOXES, ENG_PIPELINES = ENG_BOXES + ENG_OCCLUDERS + 1 };
 // Boxes per instance and indices per box. See engine.vert.
@@ -2237,14 +2237,16 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 #endif
     if (pipeline == ENG_PANEL || pipeline == ENG_PANEL_GLOW)
         return !offscreen && (effects & 64) && (pipeline == ENG_PANEL || (effects & 4));
-    if (pipeline == ENG_CONTACT || pipeline == ENG_CONTACT_APPLY)
+    if (pipeline >= ENG_CONTACT_DEPTH && pipeline <= ENG_CONTACT_APPLY)
         return (effects & ENG_CONTACTS) && (!offscreen || (pipeline == ENG_CONTACT_APPLY && (effects & 4)));
     if (pipeline >= ENG_AVATAR_INK)
         return eng_scene.model_count && !offscreen && (pipeline == ENG_AVATAR_INK || (effects & 4));
     if (pipeline >= ENG_AVATARS)
         return eng_scene.model_count && !offscreen
             && (pipeline == ENG_AVATAR_DEPTH ? effects & 2 : !(pipeline & 7 & ~effects));
-    if (pipeline < ENG_DEPTH_PASS) return !(pipeline & ~effects) && !offscreen;
+    // Without the bloom bit, the other target is the scene of a glowing view.
+    if (pipeline < ENG_DEPTH_PASS)
+        return !(pipeline & ~effects) && (!offscreen || ((effects & 4) && !(pipeline & ENG_BLOOM)));
     if (offscreen && !(effects & 4)) return false;
     switch (pipeline) {
         case ENG_DEPTH_PASS: return !offscreen && (effects & 2);
@@ -2261,6 +2263,16 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
     if (lighting & ~effects) return false;
     if (pipeline >= ENG_WATER && pipeline < ENG_CACHE) return effects & 8;
     return pipeline >= ENG_RELIGHT && pipeline < ENG_RELIGHT + 4 && ENG_PERSISTENT && !offscreen && !eng_scene.surface_count;
+}
+
+// Plain colors and shadows change slowly. On a dense display, one color covers
+// two by two pixels inside a triangle. Edges and depth keep every pixel. Water
+// and the materials of the program carry finer detail and keep every pixel too.
+static bool eng_dense;
+static bool eng_takes_rate(unsigned pipeline)
+{
+    if (pipeline >= ENG_BOXES) pipeline -= ENG_BOXES;
+    return gpu.rates && pipeline < ENG_DEPTH_PASS && !eng_scene.surface_count;
 }
 
 static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
@@ -2315,10 +2327,12 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
             vertex_code = features == ENG_SWARM ? ENG_CODE(eng_swarm_vert_0) : ENG_CODE(eng_swarm_vert_1);
             fragment_code = ENG_CODE(eng_particle_frag);
             break;
-        case ENG_CONTACT: case ENG_CONTACT_APPLY:
-            vertex_code = ENG_CODE(eng_post_vert);
-            fragment_code = features == ENG_CONTACT ? ENG_CODE(eng_contact_frag) : ENG_CODE(eng_contact_apply_frag);
-            break;
+#define CONTACT_CASE(stage, name) case stage: vertex_code = ENG_CODE(eng_post_vert); fragment_code = ENG_CODE(name); break
+        CONTACT_CASE(ENG_CONTACT_DEPTH, eng_contact_depth_frag);
+        CONTACT_CASE(ENG_CONTACT_LIGHT, eng_contact_light_frag);
+        CONTACT_CASE(ENG_CONTACT_SMOOTH, eng_contact_smooth_frag);
+        CONTACT_CASE(ENG_CONTACT_APPLY, eng_contact_apply_frag);
+#undef CONTACT_CASE
         case ENG_FOG_PASS:
             vertex_code = ENG_CODE(eng_fog_vert);
             fragment_code = ENG_CODE(eng_fog_frag);
@@ -2376,7 +2390,7 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
 #else
     const bool quads = false;
 #endif
-    const bool contact = features == ENG_CONTACT || features == ENG_CONTACT_APPLY;
+    const bool contact = features >= ENG_CONTACT_DEPTH && features <= ENG_CONTACT_APPLY;
     const bool avatar = features >= ENG_AVATARS && !contact, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
     const VkBool32 cut = features >= ENG_AVATAR_CUT && features < ENG_AVATAR_DEPTH;
     const bool depth_only = shadow || features == ENG_OCCLUDERS;
@@ -2411,7 +2425,9 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
         formats[0] = eng_surface_format();
     else if (features == ENG_DOWNSAMPLE || features == ENG_BLUR)
         formats[0] = gpu.glow_format;
-    else if (features == ENG_CONTACT)
+    else if (features == ENG_CONTACT_DEPTH)
+        formats[0] = VK_FORMAT_R16_SFLOAT;
+    else if (features == ENG_CONTACT_LIGHT || features == ENG_CONTACT_SMOOTH)
         formats[0] = VK_FORMAT_R16G16_SFLOAT;
     else if (quads && offscreen)
         formats[0] = VK_FORMAT_R8G8B8A8_UNORM;
@@ -2427,12 +2443,16 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
         .dstAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .colorWriteMask = all
     };
-    const uint32_t targets = depth_only ? 0 : glow ? 2 : 1;
+    // What does not glow leaves the glow of the view alone.
+    const bool quiet = features < ENG_DEPTH_PASS && offscreen;
+    VkPipelineColorBlendAttachmentState second = blend;
+    if (quiet) second.colorWriteMask = 0;
+    const uint32_t targets = depth_only ? 0 : glow || quiet ? 2 : 1;
     const VkPipelineRenderingCreateInfo rendering = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = targets, .pColorAttachmentFormats = formats,
         .depthAttachmentFormat = !depth ? VK_FORMAT_UNDEFINED
-            : shadow ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT
+            : shadow ? VK_FORMAT_D16_UNORM : gpu.depth_format
     };
     const VkGraphicsPipelineCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,
@@ -2463,11 +2483,12 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
         .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){
             .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
             .attachmentCount = targets,
-            .pAttachments = (VkPipelineColorBlendAttachmentState[]){blend, blend}},
+            .pAttachments = (VkPipelineColorBlendAttachmentState[]){blend, second}},
         .pDynamicState = &(VkPipelineDynamicStateCreateInfo){
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 3,
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = eng_takes_rate(pipeline_index) ? 4 : 3,
             .pDynamicStates = (VkDynamicState[]){
-                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE}}
+                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
+                VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR}}
     };
     VkPipeline pipeline;
     gpu_check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &info, NULL, &pipeline),
@@ -2550,6 +2571,11 @@ static void eng_bind_pipeline(unsigned features, bool offscreen, bool cull)
 {
     vkCmdBindPipeline(gpu.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, eng_pipelines[features][offscreen]);
     vkCmdSetCullMode(gpu.commands, cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
+    if (eng_takes_rate(features)) {
+        const uint32_t side = eng_dense ? 2 : 1;
+        vkCmdSetFragmentShadingRateKHR(gpu.commands, &(VkExtent2D){side, side}, (VkFragmentShadingRateCombinerOpKHR[]){
+            VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR});
+    }
 }
 #undef ENG_FORWARD_CASE
 #undef ENG_VERTEX
@@ -3331,11 +3357,19 @@ static void eng_set_side(eng_draw_constants *constants, unsigned side)
     gpu_constants(constants, sizeof(*constants));
 }
 
+// A glowing view first draws what does not glow, then what does, so that only
+// the second part writes the glow. Depth keeps the result of either order.
+typedef enum { ENG_WHOLE, ENG_QUIET, ENG_GLOWING } eng_part;
+static bool eng_in_part(const eng_draw *draw, eng_part part)
+{
+    return part == ENG_WHOLE || draw->bloom == (part == ENG_GLOWING);
+}
+
 // `pipeline` is bound. Boxes have their own version of it and always pick the
 // faces that point to the eye, so they need no culling.
-static void eng_bind_kind(unsigned pipeline, bool boxes, bool cull)
+static void eng_bind_kind(unsigned pipeline, bool offscreen, bool boxes, bool cull)
 {
-    eng_bind_pipeline(boxes ? ENG_BOXES + pipeline : pipeline, false, cull && !boxes);
+    eng_bind_pipeline(boxes ? ENG_BOXES + pipeline : pipeline, offscreen, cull && !boxes);
 }
 
 static void eng_draw_boxes(uint32_t count)
@@ -3343,13 +3377,18 @@ static void eng_draw_boxes(uint32_t count)
     gpu_draw_indexed(ENG_BOX_RUN * ENG_BOX_INDICES, (count + ENG_BOX_RUN - 1) / ENG_BOX_RUN, eng_scene.index_bytes / 2, 0);
 }
 
-static void eng_draw_view(const eng_visibility *visibility, unsigned pipeline, bool cull)
+static void eng_draw_view(const eng_visibility *visibility, unsigned pipeline, eng_part part, bool cull)
 {
-    bool boxes = false;
+    const bool quiet = part == ENG_QUIET;
+    bool boxes = false, bound = false;
+    unsigned source = 0;
     for (size_t i = 0; i < visibility->draw_count; ++i) {
         const eng_draw draw = visibility->draws[i];
-        if (boxes != !draw.mesh) eng_bind_kind(pipeline, boxes = !draw.mesh, cull);
-        if (!i || draw.source != visibility->draws[i - 1].source) {
+        if (!eng_in_part(&draw, part)) continue;
+        if (boxes != !draw.mesh) eng_bind_kind(pipeline, quiet, boxes = !draw.mesh, cull);
+        if (!bound || draw.source != source) {
+            bound = true;
+            source = draw.source;
             gpu_bind(GPU_ROWS, draw.source == ENG_CELL_ROWS ? visibility->cells
                 : draw.source == ENG_ANCHOR_ROWS ? eng_anchor_gpu : eng_instances_gpu);
             gpu_bind(GPU_VISIBLE, visibility->visible);
@@ -3372,14 +3411,14 @@ static void eng_draw_view(const eng_visibility *visibility, unsigned pipeline, b
         ++eng_stats.draws;
         #endif
     }
-    if (boxes) eng_bind_kind(pipeline, false, cull);
+    if (boxes) eng_bind_kind(pipeline, quiet, false, cull);
 }
 
 static gpu_image *eng_depth(eng_target *window, uint32_t width, uint32_t height)
 {
     if (!window->depth || window->depth->width != width || window->depth->height != height) {
         gpu_retire_image(&window->depth);
-        window->depth = gpu_new_image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height);
+        window->depth = gpu_new_image(gpu.depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height);
     }
     return window->depth;
 }
@@ -3560,6 +3599,8 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
 {
     const uint32_t width = surface->width, height = surface->height;
     const bool encode = gpu_surface_encodes();
+    // At least one and a half pixels per logical one.
+    eng_dense = window->width && width * 2 >= window->width * 3;
     const eng_color clear = window->clear;
     const float red = eng_linear(clear.r), green = eng_linear(clear.g), blue = eng_linear(clear.b);
     gpu_target target = {.image = surface, .load = GPU_CLEAR, .clear = {red, green, blue, 1}};
@@ -3659,7 +3700,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
             gpu_draw(3, 1);
         }
         gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
-        eng_draw_view(visibility, features, !mirrored);
+        eng_draw_view(visibility, features, ENG_WHOLE, !mirrored);
         if (eng_scene.dynamic) {
             const eng_frustum frustum = eng_view_frustum(view);
             eng_draw_dynamics(&frustum, view->focal_y * view->height * 0.5f, features, view->rect.layers, false);

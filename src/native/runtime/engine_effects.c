@@ -53,7 +53,7 @@ typedef struct {
     uint32_t count, orthographic, occlusion, first;
 } eng_sight;
 static void eng_release_indirect(eng_indirect *d);
-static void eng_draw_indirect(const eng_indirect *d, unsigned pipeline);
+static void eng_draw_indirect(const eng_indirect *d, unsigned pipeline, eng_part part);
 static eng_sight eng_shadow_sight(const eng_frustum *frustum, const float *matrix, float focal, uint32_t size);
 static void eng_select_rows(eng_indirect *d, eng_sight sight, uint64_t layers, bool mirrored, bool moving, bool stationary);
 
@@ -105,7 +105,7 @@ typedef struct eng_effect_view {
     eng_view_lights local;
     eng_shadow_map maps[4];
     eng_shadow_uniforms shadow;
-    gpu_image *contact; // Half the size of the view.
+    gpu_image *contact[3]; // Depth, light and smooth light of the contact shadows.
 #if ENG_BLOOM_LAYOUT
     eng_glow_targets glow;
 #endif
@@ -418,15 +418,16 @@ static void eng_sun_projection(const eng_view *view, float near, float far, uint
     const float texel = 2 * radius * (1 + 4.0f / nominal) / nominal;
     const float half_width = texel * size * 0.5f;
     const float step = texel * (nominal / 16);
-    // The depth range moves in larger steps, because it cannot scroll.
-    const float z_step = step * 8, z_span = half_width * 2 + z_step - step;
+    // The depth range cannot scroll. Center it on the camera so that turning
+    // never moves it, and let it follow the camera in larger steps.
+    const float z_step = step * 8, z_span = (half_width + middle) * 2 + z_step - step;
     float camera[16];
     eng_rotation_matrix(view->transform.rotation, camera);
     const eng_vec camera_back = {camera[8], camera[9], camera[10]};
     const eng_vec center = eng_effect_offset(view->transform.position, camera_back, -middle);
     const float x = roundf(eng_effect_dot(center, u) / step) * step;
     const float y = roundf(eng_effect_dot(center, v) / step) * step;
-    const float z = roundf(eng_effect_dot(center, sun) / z_step) * z_step + z_span * 0.5f;
+    const float z = roundf(eng_effect_dot(view->transform.position, sun) / z_step) * z_step + z_span * 0.5f;
     frustum->origin = eng_effect_offset(eng_effect_offset(eng_effect_offset((eng_vec){0}, u, x), v, y), sun, z);
     frustum->half_width = half_width;
     // Depth clamping flattens casters between the sun and the map onto its near plane.
@@ -471,8 +472,8 @@ static void eng_shadow_pass(gpu_image *image, const eng_visibility *visibility, 
     memcpy(uniforms.matrix, matrix, sizeof(uniforms.matrix));
     memcpy(uniforms.eye_or_clear, eye, sizeof(uniforms.eye_or_clear));
     gpu_uniform(GPU_VIEW, &uniforms, sizeof(uniforms));
-    eng_draw_view(visibility, ENG_DEPTH_PASS, !mirrored);
-    if (indirect) eng_draw_indirect(indirect, ENG_DEPTH_PASS);
+    eng_draw_view(visibility, ENG_DEPTH_PASS, ENG_WHOLE, !mirrored);
+    if (indirect) eng_draw_indirect(indirect, ENG_DEPTH_PASS, ENG_WHOLE);
     // An image kept for its still casters leaves these out.
     if (movers && eng_scene.dynamic) eng_draw_dynamics(movers, focal, ENG_DEPTH_PASS, layers, true);
     if (movers) eng_draw_avatars(&visibility->avatars, ENG_AVATAR_DEPTH, UINT64_MAX);
@@ -757,7 +758,7 @@ static void eng_prepare_glow(eng_glow_targets *glow, uint32_t width, uint32_t he
     *glow = (eng_glow_targets){
         .width = width, .height = height,
         .scene = gpu_new_image(ENG_SCENE_FORMAT, color, width, height),
-        .depth = gpu_new_image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height),
+        .depth = gpu_new_image(gpu.depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width, height),
         .emission = gpu_new_image(format, color, width, height),
         .quarter = gpu_new_image(format, color, (width + 3) / 4, (height + 3) / 4),
         .eighth = gpu_new_image(format, color, (width + 7) / 8, (height + 7) / 8),
@@ -803,36 +804,49 @@ static void eng_beams(gpu_target target, gpu_image *depth, const eng_view *view,
     gpu_end_pass();
 }
 
+// Draw the whole of `target` from up to two images.
+static void eng_contact_pass(gpu_image *target, unsigned pipeline, gpu_image *first, gpu_image *second)
+{
+    gpu_transition(first, GPU_SAMPLED, false);
+    if (second) gpu_transition(second, GPU_SAMPLED, false);
+    gpu_begin_pass(&(gpu_target){.image = target, .load = GPU_OVERWRITE}, 1, NULL);
+    eng_bind_pipeline(pipeline, false, false);
+    gpu_bind_image(GPU_TEXTURE, first);
+    if (second) gpu_bind_image(GPU_TEXTURE_2, second);
+    gpu_draw(3, 1);
+    gpu_end_pass();
+}
+
 // Darken the opaque scene where near solids hide the light.
 static void eng_contact_view(const gpu_target *color, gpu_image *depth, const eng_view *view, eng_effect_view *effects,
     uint32_t x, uint32_t y, bool encode, bool offscreen)
 {
     if (!view->contact) return;
-    const uint32_t width = (view->width + 1) / 2, height = (view->height + 1) / 2;
-    if (effects->contact && (effects->contact->width != width || effects->contact->height != height))
-        gpu_retire_image(&effects->contact);
-    if (!effects->contact)
-        effects->contact = gpu_new_image(VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, width, height);
-    const float data[12] = {
+    // The cells keep their share of the view when its pixels get smaller.
+    const uint32_t step = SDL_clamp((view->height + 225) / 450, 2, 4);
+    const uint32_t width = (view->width + step - 1) / step, height = (view->height + step - 1) / step;
+    gpu_image **images = effects->contact;
+    if (!images[0] || images[0]->width != width || images[0]->height != height)
+        for (unsigned i = 0; i < 3; ++i) {
+            gpu_retire_image(&images[i]);
+            images[i] = gpu_new_image(i ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16_SFLOAT,
+                                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, width, height);
+        }
+    const float data[16] = {
         view->contact->radius, view->contact->strength, view->lens.near, view->lens.far,
         1 / view->focal_x, 1 / view->focal_y, view->focal_y * view->height * 0.5f, encode,
-        x, y, 1.0f / view->width, 1.0f / view->height};
+        x, y, 1.0f / view->width, 1.0f / view->height, step};
     gpu_uniform(GPU_CAMERA, data, sizeof(data));
-    gpu_transition(depth, GPU_SAMPLED, false);
-    gpu_begin_pass(&(gpu_target){.image = effects->contact, .load = GPU_OVERWRITE}, 1, NULL);
-    eng_bind_pipeline(ENG_CONTACT, false, false);
-    gpu_bind_image(GPU_TEXTURE, depth);
-    gpu_viewport(0, 0, width, height);
-    gpu_scissor(0, 0, width, height);
-    gpu_draw(3, 1);
-    gpu_end_pass();
-    gpu_transition(effects->contact, GPU_SAMPLED, false);
+    eng_contact_pass(images[0], ENG_CONTACT_DEPTH, depth, NULL);
+    eng_contact_pass(images[1], ENG_CONTACT_LIGHT, depth, images[0]);
+    eng_contact_pass(images[2], ENG_CONTACT_SMOOTH, depth, images[1]);
+    gpu_transition(images[2], GPU_SAMPLED, false);
     gpu_target target = *color;
     target.load = GPU_LOAD;
     gpu_begin_pass(&target, 1, NULL);
     eng_bind_pipeline(ENG_CONTACT_APPLY, offscreen, false);
     gpu_bind_image(GPU_TEXTURE, depth);
-    gpu_bind_image(GPU_TEXTURE_2, effects->contact);
+    gpu_bind_image(GPU_TEXTURE_2, images[2]);
     gpu_viewport(x, y, view->width, view->height);
     gpu_scissor(x, y, view->width, view->height);
     gpu_draw(3, 1);
@@ -881,7 +895,7 @@ static void eng_release_effects(eng_effect_view *effects)
 {
     if (!effects)
         return;
-    gpu_retire_image(&effects->contact);
+    for (unsigned i = 0; i < 3; ++i) gpu_retire_image(&effects->contact[i]);
     if (ENG_EFFECTS & 1) {
     eng_release_view_lights(&effects->local);
     }
@@ -1032,13 +1046,17 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     if (effects->fixed.active)
         eng_relight(view, effects, features);
     }
-    eng_bind_pipeline(features, false, !mirrored);
     eng_bind_geometry();
     eng_bind_effects(view, effects, features, 0, 0, false);
     gpu_uniform(GPU_VIEW, &view->uniforms, sizeof(view->uniforms));
-    if (ENG_PERSISTENT && effects->fixed.indirect_view)
-        eng_draw_indirect(&effects->fixed.indirect, features);
-    eng_draw_view(visibility, features, !mirrored);
+    for (eng_part part = ENG_QUIET; part <= ENG_GLOWING; ++part) {
+        const bool quiet = part == ENG_QUIET;
+        const unsigned pipeline = quiet ? features & ~ENG_BLOOM : features;
+        eng_bind_pipeline(pipeline, quiet, !mirrored);
+        if (ENG_PERSISTENT && effects->fixed.indirect_view)
+            eng_draw_indirect(&effects->fixed.indirect, pipeline, part);
+        eng_draw_view(visibility, pipeline, part, !mirrored);
+    }
     if (eng_scene.dynamic) {
         const eng_frustum frustum = eng_view_frustum(view);
         eng_draw_dynamics(&frustum, view->focal_y * view->height * 0.5f, features, view->rect.layers, false);

@@ -247,6 +247,16 @@ Cube {{ position: {{0, 0, -3}} Same: {{n: noise(Vec3 {{-41.3, 7.62, 118.9}}), f:
 }
 
 #[test]
+fn a_bloom_that_starts_at_zero_can_glow_later() {
+    let lamp = "lamp : Cube { position: {0, 0, -6} color: #000000 Bloom: {intensity: 0} }\nCube { position: {2, 0, -6} }";
+    let lit = "system Light { if let glow = lamp[Bloom] { glow.intensity = 4; } }";
+    let Some(dark) = shot("bloom-dark", lamp) else {
+        return;
+    };
+    assert!(dark != shot("bloom-lit", &format!("{lamp}\n{lit}")).unwrap());
+}
+
+#[test]
 fn contact_shadows_darken_corners_only() {
     let scene = |shapes: &str, contact: &str| {
         format!("sun : DirectionalLight {{ rotation: {{-50deg, 30deg, 0}} ambient: 0.4 {contact} }}\n{shapes}")
