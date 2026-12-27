@@ -1,22 +1,31 @@
-const UNIFORM = Look {#a86548,#302434,RED,STEEL,MILK,Outfit.Cap,1,1,1};
 struct Server(lane: i32, since: duration = 0ns, task: Task = Task.Wait,
-              reach: f32 = 0, boxed: bool = false, recipe: Recipe = Recipe.Classic)
+              reach: f32 = 0, boxed: bool = false,
+              load: i32 = 1, spare: i32 = 0, level: i32 = 1, ready: bool = false, recipe: Recipe = Recipe.Classic)
 tag StaffBox()
-prefab Employee(const lane: i32) : Figure(look: UNIFORM) {
+prefab Employee(const number: i32, const lane: i32) : Figure(look: uniform(profile(number,lane).face)) {
     Server: {lane}
     Visible: {false}
     Stride
     ServicePose
-    Navigator: {speed: 4.1, goal: counter(lane)}
+    Navigator: {goal: counter(lane)}
+    Interactable: {2.6,24deg,false}
     Parcel { StaffBox Visible scale: 0.72 }
     BakedPie(place: 0) { scale: 0.8 }
+    Spatial { Billboard position: {0,2.03,0}
+        Text3d { (WornBy, self) NameTag: {crewName(number,lane)} value: "{crewName(number,lane)}  1" size: 0.17 depth: 0.015 color: MILK NoShadowCast }
+    }
+    HotBag { (WornBy, self) Satchel Visible: {false} }
+    for i in 0..3 { SparePizza { (WornBy, self) Spare: {i} Visible: {false} position: {0,1.24+i*0.075,-0.31} } }
 }
 
 system DirectStaff after Shop {
-    for &mut s: Server, &mut n: Navigator, &mut v: Visible, &mut b: Branch of ChildOf {
+    for &mut s: Server, &mut n: Navigator, &mut v: Visible, &mut hail: Interactable, &mut b: Branch of ChildOf {
         let q = b.tills[s.lane];
         v.shown = b.staff[s.lane];
+        hail.enabled = v.shown && b.number == nearby.number && holding < 0 && !shopping;
         if !v.shown { continue; }
+        let who = profile(b.number,s.lane);
+        n.speed = speedOf(b.crew[s.lane],who) as f32 * 0.1;
         let stationPoint = station(q,s.lane,servingLine(b,q.recipe));
         let goal = if q.step == Task.Dough { stationPoint-Vec2 {0.26,0} } else {
             if q.step == Task.Serve && q.table > 0 { stationPoint+Vec2 {0,0.42} } else { stationPoint+Vec2 {0,0.24} }
@@ -31,7 +40,7 @@ system DirectStaff after Shop {
         s.task = q.step;
         s.boxed = q.table == 0;
         s.recipe = q.recipe;
-        let progress = min(1.0,(time.elapsed-s.since).seconds() as f32 / 0.72);
+        let progress = min(1.0,(time.elapsed-s.since).seconds() as f32*10/(prepOf(b.crew[s.lane],who) as f32));
         let extension = progress*progress*(3-2*progress);
         s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.delta.seconds() as f32) } else { extension };
         b.tills[s.lane].atPost = arrived && progress >= 1;

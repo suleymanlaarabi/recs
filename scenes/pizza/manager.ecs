@@ -1,0 +1,97 @@
+// A manager runs one shop alone: hires, trains and builds from its own budget.
+struct Boss(face: i32, suit: Color)
+const BOSSES = [
+    Boss {8,#5b2d4e}, Boss {6,#2b3f63}, Boss {13,#7a2f35}, Boss {11,#234b45}, Boss {4,#3a2a5e}
+];
+inline const fn bossName(n: i32) -> string {
+    return match n { 0 => "Gina", 1 => "Otto", 2 => "Vera", 3 => "Ugo", _ => "Diva" };
+}
+inline const fn suited(n: i32) -> Look {
+    let p = PEOPLE[BOSSES[n].face];
+    return Look {p.skin,p.hair,BOSSES[n].suit,STEEL,#ffc642,if n%2 == 0 { Outfit.Bun } else { Outfit.Shades },1.06,p.build,p.pace};
+}
+struct Rounds(store: i32)
+prefab Manager(const number: i32) : Figure(look: suited(number)) {
+    Rounds: {number}
+    Visible: {false}
+    Stride
+    ServicePose: {task: Task.Serve}
+    Navigator: {speed: 1.5, goal: {0.9,1.25}}
+    Interactable: {3.6,24deg,false}
+    Spatial { position: trayPosition(0) rotation: {-24deg,0,0}
+        Cube { scale: {0.27,0.02,0.36} color: OAK }
+        Cube { position: {0,0.014,-0.012} scale: {0.23,0.014,0.29} color: MILK }
+        Cube { position: {0,0.018,0.155} scale: {0.1,0.024,0.035} color: STEEL }
+    }
+}
+// Walk behind the registers and stop at each open one.
+system WalkRounds after Shop before Navigate {
+    let turn = (time.elapsed.seconds()/6) as i32;
+    for r: Rounds, &mut n: Navigator, &mut v: Visible, &mut hail: Interactable, b: Branch of ChildOf {
+        v.shown = b.manager;
+        hail.enabled = b.manager && b.number == nearby.number && holding < 0 && !shopping;
+        if !b.manager { continue; }
+        let lane = (turn+r.store)%VENUES[r.store].lanes;
+        n.goal = Vec2 {if b.registers[lane] { counter(lane).x-1.2 } else { 0.9 },1.25};
+        if n.arrived { n.yaw = 0; }
+    }
+}
+system PoseManager after Navigate before PoseStrides {
+    for Rounds, n: Navigator, &mut stride: Stride { stride.beat = if n.arrived { 0 } else { n.walked*3.1 }; }
+}
+
+system Manage every 1s after Service {
+    for &mut b: Branch {
+        if !b.manager { continue; }
+        // The least trained skill first.
+        mut lane: i32 = 0;
+        while lane < VENUES[b.number].lanes {
+            let m = copy(b.crew[lane]);
+            if b.staff[lane] && points(m) > 0 {
+                let skill = if m.load < limit(Skill.Load) && m.load*2 <= min(m.pace,m.hands) { Skill.Load }
+                            else { if m.hands < m.pace { Skill.Hands } else { if m.pace < limit(Skill.Pace) { Skill.Pace } else { Skill.Load } } };
+                emit Train(b.number,lane,skill);
+            }
+            lane += 1;
+        }
+        // Then the cheapest upgrade that can be installed now.
+        b.wanted = 0;
+        mut page: i32 = 0;
+        while page < 4 {
+            mut i: i32 = 0;
+            while i < pageSize(page,b.number) {
+                let o = listing(page,i,b.number);
+                i += 1;
+                let cost = price(o,b.number);
+                if o.item == Purchase.Manager || (b.wanted > 0 && cost >= b.wanted) || obstacle(b,o) != "" { continue; }
+                b.wanted = cost;
+                b.plan = o;
+            }
+            page += 1;
+        }
+        if b.wanted == 0 { Progress.cash += b.budget; b.budget = 0; }
+        else if b.budget >= b.wanted && !(shopping && b.number == nearby.number) {
+            b.budget -= b.wanted;
+            emit Install(b.number,b.plan.item,b.plan.slot);
+        }
+    }
+}
+
+struct BossTalk(shown: bool = false, name: string = "", plan: string = "")
+mut boss = BossTalk {};
+system MeetManager after FocusInteraction {
+    mut seen = BossTalk {};
+    if let r = focus[Rounds] {
+        if captured {
+            seen.shown = true;
+            seen.name = bossName(r.store);
+            seen.plan = if nearby.wanted == 0 { "Complete" } else {
+                "{planName(nearby.plan.item)}   ${nearby.budget} / ${nearby.wanted}"
+            };
+        }
+    }
+    boss = seen;
+}
+inline const fn planName(p: Purchase) -> string {
+    return match p { Table => "Table", Till => "Register", Line => "Line", Storage => "Shelves", Turbo => "Turbo", Server => "Server", _ => "" };
+}

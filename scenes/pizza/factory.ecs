@@ -137,8 +137,9 @@ prefab Outlet(const number: i32) : Spatial {
             Pendant {}
         }
         Blocker(x: counter(i).x,z: 3.56,width: 2.33,depth: 1.06) { Furniture: {0,i} enabled: false }
-        Employee(lane: i) { position: from_xz(counter(i),0.04) }
+        Employee(number: number,lane: i) { position: from_xz(counter(i),0.04) }
     }
+    Manager(number: number) { position: {0.9,0.04,1.25} }
     // Only the first shop has a kitchen. The others open with a complete line.
     if number == 0 { Blocker(x: 3.02,z: -0.72,width: 8.04,depth: 1.34) {} }
     for k in 1..4 {

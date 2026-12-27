@@ -14,6 +14,9 @@ save Progress {
     persist Branch.turbo;
     persist Branch.staff;
     persist Branch.staffed;
+    persist Branch.crew;
+    persist Branch.manager;
+    persist Branch.budget;
     persist Branch.progress;
     persist Branch.campaign;
     persist Branch.bins;

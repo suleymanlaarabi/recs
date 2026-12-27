@@ -1,6 +1,6 @@
 ---
 name: recs-game-dev
-description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, queries, systems, events, states, relations, derives, prefabs, scenes, 3D engine, particles, tweens, animations, physique library, SIMD, parallel for, retained UI, profiling), and test them headlessly with scripted input, screenshots and state dumps. Use for any .ecs gameplay, scene, physics or HUD work.
+description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, queries, systems, events, states, relations, derives, prefabs, scenes, 3D engine, particles, tweens, animations, physique library, SIMD, parallel for, retained UI, profiling), design their gameplay and keep their HUD minimal, and test them headlessly with scripted input, screenshots and state dumps. Use for any .ecs gameplay, scene, physics or HUD work.
 ---
 
 # RECS game development
@@ -9,12 +9,22 @@ This page is enough for a small game. Read a reference only when the task needs 
 
 | File | Read it for |
 | --- | --- |
+| [references/design.md](references/design.md) | **Before creating a game or adding a mechanic or HUD**: gameplay in the world, HUD and text budgets, icon prompts |
 | [references/language.md](references/language.md) | Full syntax, types, queries, `Buffer<T>`, SIMD, publication, phases, derives, event filters |
 | [references/scenes.md](references/scenes.md) | Prefab composition, `expose`, driven assemblies, detailed geometry, colors, believable crowds |
 | [references/meshes.md](references/meshes.md) | Custom objects: `mesh`, one recipe per part, `recs mesh` previews |
 | [references/engine.md](references/engine.md) | Lights, water, particles, trails, audio, math, input codes, tweens, physics |
 | [references/ui.md](references/ui.md) | Controls, layout, themes, lists, UI events |
 | [references/patterns.md](references/patterns.md) | Ready code: round cleanup, fixed step, weapons, damage, AI, picking, waves |
+
+## Design rules
+
+Gameplay over UI. Details and example in [references/design.md](references/design.md).
+
+- The player goes to places and acts on real 3D objects. A menu never replaces an object that could exist in the scene.
+- State shows on the object: light, movement, sound, particles, quantity.
+- HUD: 3 permanent elements at most, in the corners, icon + number. The view stays free.
+- Text: icons first, then a word. 5 words at most outside dialogue. Never explain what the scene shows.
 
 ## Work loop
 

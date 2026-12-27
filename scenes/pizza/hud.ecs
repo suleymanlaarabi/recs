@@ -51,6 +51,11 @@ derive stepIcon = if lot { IconName.Store } else { match task {
 } };
 derive insideShop = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
 derive showTicket = (insideShop || holding >= 0) && !lot && !nearby.staff[nearby.current] && !shopping && task != Task.Wait;
+prefab Trait(const icon: IconName) : Row {
+    gap: 6 align: Center
+    Icon { name: icon size: 21 color: #ffdb77 }
+    slot children
+}
 screen : Window {
     relative_mouse: true
     title: "Forno • Pizza Factory"
@@ -97,6 +102,30 @@ screen : Window {
                 Icon { name: bind stepIcon size: 25 color: #ffdb77 }
                 Text { value: bind action weight: 700 size: 20 color: #fff3cc }
                 Text { value: bind if close { if lot && Progress.cash < landCost { "-${landCost-Progress.cash}" } else { if !lot && isWaiting { "…" } else { "[ E ]" } } } else { if metres == 0 { "{direction}  Turn" } else { "{direction}  {metres} m" } } color: #99ffcf size: 20 weight: 800 }
+            }
+        }
+        Row { position: Absolute bottom: 20 left: 0 width: 100% justify: Center
+            visibility: bind if (met.lane >= 0 || boss.shown) && !showTicket { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            Row { background: #123631f5 radius: 16 padding: {11,18} gap: 14 align: Center
+                Icon { name: bind if boss.shown { IconName.Store } else { IconName.ChefHat } size: 25 color: #ffdb77 }
+                Text { value: bind if boss.shown { boss.name } else { "{met.name}  {met.level}" } weight: 800 size: 20 color: #fff3cc }
+                Text { visibility: bind if boss.shown { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                    value: bind boss.plan weight: 700 size: 20 color: #99ffcf }
+                Row { visibility: bind if boss.shown { UiVisibility.Collapsed } else { UiVisibility.Visible } gap: 14 align: Center
+                    Trait(icon: IconName.Footprints) {
+                        Text { value: bind "{met.speed/10}.{met.speed%10}" weight: 800 size: 20 color: #fff3cc }
+                        Text { value: bind if met.pace { "[ 1 ]" } else { "" } weight: 800 size: 18 color: #99ffcf }
+                    }
+                    Trait(icon: IconName.Hand) {
+                        Text { value: bind "{met.prep/10}.{met.prep%10} s" weight: 800 size: 20 color: #fff3cc }
+                        Text { value: bind if met.hands { "[ 2 ]" } else { "" } weight: 800 size: 18 color: #99ffcf }
+                    }
+                    Trait(icon: IconName.Package) {
+                        Text { value: bind "×{met.load}" weight: 800 size: 20 color: #fff3cc }
+                        Text { value: bind if met.more { "[ 3 ]" } else { "" } weight: 800 size: 18 color: #99ffcf }
+                    }
+                    Text { value: bind giftName(met.gift) weight: 700 size: 18 color: bind if met.level >= GIFT_LEVEL { #ffc642 } else { #7f9c92 } }
+                }
             }
         }
         AimDot {}

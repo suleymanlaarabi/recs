@@ -53,6 +53,11 @@ system Service after DirectStaff {
                 if q.step == Task.Order && (act || express) {
                     q.step = Task.Dough;
                     q.started = time.elapsed;
+                    if automatic && b.trays[lane][kind] > 0 {
+                        b.trays[lane][kind] -= 1;
+                        q.premium = b.rewards[kind];
+                        q.step = Task.Serve;
+                    }
                     if !express { b.tills[lane] = q; continue; }
                 }
                 if q.step == Task.Dough {
@@ -64,6 +69,13 @@ system Service after DirectStaff {
                         q.premium = b.rewards[kind];
                         q.step = Task.Serve;
                         if manual { b.taken = kind; holding = b.number; }
+                        else {
+                            // Take more for the next guests, but leave one for a colleague.
+                            let room = loadOf(b.crew[lane],profile(b.number,lane))-1-carried(b.trays[lane]);
+                            let extra = max(0,min(room,b.bins[kind]-1));
+                            b.trays[lane][kind] += extra;
+                            b.bins[kind] -= extra;
+                        }
                     }
                 } else if q.step == Task.Serve {
                     if rack && b.taken == kind && key_pressed(Key.R) {
@@ -100,8 +112,28 @@ system Service after DirectStaff {
                         if b.campaign == Campaign.Dining && q.table > 0 { tip += 15; }
                         if b.campaign == Campaign.Express && q.table == 0 && time.elapsed-q.started < 16s { tip += 28; }
                         if b.campaign == Campaign.Specials { tip += 22; }
+                        if automatic {
+                            let who = profile(b.number,lane);
+                            mut m = copy(b.crew[lane]);
+                            if q.table > 0 && gifted(m,who,Gift.Charm) { tip += 14; }
+                            if q.table == 0 && gifted(m,who,Gift.Rush) { tip += 18; }
+                            if special(q.recipe) && gifted(m,who,Gift.Gourmet) { tip += 20; }
+                            let rank = levelOf(m);
+                            m.xp += 1;
+                            mut mate: i32 = 0;
+                            while mate < VENUES[b.number].lanes {
+                                if mate != lane && b.staff[mate] && gifted(b.crew[mate],profile(b.number,mate),Gift.Mentor) { m.xp += 1; }
+                                mate += 1;
+                            }
+                            b.crew[lane] = m;
+                            if levelOf(m) > rank { emit Built(t.position+from_xz(goal,1.9)); }
+                        }
                         receipt = (base+tip+q.premium as i64)*Progress.multiplier;
                         if Progress.awards[4] { receipt += receipt/4; }
+                        // A manager with plans keeps a third for the shop.
+                        let share = if b.manager && b.wanted > 0 { receipt/3 } else { 0i64 };
+                        b.budget += share;
+                        receipt -= share;
                         Progress.cash += receipt;
                         paidAt = time.elapsed;
                         if q.table > 0 {

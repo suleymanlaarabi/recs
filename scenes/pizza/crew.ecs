@@ -1,0 +1,125 @@
+// Every employee has a name, a temperament and a gift. Pizzas served bring
+// levels, and each level is one point to train in person.
+enum Gift { Charm, Rush, Gourmet, Mentor }
+enum Skill { Pace, Hands, Load }
+// Speed in decimetres per second, handling time in tenths of a second.
+struct Profile(face: i32, speed: i32, prep: i32, load: i32, gift: Gift)
+const FIRST = [0,2,5,10,16];
+const CREW = [
+    Profile {0,40,9,1,Gift.Charm}, Profile {1,44,11,1,Gift.Rush},
+    Profile {6,37,8,1,Gift.Gourmet}, Profile {3,42,10,1,Gift.Charm}, Profile {7,36,10,2,Gift.Mentor},
+    Profile {4,45,10,1,Gift.Rush}, Profile {9,38,8,1,Gift.Charm}, Profile {8,36,9,2,Gift.Gourmet},
+    Profile {5,43,11,1,Gift.Mentor}, Profile {12,40,9,1,Gift.Charm},
+    Profile {11,35,8,2,Gift.Gourmet}, Profile {13,46,11,1,Gift.Rush}, Profile {15,41,9,1,Gift.Charm},
+    Profile {18,39,8,1,Gift.Mentor}, Profile {17,37,9,2,Gift.Rush}, Profile {19,43,10,1,Gift.Gourmet},
+    Profile {14,38,7,1,Gift.Gourmet}, Profile {2,45,9,1,Gift.Rush}, Profile {10,37,9,2,Gift.Charm},
+    Profile {4,44,10,1,Gift.Mentor}, Profile {6,36,7,2,Gift.Gourmet}, Profile {3,42,9,1,Gift.Charm},
+    Profile {5,47,11,1,Gift.Rush}, Profile {8,40,8,2,Gift.Gourmet}
+];
+inline const fn profile(store: i32, lane: i32) -> Profile { return CREW[FIRST[store]+lane]; }
+inline const fn crewName(store: i32, lane: i32) -> string {
+    let who = FIRST[store]+lane;
+    return match who {
+        0 => "Luigi", 1 => "Sofia", 2 => "Marco", 3 => "Nina", 4 => "Paolo", 5 => "Elena", 6 => "Dario", 7 => "Rosa",
+        8 => "Enzo", 9 => "Carla", 10 => "Bruno", 11 => "Giulia", 12 => "Tito", 13 => "Livia", 14 => "Fabio", 15 => "Alba",
+        16 => "Silvio", 17 => "Irene", 18 => "Renzo", 19 => "Chiara", 20 => "Aldo", 21 => "Marta", 22 => "Vito", _ => "Bianca"
+    };
+}
+inline const fn uniform(face: i32) -> Look {
+    let p = PEOPLE[face];
+    return Look {p.skin,p.hair,RED,STEEL,MILK,Outfit.Cap,p.height,p.build,p.pace};
+}
+inline const fn giftName(g: Gift) -> string {
+    return match g { Charm => "Charmer", Rush => "Sprinter", Gourmet => "Gourmet", Mentor => "Mentor" };
+}
+
+struct Member(xp: i32 = 0, pace: i32 = 0, hands: i32 = 0, load: i32 = 0)
+const ROOKIES: [Member; 8] = [for i in 0..8 { Member {} }];
+const NO_TRAYS: [[i32; 4]; 8] = [for i in 0..8 { [0,0,0,0] }];
+const TOP_LEVEL = 10;
+const GIFT_LEVEL = 4;
+// Level n starts at 5, 15, 30, 50... pizzas.
+inline const fn threshold(level: i32) -> i32 { return level*(level-1)*5/2; }
+inline fn levelOf(m: Member) -> i32 {
+    mut level = 1;
+    while level < TOP_LEVEL && m.xp >= threshold(level+1) { level += 1; }
+    return level;
+}
+inline fn points(m: Member) -> i32 { return levelOf(m)-1-m.pace-m.hands-m.load; }
+inline fn gifted(m: Member, p: Profile, gift: Gift) -> bool { return p.gift == gift && levelOf(m) >= GIFT_LEVEL; }
+inline const fn speedOf(m: Member, p: Profile) -> i32 { return p.speed+4*m.pace; }
+inline const fn prepOf(m: Member, p: Profile) -> i32 { return p.prep-m.hands; }
+inline const fn loadOf(m: Member, p: Profile) -> i32 { return p.load+m.load; }
+inline const fn limit(s: Skill) -> i32 { return if s == Skill.Load { 2 } else { 4 }; }
+inline const fn trained(m: Member, s: Skill) -> i32 { return match s { Pace => m.pace, Hands => m.hands, Load => m.load }; }
+
+event Train(store: i32, lane: i32, skill: Skill)
+on Train(e) {
+    for &mut b: Branch, t: Transform3d {
+        if b.number != e.store { continue; }
+        mut m = copy(b.crew[e.lane]);
+        if !b.staff[e.lane] || points(m) <= 0 || trained(m,e.skill) >= limit(e.skill) { continue; }
+        match e.skill { Pace => { m.pace += 1; }, Hands => { m.hands += 1; }, Load => { m.load += 1; } }
+        b.crew[e.lane] = m;
+        emit Built(t.position+from_xz(counter(e.lane),1.6));
+    }
+}
+
+// Physical codes of the digits 1, 2 and 3.
+const TRAIN_KEYS: [u16; 3] = [30,31,32];
+// Look at an employee to meet them: 1, 2 and 3 spend a waiting point.
+struct Met(lane: i32 = -1, name: string = "", level: i32 = 0, points: i32 = 0, speed: i32 = 0, prep: i32 = 0,
+           load: i32 = 0, gift: Gift = Gift.Charm, pace: bool = false, hands: bool = false, more: bool = false)
+mut met = Met {};
+system MeetEmployee after FocusInteraction before DirectStaff {
+    mut seen = Met {};
+    if let s = focus[Server] {
+        if captured && holding < 0 && nearby.staff[s.lane] {
+            let m = copy(nearby.crew[s.lane]);
+            let p = profile(nearby.number,s.lane);
+            let left = points(m);
+            seen = Met {s.lane,crewName(nearby.number,s.lane),levelOf(m),left,speedOf(m,p),prepOf(m,p),loadOf(m,p),p.gift,
+                        left > 0 && m.pace < limit(Skill.Pace),left > 0 && m.hands < limit(Skill.Hands),left > 0 && m.load < limit(Skill.Load)};
+            if key_pressed(TRAIN_KEYS[0]) { emit Train(nearby.number,s.lane,Skill.Pace); }
+            else if key_pressed(TRAIN_KEYS[1]) { emit Train(nearby.number,s.lane,Skill.Hands); }
+            else if key_pressed(TRAIN_KEYS[2]) { emit Train(nearby.number,s.lane,Skill.Load); }
+        }
+    }
+    met = seen;
+}
+
+// The tag above the cap turns gold while a point waits.
+relation WornBy() exclusive
+struct NameTag(name: string, level: i32 = 1, ready: bool = false)
+tag Satchel()
+struct Spare(rank: i32)
+// The bag on the back holds the pizzas taken ahead for the next guests.
+prefab HotBag : Spatial {
+    Cube { position: {0,1.0,-0.31} scale: {0.46,0.4,0.33} color: #e8a52c }
+    Cube { position: {0,0.96,-0.484} scale: {0.3,0.12,0.03} color: MILK }
+    for s in [-1,1] { Cube { position: {s*0.15,1.1,0.146} scale: {0.045,0.3,0.03} color: #e8a52c } }
+}
+prefab SparePizza : Spatial {
+    Cube { scale: {0.38,0.06,0.27} color: #b97643 }
+    Cube { position: {0,0.034,0} scale: {0.4,0.014,0.29} color: MILK }
+}
+inline const fn carried(tray: [i32; 4]) -> i32 { return tray[1]+tray[2]+tray[3]; }
+system ShowCrew after Service {
+    for &mut s: Server, b: Branch of ChildOf {
+        if !b.staff[s.lane] { continue; }
+        let m = copy(b.crew[s.lane]);
+        s.load = loadOf(m,profile(b.number,s.lane));
+        s.spare = carried(b.trays[s.lane]);
+        s.level = levelOf(m);
+        s.ready = points(m) > 0;
+    }
+    for Satchel, &mut v: Visible, s: Server of WornBy { v.shown = s.load > 1; }
+    for spare: Spare, &mut v: Visible, s: Server of WornBy { v.shown = spare.rank < s.spare; }
+    for &mut badge: NameTag, &mut text: Text3d, s: Server of WornBy {
+        if badge.level == s.level && badge.ready == s.ready { continue; }
+        badge.level = s.level;
+        badge.ready = s.ready;
+        text.value = "{badge.name}  {s.level}";
+        text.color = if s.ready { #ffc642 } else { MILK };
+    }
+}

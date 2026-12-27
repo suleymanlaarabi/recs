@@ -8,6 +8,8 @@ use "./interior.ecs";
 use "./collision.ecs";
 use "./service.ecs";
 use "./staff.ecs";
+use "./crew.ecs";
+use "./manager.ecs";
 use "./dispatch.ecs";
 use "./hud.ecs";
 use "./settings.ecs";
@@ -55,7 +57,11 @@ struct Branch(number: i32, purchased: bool = false, open: bool = false,
               meals: [Recipe; 16] = INITIAL_MEALS,
               eaten: [duration; 16] = INITIAL_EATEN,
               // Registers run by a server, and whether the shop trades without the player.
-              staff: [bool; 8] = NO_STAFF, staffed: bool = false, progress: i32 = 0, campaign: Campaign = Campaign.Regular,
+              staff: [bool; 8] = NO_STAFF, staffed: bool = false,
+              crew: [Member; 8] = ROOKIES, trays: [[i32; 4]; 8] = NO_TRAYS,
+              // The manager saves a share of the sales for the next purchase.
+              manager: bool = false, budget: i64 = 0, wanted: i64 = 0, plan: Offer = Offer {Purchase.Table,0},
+              progress: i32 = 0, campaign: Campaign = Campaign.Regular,
               bins: [i32; 4] = EMPTY_RACK, rewards: [i32; 4] = EMPTY_RACK,
               taken: i32 = 0, loaded: duration = 0ns, chain: i32 = 0,
               // Tickets already promised, and the resident being called this frame.
