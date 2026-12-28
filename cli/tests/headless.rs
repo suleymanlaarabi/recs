@@ -550,3 +550,77 @@ app : Window {
     assert_eq!(at(66, 80), [0x19, 0x64, 0x4f]);
     assert_eq!(at(6, 80), [0xe5, 0xeb, 0xf0]);
 }
+
+/// `bind:` writes any place a program can write: a field, an element, a record
+/// of an array or the component of an entity that can change or go away.
+#[test]
+fn controls_edit_the_place_they_are_bound_to() {
+    let game = Fixture(std::env::temp_dir().join(format!("recs-place-{}", std::process::id())));
+    fs::create_dir_all(&game.0).unwrap();
+    fs::write(game.0.join("game.ecs"), PLACES).unwrap();
+    let out = run(&game, &["--ticks", "8"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "too 8.25
+8.25mm 1.5 7 200 10 11 12 10 11 12 
+8.25 false Checks chain
+1.5 7 200 10 12
+0 off 4
+"
+    );
+}
+const PLACES: &str = r#"
+use ui;
+enum Kind { Plain, Dots, Checks }
+struct Line(thick: f32 = 4, kind: Kind = Kind.Plain)
+struct Cord(size: f32 = 3, both: bool = true, line: Line = Line {}, name: string = "rope", bends: Buffer<Vec2>)
+struct Top(cover: f32 = 0.5)
+cordA { Cord: {} }
+mut picked: entity = cordA;
+mut figure: [f32; 3] = [1, 2, 3];
+mut top: Top = Top {};
+mut count: u32 = 4;
+mut color: Color = #102030;
+prefab Setting : SliderField { min: 0 max: 2 }
+prefab Trait(const n: u32) : Column { s : SliderField(bind: figure[n]) { label: "t" } }
+app : Window { root : Root {
+  a : SliderField(bind: picked[Cord].size) { label: "size" unit: "mm" on SliderRequested(e) { if e.value > 4 { println("too {e.value}"); } } }
+  b : Switch(bind: picked[Cord].both) { label: "both" }
+  k : Select(bind: picked[Cord].line.kind) {}
+  s : TextInput(bind: picked[Cord].name) {}
+  c : Setting(bind: top.cover) { label: "cover" }
+  i : SliderField(bind: count) { label: "count" min: 0 max: 9 step: 1 }
+  r : SliderField(bind: color.r) { label: "red" min: 0 max: 255 step: 1 }
+  for n in 0..3 { SliderField(bind: figure[n]) { label: "f{n}" } }
+  for n in 0..3 { Trait(n: n) {} }
+} }
+mut t: u32 = 0;
+system Go {
+    t += 1;
+    if t == 2 {
+        emit SliderRequested(app.root.a, 8.25);
+        emit ToggleRequested(app.root.b, false);
+        emit OptionRequested(app.root.k, 2);
+        emit EditRequested(app.root.s, "chain");
+        emit SliderRequested(app.root.c, 1.5);
+        emit SliderRequested(app.root.i, 6.7);
+        emit SliderRequested(app.root.r, 200);
+        for id: entity, p: __UiPlace { emit SliderRequested(id, p.first as f32 + 10); }
+    }
+    if t == 5 {
+        mut shown = "";
+        for r: __UiRange, u: __UiUnit { shown = "{shown}{r.value}{u.unit} "; }
+        println(shown);
+        if let c = cordA[Cord] { println("{c.size} {c.both} {c.line.kind} {c.name}"); }
+        println("{top.cover} {count} {color.r} {figure[0]} {figure[2]}");
+        despawn cordA;
+    }
+    if t == 7 {
+        mut off: u32 = 0;
+        for c: UiControl { if c.disabled { off += 1; } }
+        println("0 off {off}");
+        emit SliderRequested(app.root.a, 3);
+    }
+}
+"#;

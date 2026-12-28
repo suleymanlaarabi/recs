@@ -425,17 +425,6 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut children = Vec::new();
         let mut aliases = Vec::new();
         let mut handlers = Vec::new();
-        if self.ast.ui.is_some()
-            && self.ast.persist_import.is_some()
-            && let Some(pos) = args
-                .iter()
-                .position(|arg| arg.name.is_some_and(|n| self.is(n, "bind")))
-        {
-            let target = args.remove(pos).value;
-            let widget = base.unwrap_or(name);
-            let f = self.bound_setting(target)?;
-            self.setting_control(widget, target, &f, &mut handlers, &mut children)?;
-        }
         let parsed = self.nested(|p| {
             while !p.eat(Kind::RBrace) {
                 if p.partial && p.at(Kind::Eof) {

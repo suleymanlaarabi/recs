@@ -1583,6 +1583,15 @@ system start in Startup {
     let old = m.points.count; let faces = m.faces.count;
     mesh_append(&mut m, &tube);
     println("{whole(&m)} {m.points.count == old + tube.points.count} {m.faces[faces][0] >= old}");
+    // Smaller faces around one corner: the same shape, without a gap.
+    mut fine = grid(2);
+    mut near: Buffer<bool> = [];
+    for p in fine.points { near.push(p.x == 0 && p.y == 0); }
+    mesh_refine(&mut fine, &near);
+    let round = mesh_rims(&fine);
+    mut far: f32 = 0;
+    for i, u in fine.uvs { far = max(far, abs(u.x - fine.points[i].x * 2)); }
+    println("{whole(&fine)} {fine.points.count} {fine.faces.count} {fine.moves.count} {round.ends.count} {round.points.count} {abs(area(&fine) - 1) < 0.00001} {far < 0.0001}");
 }
 "#;
     fs::write(fixture.0.join("tools.ecs"), source).unwrap();
@@ -1592,12 +1601,16 @@ system start in Startup {
         assert!(output.status.success(), "{errors}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "40 1\ntrue 2 true true\ntrue 2 1.2 1.3 24\nfalse false true\n0 2\ntrue 0.5 true\n0 48\ntrue true true\n",
+            "40 1\ntrue 2 true true\ntrue 2 1.2 1.3 24\nfalse false true\n0 2\ntrue 0.5 true\n0 48\ntrue true true\ntrue 12 12 15 1 10 true true\n",
             "{level}"
         );
     }
     for (name, call) in [
         ("keep", "mut k: Buffer<f32> = [1]; mesh_cut(&mut m, &k);"),
+        (
+            "near",
+            "mut n: Buffer<bool> = []; n.push(true); mesh_refine(&mut m, &n);",
+        ),
         (
             "floor",
             "mut f: Buffer<MeshFloor> = [MeshFloor {}]; mesh_relax(&mut m, &f, 1);",

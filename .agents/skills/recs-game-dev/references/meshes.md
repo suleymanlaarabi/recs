@@ -137,6 +137,6 @@ system wave {
   ```
 
   `pose.bones` holds one transform per bone, positions included, or nothing for the rest pose. In a struct value a rotation is a `Quat`: use `axis_angle` or `rotation_euler`, not three angles. `examples/mesh-instances.ecs` shows all of it.
-- Do not write topology by hand. On a `MeshData`, in a local or a component: `mesh_cut(&mut m, &keep)` with one number per point, `mesh_relax`, `mesh_tube`, `mesh_append`, `mesh_rims`, `mesh_at(&m, &hit)`, `mesh_bake(&m, &pose)`; questions `shape_hit(&m, ray)`, `shape_near`, `shape_bounds`.
-- Editors: `scenes/libs/curve` (smooth edges), `orbit` (camera), `handles` (points to drag), and `save.mark()/undo()/redo()/copy(id)` on `save` groups whose records hold buffers. `scenes/studio` uses all of them. Buffers cannot be watched by `when changed`: count their edits in a global.
+- Do not write topology by hand. On a `MeshData`, in a local or a component: `mesh_cut(&mut m, &keep)` with one number per point, `mesh_refine(&mut m, &near)` for smaller faces along that limit first, `mesh_relax`, `mesh_tube`, `mesh_append`, `mesh_rims`, `mesh_at(&m, &hit)`, `mesh_bake(&m, &pose)`; questions `shape_hit(&m, ray)`, `shape_near`, `shape_bounds`.
+- Editors: `scenes/libs/curve` (smooth edges), `orbit` (camera), `handles` (points to drag), and `save.mark()/undo()/redo()/copy(id)` on `save` groups whose records hold buffers. What the user places is an entity: `persist Cord; persist CordItem;` saves the spawned instances, their buffers and the entities they name, and steps cover them. `scenes/studio` uses all of them. Buffers cannot be watched by `when changed`: count their edits in a global.
 - Use `mesh` for shapes that never change: they are built at compile time.

@@ -1,0 +1,273 @@
+use engine;
+use path;
+use "./design.ecs";
+
+// What the designer places on the form: cords, pins and cut-outs. Each one is an
+// entity, and the design saves and undoes it with its buffers and what it holds to.
+
+// Its mirror image too.
+struct Both(yes: bool = true)
+// Without a color of its own, a part takes that of the edges.
+struct Tint(own: bool = false, color: Color = #f2c14e)
+// Each kind starts with sizes that suit it.
+const LINE_SIZE: [f32; 5] = [5, 3, 7, 14, 8];
+const LINE_THICK: [f32; 5] = [3, 3, 1.6, 2, 1.5];
+
+// Where a cord or a pin holds: a free place, a corner or an edge of the cloth, or
+// a pin. It follows what it holds to. `at` is a place, or the side for a corner
+// and a pin, or the angle for an edge.
+enum Hold { Place, Corner, Edge, Pin }
+enum Corner { CupTop, CupSide, CupFront, TopBack, FrontSide, BackSide }
+const CORNERS: u32 = 6;
+nobody {}
+struct Join(hold: Hold = Hold.Place, index: u32 = 0, at: Vec2 = Vec2 {}, pin: entity = nobody)
+fn corner(n: Corner) -> Join { return Join {Hold.Corner, n as u32, Vec2 {1, 0}}; }
+fn at_pin(id: entity, side: f32) -> Join { return Join {Hold.Pin, 0, Vec2 {side, 0}, id}; }
+fn at_edge(edge: u32, angle: f32) -> Join { return Join {Hold.Edge, edge, Vec2 {angle, 0}}; }
+fn place(angle: f32, height: f32) -> Join { return Join {at: Vec2 {angle, height}}; }
+
+// What a ready set puts on: another one takes its place.
+enum Role { Free, Straps, Closing, Sides }
+// A line over the skin through its `bends`. With `laces`, it goes to and fro between the
+// two sides that many times.
+struct Cord(role: Role = Role.Free, start: Join = Join {}, end: Join = Join {}, laces: f32 = 0, bends: Buffer<Vec2>)
+enum PinKind { Ring, Bow, Bead, Heart, Star, Flower, Button }
+// `size` is the whole width, in millimetres.
+struct Pin(role: Role = Role.Free, kind: PinKind = PinKind.Ring, at: Join = Join {}, size: f32 = 18)
+const PIN_SIZE: [f32; 7] = [18, 50, 12, 24, 26, 26, 16];
+// Openings in the cloth: width and height in millimetres, then degrees.
+enum HoleShape { Circle, Drop, Diamond, Heart, Slit }
+struct Hole(shape: HoleShape = HoleShape.Circle, at: Vec2 = Vec2 {}, size: Vec2 = Vec2 {40, 40}, turn: f32 = 0)
+// Whether the `Line` of an opening goes around it, or the hem of the other edges.
+struct Border(own: bool = false, frill: Vec2 = Vec2 {0, 14})
+
+prefab CordItem { Cord: {} Line: {} Tint: {} Both: {} }
+prefab PinItem { Pin: {} Tint: {} Both: {} }
+prefab HoleItem { Hole: {} Border: {} Line: {} Tint: {} Both: {} }
+// On its way to another design, see `clip_piece`.
+struct Clipped(bottom: bool = false)
+prefab ClippedCord : CordItem { Clipped: {} }
+prefab ClippedPin : PinItem { Clipped: {} }
+query Cords(id: entity, cord: Cord, line: Line, tint: Tint, both: Both, !Clipped)
+query Pins(id: entity, pin: Pin, tint: Tint, both: Both, !Clipped)
+query Holes(id: entity, hole: Hole, border: Border, line: Line, tint: Tint, both: Both)
+
+// Counts the changes of what is placed, whoever makes them.
+mut cord_edits: u32 = 0; // cords and pins
+mut hole_edits: u32 = 0;
+mut border_edits: u32 = 0;
+mut cords_were: u32 = 0;
+mut holes_were: u32 = 0;
+system Notice before Refit {
+    // An opening without a border of its own shows that of the edges.
+    for id, hole, border, line, tint, both in Holes {
+        if border.own { continue; }
+        let low = hole.at.y < (UNDERBUST + HIPS) / 2 && !Design.one_piece;
+        let hem = (if low { Design.bottom_look.hem } else { Design.top_look.hem }) * 2;
+        line = Line {size: hem, thick: min(hem, 3.2)};
+        border.frill = if low { Design.bottom_frill } else { Design.top_frill };
+    }
+    mut some = cords_were != Cords.count + Pins.count;
+    cords_were = Cords.count + Pins.count;
+    for c: changed Cord { some = true; }
+    for p: changed Pin { some = true; }
+    for l: changed Line, Cord { some = true; }
+    for t: changed Tint, !Hole { some = true; }
+    for b: changed Both, !Hole { some = true; }
+    if some { cord_edits += 1; }
+    some = holes_were != Holes.count;
+    holes_were = Holes.count;
+    for h: changed Hole { some = true; }
+    for b: changed Both, Hole { some = true; }
+    if some { hole_edits += 1; }
+    some = false;
+    for b: changed Border { some = true; }
+    for l: changed Line, Hole { some = true; }
+    for t: changed Tint, Hole { some = true; }
+    if some { border_edits += 1; }
+}
+
+// The cords of a role share a style: the first one speaks for all.
+struct Style(line: Line = Line {}, tint: Tint = Tint {})
+fn style_of(role: Role) -> Style {
+    for id, cord, line, tint, both in Cords { if cord.role == role { return Style {line, tint}; } }
+    return Style {};
+}
+fn tie(role: Role, start: Join, end: Join) -> Cord { return Cord {role: role, start: start, end: end}; }
+fn through(c: &mut Cord, angle: f32, height: f32) { c.bends.push(Vec2 {angle, height}); }
+fn lay_on(cord: Cord, style: &Style) -> entity { return spawn CordItem { Cord: cord Line: style.line Tint: style.tint }; }
+fn pin_on(role: Role, kind: PinKind, at: Join, size: f32) -> entity { return spawn PinItem { Pin: {role, kind, at, size} }; }
+
+// The cords stay where the pin was.
+fn remove_pin(gone: entity) {
+    if let was = gone[Pin] {
+        for id, cord, line, tint, both in Cords {
+            if cord.start.hold == Hold.Pin && cord.start.pin == gone { cord.start = on_side(&was.at, cord.start.at.x); }
+            if cord.end.hold == Hold.Pin && cord.end.pin == gone { cord.end = on_side(&was.at, cord.end.at.x); }
+        }
+        despawn gone;
+    }
+}
+fn on_side(j: &Join, side: f32) -> Join {
+    mut out = j;
+    if side < 0 { out.at.x = -out.at.x; }
+    return out;
+}
+// A thing goes at the end of the body, and leaves its role at once.
+// What the same body has just laid is not there yet: lay each role once.
+fn take_off(role: Role) {
+    for id, cord, line, tint, both in Cords { if cord.role == role { cord.role = Role.Free; despawn id; } }
+    for id, pin, tint, both in Pins { if pin.role == role { pin.role = Role.Free; remove_pin(id); } }
+}
+fn take_all_off() {
+    for id, cord, line, tint, both in Cords { cord.role = Role.Free; despawn id; }
+    for id, pin, tint, both in Pins { pin.role = Role.Free; despawn id; }
+    for id, hole, border, line, tint, both in Holes { despawn id; }
+}
+
+// Ready straps for the top. New ones look like the last ones.
+const STRAP_SETS: u32 = 5;
+const STRAP_SET_NAMES: [string; STRAP_SETS] = ["None", "Neck", "Shoulders", "Crossed", "Rings"];
+fn wear_straps(set: u32) { let style = style_of(Role.Straps); wear_straps(set, &style); }
+fn wear_straps(set: u32, style: &Style) {
+    take_off(Role.Straps);
+    let top = corner(Corner.CupTop);
+    if set == 1 {
+        mut c = tie(Role.Straps, top, place(180, 1334));
+        through(&mut c, 54, 1262);
+        through(&mut c, 80, 1346);
+        through(&mut c, 128, 1346);
+        lay_on(c, &style);
+    } else if set == 2 { over_shoulder(top, corner(Corner.TopBack), &style); }
+    else if set == 3 { over_shoulder(top, Join {Hold.Corner, Corner.TopBack as u32, Vec2 {-1, 0}}, &style); }
+    else if set == 4 {
+        let ring = pin_on(Role.Straps, PinKind.Ring, place(43, 1222), 18);
+        lay_on(tie(Role.Straps, top, at_pin(ring, 1)), &style);
+        over_shoulder(at_pin(ring, 1), corner(Corner.TopBack), &style);
+    }
+}
+fn over_shoulder(from: Join, until: Join, style: &Style) {
+    mut c = tie(Role.Straps, from, until);
+    through(&mut c, 60, 1254);
+    through(&mut c, 90, 1290);
+    through(&mut c, 122, 1264);
+    lay_on(c, &style);
+}
+// An open top closes behind, and between the cups.
+fn close_top() { let style = style_of(Role.Closing); close_top(&style); }
+fn close_top(style: &Style) {
+    take_off(Role.Closing);
+    if Design.top.cut != TopCut.Triangle || Design.one_piece { return; }
+    let bow = pin_on(Role.Closing, PinKind.Bow, place(180, UNDERBUST + 16), 50);
+    lay_on(tie(Role.Closing, corner(Corner.CupSide), at_pin(bow, 1)), &style);
+    lay_on(tie(Role.Closing, corner(Corner.CupFront), at_edge(TOP_LOWER, 0)), &style);
+}
+// Ready sides for the bottom.
+const SIDE_SETS: u32 = 7;
+const SIDE_SET_NAMES: [string; SIDE_SETS] = ["Cloth", "Bows", "String", "Double", "Tied", "Rings", "High"];
+fn wear_sides(set: u32) {
+    let style = style_of(Role.Sides);
+    take_off(Role.Sides);
+    let opens = set > 1 && !Design.one_piece;
+    if opens != Design.open_sides { Design.open_sides = opens; settle(BOTTOM_UPPER); }
+    if set == 1 && !Design.one_piece { pin_on(Role.Sides, PinKind.Bow, at_edge(BOTTOM_UPPER, 90), 50); }
+    if !opens { return; }
+    let front = corner(Corner.FrontSide);
+    let back = corner(Corner.BackSide);
+    let waist = plain_edge(BOTTOM_UPPER);
+    let base = waist.points[1].y;
+    if set < 4 {
+        for n in 0..set - 1 {
+            mut c = tie(Role.Sides, front, back);
+            through(&mut c, 90, base + 24 + n as f32 * 38);
+            lay_on(c, &style);
+        }
+        return;
+    }
+    let kind = if set == 4 { PinKind.Bow } else { PinKind.Ring };
+    let hub = at_pin(pin_on(Role.Sides, kind, if set == 6 { place(78, 1036) } else { place(88, base + 24) }, if set == 4 { 50 } else if set == 5 { 32 } else { 18 }), 1);
+    lay_on(tie(Role.Sides, front, hub), &style);
+    lay_on(tie(Role.Sides, back, hub), &style);
+    if set == 6 { lay_on(tie(Role.Sides, hub, at_edge(TOP_LOWER, 74)), &style); }
+}
+
+// A piece on its way to another design: its settings, and copies of its cords and pins.
+struct Clip(full: bool = false, top: Top = Top {}, bottom: Bottom = Bottom {}, look: Look = Look {}, frill: Vec2 = Vec2 {},
+            sizes: [f32; 4] = [0; 4], open: bool = false, same: bool = true, moved: [Vec2; 16] = [Vec2 {}; 16], moved_right: [Vec2; 16] = [Vec2 {}; 16],
+            added: Buffer<Added>, added_right: Buffer<Added>)
+mut top_clip: Clip = Clip {};
+mut bottom_clip: Clip = Clip {};
+query ClippedCords(id: entity, cord: Cord, line: Line, tint: Tint, both: Both, clip: Clipped)
+query ClippedPins(id: entity, pin: Pin, tint: Tint, both: Both, clip: Clipped)
+fn of_piece(role: Role, bottom: bool) -> bool { return if bottom { role == Role.Sides } else { role == Role.Straps || role == Role.Closing }; }
+// The pin that takes the place of another one.
+struct Twin(old: entity, new: entity)
+fn retied(cord: &Cord, twins: &Buffer<Twin>) -> Cord {
+    mut out = copy(cord);
+    for t in twins {
+        if out.start.pin == t.old { out.start.pin = t.new; }
+        if out.end.pin == t.old { out.end.pin = t.new; }
+    }
+    return out;
+}
+fn clip_piece(bottom: bool) {
+    for id, cord, line, tint, both, clip in ClippedCords { if clip.bottom == bottom { despawn id; } }
+    for id, pin, tint, both, clip in ClippedPins { if clip.bottom == bottom { despawn id; } }
+    mut twins: Buffer<Twin> = [];
+    for id, pin, tint, both in Pins {
+        if of_piece(pin.role, bottom) { twins.push(Twin {id, spawn ClippedPin { Pin: pin Tint: tint Both: both Clipped: {bottom} }}); }
+    }
+    for id, cord, line, tint, both in Cords {
+        if of_piece(cord.role, bottom) { spawn ClippedCord { Cord: retied(&cord, &twins) Line: line Tint: tint Both: both Clipped: {bottom} }; }
+    }
+    if bottom { fill_clip(&mut bottom_clip, true); } else { fill_clip(&mut top_clip, false); }
+}
+fn fill_clip(c: &mut Clip, bottom: bool) {
+    c = Clip {};
+    c.full = true;
+    c.top = Design.top;
+    c.bottom = Design.bottom;
+    c.look = if bottom { Design.bottom_look } else { Design.top_look };
+    c.frill = if bottom { Design.bottom_frill } else { Design.top_frill };
+    c.sizes = if bottom { [Design.front, Design.between, Design.strip, Design.dip] } else { [Design.gap, Design.around, Design.side, Design.arch] };
+    c.open = Design.open_sides;
+    c.same = Design.same_sides;
+    let first = if bottom { BOTTOM_UPPER } else { TOP_UPPER };
+    for i in 0..DOTS * 2 { c.moved[i] = Design.moved[first * DOTS + i]; c.moved_right[i] = Design.moved_right[first * DOTS + i]; }
+    for a in Design.added { if a.edge / 2 == first / 2 { c.added.push(a); } }
+    for a in Design.added_right { if a.edge / 2 == first / 2 { c.added_right.push(a); } }
+}
+fn paste_piece(bottom: bool) {
+    if !(if bottom { bottom_clip.full } else { top_clip.full }) { return; }
+    if bottom { take_off(Role.Sides); pour_clip(&bottom_clip, true); }
+    else { take_off(Role.Straps); take_off(Role.Closing); pour_clip(&top_clip, false); }
+    mut twins: Buffer<Twin> = [];
+    for id, pin, tint, both, clip in ClippedPins {
+        if clip.bottom == bottom { twins.push(Twin {id, spawn PinItem { Pin: pin Tint: tint Both: both }}); }
+    }
+    for id, cord, line, tint, both, clip in ClippedCords {
+        if clip.bottom == bottom { spawn CordItem { Cord: retied(&cord, &twins) Line: line Tint: tint Both: both }; }
+    }
+}
+fn pour_clip(c: &Clip, bottom: bool) {
+    let first = if bottom { BOTTOM_UPPER } else { TOP_UPPER };
+    settle(first);
+    if bottom {
+        Design.bottom = c.bottom;
+        Design.front = c.sizes[0]; Design.between = c.sizes[1]; Design.strip = c.sizes[2]; Design.dip = c.sizes[3];
+        Design.open_sides = c.open;
+        Design.bottom_look = c.look;
+        Design.bottom_frill = c.frill;
+    } else {
+        Design.top = c.top;
+        Design.gap = c.sizes[0]; Design.around = c.sizes[1]; Design.side = c.sizes[2]; Design.arch = c.sizes[3];
+        Design.top_look = c.look;
+        Design.top_frill = c.frill;
+    }
+    Design.matching = false;
+    if !c.same { set_same_sides(false); }
+    for i in 0..DOTS * 2 { Design.moved[first * DOTS + i] = c.moved[i]; Design.moved_right[first * DOTS + i] = if c.same { c.moved[i] } else { c.moved_right[i] }; }
+    for a in c.added { Design.added.push(a); if c.same && !Design.same_sides { Design.added_right.push(a); } }
+    if !c.same { for a in c.added_right { Design.added_right.push(a); } }
+    added_edits += 1;
+}

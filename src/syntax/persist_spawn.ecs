@@ -1,30 +1,167 @@
-phase __kept_phase after Update
+// A saved instance has a number, which stays the same when it is spawned again.
+struct __KeptId(id: u32 = 0)
+mut __kept_last: u32 = 0;
+mut __kept_living: Buffer<entity> = []; // the instance of each number
+// Rows hold numbers where components hold instances. The bits of a number are
+// those of no entity. Both functions only change the type of the bits.
+fn __kept_bits(id: entity) -> u64 { return hash(id) as u64; }
+fn __kept_handle(bits: u64, type: entity) -> entity { return type; }
+fn __kept_name(id: entity) -> entity {
+    if let k = id[__KeptId] { return __kept_handle(k.id as u64, id); }
+    return __kept_handle(0, id);
+}
+fn __kept_instance(name: entity) -> entity {
+    let id = __kept_bits(name);
+    return if id < __kept_living.count as u64 { copy(__kept_living[id as u32]) } else { name };
+}
+fn __kept_lives(id: u32) -> bool {
+    if id < __kept_living.count {
+        if let k = __kept_living[id][__KeptId] { return k.id == id; }
+    }
+    return false;
+}
+fn __kept_meet(id: u32, instance: entity) {
+    while __kept_living.count <= id { __kept_living.push(__kept_handle(0, instance)); }
+    __kept_living[id] = instance;
+    __kept_last = max(__kept_last, id);
+}
+// Every instance has its number before a row names it.
+phase __kept_count after Update
+phase __kept_phase after __kept_count
 fn __kept_tree(root: entity) -> unit {
     for child: entity, (ChildOf, as parent) {
         if parent == root { __kept_tree(child); }
     }
     despawn root;
 }
+fn __kept_alone(root: entity) { despawn root; }
 // Repeated for each prefab whose spawned instances are saved. The generator
 // repeats __Component for each saved component of the prefab.
 tag __Kept()
 struct __KeptRow(__Component: __Component)
 mut __kept_rows: Buffer<__KeptRow> = [];
-fn __kept_restore() {
-    for id: entity, __Kept { __kept_drop(id); }
+mut __kept_ids: Buffer<u32> = []; // of each row
+mut __kept_slots: Buffer<u32> = []; // the row of each number, when it has one
+mut __kept_moved: u32 = 0;
+query __KeptAll(__Kept, __KeptId)
+fn __kept_row(id: u32) -> u32 {
+    if id < __kept_slots.count {
+        let at = copy(__kept_slots[id]);
+        if at < __kept_ids.count { if __kept_ids[at] == id { return at; } }
+    }
+    return __kept_ids.count;
+}
+fn __kept_place(id: u32, at: u32) {
+    while __kept_slots.count <= id { __kept_slots.push(0); }
+    __kept_slots[id] = at;
+}
+// Before the first tick of a slot without numbers, and after a slot is read.
+fn __kept_index() {
+    if __kept_ids.count != __kept_rows.count {
+        __kept_ids.clear();
+        for at in 0..__kept_rows.count { __kept_last += 1; __kept_ids.push(__kept_last); }
+    }
+    for at, id in __kept_ids { __kept_place(id, at); __kept_last = max(__kept_last, id); }
+    __kept_moved += 1;
+}
+// Another slot replaces every instance. A step back keeps those it knows.
+fn __kept_spawn(whole: bool) {
+    __kept_index();
+    for id: entity, __Kept, k: __KeptId {
+        if whole || __kept_row(k.id) == __kept_ids.count { __kept_drop(id); }
+    }
     mut at: u32 = 0;
-    while at < __kept_rows.count {
-        spawn __Prefab { __Component: copy(__kept_rows[at].__Component) };
+    while at < __kept_ids.count {
+        let id = copy(__kept_ids[at]);
+        if whole || !__kept_lives(id) { __kept_meet(id, spawn __Prefab { __KeptId: {id} }); }
         at += 1;
     }
 }
-system __kept_capture in __kept_phase {
+fn __kept_fill() {
     mut at: u32 = 0;
-    for __Kept, __value: __Component {
-        let row = __KeptRow { copy(__value) };
-        if at == __kept_rows.count { __kept_rows.push(row); }
-        else if __kept_rows[at] != row { __kept_rows[at] = row; }
+    while at < __kept_ids.count {
+        let instance = copy(__kept_living[__kept_ids[at]]);
+        __kept_put(instance, at);
         at += 1;
     }
-    if at < __kept_rows.count { __kept_rows.truncate(at); }
+}
+system __kept_enter in __kept_count {
+    for id: entity, __Kept, &mut k: changed __KeptId, __value: __Component {
+        if k.id == 0 { __kept_last += 1; k.id = __kept_last; __kept_meet(k.id, id); }
+        if __kept_row(k.id) == __kept_ids.count {
+            __kept_place(k.id, __kept_ids.count);
+            __kept_ids.push(k.id);
+            __kept_rows.push(__KeptRow { __kept_pack(&__value) });
+            __kept_moved += 1;
+        }
+    }
+    if __KeptAll.count < __kept_ids.count {
+        mut at = __kept_ids.count;
+        while at > 0 {
+            at -= 1;
+            if !__kept_lives(copy(__kept_ids[at])) { __kept_ids.remove(at); __kept_rows.remove(at); }
+        }
+        __kept_index();
+    }
+}
+// Repeated for each saved component of a prefab. Its text-free part is in the
+// row, its buffers follow each other in tables of their own.
+fn __kept_pack(value: &__Component) -> __Part {
+    mut part = copy(value);
+    return part;
+}
+fn __kept_unpack(at: u32) -> __Component {
+    mut value = copy(__kept_rows[at].__Component);
+    return value;
+}
+system __kept_take in __kept_phase {
+    mut some = false;
+    for __Kept, k: __KeptId, value: changed __Component {
+        some = true;
+        let at = __kept_row(k.id);
+        if at == __kept_ids.count { continue; }
+        let part = __kept_pack(&value);
+        if __kept_rows[at].__Component != part { __kept_rows[at].__Component = part; }
+    }
+}
+fn __kept_fits(at: u32, value: &__Component) -> bool { return __kept_pack(&value) == __kept_rows[at].__Component; }
+fn __kept_put(instance: entity, at: u32) {
+    if let &mut value = instance[__Component] {
+        if __kept_fits(at, &value) { return; }
+        value = __kept_unpack(at);
+    } else { instance.add(__Component, __kept_unpack(at)); }
+}
+// Repeated for each buffer of a saved component.
+mut __kept_items: Buffer<u32> = [];
+mut __kept_ends: Buffer<u32> = [];
+mut __kept_seen: u32 = 0;
+fn __kept_from(at: u32) -> u32 { if at == 0 { return 0; } return __kept_ends[at - 1]; }
+fn __kept_same(at: u32, value: &__Component) -> bool {
+    if at >= __kept_ends.count { return false; }
+    let from = __kept_from(at);
+    if value.__field.count != __kept_ends[at] - from { return false; }
+    for i, item in value.__field { if __kept_items[from + i] != item { return false; } }
+    return true;
+}
+fn __kept_gather(some: bool) {
+    if !some && __kept_seen == __kept_moved { return; }
+    __kept_seen = __kept_moved;
+    if __kept_ends.count == __kept_ids.count {
+        mut same = true;
+        for at, id in __kept_ids {
+            if let value = __kept_living[id][__Component] { same = same && __kept_same(at, &value); }
+        }
+        if same { return; }
+    }
+    __kept_items.clear();
+    __kept_ends.clear();
+    for id in __kept_ids {
+        if let value = __kept_living[id][__Component] { __kept_items.append(&value.__field); }
+        __kept_ends.push(__kept_items.count);
+    }
+}
+fn __kept_pour(at: u32, value: &mut __Component) {
+    if at >= __kept_ends.count { return; }
+    value.__field.clear();
+    for i in __kept_from(at)..__kept_ends[at] { value.__field.push(copy(__kept_items[i])); }
 }

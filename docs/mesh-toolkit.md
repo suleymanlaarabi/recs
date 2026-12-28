@@ -37,6 +37,7 @@ New file `src/native/runtime/mesh_tools.c`, linked only when used, like `mesh_qu
 
 | Call | Effect |
 | --- | --- |
+| `mesh_refine(&mut m, &near)` | `near: Buffer<bool>`, one value per point. Halves every side with an end that is true, for a finer cut there. |
 | `mesh_cut(&mut m, &keep)` | `keep: Buffer<f32>`, one value per point. Keeps the part where it is positive, with new points on the limit. Drops unused points. |
 | `mesh_rims(&m) -> MeshRims` | The open edges as loops: `points: Buffer<u32>`, `ends: Buffer<u32>`. |
 | `mesh_relax(&mut m, &floor, rounds)` | Tight cloth. Every point goes to the middle of its neighbors, never below its `floor`. A rim relaxes along itself. |
@@ -119,6 +120,8 @@ fn curve_at(c: &Curve, x: f32) -> f32
 fn curve_insert(c: &mut Curve, at: Vec2) -> u32
 fn curve_move(c: &mut Curve, i: u32, to: Vec2, gap: f32)  // stays `gap` away from its neighbors
 ```
+
+**`path`**: lines as `Buffer<TubeStop>`. `track_of` and `spot_at` give a place at a length, `path_even` smooths but keeps corners, `path_tighten` pulls a line over a surface, `lay_line` and `lay_ruffle` lay ribbons, chains, beads and ruffles along it. See its [README](../scenes/libs/path/README.md).
 
 **`orbit`**: `Camera3d { Orbit: {target: {0, 1, 0} distance: 2.7} }`. Drag, wheel and pan, limits as fields.
 

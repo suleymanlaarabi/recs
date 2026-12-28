@@ -12,9 +12,15 @@ typedef struct {
 } Step;
 static bool stepping;
 static Bytes *known; // each field as the last step left it
-static atomic_uchar *touched;
+// The bytes that writes touched since then. A write that moves the elements of
+// a buffer touches them all.
+typedef struct {
+    _Atomic size_t from, to;
+} Touched;
+static Touched *touched;
 static Step *steps;
-static unsigned step_count, step_capacity, step_at; // those from `step_at` can be redone
+static unsigned step_count, step_capacity,
+    step_at; // those from `step_at` can be redone
 static size_t step_size;
 
 static void drop_step(Step *s)
@@ -31,9 +37,13 @@ static void drop_steps(unsigned from)
     if (step_at > step_count)
         step_at = step_count;
 }
-static Bytes packed(Field *f)
+static void untouch(unsigned index)
 {
-    Bytes b = view(f);
+    atomic_store_explicit(&touched[index].from, SIZE_MAX, memory_order_relaxed);
+    atomic_store_explicit(&touched[index].to, 0, memory_order_relaxed);
+}
+static Bytes pack(Field *f, Bytes b)
+{
     if (*f->type != '{' && *f->type != '[')
         return copy_bytes(b);
     Bytes out = {alloc(b.size), b.size};
@@ -41,6 +51,7 @@ static Bytes packed(Field *f)
         transfer(f->type, (uint8_t *)b.data + at, (uint8_t *)out.data + at);
     return out;
 }
+static Bytes packed(Field *f) { return pack(f, view(f)); }
 // The active slot is another one: nothing leads back to the one before.
 static void forget_steps(void)
 {
@@ -52,29 +63,54 @@ static void forget_steps(void)
             continue;
         free(known[i].data);
         known[i] = packed(fields + i);
-        atomic_store_explicit(touched + i, 0, memory_order_relaxed);
+        untouch(i);
     }
 }
-static void touch_step(unsigned index)
+static void touch_step(unsigned index, size_t from, size_t length)
 {
-    if (stepping && !atomic_load_explicit(touched + index, memory_order_relaxed))
-        atomic_store_explicit(touched + index, 1, memory_order_relaxed);
+    if (!stepping)
+        return;
+    Touched *t = touched + index;
+    const size_t to = length && length < SIZE_MAX - from ? from + length : SIZE_MAX;
+    if (to == SIZE_MAX)
+        from = 0;
+    size_t old = atomic_load_explicit(&t->from, memory_order_relaxed);
+    while (from < old && !atomic_compare_exchange_weak_explicit(
+                             &t->from, &old, from, memory_order_relaxed, memory_order_relaxed)) {
+    }
+    old = atomic_load_explicit(&t->to, memory_order_relaxed);
+    while (to > old && !atomic_compare_exchange_weak_explicit(
+                           &t->to, &old, to, memory_order_relaxed, memory_order_relaxed)) {
+    }
 }
 static void end_step(void)
 {
     Step step = {0};
     for (unsigned i = 0; i < count; i++) {
-        if (fields[i].scope != SAVE || !atomic_load_explicit(touched + i, memory_order_relaxed))
+        Field *f = fields + i;
+        size_t from = atomic_load_explicit(&touched[i].from, memory_order_relaxed);
+        size_t to = atomic_load_explicit(&touched[i].to, memory_order_relaxed);
+        if (f->scope != SAVE || !to)
             continue;
-        atomic_store_explicit(touched + i, 0, memory_order_relaxed);
-        Bytes now = packed(fields + i), was = known[i];
+        untouch(i);
+        // Whole elements, as many as before the writes: the others are the same.
+        Bytes now = view(f), was = known[i];
+        const bool part = f->buffer && to != SIZE_MAX && now.size == was.size && from < now.size;
+        if (part) {
+            from -= from % f->stride;
+            to = to > now.size ? now.size : to + (f->stride - to % f->stride) % f->stride;
+            now = (Bytes){(uint8_t *)now.data + from, to - from};
+            was = (Bytes){(uint8_t *)was.data + from, to - from};
+        } else
+            from = 0;
+        now = pack(f, now);
         const uint8_t *a = was.data, *b = now.data;
         size_t least = was.size < now.size ? was.size : now.size, head = 0, tail = 0;
         while (head < least && a[head] == b[head])
             head++;
         while (tail < least - head && a[was.size - 1 - tail] == b[now.size - 1 - tail])
             tail++;
-        Change c = {i, head, was.size - head - tail, now.size - head - tail, NULL};
+        Change c = {i, from + head, was.size - head - tail, now.size - head - tail, NULL};
         if (!c.before && !c.after) {
             free(now.data);
             continue;
@@ -88,8 +124,13 @@ static void end_step(void)
         step.changes = changes;
         step.changes[step.count++] = c;
         step.size += sizeof(Change) + c.before + c.after;
-        free(was.data);
-        known[i] = now;
+        if (part) {
+            memcpy(was.data, now.data, now.size);
+            free(now.data);
+        } else {
+            free(was.data);
+            known[i] = now;
+        }
     }
     if (!step.count)
         return;
@@ -129,7 +170,7 @@ static bool take_step(bool back)
         install(fields + c->field, out);
         free(known[c->field].data);
         known[c->field] = out;
-        atomic_store_explicit(touched + c->field, 0, memory_order_relaxed);
+        untouch(c->field);
     }
     return true;
 }
@@ -137,7 +178,7 @@ void recs_persist_steps(void)
 {
     stepping = true;
     known = alloc(count * sizeof(Bytes));
-    touched = alloc(count * sizeof(atomic_uchar));
+    touched = alloc(count * sizeof(Touched));
 }
 // Returns whether fields changed.
 static bool change_step(unsigned op)

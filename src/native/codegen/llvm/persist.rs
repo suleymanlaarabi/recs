@@ -37,6 +37,15 @@ impl Gen<'_> {
         if p.api.is_empty() {
             return false;
         }
+        // Both only change the type of the bits.
+        if ["__kept_bits", "__kept_handle"]
+            .iter()
+            .any(|key| p.api.get(*key).is_some_and(|id| id.index() == index))
+        {
+            let bits = self.load(self.lp(function.parameters.start as usize));
+            self.ret(Some(bits));
+            return true;
+        }
         let profile = p.api["__profile_at"].index() == index;
         if !profile && p.api["__save_at"].index() != index {
             return false;

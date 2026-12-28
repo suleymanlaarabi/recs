@@ -122,6 +122,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_mesh_near",
         "__engine_mesh_box",
         "mesh_cut",
+        "mesh_refine",
         "__engine_mesh_rims",
         "mesh_relax",
         "mesh_append",

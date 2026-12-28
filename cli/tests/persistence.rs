@@ -536,3 +536,79 @@ copied
     let second = game.ticks(&code.replace("FIRST", "false"), "10");
     assert_eq!(second, "one 5 [1 2 ] [7 ] 8 0 0\n");
 }
+
+/// Steps go back over spawned instances. Those that stay keep their handle,
+/// those that return find their buffers and what they name.
+#[test]
+fn undo_covers_spawned_instances() {
+    let game = Game::new();
+    let code = r#"
+struct Spot(x: f32, y: f32)
+struct Tie(to: entity = nowhere, at: Spot = Spot {0, 0})
+struct Cord(size: f32 = 1, start: Tie = Tie {}, bends: Buffer<Spot>)
+struct Pin(size: f32 = 2)
+nowhere {}
+prefab CordItem { Cord: {} }
+prefab PinItem { Pin: {} }
+save Design { width: u32 = 0, persist Cord; persist Pin; persist CordItem; persist PinItem; }
+mut tick: u32 = 0;
+mut picked: entity = nowhere;
+fn show() {
+    print("{tick}:");
+    for c: Cord {
+        print(" cord {c.size} [");
+        for b in c.bends { print("{b.x} "); }
+        print("]");
+        if let p = c.start.to[Pin] { print(" on {p.size}"); }
+    }
+    mut pins: f32 = 0;
+    for p: Pin { pins += p.size; }
+    println(" pins {pins} {save.undo_count} {save.redo_count}");
+}
+fn cord(size: f32, to: entity) -> Cord {
+    mut c = Cord {size: size, start: Tie {to, Spot {1, 2}}};
+    c.bends.push(Spot {size, 0});
+    return c;
+}
+system Play {
+    tick += 1;
+    if tick == 1 { if save.exists("a") { save.load("a"); } else { save.create("a"); } }
+    if tick == 3 { show(); }
+    if FIRST {
+        if tick == 3 {
+            let pin = spawn PinItem { Pin: {5} };
+            picked = spawn CordItem { Cord: cord(3, pin) };
+            spawn CordItem { Cord: cord(4, picked) };
+            save.mark();
+        }
+        if tick == 5 {
+            if let &mut c = picked[Cord] { c.size = 9; c.bends.push(Spot {7, 7}); }
+            save.mark();
+        }
+        if tick == 7 { for id: entity, Pin { despawn id; } save.mark(); }
+        if tick == 9 { show(); save.undo(); }
+        if tick == 12 { show(); save.undo(); }
+        if tick == 15 { show(); if let c = picked[Cord] { println("same {c.size}"); } save.undo(); }
+        if tick == 18 { show(); save.redo(); }
+        if tick == 21 { show(); save.redo(); }
+        if tick == 24 { show(); save.commit(); }
+    }
+}
+on SaveFailed(e) { println("failed {e.message}"); }
+"#;
+    let first = game.ticks(&code.replace("FIRST", "true"), "40");
+    assert_eq!(
+        first,
+        "3: pins 0 0 0
+9: cord 9 [3 7 ] cord 4 [4 ] pins 0 3 0
+12: cord 9 [3 7 ] on 5 cord 4 [4 ] pins 5 2 1
+15: cord 3 [3 ] on 5 cord 4 [4 ] pins 5 1 2
+same 3
+18: pins 0 0 3
+21: cord 3 [3 ] on 5 cord 4 [4 ] pins 5 1 2
+24: cord 9 [3 7 ] on 5 cord 4 [4 ] pins 5 2 1
+"
+    );
+    let second = game.ticks(&code.replace("FIRST", "false"), "10");
+    assert_eq!(second, "3: cord 9 [3 7 ] on 5 cord 4 [4 ] pins 5 0 0\n");
+}

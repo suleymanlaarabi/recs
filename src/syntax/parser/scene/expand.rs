@@ -181,6 +181,9 @@ impl<T: TokenStream> Parser<'_, T> {
             self.route_pairs();
             return scenes;
         }
+        if self.ast.ui.is_some() {
+            self.bind_controls(&mut scenes);
+        }
         self.scenes.reactive.clone_from(&scenes.reactive);
         // The prefabs of the engine come from their own parser.
         self.scenes.exposes = scenes.roots.iter().any(|(_, scene)| !scene.exposed.is_empty());

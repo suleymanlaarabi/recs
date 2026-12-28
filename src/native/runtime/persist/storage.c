@@ -186,7 +186,7 @@ void recs_persist_field(unsigned index, unsigned scope, const char *key, void *a
     scopes |= 1u << scope;
 }
 static void protect(unsigned index, size_t offset, size_t length);
-static void touch_step(unsigned index);
+static void touch_step(unsigned index, size_t from, size_t length);
 void recs_persist_mark(unsigned index, void *address, size_t length)
 {
     if (index == UINT32_MAX) {
@@ -212,7 +212,7 @@ void recs_persist_mark(unsigned index, void *address, size_t length)
         if (offset >= size)
             return;
     }
-    touch_step(index);
+    touch_step(index, offset, length);
     if (length) {
         changed_pages(index, offset, length);
         protect(index, offset, length);

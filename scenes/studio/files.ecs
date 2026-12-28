@@ -1,0 +1,40 @@
+use "./old_designs.ecs";
+
+// Designs save themselves. The open one is written before another opens.
+mut wanted = "";
+mut tried: u32 = 0;
+fn open(id: string) {
+    wanted = id;
+    if save.dirty { save.commit(); } else { open_wanted(); }
+}
+fn open_wanted() {
+    if wanted == "" { return; }
+    if save.exists(wanted) { save.load(wanted); } else { save.create(wanted); }
+    wanted = "";
+}
+// The first one that can be read, or a new one.
+fn open_any() {
+    if tried < save.count { save.load(save.at(tried)); } else { save.create(free_name()); }
+    tried += 1;
+}
+fn free_name() -> string {
+    mut n: u32 = 1;
+    while save.exists("design-{n}") { n += 1; }
+    return "design-{n}";
+}
+fn place_of_design() -> u32 {
+    for i in 0..save.count { if save.at(i) == save.current { return i; } }
+    return 0;
+}
+fn step_design(by: u32) { if save.count > 1 { open(save.at((place_of_design() + by) % save.count)); } }
+system Open in Startup { save.autosave(2s); open_any(); }
+on SaveCreated { fresh(false); wear_top(0); wear_bottom(0); let_go(); save.forget(); save.commit(); status = ""; }
+on SaveLoaded { bring_forward(); added_edits += 1; let_go(); save.forget(); status = ""; }
+on SaveRestored { added_edits += 1; }
+on SaveCompleted { open_wanted(); }
+on SaveClosed { open_wanted(); }
+on SaveCopied { save.commit(); }
+on SaveFailed(e) {
+    if !save.active && tried <= save.count { open_any(); }
+    else { status = "This design cannot be opened: {e.message}"; }
+}

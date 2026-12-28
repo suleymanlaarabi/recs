@@ -817,6 +817,8 @@ struct TubeStop(at: MeshPoint, width: f32 = 0.01, thick: f32 = 0.01)
 struct MeshRims(points: Buffer<u32>, ends: Buffer<u32>)
 // Keeps the part of the faces where `keep`, one value per point, is positive.
 fn mesh_cut(data: &mut MeshData, keep: &Buffer<f32>) {}
+// Halves the sides of the faces that have an end where `near`, one value per point, is true.
+fn mesh_refine(data: &mut MeshData, near: &Buffer<bool>) {}
 // Draws a shape tight: every point goes to the middle of its neighbors, but
 // stays above its floor. A rim follows itself only.
 fn mesh_relax(data: &mut MeshData, floor: &Buffer<MeshFloor>, rounds: u32) {}

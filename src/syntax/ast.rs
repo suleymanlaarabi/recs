@@ -823,6 +823,10 @@ pub struct Ast<'source> {
     pub(crate) selections: Vec<(Name, Name, Option<Name>)>,
     /// The tags of the prefabs whose spawned instances are saved.
     pub(crate) kept: Vec<DeclId>,
+    /// The components that these prefabs save.
+    pub(crate) kept_components: std::collections::HashSet<Symbol>,
+    /// The generated tables that hold them.
+    pub(crate) kept_tables: std::collections::HashSet<DeclId>,
     pub(crate) persist: Vec<PersistField>,
     pub(crate) persist_api: Vec<(String, DeclId)>,
     /// The program calls `save.mark()`.

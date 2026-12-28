@@ -67,7 +67,8 @@ impl Pass<'_> {
             for &id in &self.summaries[owner].effects {
                 let effect = self.out.effects[id.index()];
                 let dependency = match effect.kind {
-                    EffectKind::Access(access, AccessMode::Read | AccessMode::Presence)
+                    // Whether a component is there says nothing of its buffers.
+                    EffectKind::Access(access, AccessMode::Read)
                         if self.is_buffer_access(access) =>
                     {
                         self.diagnostics.push(self.witness(

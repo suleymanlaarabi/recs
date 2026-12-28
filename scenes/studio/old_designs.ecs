@@ -1,0 +1,64 @@
+use "./placed.ecs";
+
+// Designs from before cords, pins and cut-outs were entities. A file of that time fills
+// the last fields of `Design` with the records below, whose layout cannot change. Delete
+// this file and those fields once no such design is left.
+enum CharmKind { Bow, Ring, Bead }
+enum Straps { None, Neck, Shoulders }
+struct OldCharm(kind: CharmKind, angle: f32, height: f32, color: Color)
+struct OldLine(kind: LineKind = LineKind.Ribbon, thick: f32 = 4, spacing: f32 = 1, strands: f32 = 1, apart: f32 = 8,
+               own_color: bool = false, color: Color = #f2c14e, around: bool = true)
+struct OldJoin(hold: Hold = Hold.Place, index: u32 = 0, at: Vec2 = Vec2 {})
+struct OldCord(id: u32, role: Role, both: bool, start: OldJoin, end: OldJoin, size: f32 = 4, laces: f32 = 0, line: OldLine = OldLine {})
+struct OldBend(cord: u32, at: Vec2)
+struct OldPin(id: u32, role: Role, kind: PinKind, both: bool, at: OldJoin, size: f32 = 18, own_color: bool = false, color: Color = #f2c14e)
+struct OldHole(id: u32, shape: HoleShape, both: bool, at: Vec2, size: Vec2 = Vec2 {40, 40}, turn: f32 = 0)
+struct OldBorder(hole: u32, size: f32 = 5, line: OldLine = OldLine {}, frill: Vec2 = Vec2 {0, 14})
+
+fn new_style(line: &OldLine, size: f32) -> Style {
+    return Style {Line {line.kind, size, line.thick, line.spacing, line.strands, line.apart}, Tint {line.own_color, line.color}};
+}
+struct OldPlace(id: u32, pin: entity)
+fn new_join(j: &OldJoin, pins: &Buffer<OldPlace>) -> Join {
+    mut out = Join {hold: j.hold, index: j.index, at: j.at};
+    if j.hold == Hold.Pin { for p in pins { if p.id == j.index { out.pin = p.pin; } } }
+    return out;
+}
+fn bring_forward() {
+    if Design.version >= DESIGN_VERSION { return; }
+    if Design.version == 0 {
+        // Before cords: a strap setting, and charms.
+        let style = new_style(&Design.line, Design.top.strap);
+        if Design.top.straps != Straps.None { wear_straps(Design.top.straps as u32, &style); }
+        let around = if Design.line.around { style } else { Style {} };
+        close_top(&around);
+        if Design.bottom.ties && !Design.one_piece { wear_sides(1); }
+        for charm in Design.charms {
+            let kind = if charm.kind == CharmKind.Bow { PinKind.Bow } else if charm.kind == CharmKind.Ring { PinKind.Ring } else { PinKind.Bead };
+            spawn PinItem { Pin: {kind: kind, at: place(charm.angle, charm.height), size: PIN_SIZE[kind as u32]} Tint: {true, charm.color} Both: {false} };
+        }
+    }
+    mut pins: Buffer<OldPlace> = [];
+    for p in Design.pins {
+        pins.push(OldPlace {p.id, spawn PinItem { Pin: {p.role, p.kind, new_join(&p.at, &pins), p.size} Tint: {p.own_color, p.color} Both: {p.both} }});
+    }
+    for c in Design.cords {
+        mut cord = Cord {role: c.role, start: new_join(&c.start, &pins), end: new_join(&c.end, &pins), laces: c.laces};
+        for b in Design.bends { if b.cord == c.id { cord.bends.push(b.at); } }
+        let style = new_style(&c.line, c.size);
+        spawn CordItem { Cord: cord Line: style.line Tint: style.tint Both: {c.both} };
+    }
+    for h in Design.holes {
+        mut border = Border {};
+        mut style = Style {};
+        for b in Design.borders { if b.hole == h.id { border = Border {true, b.frill}; style = new_style(&b.line, b.size); } }
+        spawn HoleItem { Hole: {h.shape, h.at, h.size, h.turn} Border: border Line: style.line Tint: style.tint Both: {h.both} };
+    }
+    Design.version = DESIGN_VERSION;
+    Design.charms.clear();
+    Design.cords.clear();
+    Design.bends.clear();
+    Design.pins.clear();
+    Design.holes.clear();
+    Design.borders.clear();
+}

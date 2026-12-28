@@ -91,6 +91,7 @@ impl Gen<'_> {
                     | "__engine_mesh_near"
                     | "__engine_mesh_box"
                     | "mesh_cut"
+                    | "mesh_refine"
                     | "__engine_mesh_rims"
                     | "mesh_relax"
                     | "mesh_append"
@@ -137,8 +138,8 @@ impl Gen<'_> {
             }
             "__engine_mesh_load" | "__engine_mesh_bone" => self.mesh_file(&call),
             "__engine_texel" => self.texel(&call),
-            "mesh_cut" | "__engine_mesh_rims" | "mesh_relax" | "mesh_append" | "mesh_tube"
-            | "__engine_mesh_point" | "__engine_mesh_at" | "__engine_mesh_bake" => {
+            "mesh_cut" | "mesh_refine" | "__engine_mesh_rims" | "mesh_relax" | "mesh_append"
+            | "mesh_tube" | "__engine_mesh_point" | "__engine_mesh_at" | "__engine_mesh_bake" => {
                 self.mesh_tool(&call)
             }
             "__engine_shape_of" => self.window_function(&call),
@@ -295,6 +296,7 @@ impl Gen<'_> {
     fn mesh_tool(&mut self, call: &Call<'_>) {
         let (name, types): (&str, &[Ty]) = match call.name {
             "mesh_cut" => ("recs_mesh_cut", &[PVOID; 2]),
+            "mesh_refine" => ("recs_mesh_refine", &[PVOID; 2]),
             "__engine_mesh_rims" => ("recs_mesh_rims", &[PVOID; 3]),
             "mesh_relax" => ("recs_mesh_relax", &[PVOID, PVOID, U32]),
             "mesh_append" => ("recs_mesh_append", &[PVOID; 2]),

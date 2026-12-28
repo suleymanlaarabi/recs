@@ -35,10 +35,12 @@ Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/engine_si
 - The pieces come from settings with wide ranges. Top: coverage, neckline, gap, cup width, sides, lower edge, length, back. Bottom: waist, leg, front, back and the strip between the legs. Points moved by hand are offsets on top of them, and points can be added anywhere on an edge. The ends of a slider are only its usual range (see the rule for editors in `AGENTS.md`): cloth goes from the ankles to the cut of the neck, the strip between the legs down to 1 mm and less. Straps are a ribbon, a string, a chain, rings or beads, with their size, thickness, spacing, strands and color. Faces are split near the edges before the cut, so tips and hems are clean.
 - One final form: the figure bends the written form, then the arms come down, and only then cloth, hems and cords are laid on it. No bones afterwards: bending a finished hem and its cloth apart made them cross under the arms.
 - A cord is a line on the unrolled form between two places, edges, corners or charms, with bends. It is pulled short over the skin, smoothed, and its ends go to the closest place of the edge as worn or of the closing cord.
-- An opening is measured on the form as worn, so a circle is round there. The edges are cut once; when the figure changes only the places around the openings are measured and cut again (27 to 31 ms a frame with four of them on both sides, 12 to 15 without: `refine` still goes through the whole piece at each round). Its border follows the edges, or has its own width, material, color and ruffles. Where an opening reaches an edge, each keeps its part of the rim.
+- An opening is measured on the form as worn, so a circle is round there. The edges are cut once; when the figure changes the piece is bent once and its openings are cut in the worn cloth, with `mesh_refine`. Measured on 2026-12-28 in turns with the version before, on the same loaded machine: 26 ms a frame instead of 35 with four openings on both sides, 18 instead of 22 without; about 15 and 11 when the machine is free. Its border follows the edges, or has its own width, material, color and ruffles. Where an opening reaches an edge, each keeps its part of the rim.
 - Works: ten ideas and a random one, two pieces or one, ready-made straps and sides, free cords, laces, charms, cut-outs, ruffles, stockings, sleeves, sides that differ, five patterns, dots to drag, undo and redo, a piece copied between designs, several designs that save themselves. A click on a thing shows its settings alone. A file that cannot be read is kept and another design opens.
 - Verified by scripted input and screenshots: each page, a dragged slider, a dragged dot, a bow, undo, an unreadable design, front, side and back.
 - A frame takes about 12 ms at `-O3` while a slider of the figure moves: the sculpt of 18,483 points with their normals, both pieces, hems, cords and drawing. The field runs on `f32x8`, two points at once.
+
+- Files: `main.ecs` is the window, `panel.ecs` the parts of the panel, `hands.ecs` the gestures, `state.ecs` what is shown and picked, `files.ecs` the designs, `placed.ecs` cords, pins and cut-outs as saved entities, `design.ecs` the settings of the pieces. `old_designs.ecs` converts designs from before those entities: delete it, with the last fields of `Design`, once none is left.
 
 ## Next action
 
@@ -57,7 +59,7 @@ Open items of the studio, by use: words on the cloth (strings give no access to 
 - The index follows the order of `faces`. Faces scattered at random make every box large, and a ray then tests most of them.
 - Compiled `mesh` shapes and primitives do not answer `mesh_hit`: the runtime keeps no triangles for them.
 - A buffer of a returned value must be bound with `let` before it is read (`E306`).
-- Persistence does not support a component field that is a buffer. Fields of a `save` group do.
+- A saved component can hold buffers and entities only when it belongs to a saved prefab, not on a static entity.
 - A `.glb` has one skeleton. Its pictures and animations are left out.
 - `Outline` draws the mesh a second time and does not enter shadows.
 - Transparent entities are sorted by their centers, each in its own draws. They cast full shadows. With `Bloom` in the program they mix in linear light, without it in the space of the window.

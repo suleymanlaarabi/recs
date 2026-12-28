@@ -564,6 +564,15 @@ fn __ui_open(owner: entity, value: f32) {
         r.high = max(r.high, __ui_ranges(value - r.max, r.max - r.min));
     }
 }
+struct __UiUnit(unit: string = "")
+// A value in thousandths at most, then its unit.
+fn __ui_amount(value: f32, unit: &__UiUnit) -> string {
+    let shown = floor(value * 1000 + 0.5) / 1000;
+    let gap = if unit.unit == "" || unit.unit == "%" || unit.unit == "°" { "" } else { " " };
+    return "{shown}{gap}{unit.unit}";
+}
+// The indices of a control bound to `list[i]`.
+struct __UiPlace(first: u32 = 0, second: u32 = 0, third: u32 = 0)
 struct __UiNudge(by: f32 = 1)
 prefab __UiStep : Button {
     __UiNudge: {}
@@ -592,12 +601,14 @@ prefab SliderField : Column {
     expose __UiRange.min
     expose __UiRange.max
     expose __UiRange.step
+    __UiUnit: {}
+    expose __UiUnit.unit
     gap: 0
     Row {
         gap: 2 align: Center
         Text { value: bind __UiNamed.label size: 14 grow: 1 }
         less : __UiStep { by: -1 __UiPart: {self} label: "−" accessible_name: "Less" }
-        amount : Text { size: 14 tone: Muted max_lines: 1 }
+        amount : Text { value: bind __ui_amount(__UiRange.value, &__UiUnit) size: 14 tone: Muted max_lines: 1 }
         more : __UiStep { __UiPart: {self} label: "+" accessible_name: "More" }
     }
     track : Slider {

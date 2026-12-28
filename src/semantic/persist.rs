@@ -14,6 +14,9 @@ pub(crate) struct Plan {
     pub variants: BTreeMap<usize, String>,
     pub world: Vec<WorldField>,
     pub member_names: BTreeMap<usize, String>,
+    /// The field in question is a generated table, where numbers stand for
+    /// entities.
+    numbered: bool,
 }
 
 impl Plan {
@@ -66,6 +69,7 @@ fn supported(hir: &Hir, ty: Type, place: Place, plan: &mut Plan, depth: u32) -> 
     match ty {
         Type::Bool | Type::Int { .. } | Type::Float { .. } | Type::Duration => true,
         Type::String => place != Place::Nested,
+        Type::Entity => plan.numbered,
         Type::Enum(id) => {
             let names = hir.declarations[id.index()]
                 .variants
@@ -196,6 +200,7 @@ pub(super) fn plan(
     for field in &ast.persist {
         let decl = &hir.declarations[field.id.index()];
         let ty = decl.result.unwrap();
+        plan.numbered = ast.kept_tables.contains(&field.id);
         if (field.scope == 0 && matches!(ty, Type::Buffer(_) | Type::Array(_) | Type::Record(_)))
             || !supported(hir, ty, Place::Split, &mut plan, 0)
         {
@@ -254,6 +259,7 @@ pub(super) fn plan(
             );
         }
     }
+    plan.numbered = false;
     if !ast.selections.is_empty() {
         world(source, ast, hir, errors, &mut plan);
     }
@@ -281,6 +287,7 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
     };
     let mut keys = BTreeMap::new();
     let mut selected = BTreeMap::new();
+    let mut refused = std::collections::HashMap::new();
     for &(group, component, field) in &ast.selections {
         let name = ast.spelling(source, component.symbol).unwrap();
         let Some(&id) = names.get(name) else {
@@ -305,8 +312,13 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
             }
             found = true;
             let ty = hir.fields[index as usize].ty;
-            if id == marker || matches!(ty, Type::Buffer(_)) || !supported(hir, ty, Place::Whole, plan, 0)
-            {
+            let fits = !matches!(ty, Type::Buffer(_)) && supported(hir, ty, Place::Whole, plan, 0);
+            // The instances of a saved prefab have tables that keep more.
+            if !fits && ast.kept_components.contains(&component.symbol) {
+                refused.insert(id, component.span);
+                continue;
+            }
+            if id == marker || !fits {
                 errors.push(Diagnostic::new(
                     "E209",
                     component.span,
@@ -379,6 +391,14 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
                 "Persistent.id must be nonempty and unique",
             ));
             continue;
+        }
+        for (&component, &span) in &refused {
+            if (entries.iter()).any(|e| e.key == StaticKey::Component(component)) {
+                errors.push(
+                    Diagnostic::new("E209", span, "unsupported persistent component field")
+                        .note(node.span, "only spawned instances keep buffers and entities"),
+                );
+            }
         }
         for (&member, (prefix, component)) in &selected {
             let component = *component;

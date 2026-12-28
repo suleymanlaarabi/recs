@@ -1,4 +1,4 @@
-// Changes of the shape of a MeshData: cut, relax, join, tubes and baking.
+// Changes of the shape of a MeshData: cut, refine, relax, join, tubes and baking.
 //
 // A tool that makes a point fills every table that holds one value per point.
 // Faces stay oriented. The same input gives the same bytes, for any number of
@@ -227,16 +227,40 @@ static void blend_moves(cut_job *job, uint32_t a, uint32_t b, float t, uint32_t 
     }
 }
 
-// The new point on the side from a kept to a dropped point.
-static uint32_t cross_side(cut_job *job, uint32_t kept, uint32_t dropped)
+static void start_job(cut_job *job, uint32_t crossed)
+{
+    const mesh_data *mesh = job->mesh;
+    const uint32_t points = mesh->tables[POINTS].count;
+    uint32_t slots = 16;
+    while (slots < (uint64_t)crossed * 4) slots *= 2;
+    job->mask = slots - 1;
+    job->crossings = work(slots, sizeof(*job->crossings));
+    job->moves = mesh->tables[MOVES].count;
+    if (!job->moves) return;
+    const slider_move *moves = mesh->tables[MOVES].data;
+    job->move_first = work(points, sizeof(uint32_t));
+    job->move_next = work(job->moves, sizeof(uint32_t));
+    memset(job->move_first, 255, points * sizeof(uint32_t));
+    for (uint32_t i = job->moves; i-- > 0;) {
+        job->move_next[i] = job->move_first[moves[i].point];
+        job->move_first[moves[i].point] = i;
+    }
+}
+
+static void end_job(cut_job *job)
+{
+    free(job->crossings);
+    free(job->move_first);
+    free(job->move_next);
+}
+
+// The new point of the side from `kept` to `dropped`, always the same one.
+static uint32_t point_on_side(cut_job *job, uint32_t kept, uint32_t dropped, float t)
 {
     uint32_t slot = (uint32_t)(((uint64_t)kept << 32 | dropped) * 0x9e3779b97f4a7c15u >> 32) & job->mask;
     for (; job->crossings[slot].made; slot = (slot + 1) & job->mask)
         if (job->crossings[slot].kept == kept && job->crossings[slot].dropped == dropped) return job->crossings[slot].made;
     mesh_data *mesh = job->mesh;
-    // A point almost on an end would make a face without a direction.
-    float t = job->keep[kept] / (job->keep[kept] - job->keep[dropped]);
-    t = t < 0.001f ? 0.001f : t > 0.999f ? 0.999f : t;
     const uint32_t made = mesh->tables[POINTS].count;
     eng_vec *point = extend(mesh, POINTS, 1);
     const eng_vec *points = mesh->tables[POINTS].data;
@@ -266,6 +290,13 @@ static uint32_t cross_side(cut_job *job, uint32_t kept, uint32_t dropped)
     if (job->moves) blend_moves(job, kept, dropped, t, made);
     job->crossings[slot] = (crossing){kept, dropped, made};
     return made;
+}
+
+static uint32_t cross_side(cut_job *job, uint32_t kept, uint32_t dropped)
+{
+    // A point almost on an end would make a face without a direction.
+    const float t = job->keep[kept] / (job->keep[kept] - job->keep[dropped]);
+    return point_on_side(job, kept, dropped, t < 0.001f ? 0.001f : t > 0.999f ? 0.999f : t);
 }
 
 // Leave out the points that no face uses, and keep the order of the others.
@@ -317,7 +348,7 @@ RECS_API void recs_mesh_cut(mesh_data *mesh, const table *keep)
         wrong(message);
     }
     if (!points) return;
-    cut_job job = {.mesh = mesh, .keep = keep->data, .moves = mesh->tables[MOVES].count};
+    cut_job job = {.mesh = mesh, .keep = keep->data};
     for (uint32_t i = 0; i < points; ++i)
         if (!isfinite(job.keep[i])) wrong("mesh_cut values must be finite");
     const uint32_t *face = mesh->tables[FACES].data;
@@ -326,20 +357,7 @@ RECS_API void recs_mesh_cut(mesh_data *mesh, const table *keep)
         const int count = (job.keep[face[i * 3]] > 0) + (job.keep[face[i * 3 + 1]] > 0) + (job.keep[face[i * 3 + 2]] > 0);
         crossed += count == 1 || count == 2;
     }
-    uint32_t slots = 16;
-    while (slots < (uint64_t)crossed * 4) slots *= 2;
-    job.mask = slots - 1;
-    job.crossings = work(slots, sizeof(*job.crossings));
-    if (job.moves) {
-        const slider_move *moves = mesh->tables[MOVES].data;
-        job.move_first = work(points, sizeof(uint32_t));
-        job.move_next = work(job.moves, sizeof(uint32_t));
-        memset(job.move_first, 255, points * sizeof(uint32_t));
-        for (uint32_t i = job.moves; i-- > 0;) {
-            job.move_next[i] = job.move_first[moves[i].point];
-            job.move_first[moves[i].point] = i;
-        }
-    }
+    start_job(&job, crossed);
     // Faces are written over those already read: two new ones wait aside.
     uint32_t *corner = mesh->tables[FACES].data, written = 0, waiting = 0;
     uint32_t (*extra)[3] = work(crossed, sizeof(*extra));
@@ -368,10 +386,63 @@ RECS_API void recs_mesh_cut(mesh_data *mesh, const table *keep)
     mesh->tables[FACES].count = written;
     if (waiting) memcpy(extend(mesh, FACES, waiting), extra, (size_t)waiting * sizeof(*extra));
     free(extra);
-    free(job.crossings);
-    free(job.move_first);
-    free(job.move_next);
+    end_job(&job);
     drop_unused(mesh);
+    mesh->changes |= EVERY_TABLE;
+}
+
+/* Refine. */
+
+// Halves the sides that have an end in `near`. A face becomes three or four, so
+// that neighbors always agree on the points of a side.
+RECS_API void recs_mesh_refine(mesh_data *mesh, const table *near)
+{
+    check(mesh);
+    const uint32_t points = mesh->tables[POINTS].count, faces = mesh->tables[FACES].count;
+    if (near->count != points) {
+        char message[128];
+        snprintf(message, sizeof(message), "mesh_refine needs one value per point: %u values for %u points", near->count, points);
+        wrong(message);
+    }
+    const uint8_t *close = near->data;
+    const uint32_t *face = mesh->tables[FACES].data;
+    uint32_t touched = 0;
+    for (uint32_t i = 0; i < faces; ++i) touched += close[face[i * 3]] || close[face[i * 3 + 1]] || close[face[i * 3 + 2]];
+    if (!touched) return;
+    cut_job job = {.mesh = mesh};
+    start_job(&job, touched);
+    // The parts of a face stay together: neighbors in the table are neighbors in space.
+    table made = {0};
+    reserve(&made, (uint64_t)faces + (uint64_t)touched * 3, stride[FACES]);
+    uint32_t(*to)[3] = made.data;
+    for (uint32_t i = 0; i < faces; ++i) {
+        const uint32_t *f = (const uint32_t *)mesh->tables[FACES].data + (size_t)i * 3;
+        uint32_t middle[3];
+        int count = 0, whole = 0;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t a = f[k], b = f[(k + 1) % 3];
+            middle[k] = !close[a] && !close[b] ? NONE : a < b ? point_on_side(&job, a, b, 0.5f) : point_on_side(&job, b, a, 0.5f);
+            if (middle[k] == NONE) whole = k;
+            else ++count;
+        }
+        if (!count) {
+            memcpy(to++, f, sizeof(*to));
+        } else if (count == 3) {
+            memcpy(to, (uint32_t[4][3]){{middle[0], middle[1], middle[2]}, {f[0], middle[0], middle[2]},
+                                        {middle[0], f[1], middle[1]}, {middle[2], middle[1], f[2]}}, sizeof(*to) * 4);
+            to += 4;
+        } else {
+            // One end is near: both sides that meet there are halved.
+            const uint32_t a = f[(whole + 1) % 3], b = f[(whole + 2) % 3], c = f[whole];
+            const uint32_t ab = middle[(whole + 1) % 3], bc = middle[(whole + 2) % 3];
+            memcpy(to, (uint32_t[3][3]){{ab, b, bc}, {a, ab, bc}, {a, bc, c}}, sizeof(*to) * 3);
+            to += 3;
+        }
+    }
+    made.count = (uint32_t)(to - (uint32_t(*)[3])made.data);
+    free(mesh->tables[FACES].data);
+    mesh->tables[FACES] = made;
+    end_job(&job);
     mesh->changes |= EVERY_TABLE;
 }
 

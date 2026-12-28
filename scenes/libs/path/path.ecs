@@ -1,0 +1,237 @@
+use engine;
+
+// Lines through space, as the stops of a tube: a place at any length, a smoother or a
+// tighter line, and what can be laid along it. Lengths are in metres, except in `Line`.
+
+// A place along a line: `along`, `side` and `up` are its three directions.
+struct Track(path: Buffer<TubeStop>, far: Buffer<f32>, step: u32 = 0, length: f32 = 0)
+struct Spot(at: MeshPoint = MeshPoint {}, along: Vec3 = Vec3 {}, side: Vec3 = Vec3 {}, up: Vec3 = Vec3 {})
+fn track_of(path: &Buffer<TubeStop>, closed: bool) -> Track {
+    mut track = Track {};
+    track.path.append(&path);
+    if closed { track.path.push(path[0]); }
+    for i, stop_here in track.path {
+        if i > 0 { track.length += distance(stop_here.at.position, track.path[i - 1].at.position); }
+        track.far.push(track.length);
+    }
+    return track;
+}
+// The place at a length from the start. Asking in order is fast.
+fn spot_at(track: &mut Track, s: f32) -> Spot {
+    let last = track.path.count - 1;
+    while track.step > 0 && track.far[track.step] > s { track.step -= 1; }
+    while track.step + 2 <= last && track.far[track.step + 1] < s { track.step += 1; }
+    let a = track.path[track.step].at;
+    let b = track.path[track.step + 1].at;
+    let t = (s - track.far[track.step]) / max(track.far[track.step + 1] - track.far[track.step], 0.000001);
+    mut at = a;
+    at.position = lerp(a.position, b.position, t);
+    let along = normalize(b.position - a.position);
+    let side = normalize(cross(lerp(a.normal, b.normal, t), along));
+    let up = cross(along, side);
+    at.normal = up;
+    return Spot {at, along, side, up};
+}
+fn spot_off(spot: &Spot, along: f32, side: f32, up: f32) -> MeshPoint {
+    mut at = spot.at;
+    at.position += spot.along * along + spot.side * side + spot.up * up;
+    return at;
+}
+
+// A line without the small waves of the faces that it follows. Its corners stay, and so do
+// the ends of an open one.
+const CORNER: f32 = 0.6; // cosine of the least turn of a corner
+fn path_even(path: &mut Buffer<TubeStop>, closed: bool) {
+    let count = path.count;
+    mut turns: Buffer<f32> = [];
+    for i in 0..count {
+        let inner = closed && count > 6 || i > 1 && i + 2 < count;
+        turns.push(if !inner { 1 } else {
+            dot(normalize(path[i].at.position - path[(i + count - 2) % count].at.position), normalize(path[(i + 2) % count].at.position - path[i].at.position))
+        });
+    }
+    mut stays: Buffer<bool> = [];
+    for i in 0..count {
+        let sharpest = turns[i] < CORNER && turns[i] <= turns[(i + count - 1) % count] && turns[i] < turns[(i + 1) % count];
+        stays.push(sharpest || !closed && (i == 0 || i + 1 == count));
+    }
+    for round in 0..4 {
+        mut last = path[count - 1].at;
+        let first = path[0].at;
+        for i in 0..count {
+            let here = path[i].at;
+            let next = if i + 1 < count { path[i + 1].at } else { first };
+            if !stays[i] {
+                path[i].at.position = here.position * 0.5 + (last.position + next.position) * 0.25;
+                path[i].at.normal = normalize(here.normal * 2 + last.normal + next.normal);
+            }
+            last = here;
+        }
+    }
+}
+
+// Draws a line tight over a surface: as short as it can be between its `held` stops, it jumps
+// over hollows and never goes under `floor`, a place of the surface for each stop. Then it
+// turns without a corner.
+fn path_tighten(path: &mut Buffer<TubeStop>, floor: &Buffer<MeshPoint>, held: &Buffer<bool>) {
+    if path.count < 3 { return; }
+    let last = path.count - 1;
+    for round in 0..80 {
+        for i in 1..last {
+            let middle = (path[i - 1].at.position + path[i + 1].at.position) * 0.5;
+            let over = dot(middle - floor[i].position, floor[i].normal);
+            path[i].at.position = if held[i] { floor[i].position + floor[i].normal * max(over, 0) }
+                else { middle + floor[i].normal * max(-over, 0) };
+        }
+    }
+    for round in 0..90 {
+        for i in 1..last {
+            let middle = (path[i - 1].at.position + path[i + 1].at.position) * 0.5;
+            let to = lerp(path[i].at.position, middle, 0.5);
+            path[i].at.position = to + floor[i].normal * max(dot(floor[i].position - to, floor[i].normal), 0);
+        }
+    }
+}
+
+// What a cord or a border is made of. `size` is the width of a piece and `thick` the wire
+// or the thread, in millimetres. At a spacing of 1 the pieces touch.
+enum LineKind { Ribbon, String, Chain, Rings, Beads }
+struct Line(kind: LineKind = LineKind.Ribbon, size: f32 = 4, thick: f32 = 4, spacing: f32 = 1, strands: f32 = 1, apart: f32 = 8)
+// A thread from one length of the track to another.
+fn thread(m: &mut MeshData, track: &mut Track, from: f32, end: f32, up: f32, radius: f32) {
+    if end <= from || radius <= 0 { return; }
+    let count = max(((end - from) / 0.006) as u32, 1) + 1;
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..count + 1 {
+        let spot = spot_at(&mut track, lerp(from, end, i as f32 / count as f32));
+        path.push(TubeStop {spot_off(&spot, 0, 0, up), radius, radius});
+    }
+    mesh_tube(&mut m, &path, false);
+}
+// A closed loop of wire, `tilt` around the line.
+fn loop_of(m: &mut MeshData, spot: &Spot, long: f32, wide: f32, wire: f32, up: f32, tilt: f32) {
+    let across = spot.side * cos(tilt) + spot.up * sin(tilt);
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..16 {
+        let turn = i as f32 * 6.2831853 / 16;
+        mut at = spot_off(&spot, cos(turn) * long, 0, up);
+        at.position += across * (sin(turn) * wide);
+        at.normal = cross(spot.along, across);
+        path.push(TubeStop {at, wire, wire});
+    }
+    mesh_tube(&mut m, &path, true);
+}
+const MOST_PIECES: f32 = 1500; // of one strap, for the memory
+fn lay_strand(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, closed: bool) {
+    if line.kind == LineKind.Ribbon { mesh_tube(&mut m, &path, closed); return; }
+    let size = line.size / 1000;
+    mut track = track_of(&path, closed);
+    let far = track.length;
+    let wire = max(line.thick / 2000, 0);
+    let half = size / 2;
+    if line.kind == LineKind.String {
+        // Two yarns around each other.
+        // Whole half turns: the yarns of a closed line meet.
+        let halves = max(floor(far * 2 / max(size * 3.5 * max(line.spacing, 0.05), far / MOST_PIECES) + 0.5), 1);
+        let turn = halves * 3.1415927 / far;
+        let count = max((far * turn * 1.3) as u32, 8);
+        for yarn in 0..2 {
+            mut twist: Buffer<TubeStop> = [];
+            for i in 0..count + 1 {
+                let s = far * i as f32 / count as f32;
+                let spot = spot_at(&mut track, s);
+                let a = s * turn + yarn as f32 * 3.1415927;
+                twist.push(TubeStop {spot_off(&spot, 0, cos(a) * half * 0.45, half + sin(a) * half * 0.45), half * 0.6, half * 0.6});
+            }
+            mesh_tube(&mut m, &twist, false);
+        }
+        return;
+    }
+    // Links go through each other, rings and beads touch.
+    let long = if line.kind == LineKind.Chain { half * 1.6 } else { half };
+    let touch = if line.kind == LineKind.Chain { max(long - wire, long * 0.3) * 2 } else { size };
+    // As many as fit, spread from one end to the other.
+    let count = max((far / max(touch * max(line.spacing, 0.05), far / MOST_PIECES) + 0.5) as u32, 1);
+    let pitch = far / count as f32;
+    let start = pitch * 0.5;
+    if line.kind == LineKind.Beads { thread(&mut m, &mut track, 0, far, half, wire); }
+    else if line.kind == LineKind.Rings {
+        // The thread goes from ring to ring.
+        thread(&mut m, &mut track, 0, start - half, wire, wire * 0.8);
+        for i in 0..count {
+            let from = start + i as f32 * pitch + half;
+            thread(&mut m, &mut track, from, min(from + pitch - size, far), wire, wire * 0.8);
+        }
+    }
+    for i in 0..count {
+        let spot = spot_at(&mut track, start + i as f32 * pitch);
+        if line.kind == LineKind.Chain { loop_of(&mut m, &spot, long, half, wire, half * 0.75 + wire, if i % 2 == 0 { 0.7853982 } else { -0.7853982 }); }
+        else if line.kind == LineKind.Rings { loop_of(&mut m, &spot, half, half, wire, wire, 0); }
+        else {
+            mut ball: Buffer<TubeStop> = [];
+            for k in 0..9 {
+                let a = k as f32 * 3.1415927 / 8;
+                let radius = sin(a) * half + 0.00003;
+                ball.push(TubeStop {spot_off(&spot, -cos(a) * half, 0, half), radius, radius});
+            }
+            mesh_tube(&mut m, &ball, false);
+        }
+    }
+}
+// The strands of a line, side by side.
+fn lay_line(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, closed: bool) {
+    let strands = max((line.strands + 0.5) as u32, 1);
+    let last = path.count - 1;
+    for n in 0..strands {
+        mut one: Buffer<TubeStop> = [];
+        one.append(&path);
+        let aside = (n as f32 - strands as f32 * 0.5 + 0.5) * line.apart / 1000;
+        if aside != 0 {
+            for i in 0..one.count {
+                let next = path[if i < last { i + 1 } else if closed { 0 } else { last }].at.position;
+                let prior = path[if i > 0 { i - 1 } else if closed { last } else { 0 }].at.position;
+                one[i].at.position = path[i].at.position + normalize(cross(path[i].at.normal, next - prior)) * aside;
+            }
+        }
+        lay_strand(&mut m, &one, &line, closed);
+    }
+}
+
+const RUFFLE_ROWS: u32 = 4;
+// A strip along an edge, away from the cloth, in waves: down its outer face and
+// back up its inner one.
+fn lay_ruffle(m: &mut MeshData, rim: &Buffer<TubeStop>, frill: Vec2, full: f32, closed: bool, calm: bool) {
+    mut track = track_of(&rim, closed);
+    let far = track.length;
+    let waves = max(floor(far / (max(abs(frill.y), 1) / 1000) + 0.5), 3);
+    let count = min((waves * 10) as u32, 12000);
+    let around = RUFFLE_ROWS * 2;
+    // Towards the middle of an opening there is less room for the waves.
+    let room_in = if calm { clamp(1 - frill.x / 1000 / max(far / 6.2831853, 0.001), 0, 1) } else { 1 };
+    let first = m.points.count;
+    for i in 0..count {
+        let s = far * i as f32 / (if closed { count } else { count - 1 }) as f32;
+        let spot = spot_at(&mut track, s);
+        let room = if full > 0 { track.path[track.step].width / full } else { 1 };
+        let deep = frill.x / 1000 * room;
+        let wave = room_in * sin(s / far * waves * 6.2831853) * min(abs(frill.y) * 0.0002, abs(deep) * 0.4);
+        for row in 0..around {
+            let inner = row >= RUFFLE_ROWS;
+            let t = (if inner { around - 1 - row } else { row }) as f32 / (RUFFLE_ROWS - 1) as f32;
+            let at = spot_off(&spot, 0, -deep * t, 0.0016 + (abs(deep) * 0.12 + abs(frill.y) * 0.0002) * t + wave * t + if inner { -0.0006 } else { 0.0006 });
+            m.points.push(at.position);
+            m.colors.push(at.color);
+            m.uvs.push(at.uv);
+        }
+    }
+    for i in 0..if closed { count } else { count - 1 } {
+        for row in 0..around {
+            let a = first + i * around + row;
+            let b = first + (i + 1) % count * around + row;
+            let c = first + i * around + (row + 1) % around;
+            let d = first + (i + 1) % count * around + (row + 1) % around;
+            if frill.x > 0 { m.faces.push([a, c, b]); m.faces.push([b, c, d]); }
+            else { m.faces.push([a, b, c]); m.faces.push([b, d, c]); }
+        }
+    }
+}

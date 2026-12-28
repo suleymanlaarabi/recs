@@ -10,10 +10,7 @@ use "./figure.ecs";
 // millimetres. The sign of an angle is its side of the body.
 
 enum Pattern { Plain, Stripes, Dots, Checks, Leaves }
-enum CharmKind { Bow, Ring, Bead }
 enum TopCut { Triangle, Bandeau, Sport }
-enum Straps { None, Neck, Shoulders }
-enum LineKind { Ribbon, String, Chain, Rings, Beads }
 
 // Heights of the form.
 const CROTCH: f32 = 790;
@@ -24,42 +21,11 @@ const BUST: f32 = 1135;
 
 // A setting without a unit is usual between 0 and 1. It can go beyond.
 struct Top(cut: TopCut = TopCut.Triangle, coverage: f32 = 0.5, neckline: f32 = 0.4, length: f32 = 0, back: f32 = 0.4,
-           straps: Straps = Straps.Neck, strap: f32 = 4)
+           straps: Straps = Straps.Neck, strap: f32 = 4) // the last two: see `old_designs.ecs`
 struct Bottom(waist: f32 = 0.1, leg: f32 = 0.5, seat: f32 = 0.6, ties: bool = true)
 // A point that the hand added to an edge.
 struct Added(edge: u32, at: Vec2)
 struct Look(color: Color = #2f7f8f, trim: Color = #f7f3ec, pattern: Pattern = Pattern.Plain, hem: f32 = 2.5)
-// What the straps are made of. `Top.strap` is the size of a piece, `thick` the
-// wire or the thread, in millimetres. At a spacing of 1 the pieces touch.
-struct Line(kind: LineKind = LineKind.Ribbon, thick: f32 = 4, spacing: f32 = 1, strands: f32 = 1, apart: f32 = 8,
-            own_color: bool = false, color: Color = #f2c14e, around: bool = true)
-// What a design from before the cords holds, see `bring_forward`.
-struct Charm(kind: CharmKind, angle: f32, height: f32, color: Color)
-
-// Where a cord or a pin holds: a free place, a corner or an edge of the cloth, or
-// a pin. It follows what it holds to. `at` is a place, or the side for a corner
-// and a pin, or the angle for an edge.
-enum Hold { Place, Corner, Edge, Pin }
-enum Corner { CupTop, CupSide, CupFront, TopBack, FrontSide, BackSide }
-const CORNERS: u32 = 6;
-struct Join(hold: Hold = Hold.Place, index: u32 = 0, at: Vec2 = Vec2 {})
-// What a ready set puts on: another one takes its place.
-enum Role { Free, Straps, Closing, Sides }
-// A line over the skin. With `both`, its mirror image too. With `laces`, it goes to and
-// fro between the two sides that many times.
-struct Cord(id: u32, role: Role, both: bool, start: Join, end: Join, size: f32 = 4, laces: f32 = 0, line: Line = Line {})
-// The places that a cord goes through, in their order.
-struct Bend(cord: u32, at: Vec2)
-enum PinKind { Ring, Bow, Bead, Heart, Star, Flower, Button }
-// `size` is the whole width, in millimetres.
-struct Pin(id: u32, role: Role, kind: PinKind, both: bool, at: Join, size: f32 = 18, own_color: bool = false, color: Color = #f2c14e)
-const PIN_SIZE: [f32; 7] = [18, 50, 12, 24, 26, 26, 16];
-// Openings in the cloth: width and height in millimetres, then degrees.
-enum HoleShape { Circle, Drop, Diamond, Heart, Slit }
-struct Hole(id: u32, shape: HoleShape, both: bool, at: Vec2, size: Vec2 = Vec2 {40, 40}, turn: f32 = 0)
-// What goes around an opening: `size` is its whole width in millimetres, 0 for none, and
-// `frill` its ruffles. An opening without one has the hem of the other edges.
-struct Border(hole: u32, size: f32 = 5, line: Line = Line {}, frill: Vec2 = Vec2 {0, 14})
 // Cloth around the arms or the legs: `from` the trunk `until` the hands or the feet.
 struct Limb(worn: bool = false, from: f32 = 0, until: f32 = 0, look: Look = Look {})
 
@@ -81,7 +47,6 @@ save Design {
     // How far the hand moved each point of each edge.
     moved: [Vec2; 32] = [Vec2 {}; 32],
     added: Buffer<Added> = [],
-    charms: Buffer<Charm> = [],
     // How wide the front of the bottom is, 0.5 as usual, and the strip between
     // the legs, in millimetres.
     front: f32 = 0.5,
@@ -95,17 +60,9 @@ save Design {
     arch: f32 = 0,
     // The least height of the bottom at the sides, in millimetres.
     strip: f32 = 6,
-    line: Line = Line {},
     // The bottom leaves the sides to its cords. `dip` is how much higher its corners are.
     open_sides: bool = false,
     dip: f32 = 14,
-    // 0 for a design from before the cords.
-    version: u32 = 0,
-    cords: Buffer<Cord> = [],
-    bends: Buffer<Bend> = [],
-    pins: Buffer<Pin> = [],
-    holes: Buffer<Hole> = [],
-    borders: Buffer<Border> = [],
     // The right side has its own `moved` and `added` once they differ.
     same_sides: bool = true,
     moved_right: [Vec2; 32] = [Vec2 {}; 32],
@@ -116,13 +73,30 @@ save Design {
     stockings: Limb = Limb {from: 620, until: 0},
     sleeves: Limb = Limb {from: 150, until: 520},
     figure: [f32; 25] = FIGURE_VALUES[NATURAL],
+    // What is placed on the form, see `placed.ecs`.
+    persist Cord;
+    persist Pin;
+    persist Hole;
+    persist Border;
+    persist Line;
+    persist Tint;
+    persist Both;
+    persist CordItem;
+    persist PinItem;
+    persist HoleItem;
+    // Only a design from before that has these, see `old_designs.ecs`.
+    version: u32 = 0,
+    line: OldLine = OldLine {},
+    charms: Buffer<OldCharm> = [],
+    cords: Buffer<OldCord> = [],
+    bends: Buffer<OldBend> = [],
+    pins: Buffer<OldPin> = [],
+    holes: Buffer<OldHole> = [],
+    borders: Buffer<OldBorder> = [],
 }
+const DESIGN_VERSION: u32 = 2;
 // No system can watch the length of a buffer.
 mut added_edits: u32 = 0;
-mut cord_edits: u32 = 0; // cords, bends and pins
-mut hole_edits: u32 = 0;
-mut border_edits: u32 = 0;
-fn all_edited() { added_edits += 1; cord_edits += 1; hole_edits += 1; border_edits += 1; }
 
 // The points of an edge stay in order, whatever the settings ask.
 const APART: f32 = 0.5;
@@ -261,7 +235,7 @@ fn plain_edge(edge: u32) -> Curve {
 }
 // What the hand did to an edge, on one side.
 fn on_right(side: f32) -> bool { return side < 0 && !Design.same_sides; }
-fn move_of(slot: u32, side: f32) -> Vec2 { return copy(if on_right(side) { Design.moved_right[slot] } else { Design.moved[slot] }); }
+fn move_of(slot: u32, side: f32) -> Vec2 { return if on_right(side) { Design.moved_right[slot] } else { Design.moved[slot] }; }
 // The same with what the hand moved.
 fn moved_edge(edge: u32, side: f32) -> Curve {
     mut c = plain_edge(edge);
@@ -274,20 +248,14 @@ fn moved_edge(edge: u32, side: f32) -> Curve {
 // The same with what the hand added.
 fn edge_of(edge: u32, side: f32) -> Curve {
     mut c = moved_edge(edge, side);
-    if on_right(side) { for more in Design.added_right { if more.edge == edge { curve_insert(&mut c, copy(more.at)); } } }
-    else { for more in Design.added { if more.edge == edge { curve_insert(&mut c, copy(more.at)); } } }
+    if on_right(side) { for more in Design.added_right { if more.edge == edge { curve_insert(&mut c, more.at); } } }
+    else { for more in Design.added { if more.edge == edge { curve_insert(&mut c, more.at); } } }
     return c;
 }
 fn set_same_sides(same: bool) {
     if !same { Design.moved_right = Design.moved; Design.added_right.clear(); Design.added_right.append(&Design.added); }
     Design.same_sides = same;
     added_edits += 1;
-}
-// Each kind starts with sizes that suit it. The look stays.
-const LINE_SIZE: [f32; 5] = [5, 3, 7, 14, 8];
-const LINE_THICK: [f32; 5] = [3, 3, 1.6, 2, 1.5];
-fn line_of(kind: LineKind) -> Line {
-    return Line {kind: kind, thick: LINE_THICK[kind as u32]};
 }
 fn is_moved(first: u32) -> bool {
     for more in Design.added { if more.edge == first || more.edge == first + 1 { return true; } }
@@ -305,184 +273,6 @@ fn settle(first: u32) {
     added_edits += 1;
 }
 
-// Cords and pins share their numbers.
-fn free_id() -> u32 {
-    mut id: u32 = 0;
-    for c in Design.cords { id = max(id, c.id); }
-    for p in Design.pins { id = max(id, p.id); }
-    for h in Design.holes { id = max(id, h.id); }
-    return id + 1;
-}
-fn corner(n: Corner) -> Join { return Join {Hold.Corner, n as u32, Vec2 {1, 0}}; }
-fn at_pin(id: u32) -> Join { return Join {Hold.Pin, id, Vec2 {1, 0}}; }
-fn place(angle: f32, height: f32) -> Join { return Join {Hold.Place, 0, Vec2 {angle, height}}; }
-fn tie(role: Role, start: Join, end: Join, size: f32) -> u32 {
-    let id = free_id();
-    Design.cords.push(Cord {id: id, role: role, both: true, start: start, end: end, size: size});
-    cord_edits += 1;
-    return id;
-}
-fn bend(cord: u32, angle: f32, height: f32) { Design.bends.push(Bend {cord, Vec2 {angle, height}}); }
-fn pin(role: Role, kind: PinKind, at: Join, size: f32) -> u32 {
-    let id = free_id();
-    Design.pins.push(Pin {id: id, role: role, kind: kind, both: true, at: at, size: size});
-    cord_edits += 1;
-    return id;
-}
-fn cord_at(id: u32) -> u32 {
-    for i in 0..Design.cords.count { if Design.cords[i].id == id { return i; } }
-    return NOWHERE;
-}
-fn pin_at(id: u32) -> u32 {
-    for i in 0..Design.pins.count { if Design.pins[i].id == id { return i; } }
-    return NOWHERE;
-}
-fn hole_at(id: u32) -> u32 {
-    for i in 0..Design.holes.count { if Design.holes[i].id == id { return i; } }
-    return NOWHERE;
-}
-fn border_at(hole: u32) -> u32 {
-    for i in 0..Design.borders.count { if Design.borders[i].hole == hole { return i; } }
-    return NOWHERE;
-}
-fn remove_border(hole: u32) {
-    let i = border_at(hole);
-    if i != NOWHERE { Design.borders.remove(i); border_edits += 1; }
-}
-const NOWHERE: u32 = 4294967295;
-fn remove_cord(id: u32) {
-    let i = cord_at(id);
-    if i != NOWHERE { Design.cords.remove(i); }
-    mut k: u32 = 0;
-    while k < Design.bends.count { if Design.bends[k].cord == id { Design.bends.remove(k); } else { k += 1; } }
-    cord_edits += 1;
-}
-// The cords stay where the pin was.
-fn remove_pin(id: u32) {
-    let i = pin_at(id);
-    if i == NOWHERE { return; }
-    let was = copy(Design.pins[i].at);
-    for &mut c in Design.cords {
-        if c.start.hold == Hold.Pin && c.start.index == id { c.start = on_side(&was, c.start.at.x); }
-        if c.end.hold == Hold.Pin && c.end.index == id { c.end = on_side(&was, c.end.at.x); }
-    }
-    Design.pins.remove(i);
-    cord_edits += 1;
-}
-fn on_side(j: &Join, side: f32) -> Join {
-    mut out = copy(j);
-    if side < 0 { out.at.x = -out.at.x; }
-    return out;
-}
-fn take_off(role: Role) {
-    mut i: u32 = 0;
-    while i < Design.cords.count { if Design.cords[i].role == role { remove_cord(Design.cords[i].id); } else { i += 1; } }
-    i = 0;
-    while i < Design.pins.count { if Design.pins[i].role == role { remove_pin(Design.pins[i].id); } else { i += 1; } }
-}
-
-// Ready straps for the top. New ones look like the last ones.
-const STRAP_SETS: u32 = 5;
-const STRAP_SET_NAMES: [string; STRAP_SETS] = ["None", "Neck", "Shoulders", "Crossed", "Rings"];
-fn wear_straps(set: u32) {
-    let old = style_of(Role.Straps);
-    take_off(Role.Straps);
-    if set == 1 {
-        let id = tie(Role.Straps, corner(Corner.CupTop), place(180, 1334), 4);
-        bend(id, 54, 1262);
-        bend(id, 80, 1346);
-        bend(id, 128, 1346);
-    } else if set == 2 { over_shoulder(corner(Corner.CupTop), corner(Corner.TopBack)); }
-    else if set == 3 { over_shoulder(corner(Corner.CupTop), Join {Hold.Corner, Corner.TopBack as u32, Vec2 {-1, 0}}); }
-    else if set == 4 {
-        let ring = pin(Role.Straps, PinKind.Ring, place(43, 1222), 18);
-        tie(Role.Straps, corner(Corner.CupTop), at_pin(ring), 4);
-        over_shoulder(at_pin(ring), corner(Corner.TopBack));
-    }
-    restyle(Role.Straps, &old);
-}
-fn over_shoulder(from: Join, until: Join) {
-    let id = tie(Role.Straps, from, until, 4);
-    bend(id, 60, 1254);
-    bend(id, 90, 1290);
-    bend(id, 122, 1264);
-}
-// An open top closes behind, and between the cups.
-fn close_top() {
-    let old = style_of(Role.Closing);
-    take_off(Role.Closing);
-    if Design.top.cut != TopCut.Triangle || Design.one_piece { return; }
-    let bow = pin(Role.Closing, PinKind.Bow, place(180, UNDERBUST + 16), 50);
-    tie(Role.Closing, corner(Corner.CupSide), at_pin(bow), 4);
-    tie(Role.Closing, corner(Corner.CupFront), Join {Hold.Edge, TOP_LOWER, Vec2 {0, 0}}, 4);
-    restyle(Role.Closing, &old);
-}
-// Ready sides for the bottom.
-const SIDE_SETS: u32 = 7;
-const SIDE_SET_NAMES: [string; SIDE_SETS] = ["Cloth", "Bows", "String", "Double", "Tied", "Rings", "High"];
-fn wear_sides(set: u32) {
-    let old = style_of(Role.Sides);
-    take_off(Role.Sides);
-    let opens = set > 1 && !Design.one_piece;
-    if opens != Design.open_sides { Design.open_sides = opens; settle(BOTTOM_UPPER); }
-    let front = corner(Corner.FrontSide);
-    let back = corner(Corner.BackSide);
-    if set == 1 && !Design.one_piece { pin(Role.Sides, PinKind.Bow, Join {Hold.Edge, BOTTOM_UPPER, Vec2 {90, 0}}, 50); }
-    if !opens { return; }
-    let waist = plain_edge(BOTTOM_UPPER);
-    let base = waist.points[1].y;
-    if set == 2 || set == 3 { bend(tie(Role.Sides, front, back, 4), 90, base + 24); }
-    if set == 3 { bend(tie(Role.Sides, front, back, 4), 90, base + 62); }
-    if set > 3 {
-        let kind = if set == 4 { PinKind.Bow } else { PinKind.Ring };
-        let hub = pin(Role.Sides, kind, if set == 6 { place(78, 1036) } else { place(88, base + 24) }, if set == 4 { 50 } else if set == 5 { 32 } else { 18 });
-        tie(Role.Sides, front, at_pin(hub), 4);
-        tie(Role.Sides, back, at_pin(hub), 4);
-        if set == 6 { tie(Role.Sides, at_pin(hub), Join {Hold.Edge, TOP_LOWER, Vec2 {74, 0}}, 4); }
-    }
-    restyle(Role.Sides, &old);
-}
-// The style of the cords of a role: the first one speaks for all.
-struct Style(found: bool = false, size: f32 = 4, line: Line = Line {})
-fn style_of(role: Role) -> Style {
-    for c in Design.cords { if c.role == role { return Style {true, c.size, copy(c.line)}; } }
-    return Style {};
-}
-fn restyle(role: Role, style: &Style) {
-    if !style.found { return; }
-    for &mut c in Design.cords { if c.role == role { c.size = style.size; c.line = copy(style.line); } }
-}
-// Which ready set the design wears, or none when the hand changed it.
-fn count_of(role: Role, kind: PinKind) -> u32 {
-    mut n: u32 = 0;
-    for p in Design.pins { if p.role == role && p.kind == kind { n += 1; } }
-    return n;
-}
-fn cords_of(role: Role) -> u32 {
-    mut n: u32 = 0;
-    for c in Design.cords { if c.role == role { n += 1; } }
-    return n;
-}
-
-// Designs from before the cords had straps, bows and charms of their own.
-fn bring_forward() {
-    if Design.version > 0 { return; }
-    Design.version = 1;
-    let line = copy(Design.line);
-    let size = Design.top.strap;
-    if Design.top.straps != Straps.None { wear_straps(Design.top.straps as u32); }
-    let style = Style {true, size, line};
-    restyle(Role.Straps, &style);
-    close_top();
-    if style.line.around { restyle(Role.Closing, &style); }
-    if Design.bottom.ties && !Design.one_piece { wear_sides(1); }
-    for charm in Design.charms {
-        let kind = if charm.kind == CharmKind.Bow { PinKind.Bow } else if charm.kind == CharmKind.Ring { PinKind.Ring } else { PinKind.Bead };
-        Design.pins.push(Pin {id: free_id(), role: Role.Free, kind: kind, both: false, at: place(charm.angle, charm.height), size: PIN_SIZE[kind as u32], own_color: true, color: copy(charm.color)});
-    }
-    Design.charms.clear();
-}
-
 // A cut brings the settings that suit it, and keeps the colors.
 const TOP_CUTS: u32 = 4;
 const TOP_NAMES: [string; TOP_CUTS] = ["Triangle", "Mini", "Bandeau", "Sport"];
@@ -498,8 +288,9 @@ fn wear_top(kind: u32) {
         else { Top {cut: TopCut.Sport, length: 0.25, back: 0.5} };
     if kind == 1 { Design.gap = 12; Design.around = -14; }
     close_top();
-    wear_straps(if kind < 2 { 1 } else if kind == 2 { 0 } else { 2 });
-    if kind == 3 { for &mut c in Design.cords { if c.role == Role.Straps && c.line.kind == LineKind.Ribbon { c.size = max(c.size, 9); } } }
+    mut style = style_of(Role.Straps);
+    if kind == 3 && style.line.kind == LineKind.Ribbon { style.line.size = max(style.line.size, 9); }
+    wear_straps(if kind < 2 { 1 } else if kind == 2 { 0 } else { 2 }, &style);
 }
 fn top_kind() -> u32 {
     return if Design.top.cut == TopCut.Triangle { if Design.top.coverage < 0.3 { 1 } else { 0 } } else { Design.top.cut as u32 + 1 };
@@ -550,20 +341,16 @@ fn wear_idea(i: u32) {
     wear_top(idea.top);
     wear_bottom(idea.bottom);
     Design.matching = true;
-    Design.top_look = Look {copy(idea.color), copy(idea.trim), idea.pattern};
-    Design.bottom_look = copy(Design.top_look);
+    Design.top_look = Look {idea.color, idea.trim, idea.pattern};
+    Design.bottom_look = Design.top_look;
 }
 // Everything that the hand put on goes.
 fn fresh(whole: bool) {
-    Design.version = 1;
+    Design.version = DESIGN_VERSION;
     Design.one_piece = whole;
-    Design.cords.clear();
-    Design.bends.clear();
-    Design.pins.clear();
-    Design.holes.clear();
-    Design.borders.clear();
     Design.same_sides = true;
-    all_edited();
+    take_all_off();
+    added_edits += 1;
 }
 // Chance chooses only between things that go together.
 mut chance: u32 = 0;
@@ -579,6 +366,6 @@ fn surprise() {
     Design.matching = true;
     Design.top.coverage = 0.3 + draw(6) as f32 * 0.1;
     Design.top.neckline = 0.2 + draw(6) as f32 * 0.1;
-    Design.top_look = Look {copy(dye.color), copy(dye.trim), print.pattern};
-    Design.bottom_look = copy(Design.top_look);
+    Design.top_look = Look {dye.color, dye.trim, print.pattern};
+    Design.bottom_look = Design.top_look;
 }

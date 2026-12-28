@@ -266,23 +266,19 @@ inline fn placed(to: &Places, k: u32, side: f32, n: Vec3) -> Placed {
         if size > 0 { Vec3 {turned.x * side, turned.y, turned.z} * (1 / sqrt(size)) } else { n }};
 }
 fn sculpt_place(s: &Sculpt, p: Vec3, n: Vec3) -> Placed {
-    let both = sculpt_two(&s, copy(p), copy(n), copy(p), copy(n));
-    return copy(both[0]);
+    let both = sculpt_two(&s, p, n, p, n);
+    return both[0];
 }
-// Moves the points and turns the normals of a shape that still has its written form.
+// Where the figure takes the points and the normals of a shape that has its written form.
 mut placed_pairs: Buffer<[Placed; 2]> = [];
-fn sculpt_mesh(m: &mut MeshData, s: &Sculpt) {
+fn sculpt_mesh(m: &MeshData, s: &Sculpt) {
     let count = m.points.count;
     let pairs = (count + 1) / 2;
-    placed_pairs.clear();
-    for i in 0..pairs { placed_pairs.push([Placed {}; 2]); }
+    if placed_pairs.count > pairs { placed_pairs.truncate(pairs); }
+    while placed_pairs.count < pairs { placed_pairs.push([Placed {}; 2]); }
     parallel for i in 0..pairs {
         let a = i * 2;
         let b = min(a + 1, count - 1);
-        placed_pairs[i] = sculpt_two(&s, copy(m.points[a]), copy(m.normals[a]), copy(m.points[b]), copy(m.normals[b]));
-    }
-    for i in 0..count {
-        m.points[i] = copy(placed_pairs[i / 2][i % 2].position);
-        m.normals[i] = copy(placed_pairs[i / 2][i % 2].normal);
+        placed_pairs[i] = sculpt_two(&s, m.points[a], m.normals[a], m.points[b], m.normals[b]);
     }
 }

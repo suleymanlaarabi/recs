@@ -11,6 +11,8 @@ fn describe(m: &Hir, layouts: &Layouts, ty: Type) -> String {
         Type::String => "s".into(),
         Type::Enum(id) => format!("e({})", m.persist.variants[&id.index()]),
         Type::Bool => "b".into(),
+        // The number of a saved instance.
+        Type::Entity => "u64".into(),
         Type::Record(id) => {
             let mut out = String::from("{");
             for n in m.declarations[id.index()].fields.clone() {
