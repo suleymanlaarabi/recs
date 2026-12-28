@@ -51,6 +51,8 @@ pub enum Type {
     AudioClip,
     AvatarModel,
     AnimationClip,
+    /// A 3D model, embedded as the tables of a `MeshData`.
+    MeshFile,
     Duration,
     Entity,
     Int {
@@ -625,6 +627,7 @@ pub struct Hir {
     /// Validated file contents, by constant value.
     pub(crate) avatar_models: Vec<Vec<u8>>,
     pub(crate) animation_clips: Vec<Vec<u8>>,
+    pub(crate) mesh_files: Vec<Vec<u8>>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]
     pub(crate) spawn_batches: std::collections::BTreeMap<usize, Vec<SpawnRecipe>>,
@@ -759,6 +762,7 @@ pub(crate) struct Engine {
     /// tables changed, see `Gen::mark_mesh`.
     pub mesh_data: Option<DeclId>,
     pub mesh_pose: Option<DeclId>,
+    pub outline: Option<DeclId>,
     pub shape_of: Option<DeclId>,
     pub spot_light: Option<DeclId>,
     pub bloom: Option<DeclId>,

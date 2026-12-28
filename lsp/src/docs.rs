@@ -344,7 +344,7 @@ pub fn engine(name: &str) -> Option<&'static str> {
             "A mesh whose points and faces the program writes in `MeshData`, at any time. The engine finds what changed and sends only that."
         }
         "MeshData" => {
-            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move. `bones`, `joints`, `weights` and `moves` let a `MeshPose` bend it."
+            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move. `bones`, `joints`, `weights` and `moves` let a `MeshPose` bend it. A `surface` reads `uvs`. `load_mesh` fills everything from a `.glb` file."
         }
         "MeshInstance" => {
             "Draws the `MeshData` of another entity: `MeshInstance { (ShapeOf, clay) position: at }`. It has its own transform, color and `MeshPose`."
@@ -354,6 +354,12 @@ pub fn engine(name: &str) -> Option<&'static str> {
         }
         "MeshPose" => {
             "Bends what one entity draws, on the GPU. `bones` hold where each bone is from its parent, or nothing for the rest pose. `sliders` scale the `moves` of the shape."
+        }
+        "MeshFile" => {
+            "A `.glb` model embedded by the compiler, written as a path relative to this source. `load_mesh(&mut data, file)` copies it into a `MeshData`, `mesh_bone(file, name)` finds a bone."
+        }
+        "Outline" => {
+            "A line around what one entity draws from a `MeshData`. `width` is in units of the world."
         }
         "MeshBone" => {
             "A joint of a skeleton in `MeshData.bones`. `rest` is its place in the shape as written, from its parent, which comes earlier in the table."

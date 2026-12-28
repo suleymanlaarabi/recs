@@ -70,6 +70,7 @@ layout(location = 4) flat in vec4 emission;
 #if SURFACE
 layout(location = 5) flat in uint material;
 layout(location = 6) in vec3 local_position;
+layout(location = 7) in vec2 surface_uv;
 #endif
 #if LOCAL && !RELIGHT
 layout(location = 3) flat in uvec2 mesh_layers;
@@ -345,6 +346,16 @@ void main() {
 #endif
         vec3 lighting = ambient(normal) + light_color.rgb * diffuse;
 #if SURFACE
+        // Two tones: the shadow maps darken like the side away from the light.
+        if (recs_toon > 0) {
+            float soft = max((1 - recs_toon) * 0.5, 0.01);
+            float tone = smoothstep(-soft, soft, dot(normal, light_direction.xyz) - 0.05);
+#if SHADOW
+            if (tone > 0 && shadow_enabled.x + shadow_enabled.y > 0)
+                tone *= sun_visibility(shape, max(dot(shape, light_direction.xyz), 0.05));
+#endif
+            lighting = ambient(vec3(0, 0, 1)) + light_color.rgb * mix(recs_shade_color, vec3(1), tone);
+        }
         if (recs_shiny) {
             shine = light_color.rgb * diffuse * highlight(normal, view, light_direction.xyz)
                 + ambient(reflect(-view, normal)) * lit_color * recs_metallic;

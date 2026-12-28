@@ -3461,7 +3461,10 @@ static void eng_bind_geometry(void)
     gpu_bind(GPU_ROWS, eng_leaves_gpu);
     gpu_bind(GPU_VISIBLE, eng_leaves_gpu);
     gpu_bind(GPU_DRAWS, eng_leaves_gpu);
-    if (eng_scene.surface_count) gpu_bind(GPU_MATERIALS, eng_materials_gpu);
+    if (eng_scene.surface_count) {
+        gpu_bind(GPU_MATERIALS, eng_materials_gpu);
+        gpu_bind(GPU_UVS, eng_leaves_gpu);
+    }
     gpu_constants(&(eng_draw_constants){0}, sizeof(eng_draw_constants));
 }
 

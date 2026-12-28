@@ -65,7 +65,7 @@ surface Rock(tint: Color = #707680, moss: f32 = 0.4) {
 Sphere { Rock: {moss: 0.8} }                                 // component: systems can write its fields
 mesh Tree() { Cylinder { Bark: {} } Cone { Leaf: {} color: #2c5a34 } } // constant on parts
 ```
-- `p`: `position local normal color pixel distance time`. `Material`: `color bump roughness 1 metallic sparkle glow`. `bump` is a height: keep it under a tenth of the pattern size.
+- `p`: `position local normal color pixel distance time uv` (`uv`: the `uvs` of a dynamic mesh). `Material`: `color bump roughness 1 metallic sparkle glow toon shade`. `bump` is a height: keep it under a tenth of the pattern size.
 - `noise(p, size)`, `fbm(p, size)`, `cells(p, size)` (cracks, pebbles), `detail(p, size)` fade with distance. Raw `noise(Vec3)` stretches patterns: multiply it by `detail`. Moving or rotating object: `let q = on_object(p);`.
 - Combine: `let under = shade(Rock {}, p);`. Animate with `p.time`.
 - Cost per pixel: `fbm` ≈ 5 `noise`, `cells` ≈ 1.5. Put what only shows sometimes behind `if`. Two `fbm` full screen ≈ 2 ms on an integrated GPU.

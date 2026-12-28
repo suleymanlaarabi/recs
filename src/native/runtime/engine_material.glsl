@@ -1,10 +1,11 @@
 // The compiler replaces the bodies of `recs_shade` by the surfaces of the
 // program. It finds these variables and functions by name.
 layout(binding = 16, std430) readonly buffer Paints { uint paints[]; };
-vec3 recs_position, recs_local, recs_normal, recs_color;
+vec3 recs_position, recs_local, recs_normal, recs_color, recs_shade_color = vec3(0);
+vec2 recs_uv;
 float recs_pixel, recs_distance, recs_time;
 uint recs_material;
-float recs_bump = 0, recs_roughness = 1, recs_metallic = 0, recs_sparkle = 0, recs_glow = 0;
+float recs_bump = 0, recs_roughness = 1, recs_metallic = 0, recs_sparkle = 0, recs_glow = 0, recs_toon = 0;
 bool recs_shiny = false;
 
 uint recs_word(uint at) { return paints[at]; }
@@ -25,6 +26,7 @@ vec3 shade_material(vec3 normal) {
     recs_position = world_position;
     recs_local = local_position;
     recs_normal = normal;
+    recs_uv = surface_uv;
     recs_color = lit_color;
     recs_pixel = max(length(px), length(py));
     recs_distance = distance(eye_time.xyz, world_position);
@@ -34,6 +36,8 @@ vec3 shade_material(vec3 normal) {
     lit_color = max(recs_color, vec3(0));
     recs_roughness = clamp(recs_roughness, 0, 1);
     recs_metallic = clamp(recs_metallic, 0, 1);
+    recs_toon = clamp(recs_toon, 0, 1);
+    recs_shade_color = max(recs_shade_color, vec3(0));
     recs_shiny = recs_roughness < 1 || recs_metallic > 0 || recs_sparkle > 0;
     // The slope of the height along the surface.
     vec3 across = cross(py, normal), along = cross(normal, px);

@@ -668,6 +668,7 @@ impl Gen<'_> {
                 vec![U64, pose, color, U64, bloom, BOOL, U64],
             ),
             ("eng_pose_mesh", VOID, vec![U64, PVOID]),
+            ("eng_outline_mesh", VOID, vec![U64, color, F32]),
             ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
             (
@@ -1187,7 +1188,7 @@ impl Gen<'_> {
         // A whole value brings its own bits.
         let table = table?.index() as u32 - self.module.records[data.index()].start;
         // One bit for the renderer, one for the index of `mesh_query.c`.
-        (table < 8).then_some((root, 0x101 << table))
+        (table < 9).then_some((root, 0x10001 << table))
     }
 
     /// Whether a write into `place` changes a `MeshPose` of the world.
@@ -1216,7 +1217,7 @@ impl Gen<'_> {
         if let Some((root, bits)) = self.mesh_tables(place) {
             let data = self.module.engine.unwrap().mesh_data.unwrap();
             let base = self.address(root);
-            let (changes, _) = self.engine_member(Type::Record(data), base, 8);
+            let (changes, _) = self.engine_member(Type::Record(data), base, 9);
             let bits = self.u32(bits.into());
             self.compound(Arith::Or, changes, bits);
         }

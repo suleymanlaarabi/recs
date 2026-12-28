@@ -325,7 +325,7 @@ impl Object {
                         Type::String => string,
                         Type::Buffer(_) => record(&mut [ptr, self.int(32), self.int(32)]),
                         Type::Duration | Type::Entity => self.int(64),
-                        Type::AudioClip | Type::AvatarModel | Type::AnimationClip => self.int(32),
+                        Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile => self.int(32),
                         Type::Int { bits, .. } => self.int(bits.into()),
                         Type::Float { bits: 32 } => LLVMFloatTypeInContext(self.context),
                         Type::Float { bits: 64 } => LLVMDoubleTypeInContext(self.context),

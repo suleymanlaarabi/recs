@@ -4,16 +4,16 @@
 // sent last, one page at a time, and records the pages that differ. The
 // renderer owns a second copy, from which it encodes vertices, and refills the
 // device from it. A mesh nobody writes costs one record and no comparison.
-enum { ENG_POINTS, ENG_FACES, ENG_COLORS, ENG_NORMALS, ENG_BONES, ENG_JOINTS, ENG_WEIGHTS, ENG_MOVES, ENG_MESH_TABLES };
+enum { ENG_POINTS, ENG_FACES, ENG_COLORS, ENG_NORMALS, ENG_BONES, ENG_JOINTS, ENG_WEIGHTS, ENG_MOVES, ENG_UVS, ENG_MESH_TABLES };
 enum { ENG_PAGE = 256 };
-static const uint8_t eng_table_stride[ENG_MESH_TABLES] = {12, 12, 3, 12, 44, 8, 16, 20};
+static const uint8_t eng_table_stride[ENG_MESH_TABLES] = {12, 12, 3, 12, 44, 8, 16, 20, 8};
 
 // The component of the program. Bit N of `changes` tells that table N may have
-// changed, bit N + 8 tells it to `mesh_query.c`, which owns the index. Copying
+// changed, bit N + 16 tells it to `mesh_query.c`, which owns the index. Copying
 // the component sets every bit.
 typedef struct { const char *data; uint32_t count, capacity; } eng_mesh_table;
 struct eng_mesh_data { eng_mesh_table tables[ENG_MESH_TABLES]; uint32_t changes; eng_mesh_table index; };
-_Static_assert(sizeof(struct eng_mesh_data) == 152, "MeshData layout");
+_Static_assert(sizeof(struct eng_mesh_data) == 168, "MeshData layout");
 
 typedef struct { uint32_t parent; eng_pose rest; } eng_bone;
 typedef struct { uint32_t slider, point; eng_vec move; } eng_slider_move;
@@ -34,6 +34,7 @@ typedef struct {
 } eng_dynamic_op;
 // The bones, then the sliders, follow.
 typedef struct { uint8_t op; uint32_t bones, sliders; uint64_t id; } eng_bend_op;
+typedef struct { uint8_t op; eng_color color; float width; uint64_t id; } eng_outline_op;
 
 /* The simulation's half. */
 
@@ -68,15 +69,18 @@ static void eng_scan_pages(uint32_t first, uint32_t last, void *context)
         const char *now = scan->now + start * stride;
         char *sent = scan->sent + start * stride;
         scan->changed[page] = 0;
-        if (start + items <= scan->known && !memcmp(now, sent, items * stride)) continue;
-        memcpy(sent, now, items * stride);
-        scan->changed[page] = 1;
-        if (scan->table == ENG_FACES) {
+        const bool same = start + items <= scan->known && !memcmp(now, sent, items * stride);
+        // A last page that lost faces has another top with the same first bytes.
+        if (scan->table == ENG_FACES && (!same || items < ENG_PAGE)) {
             const uint32_t *points = (const void *)now;
             uint32_t top = 0;
             for (uint32_t i = 0; i < items * 3; ++i) top = points[i] > top ? points[i] : top;
             scan->tops[page] = top;
-        } else if (scan->table == ENG_POINTS || scan->table == ENG_NORMALS) {
+        }
+        if (same) continue;
+        memcpy(sent, now, items * stride);
+        scan->changed[page] = 1;
+        if (scan->table == ENG_POINTS || scan->table == ENG_NORMALS) {
             // Infinity, NaN, and what the position format cannot hold: 2^62.
             const uint32_t *bits = (const void *)now;
             uint32_t wrong = 0;
@@ -206,6 +210,12 @@ ENG_API void eng_pose_mesh(uint64_t id, const eng_mesh_bend *bend)
     if (more) memcpy((char *)(op + 1) + size, sliders, more);
 }
 
+ENG_API void eng_outline_mesh(uint64_t id, eng_color color, float width)
+{
+    if (!(width >= 0) || !isfinite(width)) eng_error("Outline width must be finite and positive");
+    if (width > 0) ENG_RECORD(ENG_SURFACES, eng_outline_op, ENG_OP_OUTLINE, color, width, id);
+}
+
 ENG_API void eng_add_dynamic(uint64_t id, eng_pose pose, eng_color color, uint64_t layers, eng_bloom bloom,
                              bool casts, eng_mesh_data *mesh)
 {
@@ -226,6 +236,8 @@ ENG_API void eng_add_dynamic(uint64_t id, eng_pose pose, eng_color color, uint64
             if (mesh->tables[i].count && mesh->tables[i].count != points)
                 eng_error(i == ENG_COLORS ? "MeshData needs one color per point, or none"
                                           : "MeshData needs one normal per point, or none");
+        if (mesh->tables[ENG_UVS].count && mesh->tables[ENG_UVS].count != points)
+            eng_error("MeshData needs one uv per point, or none");
         for (uint32_t i = 0; i < eng_pages(mesh->tables[ENG_FACES].count); ++i)
             if (source->tops[i] >= points) {
                 char message[128];
@@ -284,7 +296,7 @@ typedef struct {
     bool linked; // `starts` and `links` describe the faces
     bool all; // every vertex is stale
     bool grouped; // the blocks describe the faces
-    bool skin_stale, moves_stale;
+    bool skin_stale, moves_stale, uvs_stale;
     char *tables[ENG_MESH_TABLES]; // whole pages
     size_t capacities[ENG_MESH_TABLES];
     uint32_t counts[ENG_MESH_TABLES];
@@ -297,7 +309,7 @@ typedef struct {
     eng_face_block *blocks;
     size_t vertex_capacity, stale_capacity, box_capacity, block_capacity;
     gpu_mirror vertex_rows, face_rows; // by page
-    gpu_slice vertices_gpu, faces_gpu;
+    gpu_slice vertices_gpu, faces_gpu, uvs_gpu;
     eng_vec center; // of the box around the points, in the axes of the mesh
     float radius;
     uint64_t version; // of the rest shape, its bones and its sliders
@@ -323,6 +335,8 @@ typedef struct {
     bool was_bent; // before this pass
     bool rebend; // `vertices` are out of date
     uint32_t shape; // UINT32_MAX without a shape
+    float outline; // width, zero without one
+    uint32_t outline_color;
     eng_pose pose;
     eng_bounds bounds; // in the world
     // Transforms of the bones, then sliders, as the program gave them.
@@ -399,8 +413,9 @@ static void eng_replay_pages(const eng_pages_op *op)
     char *to = mesh->tables[table] + op->first * stride;
     const char *from = (const char *)(op + 1);
     if (table >= ENG_BONES) {
-        mesh->skin_stale |= table != ENG_MOVES;
+        mesh->skin_stale |= table < ENG_MOVES;
         mesh->moves_stale |= table == ENG_MOVES;
+        mesh->uvs_stale |= table == ENG_UVS;
         memcpy(to, from, op->count * stride);
         return;
     }
@@ -945,6 +960,7 @@ static void eng_place_dynamic(uint64_t id, uint64_t shape, eng_pose pose, eng_co
     placed->mirrored = s.x * s.y * s.z < 0;
     placed->pose = pose;
     placed->bent = false; // until its own record
+    placed->outline = 0;
 }
 
 // Follows the record that places the entity.
@@ -960,6 +976,14 @@ static void eng_bend_dynamic(const eng_bend_op *op)
         placed->rebend = true;
     }
     placed->bent = true;
+}
+
+static void eng_outline_dynamic(const eng_outline_op *op)
+{
+    eng_placed *placed = eng_find_placed(op->id);
+    placed->outline = op->width;
+    // Never zero: the shader tells dynamic meshes by it.
+    placed->outline_color = op->color.r | (uint32_t)op->color.g << 8 | (uint32_t)op->color.b << 16 | 0xff000000u;
 }
 
 static void eng_bound_placed(uint32_t first, uint32_t last, void *context)
@@ -988,7 +1012,8 @@ static void eng_unload_dynamic(eng_dynamic *mesh)
     gpu_retire(&mesh->skin_gpu);
     gpu_retire(&mesh->move_starts_gpu);
     gpu_retire(&mesh->moves_gpu);
-    mesh->skin_stale = mesh->moves_stale = true;
+    gpu_retire(&mesh->uvs_gpu);
+    mesh->skin_stale = mesh->moves_stale = mesh->uvs_stale = true;
     eng_drop_levels(mesh);
 }
 
@@ -1222,6 +1247,11 @@ static void eng_begin_dynamics(void)
                                       ENG_PAGE * sizeof(eng_dynamic_vertex));
         mesh->faces_gpu = gpu_sync(&mesh->face_rows, mesh->tables[ENG_FACES], eng_pages(mesh->counts[ENG_FACES]),
                                    ENG_PAGE * 12);
+        // Only the surfaces of the program read them.
+        const size_t uvs = mesh->counts[ENG_UVS] * (size_t)eng_table_stride[ENG_UVS];
+        if (mesh->uvs_stale && uvs && eng_scene.surface_count)
+            memcpy(gpu_rewrite(&mesh->uvs_gpu, uvs), mesh->tables[ENG_UVS], uvs);
+        mesh->uvs_stale = false;
     }
     eng_dispatch_bends();
 }
@@ -1270,9 +1300,12 @@ static void eng_cull_placed(uint32_t first, uint32_t last, void *context)
     }
 }
 
+// `side` of a draw: 4 when its points have uvs, 8 for the outline.
+enum { ENG_SIDE_UVS = 4, ENG_SIDE_OUTLINE = 8 };
+
 static void eng_draw_faces(const eng_placed *placed, uint32_t count, uint32_t instances, uint32_t first, uint32_t row)
 {
-    gpu_constants(&(eng_draw_constants){0, 1, row, 1, placed->layers, 0}, sizeof(eng_draw_constants));
+    gpu_constants(&(eng_draw_constants){0, 1, row, 1, placed->layers, eng_dynamics[placed->shape].counts[ENG_UVS] ? ENG_SIDE_UVS : 0}, sizeof(eng_draw_constants));
     gpu_draw_indexed(count * 3, instances, first * 3, 0);
 #ifdef ENG_STATS
     eng_stats.triangles += (uint64_t)count * instances;
@@ -1331,6 +1364,20 @@ static void eng_draw_blocks(const eng_placed *placed, const eng_dynamic *mesh, c
     }
 }
 
+// The outline of an entity: its shape grown along the normals, seen from
+// behind. The depth test keeps what the shape itself does not cover.
+static void eng_draw_outline(const eng_placed *placed, gpu_slice vertices, gpu_slice faces, uint32_t count, uint32_t row)
+{
+    vkCmdBindVertexBuffers(gpu.commands, 0, 1, &vertices.buffer, &vertices.offset);
+    vkCmdBindIndexBuffer(gpu.commands, faces.buffer, faces.offset, VK_INDEX_TYPE_UINT32);
+    vkCmdSetCullMode(gpu.commands, placed->mirrored ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT);
+    uint32_t width;
+    memcpy(&width, &placed->outline, 4);
+    gpu_constants(&(eng_draw_constants){0, width, row, placed->outline_color, placed->layers, ENG_SIDE_OUTLINE},
+                  sizeof(eng_draw_constants));
+    gpu_draw_indexed(count * 3, 1, 0, 0);
+}
+
 // Draw with the pipelines of the other meshes, from the buffers of each shape.
 static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned pipeline, uint64_t layers, bool shadow)
 {
@@ -1352,6 +1399,7 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
     for (size_t s = 0; s < eng_dynamic_count; ++s) {
         const eng_dynamic *mesh = &eng_dynamics[s];
         const uint32_t first = eng_shape_firsts[s], last = eng_shape_firsts[s + 1];
+        gpu_bind(GPU_UVS, mesh->uvs_gpu.size ? mesh->uvs_gpu : eng_leaves_gpu);
         // Entities that share a draw: level, then side of the faces.
         uint32_t starts[(ENG_SHAPE_LEVELS + 1) * 2 + 1] = {0};
         for (uint32_t i = first; i < last; ++i) {
@@ -1370,6 +1418,9 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
             vkCmdBindIndexBuffer(gpu.commands, faces.buffer, faces.offset, VK_INDEX_TYPE_UINT32);
             if (level == ENG_LEVEL_BLOCKS) eng_draw_blocks(placed, mesh, frustum, used);
             else eng_draw_faces(placed, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], 1, 0, used);
+            if (placed->outline > 0 && !shadow)
+                eng_draw_outline(placed, vertices, faces, level == ENG_LEVEL_BLOCKS || !level ? mesh->counts[ENG_FACES]
+                                 : mesh->levels[level - 1].count, used);
             rows[used++] = row;
         }
         uint32_t total = 0;
@@ -1398,6 +1449,11 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
                 while (end < ends[group] && eng_placed_rows[rows[end]].layers == placed->layers) ++end;
                 eng_draw_faces(placed, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], end - i, 0, i);
                 i = end;
+            }
+            for (uint32_t i = starts[group]; i < ends[group] && !shadow; ++i) {
+                const eng_placed *placed = &eng_placed_rows[rows[i]];
+                if (placed->outline > 0)
+                    eng_draw_outline(placed, mesh->vertices_gpu, faces, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], i);
             }
         }
         used += total;

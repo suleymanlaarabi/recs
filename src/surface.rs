@@ -70,7 +70,10 @@ pub(crate) fn constant_words(
             }
         }
         (Type::Record(id), Data::Items(items)) => {
-            for (item, field) in items.iter().zip(hir.declarations[id.index()].fields.clone()) {
+            for (item, field) in items
+                .iter()
+                .zip(hir.declarations[id.index()].fields.clone())
+            {
                 match item {
                     Data::Number(value) if id == color => {
                         out.push(linear(*value as f32 / 255.).to_bits());
@@ -366,9 +369,7 @@ impl<'a> Module<'a> {
             Type::Unit => self.declare(19, &[]),
             Type::Bool => self.bool(),
             Type::Enum(_) => self.uint(),
-            Type::Int { signed, bits } if bits <= 32 => {
-                self.declare(21, &[32, u32::from(signed)])
-            }
+            Type::Int { signed, bits } if bits <= 32 => self.declare(21, &[32, u32::from(signed)]),
             Type::Float { bits: 32 } => self.float(),
             Type::Record(id) if id == self.color => self.vector(),
             Type::Record(id) => {
@@ -558,19 +559,17 @@ impl<'a> Module<'a> {
                     path.push(self.number(at));
                     base = parent;
                 }
-                Operation::Index { base: array, index, .. } => {
+                Operation::Index {
+                    base: array, index, ..
+                } => {
                     // Only a variable has an address.
                     let mut root = array;
-                    while let Operation::Field(parent, _)
-                    | Operation::Index { base: parent, .. } =
+                    while let Operation::Field(parent, _) | Operation::Index { base: parent, .. } =
                         self.hir.values[root.index()].operation
                     {
                         root = parent;
                     }
-                    if !matches!(
-                        self.hir.values[root.index()].operation,
-                        Operation::Local(_)
-                    ) {
+                    if !matches!(self.hir.values[root.index()].operation, Operation::Local(_)) {
                         return None;
                     }
                     let index = self.index(body, array, index);
@@ -725,7 +724,15 @@ impl<'a> Module<'a> {
                 right,
                 evaluate_right_on,
                 otherwise,
-            } => self.choose(body, ty, *left, *right, *evaluate_right_on, *otherwise, span),
+            } => self.choose(
+                body,
+                ty,
+                *left,
+                *right,
+                *evaluate_right_on,
+                *otherwise,
+                span,
+            ),
             Operation::Cast(input) => {
                 let from = hir.values[input.index()].ty;
                 let input = self.value(body, *input);
@@ -862,7 +869,11 @@ impl<'a> Module<'a> {
         let no = if otherwise.is_some() { no } else { end };
         push(&mut body.code, SELECTION_MERGE, &[end, 0]);
         let targets = if on { [yes, no] } else { [no, yes] };
-        push(&mut body.code, BRANCH_IF, &[condition, targets[0], targets[1]]);
+        push(
+            &mut body.code,
+            BRANCH_IF,
+            &[condition, targets[0], targets[1]],
+        );
         self.label(body, yes);
         let value = self.value(body, right);
         push(&mut body.code, STORE, &[result, value]);
@@ -994,9 +1005,7 @@ impl<'a> Module<'a> {
         match (float(from), float(to)) {
             (true, true) => value,
             (true, false) => self.emit(body, if signed(to) { 110 } else { 109 }, kind, &[value]),
-            (false, true) => {
-                self.emit(body, if signed(from) { 111 } else { 112 }, kind, &[value])
-            }
+            (false, true) => self.emit(body, if signed(from) { 111 } else { 112 }, kind, &[value]),
             (false, false) if signed(from) != signed(to) => {
                 let value = self.emit(body, BITCAST, kind, &[value]);
                 self.narrow(body, value, to)
@@ -1212,131 +1221,137 @@ impl<'a> Module<'a> {
             }
             let span = hir.flows[at.index()].span;
             let looped = body.headers.contains(&at);
-            at = match hir.flows[at.index()].kind {
-                Flow::Jump(next) | Flow::Leave { next, .. } if !looped => next,
-                Flow::Evaluate(value, next) if !looped => {
-                    self.value(body, value);
-                    next
-                }
-                Flow::Bind(local, value, next) if !looped => {
-                    let info = hir.locals[local.index()];
-                    let ty = self.ty(info.ty, info.span);
-                    let from = self.value(body, value);
-                    let variable = match body.locals.get(&local) {
-                        Some(&known) => known,
-                        None => self.variable(body, ty),
-                    };
-                    body.locals.insert(local, variable);
-                    push(&mut body.code, STORE, &[variable, from]);
-                    next
-                }
-                Flow::Assign {
-                    target,
-                    op,
-                    value,
-                    next,
-                } if !looped => {
-                    self.assign(body, target, op, value, span);
-                    next
-                }
-                Flow::Return(value, _) => {
-                    let result = value.map(|value| self.value(body, value));
-                    match result {
-                        Some(result) if body.result != Some(Type::Unit) => {
-                            push(&mut body.code, RETURN_VALUE, &[result]);
+            at =
+                match hir.flows[at.index()].kind {
+                    Flow::Jump(next) | Flow::Leave { next, .. } if !looped => next,
+                    Flow::Evaluate(value, next) if !looped => {
+                        self.value(body, value);
+                        next
+                    }
+                    Flow::Bind(local, value, next) if !looped => {
+                        let info = hir.locals[local.index()];
+                        let ty = self.ty(info.ty, info.span);
+                        let from = self.value(body, value);
+                        let variable = match body.locals.get(&local) {
+                            Some(&known) => known,
+                            None => self.variable(body, ty),
+                        };
+                        body.locals.insert(local, variable);
+                        push(&mut body.code, STORE, &[variable, from]);
+                        next
+                    }
+                    Flow::Assign {
+                        target,
+                        op,
+                        value,
+                        next,
+                    } if !looped => {
+                        self.assign(body, target, op, value, span);
+                        next
+                    }
+                    Flow::Return(value, _) => {
+                        let result = value.map(|value| self.value(body, value));
+                        match result {
+                            Some(result) if body.result != Some(Type::Unit) => {
+                                push(&mut body.code, RETURN_VALUE, &[result]);
+                            }
+                            _ => push(&mut body.code, RETURN, &[]),
                         }
-                        _ => push(&mut body.code, RETURN, &[]),
-                    }
-                    return;
-                }
-                Flow::End => {
-                    let op = if body.result == Some(Type::Unit) { RETURN } else { UNREACHABLE };
-                    push(&mut body.code, op, &[]);
-                    return;
-                }
-                Flow::Branch { condition, yes, no } if looped => {
-                    let (header, test, inside) = (self.id(), self.id(), self.id());
-                    let (repeat, end) = (self.id(), self.id());
-                    push(&mut body.code, BRANCH, &[header]);
-                    self.label(body, header);
-                    push(&mut body.code, LOOP_MERGE, &[end, repeat, 0]);
-                    push(&mut body.code, BRANCH, &[test]);
-                    self.label(body, test);
-                    let condition = self.value(body, condition);
-                    push(&mut body.code, BRANCH_IF, &[condition, inside, end]);
-                    self.label(body, inside);
-                    for (flow, label) in [(at, repeat), (no, end)] {
-                        exits.push(Exit {
-                            flow,
-                            label,
-                            of_loop: true,
-                        });
-                    }
-                    self.region(body, yes, exits);
-                    exits.truncate(exits.len() - 2);
-                    self.label(body, repeat);
-                    push(&mut body.code, BRANCH, &[header]);
-                    self.label(body, end);
-                    no
-                }
-                Flow::Branch {
-                    condition,
-                    yes,
-                    mut no,
-                } => {
-                    let mut condition = self.value(body, condition);
-                    // Several patterns share the body of one arm.
-                    while let Flow::Branch {
-                        condition: other,
-                        yes: same,
-                        no: after,
-                    } = hir.flows[self.skip(no).index()].kind
-                        && self.skip(same) == self.skip(yes)
-                        && !body.headers.contains(&self.skip(no))
-                    {
-                        let other = self.value(body, other);
-                        let bool = self.bool();
-                        condition = self.emit(body, LOGICAL_OR, bool, &[condition, other]);
-                        no = after;
-                    }
-                    let (after_yes, after_no) = (self.reach(yes, exits), self.reach(no, exits));
-                    let first = |flows: &mut dyn Iterator<Item = FlowId>| {
-                        flows.min_by_key(|flow| body.order.get(flow).copied())
-                    };
-                    // When one side never comes back, the other may still
-                    // reach the end of the branch around this one.
-                    let join = first(&mut after_yes.intersection(&after_no).copied()).or_else(|| {
-                        first(&mut after_yes.union(&after_no).copied().filter(|flow| {
-                            exits.iter().any(|e| !e.of_loop && e.flow == *flow)
-                        }))
-                    });
-                    let (then, otherwise, end) = (self.id(), self.id(), self.id());
-                    push(&mut body.code, SELECTION_MERGE, &[end, 0]);
-                    push(&mut body.code, BRANCH_IF, &[condition, then, otherwise]);
-                    if let Some(flow) = join {
-                        exits.push(Exit {
-                            flow,
-                            label: end,
-                            of_loop: false,
-                        });
-                    }
-                    for (label, flow) in [(then, yes), (otherwise, no)] {
-                        self.label(body, label);
-                        self.region(body, flow, exits);
-                    }
-                    self.label(body, end);
-                    let Some(join) = join else {
-                        push(&mut body.code, UNREACHABLE, &[]);
                         return;
-                    };
-                    exits.pop();
-                    join
-                }
-                _ => {
-                    self.error(span, "access to the world");
-                    return;
-                }
-            };
+                    }
+                    Flow::End => {
+                        let op = if body.result == Some(Type::Unit) {
+                            RETURN
+                        } else {
+                            UNREACHABLE
+                        };
+                        push(&mut body.code, op, &[]);
+                        return;
+                    }
+                    Flow::Branch { condition, yes, no } if looped => {
+                        let (header, test, inside) = (self.id(), self.id(), self.id());
+                        let (repeat, end) = (self.id(), self.id());
+                        push(&mut body.code, BRANCH, &[header]);
+                        self.label(body, header);
+                        push(&mut body.code, LOOP_MERGE, &[end, repeat, 0]);
+                        push(&mut body.code, BRANCH, &[test]);
+                        self.label(body, test);
+                        let condition = self.value(body, condition);
+                        push(&mut body.code, BRANCH_IF, &[condition, inside, end]);
+                        self.label(body, inside);
+                        for (flow, label) in [(at, repeat), (no, end)] {
+                            exits.push(Exit {
+                                flow,
+                                label,
+                                of_loop: true,
+                            });
+                        }
+                        self.region(body, yes, exits);
+                        exits.truncate(exits.len() - 2);
+                        self.label(body, repeat);
+                        push(&mut body.code, BRANCH, &[header]);
+                        self.label(body, end);
+                        no
+                    }
+                    Flow::Branch {
+                        condition,
+                        yes,
+                        mut no,
+                    } => {
+                        let mut condition = self.value(body, condition);
+                        // Several patterns share the body of one arm.
+                        while let Flow::Branch {
+                            condition: other,
+                            yes: same,
+                            no: after,
+                        } = hir.flows[self.skip(no).index()].kind
+                            && self.skip(same) == self.skip(yes)
+                            && !body.headers.contains(&self.skip(no))
+                        {
+                            let other = self.value(body, other);
+                            let bool = self.bool();
+                            condition = self.emit(body, LOGICAL_OR, bool, &[condition, other]);
+                            no = after;
+                        }
+                        let (after_yes, after_no) = (self.reach(yes, exits), self.reach(no, exits));
+                        let first = |flows: &mut dyn Iterator<Item = FlowId>| {
+                            flows.min_by_key(|flow| body.order.get(flow).copied())
+                        };
+                        // When one side never comes back, the other may still
+                        // reach the end of the branch around this one.
+                        let join =
+                            first(&mut after_yes.intersection(&after_no).copied()).or_else(|| {
+                                first(&mut after_yes.union(&after_no).copied().filter(|flow| {
+                                    exits.iter().any(|e| !e.of_loop && e.flow == *flow)
+                                }))
+                            });
+                        let (then, otherwise, end) = (self.id(), self.id(), self.id());
+                        push(&mut body.code, SELECTION_MERGE, &[end, 0]);
+                        push(&mut body.code, BRANCH_IF, &[condition, then, otherwise]);
+                        if let Some(flow) = join {
+                            exits.push(Exit {
+                                flow,
+                                label: end,
+                                of_loop: false,
+                            });
+                        }
+                        for (label, flow) in [(then, yes), (otherwise, no)] {
+                            self.label(body, label);
+                            self.region(body, flow, exits);
+                        }
+                        self.label(body, end);
+                        let Some(join) = join else {
+                            push(&mut body.code, UNREACHABLE, &[]);
+                            return;
+                        };
+                        exits.pop();
+                        join
+                    }
+                    _ => {
+                        self.error(span, "access to the world");
+                        return;
+                    }
+                };
         }
     }
 
@@ -1452,6 +1467,7 @@ impl<'a> Module<'a> {
     fn shade(&mut self) -> Vec<u32> {
         let mut body = Body::default();
         let (float, uint, vector) = (self.float(), self.uint(), self.vector());
+        let plane = self.declare(23, &[float, 2]);
         let load = |module: &mut Self, body: &mut Body, name: &str, ty: u32| {
             let from = module.names[name];
             module.emit(body, LOAD, ty, &[from])
@@ -1465,7 +1481,10 @@ impl<'a> Module<'a> {
         let first = &self.engine.surfaces[0];
         let span = hir.declaration_info[first.component.index()].span;
         let mut parts = Vec::new();
-        for (name, ty) in ["position", "local", "normal"].into_iter().zip(self.fields(point)) {
+        for (name, ty) in ["position", "local", "normal"]
+            .into_iter()
+            .zip(self.fields(point))
+        {
             let from = load(self, &mut body, &format!("recs_{name}"), vector);
             let axes = [0, 1, 2].map(|at| self.emit(&mut body, EXTRACT, float, &[from, at]));
             let kind = self.ty(hir.fields[ty.index()].ty, span);
@@ -1475,6 +1494,10 @@ impl<'a> Module<'a> {
         for name in ["recs_pixel", "recs_distance", "recs_time"] {
             parts.push(load(self, &mut body, name, float));
         }
+        let from = load(self, &mut body, "recs_uv", plane);
+        let axes = [0, 1].map(|at| self.emit(&mut body, EXTRACT, float, &[from, at]));
+        let kind = self.ty(hir.fields[self.fields(point)[7].index()].ty, span);
+        parts.push(self.emit(&mut body, COMPOSE, kind, &axes));
         let kind = self.ty(Type::Record(point), span);
         let point = self.emit(&mut body, COMPOSE, kind, &parts);
         let end = self.id();
@@ -1499,10 +1522,23 @@ impl<'a> Module<'a> {
             let kind = self.ty(result, span);
             let result = self.emit(&mut body, FUNCTION_CALL, kind, &[function, own, point]);
             for (at, field) in self.fields(owner).into_iter().enumerate() {
-                let name = ["color", "bump", "roughness", "metallic", "sparkle", "glow"][at];
+                let name = [
+                    "color",
+                    "bump",
+                    "roughness",
+                    "metallic",
+                    "sparkle",
+                    "glow",
+                    "toon",
+                    "shade_color",
+                ][at];
                 let ty = self.ty(hir.fields[field.index()].ty, span);
                 let value = self.emit(&mut body, EXTRACT, ty, &[result, at as u32]);
-                push(&mut body.code, STORE, &[self.names[&format!("recs_{name}")], value]);
+                push(
+                    &mut body.code,
+                    STORE,
+                    &[self.names[&format!("recs_{name}")], value],
+                );
             }
             push(&mut body.code, BRANCH, &[end]);
         }
@@ -1512,7 +1548,11 @@ impl<'a> Module<'a> {
         let signature = self.declare(33, &[void]);
         let label = self.id();
         let mut out = Vec::new();
-        push(&mut out, FUNCTION, &[void, self.names["recs_shade("], 0, signature]);
+        push(
+            &mut out,
+            FUNCTION,
+            &[void, self.names["recs_shade("], 0, signature],
+        );
         push(&mut out, LABEL, &[label]);
         out.extend(body.variables);
         out.extend(body.code);
@@ -1604,7 +1644,10 @@ Cube { All: {} }
     #[test]
     fn what_the_gpu_lacks_is_an_error() {
         for (body, what) in [
-            ("let d: f64 = 1; return Material { bump: d as f32 };", "64-bit number"),
+            (
+                "let d: f64 = 1; return Material { bump: d as f32 };",
+                "64-bit number",
+            ),
             ("return again(p.pixel);", "recursion"),
         ] {
             let text = format!(

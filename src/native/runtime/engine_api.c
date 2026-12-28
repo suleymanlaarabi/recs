@@ -211,6 +211,7 @@ typedef struct eng_mesh_bend eng_mesh_bend;
 ENG_API void eng_add_dynamic(uint64_t, eng_pose, eng_color, uint64_t layers, eng_bloom, bool casts, eng_mesh_data *);
 ENG_API void eng_add_instance(uint64_t, eng_pose, eng_color, uint64_t layers, eng_bloom, bool casts, uint64_t shape);
 ENG_API void eng_pose_mesh(uint64_t, const eng_mesh_bend *);
+ENG_API void eng_outline_mesh(uint64_t, eng_color, float width);
 ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, float fade, bool loop);
 typedef struct {
     uint32_t first, count;

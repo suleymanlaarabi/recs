@@ -1,0 +1,159 @@
+use persist;
+
+// What the designer edits, and what a file keeps.
+//
+// The torso is unrolled around its axis: a place is an angle in degrees, 0 in
+// front and 180 behind, and a height in millimetres. Both sides are the same.
+// A piece is the cloth between its upper and its lower edge.
+
+enum Pattern { Plain, Stripes, Dots, Checks }
+enum CharmKind { Bow, Ring, Bead }
+
+const TOP: u32 = 0;
+const BOTTOM: u32 = 1;
+const PIECES: u32 = 2;
+const UPPER: u32 = 0;
+const LOWER: u32 = 1;
+
+// Heights of the body.
+const CROTCH: f32 = 790;
+const HIPS: f32 = 860;
+const WAIST: f32 = 1028;
+const UNDERBUST: f32 = 1064;
+const BUST: f32 = 1135;
+
+struct EdgePoint(piece: u32, edge: u32, angle: f32, height: f32)
+struct Piece(shown: bool = true, color: Color = #2f7f8f, trim: Color = #f4ead8,
+             pattern: Pattern = Pattern.Plain, hem: f32 = 2.5, cords: bool = true)
+// `angle` has the sign of its side.
+struct Charm(kind: CharmKind, angle: f32, height: f32, color: Color)
+
+save Design {
+    points: Buffer<EdgePoint> = [],
+    charms: Buffer<Charm> = [],
+    top: Piece = Piece {},
+    bottom: Piece = Piece {},
+}
+
+// Set when the cloth has to be cut again.
+mut stale: [bool; 2] = [true, true];
+mut trims_stale = true;
+
+fn piece_of(piece: u32) -> Piece {
+    if piece == TOP { return copy(Design.top); }
+    return copy(Design.bottom);
+}
+fn touch(piece: u32) { stale[piece] = true; trims_stale = true; }
+fn touch_all() { touch(TOP); touch(BOTTOM); }
+
+// Points of one edge stay together, in the order of their angles.
+fn point(piece: u32, edge: u32, angle: f32, height: f32) {
+    Design.points.push(EdgePoint {piece, edge, angle, height});
+}
+fn drop_point(at: u32) {
+    mut i = at + 1;
+    while i < Design.points.count {
+        Design.points[i - 1] = copy(Design.points[i]);
+        i += 1;
+    }
+    let left = Design.points.count - 1;
+    Design.points.truncate(left);
+}
+fn insert_point(at: u32, new: EdgePoint) {
+    Design.points.push(copy(new));
+    mut i = Design.points.count - 1;
+    while i > at {
+        Design.points[i] = copy(Design.points[i - 1]);
+        i -= 1;
+    }
+    Design.points[at] = copy(new);
+}
+fn clear_piece(piece: u32) {
+    mut i = Design.points.count;
+    while i > 0 {
+        i -= 1;
+        if Design.points[i].piece == piece { drop_point(i); }
+    }
+}
+
+fn legs() {
+    point(BOTTOM, LOWER, 0, CROTCH - 10);
+    point(BOTTOM, LOWER, 20, CROTCH + 20);
+    point(BOTTOM, LOWER, 60, HIPS - 5);
+    point(BOTTOM, LOWER, 90, HIPS + 20);
+    point(BOTTOM, LOWER, 125, HIPS - 15);
+    point(BOTTOM, LOWER, 155, CROTCH + 35);
+    point(BOTTOM, LOWER, 180, CROTCH - 10);
+}
+fn cut_brief() {
+    clear_piece(BOTTOM);
+    point(BOTTOM, UPPER, 0, HIPS + 15);
+    point(BOTTOM, UPPER, 90, HIPS + 45);
+    point(BOTTOM, UPPER, 180, HIPS + 35);
+    legs();
+    Design.bottom.cords = true;
+    touch(BOTTOM);
+}
+fn cut_high_waist() {
+    clear_piece(BOTTOM);
+    point(BOTTOM, UPPER, 0, WAIST - 12);
+    point(BOTTOM, UPPER, 90, WAIST - 4);
+    point(BOTTOM, UPPER, 180, WAIST - 4);
+    legs();
+    Design.bottom.cords = false;
+    touch(BOTTOM);
+}
+fn cut_shorts() {
+    clear_piece(BOTTOM);
+    point(BOTTOM, UPPER, 0, HIPS + 35);
+    point(BOTTOM, UPPER, 90, HIPS + 50);
+    point(BOTTOM, UPPER, 180, HIPS + 50);
+    point(BOTTOM, LOWER, 0, CROTCH - 45);
+    point(BOTTOM, LOWER, 90, CROTCH - 40);
+    point(BOTTOM, LOWER, 180, CROTCH - 45);
+    Design.bottom.cords = false;
+    touch(BOTTOM);
+}
+fn cut_halter() {
+    clear_piece(TOP);
+    point(TOP, UPPER, 6, BUST - 40);
+    point(TOP, UPPER, 20, BUST + 22);
+    point(TOP, UPPER, 40, BUST + 62);
+    point(TOP, UPPER, 62, BUST + 24);
+    point(TOP, UPPER, 86, BUST - 38);
+    point(TOP, LOWER, 6, UNDERBUST + 4);
+    point(TOP, LOWER, 45, UNDERBUST);
+    point(TOP, LOWER, 86, UNDERBUST + 8);
+    Design.top.cords = true;
+    touch(TOP);
+}
+fn cut_bandeau() {
+    clear_piece(TOP);
+    point(TOP, UPPER, 0, BUST + 28);
+    point(TOP, UPPER, 32, BUST + 48);
+    point(TOP, UPPER, 90, BUST + 22);
+    point(TOP, UPPER, 180, UNDERBUST + 50);
+    point(TOP, LOWER, 0, UNDERBUST);
+    point(TOP, LOWER, 180, UNDERBUST + 4);
+    Design.top.cords = false;
+    touch(TOP);
+}
+fn cut_tank() {
+    clear_piece(TOP);
+    point(TOP, UPPER, 0, BUST + 45);
+    point(TOP, UPPER, 32, BUST + 68);
+    point(TOP, UPPER, 90, BUST + 32);
+    point(TOP, UPPER, 180, BUST + 25);
+    point(TOP, LOWER, 0, WAIST - 20);
+    point(TOP, LOWER, 90, WAIST - 12);
+    point(TOP, LOWER, 180, WAIST - 12);
+    Design.top.cords = true;
+    touch(TOP);
+}
+fn new_design() {
+    Design.top = Piece {};
+    Design.bottom = Piece {};
+    Design.charms.clear();
+    cut_halter();
+    cut_brief();
+}

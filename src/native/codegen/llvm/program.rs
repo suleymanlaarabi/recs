@@ -1291,7 +1291,7 @@ impl Gen<'_> {
         match ty {
             Type::Unit | Type::Enum(_) => U8,
             Type::Bool => BOOL,
-            Type::AudioClip | Type::AvatarModel | Type::AnimationClip => U32,
+            Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile => U32,
             Type::String => self.named("recs_string"),
             Type::Duration | Type::Entity => U64,
             Type::Int { signed, bits } => self.int_ty(bits, signed),

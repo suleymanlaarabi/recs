@@ -265,6 +265,12 @@ static void eng_replay_surfaces(const eng_stream *stream)
             at += eng_align(sizeof(*op) + (size_t)op->bones * sizeof(eng_pose) + op->sliders * sizeof(float));
             break;
         }
+        case ENG_OP_OUTLINE: {
+            const eng_outline_op *op = (const void *)at;
+            if (eng_scene.dynamic) eng_outline_dynamic(op);
+            at += eng_align(sizeof(*op));
+            break;
+        }
         default: {
             const eng_animate_op *op = (const void *)at;
             if (eng_scene.model_count)

@@ -511,6 +511,7 @@ fn lower_bodies<'a, 'p>(
                 &[]
             },
             animation_clips: &hir.animation_clips,
+            mesh_files: &hir.mesh_files,
             constant_fields: &hir.constant_fields,
             variant_names: &hir.variant_names,
             enum_variants: hir

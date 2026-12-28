@@ -2,6 +2,7 @@
 mod analysis;
 pub(crate) mod audio;
 mod avatar;
+mod gltf;
 mod body;
 pub(crate) mod engine;
 pub(crate) mod eval;
@@ -438,6 +439,7 @@ fn asset(name: &str) -> Option<Type> {
         "AudioClip" => Type::AudioClip,
         "AvatarModel" => Type::AvatarModel,
         "AnimationClip" => Type::AnimationClip,
+        "MeshFile" => Type::MeshFile,
         _ => return None,
     })
 }
@@ -1363,6 +1365,7 @@ impl Checker<'_, '_> {
                         "Avatar" => engine.avatar = Some(id),
                         "MeshData" => engine.mesh_data = Some(id),
                         "MeshPose" => engine.mesh_pose = Some(id),
+                        "Outline" => engine.outline = Some(id),
                         "ShapeOf" => engine.shape_of = Some(id),
                         "SpotLight" => engine.spot_light = Some(id),
                         "Bloom" => engine.bloom = Some(id),
@@ -1402,7 +1405,7 @@ impl Checker<'_, '_> {
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
                         "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox" | "Avatar" | "Animator" | "MeshData"
-                        | "MeshPose" | "ShapeOf" => {
+                        | "MeshPose" | "Outline" | "ShapeOf" => {
                             Engine::SURFACES_DIRTY
                         },
                         "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" | "ContactShadow" => 4,
@@ -1776,6 +1779,7 @@ impl Checker<'_, '_> {
             Type::AudioClip => "AudioClip".into(),
             Type::AvatarModel => "AvatarModel".into(),
             Type::AnimationClip => "AnimationClip".into(),
+            Type::MeshFile => "MeshFile".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => {

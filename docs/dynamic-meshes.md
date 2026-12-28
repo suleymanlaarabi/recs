@@ -23,10 +23,19 @@ Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/engine_si
 - [x] 2. `mesh_hit`, `mesh_near`, `mesh_bounds`, `view_ray`, and a sculpting editor in `examples/dynamic-mesh.ecs`.
 - [x] 3. Instances that share one `MeshData` (`ShapeOf`), culling by block, levels of detail at rest.
 - [x] 4. Deformation on the GPU: skeletons and sliders (`MeshPose`), and `examples/mesh-instances.ecs`.
+- [x] 5. `uvs`, `.glb` files (`MeshFile`, `load_mesh`, `mesh_bone`), two-tone light (`Material.toon`, `shade`) and `Outline`.
+- [x] 6. `scenes/studio`, a first editor in RECS after the swimwear studio of mz2.
+
+## The studio
+
+`design.ecs` holds what is saved, `cloth.ecs` cuts and sews, `main.ecs` holds the window and the mouse. `tools/mz2-body.py` makes `body.glb` from an mz2 checkout: a dress form cut at the neck.
+
+- Works: orbit, picking, two pieces with six cuts, edges to drag, points to add and remove, hems, cords, bows, rings, beads, four patterns, colors, arms, toon, one saved design.
+- Verified by scripted input and screenshots: a dragged edge, an added point, a placed bow, save then reload. Cutting one piece again takes about 4 ms.
 
 ## Next action
 
-The four steps are done. For an editor like mz2, the next need is files: persistence of buffers in components, and import of characters.
+Open items of the studio, by use: several designs and undo, one-piece suits, sides that differ, free cords. Then the rest of mz2: head, hair, body sliders, export.
 
 ## Known limits
 
@@ -42,3 +51,5 @@ The four steps are done. For an editor like mz2, the next need is files: persist
 - Compiled `mesh` shapes and primitives do not answer `mesh_hit`: the runtime keeps no triangles for them.
 - A buffer of a returned value must be bound with `let` before it is read (`E306`).
 - Persistence does not support a component field that is a buffer.
+- One file is one shape with one skeleton. Pictures and animations of a `.glb` are left out.
+- `Outline` draws the mesh a second time and does not enter shadows. Its width does not follow the distance.

@@ -428,6 +428,9 @@ impl Verify<'_, '_> {
             (Constant::Int(value), Type::AnimationClip) => {
                 usize::try_from(*value).is_ok_and(|index| index < self.hir.animation_clips.len())
             }
+            (Constant::Int(value), Type::MeshFile) => {
+                usize::try_from(*value).is_ok_and(|index| index < self.hir.mesh_files.len())
+            }
             (Constant::Int(value), Type::Enum(_)) => self
                 .hir
                 .integer_range(ty)

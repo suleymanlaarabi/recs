@@ -338,6 +338,7 @@ fn plan(
                 engine.avatar,
                 engine.mesh_data,
                 engine.mesh_pose,
+                engine.outline,
                 engine.shape_of,
             ]
             .contains(&Some(id))

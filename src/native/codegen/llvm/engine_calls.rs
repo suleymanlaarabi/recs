@@ -88,6 +88,8 @@ impl Gen<'_> {
                     | "__engine_mesh_hit"
                     | "__engine_mesh_near"
                     | "__engine_mesh_box"
+                    | "__engine_mesh_load"
+                    | "__engine_mesh_bone"
                     | "__engine_shape_of"
             )
         {
@@ -122,6 +124,7 @@ impl Gen<'_> {
             "__engine_mesh_hit" | "__engine_mesh_near" | "__engine_mesh_box" => {
                 self.mesh_query(&call)
             }
+            "__engine_mesh_load" | "__engine_mesh_bone" => self.mesh_file(&call),
             "__engine_shape_of" => self.window_function(&call),
             _ if name.starts_with("__engine_rows_") => self.table_function(&call),
             _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
@@ -130,6 +133,44 @@ impl Gen<'_> {
             _ => self.window_function(&call),
         }
         true
+    }
+
+    /// Read an embedded `MeshFile`, see `mesh_query.c`.
+    fn mesh_file(&mut self, call: &Call<'_>) {
+        const NAME: &str = "recs_mesh_files";
+        if !self.has_global(NAME) {
+            // The start of each file in words, then the files.
+            let files = self.module.mesh_files;
+            let mut start = files.len();
+            let mut bytes = Vec::new();
+            for file in files {
+                bytes.extend((start as u32).to_le_bytes());
+                start += file.len() / 4;
+            }
+            bytes.extend(files.concat());
+            // A program without a file never calls this with a valid one.
+            if bytes.is_empty() {
+                bytes.resize(4, 0);
+            }
+            self.table_global(NAME, U32, &bytes, true);
+        }
+        let files = self.g(NAME);
+        let files = V {
+            v: files.p,
+            t: PVOID,
+        };
+        if call.name == "__engine_mesh_load" {
+            self.runtime("recs_mesh_load", VOID, &[PVOID, PVOID, U32]);
+            let data = self.addr(call.args[0].0);
+            let args = [self.cast(data, PVOID), files, call.value(self, 1)];
+            self.call("recs_mesh_load", &args);
+        } else {
+            self.runtime("recs_mesh_bone", U32, &[PVOID, U32, PVOID]);
+            let name = self.addr(call.args[1].0);
+            let args = [files, call.value(self, 0), self.cast(name, PVOID)];
+            let bone = self.call("recs_mesh_bone", &args);
+            self.ret(Some(bone));
+        }
     }
 
     /// Questions about the points and faces of a `MeshData`, see `mesh_query.c`.
@@ -930,6 +971,16 @@ impl Gen<'_> {
                     let pose = self.addr(call.args[1].0);
                     let args = [call.value(self, 0), self.cast(pose, PVOID)];
                     self.call("eng_pose_mesh", &args);
+                }
+            }
+            "__engine_outline" => {
+                if module.engine_dynamic {
+                    let args = [
+                        call.value(self, 0),
+                        call.component(self, 1, 0, "eng_color", 3),
+                        call.scalar(self, 1, 1),
+                    ];
+                    self.call("eng_outline_mesh", &args);
                 }
             }
             "__engine_animate" => {

@@ -21,15 +21,15 @@ extern void recs_parallel_range(void (*body)(uint32_t, uint32_t, void *), uint32
 // A page is also what a query tests one by one: small pages have tight boxes.
 enum { PAGE = 64, POINT_PAGE = 16, GROUP = 32, REFS = 8 };
 // Bits of `changes` for the tables of this index. The renderer has its own.
-enum { POINTS_CHANGED = 1 << 8, FACES_CHANGED = 1 << 9 };
+enum { POINTS_CHANGED = 1 << 16, FACES_CHANGED = 1 << 17 };
 
 typedef struct { void *data; uint32_t count, capacity; } table;
 typedef struct {
-    table points, faces, colors, normals, bones, joints, weights, moves;
+    table points, faces, colors, normals, bones, joints, weights, moves, uvs;
     uint32_t changes;
     table index; // words
 } mesh_data;
-_Static_assert(offsetof(mesh_data, changes) == 128 && offsetof(mesh_data, index) == 136, "MeshData layout");
+_Static_assert(offsetof(mesh_data, changes) == 144 && offsetof(mesh_data, index) == 152, "MeshData layout");
 
 typedef struct { float low[3], high[3]; } box;
 typedef struct {
@@ -357,4 +357,48 @@ RECS_API void recs_mesh_box(mesh_data *mesh, float *out)
         for (uint32_t i = 0; i < parts(index.point_pages, GROUP); ++i) add_box(&bounds, &index.point_groups[i]);
     }
     memcpy(out, &bounds, sizeof(bounds));
+}
+
+/* Embedded models, written by `src/semantic/gltf.rs`. */
+
+// The start of each file in words, then the files. One begins with the count
+// of each table and its place in bytes, in the order of MeshData, then the same
+// for the names of the bones.
+enum { FILE_TABLES = 9 };
+typedef struct { uint32_t count, start; } file_table;
+static const uint8_t file_stride[FILE_TABLES] = {12, 12, 3, 12, 44, 8, 16, 20, 8};
+_Static_assert(offsetof(mesh_data, changes) == FILE_TABLES * sizeof(table), "MeshData tables");
+
+RECS_API void recs_mesh_load(mesh_data *mesh, const uint32_t *files, uint32_t id)
+{
+    const uint32_t *file = files + files[id];
+    const file_table *from = (const void *)file;
+    table *to = &mesh->points;
+    for (int i = 0; i < FILE_TABLES; ++i) {
+        const size_t bytes = (size_t)from[i].count * file_stride[i];
+        if (from[i].count > to[i].capacity) {
+            void *data = realloc(to[i].data, bytes);
+            if (!data) recs_fail("N107", "load_mesh", "world storage capacity exhausted");
+            to[i].data = data;
+            to[i].capacity = from[i].count;
+        }
+        if (bytes) memcpy(to[i].data, (const char *)file + from[i].start, bytes);
+        to[i].count = from[i].count;
+    }
+    mesh->changes |= 0x1ff01ff;
+}
+
+typedef struct { const char *data; size_t length; } text;
+
+RECS_API uint32_t recs_mesh_bone(const uint32_t *files, uint32_t id, const text *name)
+{
+    const uint32_t *file = files + files[id];
+    const file_table names = ((const file_table *)(const void *)file)[FILE_TABLES];
+    const char *at = (const char *)file + names.start;
+    for (uint32_t i = 0; i < names.count; ++i) {
+        const size_t length = strlen(at);
+        if (length == name->length && !memcmp(at, name->data, length)) return i;
+        at += length + 1;
+    }
+    return UINT32_MAX;
 }

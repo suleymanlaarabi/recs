@@ -1125,3 +1125,210 @@ system build in Startup {{
         );
     }
 }
+
+/// A binary glTF: a square of two bones, with colors of a material, texture
+/// coordinates and a slider. The skin lists the child before its parent.
+fn square() -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut add = |bytes: Vec<u8>, code: u32, count: usize, kind: &str| {
+        views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            bin.len(),
+            bytes.len()
+        ));
+        accessors.push(format!(
+            r#"{{"bufferView":{},"componentType":{code},"count":{count},"type":"{kind}"}}"#,
+            views.len() - 1
+        ));
+        bin.extend(bytes);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+    };
+    let floats = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    add(
+        floats(&[-1., 0., 0., 1., 0., 0., 1., 2., 0., -1., 2., 0.]),
+        5126,
+        4,
+        "VEC3",
+    );
+    add(floats(&[0., 0., 1., 0., 1., 1., 0., 1.]), 5126, 4, "VEC2");
+    add(
+        vec![1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        5121,
+        4,
+        "VEC4",
+    );
+    add(floats(&[1., 0., 0., 0.].repeat(4)), 5126, 4, "VEC4");
+    add(
+        [0u16, 1, 2, 0, 2, 3]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+        5123,
+        6,
+        "SCALAR",
+    );
+    let bind = |y: f32| {
+        let mut m = [0f32; 16];
+        (m[0], m[5], m[10], m[15], m[13]) = (1., 1., 1., 1., -y);
+        m
+    };
+    add(floats(&[bind(2.), bind(0.)].concat()), 5126, 2, "MAT4");
+    add(
+        floats(&[0., 0., 0., 0., 0., 0., 0., 0., 0.5, 0., 0., 0.]),
+        5126,
+        4,
+        "VEC3",
+    );
+    let mut text = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,2]}}],
+"nodes":[{{"name":"low","children":[1]}},{{"name":"high","translation":[0,2,0]}},{{"mesh":0,"skin":0}}],
+"skins":[{{"joints":[1,0],"inverseBindMatrices":5}}],
+"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"JOINTS_0":2,"WEIGHTS_0":3}},
+"indices":4,"material":0,"targets":[{{"POSITION":6}}]}}]}}],
+"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        accessors.join(","),
+        views.join(","),
+        bin.len()
+    );
+    while text.len() % 4 != 0 {
+        text.push(' ');
+    }
+    let mut file = b"glTF".to_vec();
+    for word in [2, 28 + text.len() + bin.len(), text.len()] {
+        file.extend((word as u32).to_le_bytes());
+    }
+    file.extend(b"JSON");
+    file.extend(text.bytes());
+    file.extend((bin.len() as u32).to_le_bytes());
+    file.extend(b"BIN\0");
+    file.extend(bin);
+    file
+}
+
+#[test]
+fn a_file_fills_a_mesh() {
+    let fixture = fixture("mesh-file");
+    fs::write(fixture.0.join("square.glb"), square()).unwrap();
+    fs::write(
+        fixture.0.join("load.ecs"),
+        r#"
+use engine;
+shape { MeshData: {} Transform3d: {} }
+system start in Startup {
+    let file: MeshFile = "square.glb";
+    if let &mut m = shape[MeshData] {
+        m.normals.push(Vec3 {});
+        load_mesh(&mut m, file);
+        println("{m.points.count} {m.faces.count} {m.colors.count} {m.normals.count} {m.uvs.count} {m.moves.count}");
+        println("{m.colors[0].r} {m.colors[0].g} {m.uvs[2].x} {m.moves[0].point} {m.moves[0].move.z}");
+        println("{m.bones.count} {m.bones[1].parent} {m.bones[1].rest.position.y} {m.joints[0][0]} {m.joints[1][0]} {m.joints[2][0]}");
+    }
+    println("{mesh_bone(file, "low")} {mesh_bone(file, "high")} {mesh_bone(file, "hig") == NO_BONE}");
+    let hit = mesh_hit(shape, Ray3d {Vec3 {0, 1, 5}, Vec3 {0, 0, -1}});
+    println("{hit.hit} {hit.distance}");
+}
+"#,
+    )
+    .unwrap();
+    let output = recs(&fixture.0, &["run", "load.ecs", "--ticks", "1"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "4 2 4 0 4 1\n255 0 1 2 0.5\n2 0 2 0 0 1\n0 1 true\ntrue 5\n"
+    );
+
+    let mut broken = square();
+    broken.truncate(broken.len() - 40);
+    fs::write(fixture.0.join("square.glb"), broken).unwrap();
+    let output = recs(&fixture.0, &["check", "load.ecs"]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("damaged file"), "{errors}");
+}
+
+/// The pattern of a surface follows the points, the outline surrounds them.
+#[test]
+fn uvs_toon_and_outlines_draw() {
+    let fixture = fixture("mesh-uvs");
+    let source = |uvs: &str, outline: &str| {
+        format!(
+            r#"
+use engine;
+surface Halves() {{ return Material {{color: if p.uv.x > 0.5 {{ #00ff00 }} else {{ #ff0000 }}, toon: 1}}; }}
+window : Window {{ size: {{200, 200}} clear: #000000
+    camera : Camera3d {{ position: {{0, 0, 4}} look_at: {{0, 0, 0}} }} }}
+DirectionalLight {{ ambient: 1 }}
+plate : DynamicMesh {{ Halves: {{}} {outline} }}
+system build in Startup {{
+    if let &mut m = plate[MeshData] {{
+        m.points.push(Vec3 {{-1, -1, 0}}); m.points.push(Vec3 {{1, -1, 0}});
+        m.points.push(Vec3 {{1, 1, 0}}); m.points.push(Vec3 {{-1, 1, 0}});
+        m.points.push(Vec3 {{0, 0, -0.5}});
+        m.faces.push([0, 1, 2]); m.faces.push([0, 2, 3]);
+        m.faces.push([1, 0, 4]); m.faces.push([2, 1, 4]); m.faces.push([3, 2, 4]); m.faces.push([0, 3, 4]);
+        {uvs}
+    }}
+}}
+"#
+        )
+    };
+    // The halves are the lower and the upper one: the pattern reads only `uvs`.
+    let uvs = "m.uvs.push(Vec2 {}); m.uvs.push(Vec2 {}); m.uvs.push(Vec2 {1, 0}); m.uvs.push(Vec2 {1, 0}); m.uvs.push(Vec2 {});";
+    let count = |image: &[u8], test: fn(&[u8]) -> bool| {
+        let pixels = pixels(image);
+        // Three or four bytes for each of the 200 by 200 pixels.
+        pixels
+            .chunks_exact(pixels.len() / 40_000)
+            .filter(|p| test(p))
+            .count()
+    };
+    let red = |p: &[u8]| p[0] > 100 && p[1] < 60 && p[2] < 60;
+    let green = |p: &[u8]| p[1] > 100 && p[0] < 60 && p[2] < 60;
+    let blue = |p: &[u8]| p[2] > 100 && p[0] < 60 && p[1] < 60;
+    let Some(plain) = shot(&fixture.0, "plain", &source("", ""), "3") else {
+        return;
+    };
+    assert!(count(&plain, red) > 1000 && count(&plain, green) == 0);
+    assert_eq!(count(&plain, blue), 0);
+    let line = "Outline: {color: #0000ff, width: 0.1}";
+    let mapped = shot(&fixture.0, "mapped", &source(uvs, line), "3").unwrap();
+    let (low, high) = (count(&mapped, red), count(&mapped, green));
+    assert!(
+        low > 1000 && high > 1000 && low.abs_diff(high) < low / 5,
+        "{low} {high}"
+    );
+    assert!(count(&mapped, blue) > 200, "{}", count(&mapped, blue));
+}
+
+/// The faces that stay are the same bytes: only the ones that left named the
+/// points that left.
+#[test]
+fn a_mesh_can_shrink_inside_a_page() {
+    let fixture = fixture("mesh-shrink");
+    let source = r#"
+use engine;
+window : Window { size: {64, 64} camera : Camera3d { position: {0, 0, 4} look_at: {0, 0, 0} } }
+plate : DynamicMesh {}
+mut tick: u32 = 0;
+system build {
+    tick += 1;
+    if let &mut m = plate[MeshData] {
+        if tick == 1 {
+            for x in [0, 1] {
+                m.points.push(Vec3 {-1, -1, 0}); m.points.push(Vec3 {1, -1, 0}); m.points.push(Vec3 {1, 1, 0});
+            }
+            m.faces.push([0, 1, 2]); m.faces.push([3, 4, 5]);
+        }
+        if tick == 3 { m.faces.truncate(1); m.points.truncate(3); }
+    }
+}
+"#
+    .replace("for x in [0, 1] {", "mut x: u32 = 0; while x < 2 { x += 1;");
+    shot(&fixture.0, "shrink", &source, "5");
+}

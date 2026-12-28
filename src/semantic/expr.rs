@@ -8,6 +8,7 @@ impl Checker<'_, '_> {
         let kind = match ty {
             Type::AudioClip => "audio clip",
             Type::AvatarModel => "avatar model",
+            Type::MeshFile => "mesh file",
             _ => "animation clip",
         };
         let mut path = String::new();
@@ -45,6 +46,11 @@ impl Checker<'_, '_> {
                 let model = avatar::model(&resolved).map_err(context)?;
                 self.hir.avatar_models.push(model);
                 self.hir.avatar_models.len()
+            }
+            Type::MeshFile => {
+                let mesh = gltf::load(&resolved).map_err(context)?;
+                self.hir.mesh_files.push(mesh);
+                self.hir.mesh_files.len()
             }
             _ => {
                 let clip = avatar::animation(&resolved).map_err(context)?;
@@ -392,7 +398,7 @@ impl Checker<'_, '_> {
             ),
             Expr::Number(number) => return self.number(span, number, expected, false),
             Expr::String(parts)
-                if let Some(ty @ (Type::AudioClip | Type::AvatarModel | Type::AnimationClip)) =
+                if let Some(ty @ (Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile)) =
                     expected =>
             {
                 return match self.asset(span, parts, ty) {
