@@ -1401,7 +1401,8 @@ static double ui_scroll_by(ui_node *n, int axis, double delta)
 }
 static float ui_label_offset(const ui_style *style, float height, float text_height)
 {
-    if (style->look.kind != UI_LOOK_BUTTON) return 0;
+    const bool field = style->control.role == 4 && style->lines == 1;
+    if (style->look.kind != UI_LOOK_BUTTON && !field) return 0;
     return fmaxf(0, height - text_height) * 0.5f;
 }
 

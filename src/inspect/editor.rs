@@ -7,6 +7,7 @@ use crate::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use crate::syntax::ast::{Decl, DeclId, Name};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use std::ops::Range;
 
 const PANEL: &str = include_str!("editor.ecs");
 /// Engine components that the panel edits on the entities of the program. It
@@ -45,6 +46,7 @@ struct Kind {
     name: String,
     record: bool,
     leaves: Vec<Leaf>,
+    lists: Vec<List>,
     /// The program declares it, and the compiler does not depend on its place.
     movable: bool,
     /// The value before any edit, when one can be written.
@@ -53,9 +55,21 @@ struct Kind {
     draft: bool,
 }
 
+/// The buffer or the long array at a leaf, shown on its own.
+struct List {
+    leaf: usize,
+    /// The field of the first leaf of an item, in a key.
+    first: usize,
+    items: Vec<Leaf>,
+    /// The number of items, unless it changes.
+    length: Option<u32>,
+    /// A new item, when one can be written.
+    blank: Option<String>,
+}
+
 /// Link the panel to the program.
 pub fn panel(program: &mut Program) -> Result<(), String> {
-    let text = {
+    let (text, screen) = {
         let source = program.source(FileId(0));
         let failure = |diagnostics: Vec<Diagnostic>| {
             let mut out = String::new();
@@ -80,6 +94,9 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
         }
         .write()?
     };
+    if let Some((range, name)) = screen {
+        program.rewrite(range, name);
+    }
     program.link_generated("inspector.ecs", &text)
 }
 
@@ -100,7 +117,8 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn write(&self) -> Result<String, String> {
+    #[allow(clippy::type_complexity)]
+    fn write(&self) -> Result<(String, Option<(Range<usize>, &'static str)>), String> {
         let kinds = self.kinds();
         let listed: Vec<usize> = (0..kinds.len())
             .filter(|&k| kinds[k].movable || !self.shared(&kinds[k]))
@@ -110,9 +128,9 @@ impl<'a> Writer<'a> {
                 "recs: --inspect: the program puts no component of its own on an entity".into(),
             );
         }
-        let window = self.window().ok_or(
-            "recs: --inspect: the program needs a Window with a name, such as `screen : Window {}`",
-        )?;
+        let (window, named) = self
+            .window()
+            .ok_or("recs: --inspect: the program needs a Window in its scene")?;
         let mut out = PANEL
             .replace("@SCREEN@", window)
             .replace("@KINDS@", &listed.len().to_string());
@@ -121,9 +139,10 @@ impl<'a> Writer<'a> {
         let count = kinds.len();
         writeln!(out, "mut __insp_shut: [bool; {count}] = [false; {count}];").unwrap();
         self.details(&mut out, &kinds);
+        self.items(&mut out, &kinds);
         self.edits(&mut out, &kinds);
         self.enums(&mut out, &kinds);
-        Ok(out)
+        Ok((out, named))
     }
 
     /// A shared component says nothing about the entity: most have it.
@@ -131,29 +150,46 @@ impl<'a> Writer<'a> {
         SHARED[..3].contains(&&*kind.name) || kind.name == "PointLight"
     }
 
-    /// The first window of the scene that has a name.
-    fn window(&self) -> Option<&'a str> {
-        let engine = self.hir.engine.as_ref()?;
-        let window = engine.window?;
-        self.hir
+    /// The first window of the scene, and the text that names it when the
+    /// program does not.
+    fn window(&self) -> Option<(&'a str, Option<(Range<usize>, &'static str)>)> {
+        let window = self.hir.engine.as_ref()?.window?;
+        let found = self
+            .hir
             .declarations
             .iter()
             .enumerate()
-            .find_map(|(index, entity)| {
+            .find(|(index, entity)| {
                 let entries = entity.initial_entries.clone();
                 let entries =
                     &self.hir.initial_entries[entries.start as usize..entries.end as usize];
-                let id = DeclId::from_index(index);
-                let name = self.name(id);
-                (matches!(
-                    self.hir.declaration_info[index].kind,
+                matches!(
+                    self.hir.declaration_info[*index].kind,
                     DeclarationKind::Entity
-                ) && !matches!(name, "" | "_")
-                    && entries
-                        .iter()
-                        .any(|e| e.key == StaticKey::Component(window)))
-                .then_some(name)
-            })
+                ) && entries
+                    .iter()
+                    .any(|e| e.key == StaticKey::Component(window))
+            });
+        let range = found?.1.name?.range();
+        let name = self.source.text().get(range.clone())?;
+        // `Window {}` has the name of its prefab.
+        let prefab = |text: &str| {
+            let mut words = text.split_whitespace();
+            words.next() == Some("prefab")
+                && words.next().is_some_and(|word| {
+                    word.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                        == Some(name)
+                })
+        };
+        Some(if name == "_" {
+            ("__insp_screen", Some((range, "__insp_screen")))
+        } else if name == "Window" || self.source.text().lines().any(prefab) {
+            let at = range.start;
+            ("__insp_screen", Some((at..at, "__insp_screen : ")))
+        } else {
+            (name, None)
+        })
     }
 
     fn kinds(&self) -> Vec<Kind> {
@@ -182,6 +218,29 @@ impl<'a> Writer<'a> {
             let mut leaves = Vec::new();
             self.leaves("", Type::Record(id), &bound, &mut leaves);
             leaves.truncate((1 << FIELD_BITS) - 1);
+            let mut lists = Vec::new();
+            let mut first = leaves.len() + 1;
+            for (at, leaf) in leaves.iter().enumerate().filter(|(_, leaf)| !leaf.frozen) {
+                let (Type::Buffer(shape) | Type::Array(shape)) = leaf.ty else {
+                    continue;
+                };
+                let array = &hir.arrays[shape.index()];
+                let mut items = Vec::new();
+                self.leaves("", array.element, &[], &mut items);
+                let end = first + items.len();
+                if array.index.is_some() || items.is_empty() || end > 1 << FIELD_BITS {
+                    continue;
+                }
+                let grows = matches!(leaf.ty, Type::Buffer(_));
+                lists.push(List {
+                    leaf: at,
+                    first,
+                    items,
+                    length: (!grows).then_some(array.length),
+                    blank: self.blank(array.element).filter(|_| grows),
+                });
+                first = end;
+            }
             let ignored = hir
                 .engine
                 .as_ref()
@@ -199,6 +258,7 @@ impl<'a> Writer<'a> {
                 name: name.into(),
                 record,
                 leaves,
+                lists,
                 movable: !library && ignored && bound.is_empty(),
                 blank,
                 draft,
@@ -383,18 +443,28 @@ impl<'a> Writer<'a> {
         }}
 ").unwrap();
         }
-        // The selection only ever holds rows of these queries. The compiler
-        // relies on that to know which entities an edit can reach.
+        // The selection and the answer of a click only ever hold rows of these
+        // queries. The compiler relies on that to know what an edit can reach.
         out.push_str("        _ => {}\n    }\n}\nfn __insp_find() {\n    match __insp_kind {\n");
+        let find = |slot: usize, k: usize| {
+            format!(
+                "for __i, __id in __InspHave{k} {{ if __id == __insp_wanted {{ __insp_sel = __id; __insp_kind = {slot}u32; __insp_first = __i as u32 / __INSP_PAGE * __INSP_PAGE; break; }} }}"
+            )
+        };
         for (slot, &k) in listed.iter().enumerate() {
-            writeln!(out, "        {slot} => {{ for __id in __InspHave{k} {{ if __id == __insp_wanted {{ __insp_sel = __id; break; }} }} }}").unwrap();
+            writeln!(out, "        {slot} => {{ {} }}", find(slot, k)).unwrap();
         }
         out.push_str("        _ => {}\n    }\n");
         // A link can lead to an entity of another list.
         for (slot, &k) in listed.iter().enumerate() {
-            writeln!(out, "    if __insp_sel != __insp_wanted {{ for __i, __id in __InspHave{k} {{ if __id == __insp_wanted {{ __insp_sel = __id; __insp_kind = {slot}u32; __insp_first = __i as u32 / __INSP_PAGE * __INSP_PAGE; break; }} }} }}").unwrap();
+            let find = find(slot, k);
+            writeln!(out, "    if __insp_sel != __insp_wanted {{ {find} }}").unwrap();
         }
-        out.push_str("}\n");
+        out.push_str("}\nfn __insp_seek(slot: u32) -> bool {\n");
+        for &k in listed {
+            writeln!(out, "    for __id in __InspHave{k} {{ if __ui_index(__id) == slot {{ __insp_hit = __id; return true; }} }}").unwrap();
+        }
+        out.push_str("    return false;\n}\n");
     }
 
     /// The entities that the program names at the top level.
@@ -435,87 +505,162 @@ impl<'a> Writer<'a> {
         out.push_str("    return \"\";\n}\n");
     }
 
+    /// The rows of some leaves, whose first one has the field `first`.
+    fn rows(
+        &self,
+        out: &mut String,
+        kind: usize,
+        base: &str,
+        first: usize,
+        leaves: &[Leaf],
+        lists: &[List],
+    ) {
+        let mut previous: Option<&Leaf> = None;
+        for (at, leaf) in leaves.iter().enumerate() {
+            let place = place(base, &leaf.path);
+            let key = key(kind, first + at);
+            let label = &leaf.label;
+            let joins = previous.is_some_and(|p| joined(p, leaf));
+            previous = Some(leaf);
+            let value = match leaf.ty {
+                Type::Float { .. } if leaf.turn => {
+                    format!("{{__insp_angles({place}).{}}}", leaf.axis.to_lowercase())
+                }
+                Type::Bool | Type::Enum(_) | Type::String => format!("{{{place}}}"),
+                Type::Int { .. } | Type::Float { .. } => format!("{{{place}}}"),
+                Type::Duration => format!("{{{place}.seconds()}}"),
+                Type::Buffer(_) => format!("{{{place}.count}} items"),
+                Type::Array(id) => format!("{} items", self.hir.arrays[id.index()].length),
+                _ => "…".into(),
+            };
+            let unit = match leaf.ty {
+                Type::Duration => " (s)",
+                _ if leaf.turn => " (°)",
+                _ => "",
+            };
+            let row = match leaf.ty {
+                Type::Entity => {
+                    let row = if leaf.frozen { "Link" } else { "Point" };
+                    writeln!(out, "    __insp_place(__InspKind.{row}, {key}u32, \"{label}\", __insp_called({place}), {place});").unwrap();
+                    continue;
+                }
+                _ if leaf.frozen => "Fixed",
+                _ if lists.iter().any(|list| list.leaf == at) => "List",
+                Type::Bool => "Toggle",
+                Type::Enum(_) => "Cycle",
+                Type::String => "Edit",
+                ty if number(ty) => "Edit",
+                _ => "Fixed",
+            };
+            if row != "Edit" {
+                writeln!(
+                    out,
+                    "    __insp_put(__InspKind.{row}, {key}u32, \"{label}\", \"{value}\");"
+                )
+                .unwrap();
+                continue;
+            }
+            if !joins {
+                writeln!(
+                    out,
+                    "    __insp_put(__InspKind.Edit, 0u32, \"{label}{unit}\", \"\");"
+                )
+                .unwrap();
+            }
+            let hue = match &*leaf.axis {
+                "X" | "R" => "#ef7b72",
+                "Y" | "G" => "#7ed08f",
+                "Z" | "B" => "#6fa8f5",
+                _ => "#8fa3af",
+            };
+            writeln!(
+                out,
+                "    __insp_cell({key}u32, \"{}\", {hue}, \"{value}\", {});",
+                leaf.axis,
+                number(leaf.ty)
+            )
+            .unwrap();
+            if let Some(path) = &leaf.tint {
+                let color = self::place(base, path);
+                writeln!(
+                    out,
+                    "    __insp_tint(UiPaint {{{color}.r, {color}.g, {color}.b, 255}});"
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    /// The items of the lists. One that fits on a row has its number for name.
+    fn items(&self, out: &mut String, kinds: &[Kind]) {
+        let lists = || {
+            (kinds.iter().enumerate())
+                .flat_map(|(k, kind)| kind.lists.iter().map(move |list| (k, kind, list)))
+        };
+        for (k, kind, list) in lists() {
+            let leaf = &kind.leaves[list.leaf];
+            let base = place("__c", &leaf.path);
+            let count = match list.length {
+                Some(length) => format!("{length}u32"),
+                None => format!("{base}.count"),
+            };
+            let mut items = list.items.clone();
+            let breaks = items.windows(2).filter(|pair| !joined(&pair[0], &pair[1]));
+            let rows = 1 + breaks.count();
+            let grows = list.length.is_none();
+            let drop = if grows {
+                "    __insp_droppable();\n"
+            } else {
+                ""
+            };
+            let field = key(k, list.leaf + 1);
+            writeln!(out, "fn __insp_many{field}(__c: &{}) {{\n    let __n = __insp_page({count}, max(1u32, __INSP_ROWS / {}u32), {});\n    mut __i = __insp_from;\n    while __i < __n {{\n    __insp_at = __i;", kind.name, rows + usize::from(rows > 1), list.blank.is_some()).unwrap();
+            if rows == 1 {
+                items
+                    .iter_mut()
+                    .for_each(|leaf| leaf.label = "{__i}".into());
+            } else {
+                write!(
+                    out,
+                    "    __insp_put(__InspKind.Item, {field}u32, \"{} {{__i}}\", \"\");\n{drop}",
+                    leaf.label
+                )
+                .unwrap();
+            }
+            self.rows(out, k, &format!("{base}[__i]"), list.first, &items, &[]);
+            if rows == 1 {
+                out.push_str(drop);
+            }
+            out.push_str("    __i += 1u32;\n    }\n}\n");
+        }
+        out.push_str("fn __insp_items() {\n    match __insp_list_key {\n");
+        for (k, kind, list) in lists() {
+            let (field, name) = (key(k, list.leaf + 1), &kind.name);
+            let draft = match kind.draft && kind.movable && kind.blank.is_some() {
+                true => {
+                    format!("if __insp_drafting() {{ __insp_many{field}(&__insp_new{k}); }} else ")
+                }
+                false => String::new(),
+            };
+            writeln!(out, "        {field} => {{ {draft}if let &__c = __insp_sel[{name}] {{ __insp_many{field}(&__c); }} else {{ __insp_leave(); }} }}").unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n}\nfn __insp_list_name() -> string {\n    match __insp_list_key {\n");
+        for (k, kind, list) in lists() {
+            writeln!(
+                out,
+                "        {} => {{ return \"{}\"; }}",
+                key(k, list.leaf + 1),
+                kind.leaves[list.leaf].label
+            )
+            .unwrap();
+        }
+        out.push_str("        _ => { return \"\"; }\n    }\n}\n");
+    }
+
     fn details(&self, out: &mut String, kinds: &[Kind]) {
         for (k, kind) in kinds.iter().enumerate().filter(|(_, kind)| kind.record) {
             writeln!(out, "fn __insp_show{k}(__c: &{}) {{", kind.name).unwrap();
-            let mut previous: Option<&Leaf> = None;
-            for (at, leaf) in kind.leaves.iter().enumerate() {
-                let place = format!("__c.{}", leaf.path);
-                let key = key(k, at + 1);
-                let label = &leaf.label;
-                let joins = previous.is_some_and(|p| {
-                    !leaf.axis.is_empty() && !p.axis.is_empty() && p.label == *label
-                });
-                previous = Some(leaf);
-                let value = match leaf.ty {
-                    Type::Bool | Type::Enum(_) | Type::String => format!("{{{place}}}"),
-                    Type::Float { .. } if leaf.turn => {
-                        format!("{{__insp_angles({place}).{}}}", leaf.axis.to_lowercase())
-                    }
-                    Type::Int { .. } | Type::Float { .. } => format!("{{{place}}}"),
-                    Type::Duration => format!("{{{place}.seconds()}}"),
-                    Type::Entity => format!("#{{__ui_index({place})}}"),
-                    Type::Buffer(_) => format!("{{{place}.count}} items"),
-                    Type::Array(id) => format!("{} items", self.hir.arrays[id.index()].length),
-                    _ => "…".into(),
-                };
-                let unit = match leaf.ty {
-                    Type::Duration => " (s)",
-                    _ if leaf.turn => " (°)",
-                    _ => "",
-                };
-                let row = match leaf.ty {
-                    Type::Entity => {
-                        writeln!(out, "    __insp_place(__InspKind.Link, {key}u32, \"{label}\", \"{value}\", {place});").unwrap();
-                        continue;
-                    }
-                    _ if leaf.frozen => "Fixed",
-                    Type::Bool => "Toggle",
-                    Type::Enum(_) => "Cycle",
-                    Type::String => "Edit",
-                    ty if number(ty) => "Edit",
-                    _ => "Fixed",
-                };
-                if row != "Edit" {
-                    writeln!(
-                        out,
-                        "    __insp_put(__InspKind.{row}, {key}u32, \"{label}\", \"{value}\");"
-                    )
-                    .unwrap();
-                    continue;
-                }
-                if !joins {
-                    writeln!(
-                        out,
-                        "    __insp_put(__InspKind.Edit, 0u32, \"{label}{unit}\", \"\");"
-                    )
-                    .unwrap();
-                }
-                let hue = match &*leaf.axis {
-                    "X" | "R" => "#ef7b72",
-                    "Y" | "G" => "#7ed08f",
-                    "Z" | "B" => "#6fa8f5",
-                    _ => "#8fa3af",
-                };
-                writeln!(
-                    out,
-                    "    __insp_cell({key}u32, \"{}\", {hue}, \"{value}\", {});",
-                    leaf.axis,
-                    number(leaf.ty)
-                )
-                .unwrap();
-                if let Some(path) = &leaf.tint {
-                    let color = match &**path {
-                        "" => "__c".into(),
-                        path => format!("__c.{path}"),
-                    };
-                    writeln!(
-                        out,
-                        "    __insp_tint(UiPaint {{{color}.r, {color}.g, {color}.b, 255}});"
-                    )
-                    .unwrap();
-                }
-            }
+            self.rows(out, k, "__c", 1, &kind.leaves, &kind.lists);
             out.push_str("}\n");
         }
         out.push_str("fn __insp_details() {\n    let __s = __insp_sel;\n");
@@ -579,44 +724,39 @@ impl<'a> Writer<'a> {
         let mut writable = BTreeSet::new();
         for (k, kind) in kinds.iter().enumerate() {
             let mut arms = String::new();
-            for (at, leaf) in kind
-                .leaves
-                .iter()
-                .enumerate()
-                .filter(|(_, leaf)| !leaf.frozen)
-            {
-                let place = format!("__c.{}", leaf.path);
-                let bounded = |low: String, high: String, whole: bool, ty: &str| {
-                    format!(
-                        "let __v = __insp_number({low}, {high}, {whole}); if __insp_ok {{ {place} = __v as {ty}; }}"
-                    )
+            let leaves = kind.leaves.iter().enumerate();
+            for (at, leaf) in leaves.filter(|(_, leaf)| !leaf.frozen) {
+                if let Some(edit) = self.edit(leaf, &place("__c", &leaf.path)) {
+                    writeln!(arms, "        {} => {{ {edit} }}", key(k, at + 1)).unwrap();
+                }
+            }
+            for list in &kind.lists {
+                let base = place("__c", &kind.leaves[list.leaf].path);
+                let count = match list.length {
+                    Some(length) => format!("{length}u32"),
+                    None => format!("{base}.count"),
                 };
-                let edit = match leaf.ty {
-                    Type::Bool => format!("{place} = !{place};"),
-                    Type::Enum(id) => format!("{place} = __insp_next{}({place});", id.index()),
-                    Type::String => format!("{place} = copy(__insp_text);"),
-                    Type::Duration => {
-                        format!("let __v = __insp_duration(); if __insp_ok {{ {place} = __v; }}")
+                for (at, leaf) in list.items.iter().enumerate() {
+                    let item = format!("{base}[__insp_item]");
+                    if let Some(edit) = self.edit(leaf, &place(&item, &leaf.path)) {
+                        writeln!(
+                            arms,
+                            "        {} => {{ if __insp_item < {count} {{ {edit} }} }}",
+                            key(k, list.first + at)
+                        )
+                        .unwrap();
                     }
-                    _ if leaf.turn => {
-                        let axis = ["X", "Y", "Z"].iter().position(|a| *a == leaf.axis);
-                        format!("{place} = __insp_turn({place}, {}u32);", axis.unwrap_or(0))
+                }
+                if list.length.is_some() {
+                    continue;
+                }
+                let push = match &list.blank {
+                    Some(blank) => {
+                        format!("if __insp_op == __InspOp.Push {{ {base}.push({blank}); }} else ")
                     }
-                    Type::Float { bits: 32 } => {
-                        bounded("-3e38".into(), "3e38".into(), false, "f32")
-                    }
-                    Type::Float { .. } => bounded("-1e300".into(), "1e300".into(), false, "f64"),
-                    Type::Int { signed, bits } => {
-                        // Text goes through `f64`, exact up to 53 bits.
-                        let (low, high) = integer_bounds(signed, bits);
-                        let exact = 1i128 << 53;
-                        let (low, high) = (low.max(-exact), high.min(exact));
-                        let ty = format!("{}{bits}", if signed { 'i' } else { 'u' });
-                        bounded(format!("{low}.0"), format!("{high}.0"), true, &ty)
-                    }
-                    _ => continue,
+                    None => String::new(),
                 };
-                writeln!(arms, "        {} => {{ {edit} }}", key(k, at + 1)).unwrap();
+                writeln!(arms, "        {} => {{ {push}if __insp_op == __InspOp.Drop && __insp_item < {base}.count {{ mut __i = __insp_item + 1u32; while __i < {base}.count {{ let __v = {base}[__i]; {base}[__i - 1u32] = __v; __i += 1u32; }} {base}.truncate({base}.count - 1u32); }} }}", key(k, list.leaf + 1)).unwrap();
             }
             if !arms.is_empty() {
                 writable.insert(k);
@@ -626,7 +766,7 @@ impl<'a> Writer<'a> {
         out.push_str(
             "fn __insp_apply() {\n    let __s = __insp_sel;\n    let __k = __insp_key >> ",
         );
-        writeln!(out, "{FIELD_BITS}u32;\n    let __set = __insp_op == __InspOp.Set || __insp_op == __InspOp.Back;\n    if __set && __insp_mode == __InspMode.Browse {{\n        match __k {{").unwrap();
+        writeln!(out, "{FIELD_BITS}u32;\n    let __set = __insp_op != __InspOp.Remove && __insp_op != __InspOp.Add;\n    if __set && !__insp_drafting() {{\n        match __k {{").unwrap();
         for &k in &writable {
             let name = &kinds[k].name;
             if !self.shared(&kinds[k]) {
@@ -673,10 +813,48 @@ impl<'a> Writer<'a> {
         out.push_str("            _ => {}\n        }\n    }\n}\n");
     }
 
+    /// The statements that change a leaf.
+    fn edit(&self, leaf: &Leaf, place: &str) -> Option<String> {
+        let bounded = |low: String, high: String, whole: bool, step: &str, ty: &str| {
+            format!(
+                "let __v = __insp_number({low}, {high}, {whole}, {step}); if __insp_ok {{ {place} = __v as {ty}; }}"
+            )
+        };
+        Some(match leaf.ty {
+            Type::Bool => format!("{place} = !{place};"),
+            Type::Enum(id) => format!("{place} = __insp_next{}({place});", id.index()),
+            Type::String => format!("{place} = copy(__insp_text);"),
+            Type::Entity => format!("{place} = __insp_aimed;"),
+            Type::Duration => {
+                format!("let __v = __insp_duration(); if __insp_ok {{ {place} = __v; }}")
+            }
+            _ if leaf.turn => {
+                let axis = ["X", "Y", "Z"].iter().position(|a| *a == leaf.axis);
+                format!("{place} = __insp_turn({place}, {}u32);", axis.unwrap_or(0))
+            }
+            Type::Float { bits: 32 } => {
+                bounded("-3e38".into(), "3e38".into(), false, "0.01", "f32")
+            }
+            Type::Float { .. } => bounded("-1e300".into(), "1e300".into(), false, "0.01", "f64"),
+            Type::Int { signed, bits } => {
+                // Text goes through `f64`, exact up to 53 bits.
+                let (low, high) = integer_bounds(signed, bits);
+                let exact = 1i128 << 53;
+                let (low, high) = (low.max(-exact), high.min(exact));
+                let ty = format!("{}{bits}", if signed { 'i' } else { 'u' });
+                bounded(format!("{low}.0"), format!("{high}.0"), true, "0.1", &ty)
+            }
+            _ => return None,
+        })
+    }
+
     /// The variant after or before each one, for the enums of the editable fields.
     fn enums(&self, out: &mut String, kinds: &[Kind]) {
         let mut used = HashMap::new();
-        for leaf in kinds.iter().flat_map(|kind| &kind.leaves) {
+        for leaf in kinds.iter().flat_map(|kind| {
+            let items = kind.lists.iter().flat_map(|list| &list.items);
+            kind.leaves.iter().chain(items)
+        }) {
             if let (Type::Enum(id), false) = (leaf.ty, leaf.frozen) {
                 used.insert(id.index(), id);
             }
@@ -696,6 +874,18 @@ impl<'a> Writer<'a> {
             }
             out.push_str("    }\n}\n");
         }
+    }
+}
+
+/// Leaves with an axis share the row of their neighbors.
+fn joined(previous: &Leaf, leaf: &Leaf) -> bool {
+    !leaf.axis.is_empty() && !previous.axis.is_empty() && previous.label == leaf.label
+}
+
+fn place(base: &str, path: &str) -> String {
+    match path.as_bytes().first() {
+        None | Some(b'[') => format!("{base}{path}"),
+        _ => format!("{base}.{path}"),
     }
 }
 

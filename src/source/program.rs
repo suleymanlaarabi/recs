@@ -53,6 +53,20 @@ impl Program {
         Ok(())
     }
 
+    /// Replaces part of the linked text, without a line break on either side.
+    pub(crate) fn rewrite(&mut self, range: std::ops::Range<usize>, part: &str) {
+        let (from, to) = (range.len(), part.len());
+        for file in self
+            .files
+            .iter_mut()
+            .filter(|file| file.start > range.start)
+        {
+            file.start = file.start + to - from;
+            file.imports_end = file.imports_end + to - from;
+        }
+        self.text.replace_range(range, part);
+    }
+
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths
     }

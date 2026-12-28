@@ -3,7 +3,7 @@
 // The last sections that later poses can change.
 static eng_stream eng_kept[ENG_SECTIONS];
 // Rows of every mesh run, linked to free them.
-typedef struct eng_run_rows { struct eng_run_rows *next; char rows[]; } eng_run_rows;
+typedef struct eng_run_rows { struct eng_run_rows *next; uint32_t count; char rows[]; } eng_run_rows;
 static eng_run_rows *eng_runs;
 
 // Match the windows and canvases of the simulation, in its order.
@@ -147,6 +147,7 @@ static void eng_replay_meshes(const eng_stream *stream)
                 eng_run_rows *kept = malloc(sizeof(*kept) + bytes);
                 if (!kept) eng_error("cannot allocate engine storage");
                 kept->next = eng_runs;
+                kept->count = run->count;
                 eng_runs = kept;
                 run->rows = memcpy(kept->rows, at, bytes);
                 at += bytes;
@@ -389,6 +390,10 @@ static void eng_replay(eng_packet *packet)
     eng_render_packet();
 }
 
+#if ENG_UI
+#include "engine_aim.c"
+#endif
+
 // Hand the frame over. The renderer is idle in between, which is when a lost
 // device is rebuilt and the pointer learns where the last frame drew.
 ENG_API void eng_present(void)
@@ -440,6 +445,7 @@ ENG_API void eng_present(void)
     if (gpu.lost) eng_recreate_device();
 #if ENG_UI
     if (eng_canvas_count) ui_remember_views();
+    if (eng_aim.asked) eng_take_aim();
 #endif
     eng_submit_packet();
 }

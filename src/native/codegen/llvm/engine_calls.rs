@@ -353,8 +353,18 @@ impl Gen<'_> {
             "__engine_ui_inspect" => {
                 self.call(
                     "ui_inspect_input",
-                    &[call.value(self, 0), call.value(self, 1)],
+                    &[call.value(self, 0), call.value(self, 1), call.value(self, 2)],
                 );
+            }
+            "__engine_ui_aim" => {
+                self.call(
+                    "ui_aim",
+                    &[call.value(self, 0), call.value(self, 1), call.value(self, 2)],
+                );
+            }
+            "__engine_ui_aimed" => {
+                let v = self.call("ui_aimed", &[call.value(self, 0)]);
+                self.ret(Some(v));
             }
             "__engine_ui_prevent" => {
                 self.call("ui_prevent", &[]);

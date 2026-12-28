@@ -90,7 +90,7 @@ static void ui_editor_commit(eng_window *w, ui_input *in)
     e->pan = MAX(0, MIN(x, MAX(e->pan, x + 2 - n->box.cw)));
     if (w->native && scale > 0) {
         SDL_Rect area = {(int)((n->screen_x + n->box.cx + x - e->pan) / scale),
-                         (int)((n->screen_y + n->box.cy + caret.y / (float)PANGO_SCALE) / scale), 1,
+                         (int)((n->screen_y + n->box.cy + ui_label_offset(&n->style, n->box.ch, n->box.eh) + caret.y / (float)PANGO_SCALE) / scale), 1,
                          (int)ceilf(caret.height / (PANGO_SCALE * scale))};
         SDL_SetTextInputArea(w->native, &area, 0);
     }
@@ -310,9 +310,23 @@ ENG_API void ui_blur(void)
         if (eng_windows[i].routing)
             ui_focus(eng_windows[i].routing, 0, false);
 }
-ENG_API void ui_inspect_input(bool open, bool capture)
+// Follows `__InspCursor` of the inspector. Zero is the cursor of the system.
+static void ui_show_cursor(uint8_t shape)
+{
+    static const SDL_SystemCursor shapes[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_EW_RESIZE,
+        SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_CROSSHAIR};
+    static SDL_Cursor *cursors[SDL_arraysize(shapes)];
+    static uint8_t shown;
+    if (shape == shown || eng_virtual || eng_offscreen) return;
+    shown = shape;
+    if (!cursors[shape]) cursors[shape] = SDL_CreateSystemCursor(shapes[shape]);
+    // A desktop without this shape keeps the one it shows.
+    if (cursors[shape]) SDL_SetCursor(cursors[shape]);
+}
+ENG_API void ui_inspect_input(bool open, bool capture, uint8_t cursor)
 {
     eng_input_muted = open && capture;
+    ui_show_cursor(open ? cursor : 0);
     if (eng_inspecting == open)
         return;
     eng_inspecting = open;

@@ -863,17 +863,16 @@ static eng_vec ui_vertex(uint32_t first, uint32_t offset)
                      (float)((int64_t)((uint64_t)v << 7) >> 45)*unit};
 }
 
-// Test the same indexed triangles and LOD as the last presented view.
-// Reject the box of the mesh before visiting any triangles.
-static bool ui_blocks(eng_pose pose, uint16_t mesh, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
+// A ray in the axes of a posed box, from `near` to `limit`.
+static bool ui_enters(eng_pose pose, const float *low, const float *high, eng_vec eye, eng_vec ray, float near, float limit,
+                      eng_vec *o, eng_vec *d, float *start)
 {
     eng_vec offset = eng_sub3(eye,pose.position);
     // Most instances are far from the ray. Reject a sphere around the origin
     // of the mesh before deriving a rotation.
-    const eng_shape *shape = &eng_scene.shapes[mesh];
     float reach = 0;
     for (unsigned j = 0; j < 3; j++) {
-        const float far = fmaxf(fabsf(shape->low[j]),fabsf(shape->high[j]));
+        const float far = fmaxf(fabsf(low[j]),fabsf(high[j]));
         reach += far*far;
     }
     const eng_vec most = {fabsf(pose.scale.x),fabsf(pose.scale.y),fabsf(pose.scale.z)};
@@ -884,32 +883,51 @@ static bool ui_blocks(eng_pose pose, uint16_t mesh, eng_range range, eng_vec eye
     float m[16];
     eng_rotation_matrix(pose.rotation,m);
     float size[] = {pose.scale.x,pose.scale.y,pose.scale.z};
-    float origin[3], direction[3], start = near, end = limit;
+    float origin[3], direction[3], end = limit;
+    *start = near;
     for (unsigned j = 0; j < 3; j++) {
         if (!size[j]) return false;
         eng_vec axis = {m[4*j],m[4*j+1],m[4*j+2]};
         origin[j] = eng_dot3(offset,axis)/size[j];
         direction[j] = eng_dot3(ray,axis)/size[j];
         if (!direction[j]) {
-            if (origin[j] < shape->low[j] || origin[j] > shape->high[j]) return false;
+            if (origin[j] < low[j] || origin[j] > high[j]) return false;
             continue;
         }
-        float a = (shape->low[j]-origin[j])/direction[j], b = (shape->high[j]-origin[j])/direction[j];
-        start = fmaxf(start,fminf(a,b));
+        float a = (low[j]-origin[j])/direction[j], b = (high[j]-origin[j])/direction[j];
+        *start = fmaxf(*start,fminf(a,b));
         end = fminf(end,fmaxf(a,b));
-        if (start > end) return false;
+        if (*start > end) return false;
     }
-    eng_vec o = {origin[0],origin[1],origin[2]}, d = {direction[0],direction[1],direction[2]};
+    *o = (eng_vec){origin[0],origin[1],origin[2]};
+    *d = (eng_vec){direction[0],direction[1],direction[2]};
+    return true;
+}
+
+// Where a ray crosses a triangle, or infinity.
+static float ui_crosses(eng_vec o, eng_vec d, eng_vec a, eng_vec b, eng_vec c)
+{
+    eng_vec u = eng_sub3(b,a), v = eng_sub3(c,a);
+    eng_vec p = eng_cross(d,v), s = eng_sub3(o,a), q = eng_cross(s,u);
+    float det = eng_dot3(u,p);
+    if (!det) return INFINITY;
+    float x = eng_dot3(s,p)/det, y = eng_dot3(d,q)/det;
+    return x >= 0 && y >= 0 && x+y <= 1 ? eng_dot3(v,q)/det : INFINITY;
+}
+
+// The nearest triangle of a mesh level that the ray meets before `limit`, or
+// `limit`. Its box is tested before any triangle.
+static float ui_meets(eng_pose pose, uint16_t mesh, eng_range range, eng_vec eye, eng_vec ray, float near, float limit)
+{
+    const eng_shape *shape = &eng_scene.shapes[mesh];
+    eng_vec o, d;
+    float start;
+    if (!ui_enters(pose,shape->low,shape->high,eye,ray,near,limit,&o,&d,&start)) return limit;
     for (uint32_t i = range.first; i < range.first+range.count; i += 3) {
-        eng_vec a = ui_vertex(range.vertex,i);
-        eng_vec u = eng_sub3(ui_vertex(range.vertex,i+1),a), v = eng_sub3(ui_vertex(range.vertex,i+2),a);
-        eng_vec p = eng_cross(d,v), s = eng_sub3(o,a), q = eng_cross(s,u);
-        float det = eng_dot3(u,p);
-        if (!det) continue;
-        float x = eng_dot3(s,p)/det, y = eng_dot3(d,q)/det, t = eng_dot3(v,q)/det;
-        if (x >= 0 && y >= 0 && x+y <= 1 && t >= near && t < limit) return true;
+        float t = ui_crosses(o,d,ui_vertex(range.vertex,i),ui_vertex(range.vertex,i+1),ui_vertex(range.vertex,i+2));
+        if (t >= near && t < limit) limit = t;
     }
-    return false;
+    return limit;
 }
 
 static void ui_remember_views(void)
@@ -954,7 +972,7 @@ static bool ui_obstructed(const eng_view *seen, eng_vec ray, float depth)
             }
             for (uint32_t k = 0; k < d.leaf_count; k++) {
                 eng_pose p = d.first_leaf ? eng_compose(base,ui_item_pose(eng_scene.leaves+d.first_leaf+k)) : base;
-                if (ui_blocks(p,d.mesh,range,v->transform.position,ray,v->lens.near,depth*0.99999f)) return true;
+                if (ui_meets(p,d.mesh,range,v->transform.position,ray,v->lens.near,depth*0.99999f) < depth*0.99999f) return true;
             }
         }
     }

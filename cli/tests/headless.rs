@@ -387,7 +387,7 @@ fn the_inspector_edits_fields() {
     let script = "30:MouseLeft@400,222 40:MouseLeft@500,292 44:Backspace 50:Enter \
         60:Move@453,324 64-80:MouseLeft@453,324 70:Move@553,324";
     let placed = inspect("inspect-place", HERO, script);
-    assert!(placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.00872"), "{placed}");
+    assert!(placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.4226"), "{placed}");
 }
 
 #[test]
@@ -418,8 +418,85 @@ fn the_inspector_shares_the_window_with_the_game() {
     assert!(!moved.contains("{value: 10"), "{moved}");
 }
 
+/// `other` shows a sphere through a child without a component of the program.
+const DRAWN: &str = r#"
+use engine;
+struct Slot(id: u32, at: Vec2 = Vec2 {1, 2})
+struct Bag(items: Buffer<u32> = [], slots: Buffer<Slot> = [], owner: entity = hero, cells: [f32; 20] = [1.5; 20])
+tag Boat()
+hero : Cube { position: {3, 0, -6} Bag: {} }
+other : Spatial { position: {3, 1.5, -6} Boat Sphere { } }
+Cube { position: {-2, -2, -8} }
+SCREEN { size: {1100, 620} (View, eye) }
+eye : Camera3d {}
+system Fill in Startup {
+    if let &mut b = hero[Bag] { b.items.push(4); b.items.push(7); b.slots.push(Slot {5}); b.slots.push(Slot {6}); }
+}
+system Print in Shutdown {
+    if let &b = hero[Bag] {
+        mut text = "";
+        mut i = 0u32;
+        while i < b.items.count { text = "{text}{b.items[i]} "; i += 1u32; }
+        i = 0u32;
+        while i < b.slots.count { text = "{text}{b.slots[i].id}:{b.slots[i].at.x} "; i += 1u32; }
+        println("{text}{b.cells[0]} {b.owner == other}");
+    }
+    if let boat = hero[Boat] { println("hero"); }
+    if let boat = other[Boat] { println("other"); }
+}
+"#;
+
+fn drawn(name: &str, screen: &str, script: &str) -> String {
+    let fixture = fixture(name);
+    fs::write(fixture.0.join("game.ecs"), DRAWN.replace("SCREEN", screen)).unwrap();
+    let result = run(&fixture, &["--inspect", "--ticks", "110", "--input", script]);
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    String::from_utf8(result.stdout).unwrap()
+}
+
+const SELECT_HERO: &str = "10:MouseLeft@681,37 20:MouseLeft@870,310";
+
 #[test]
-fn the_inspector_needs_a_named_window() {
+fn the_inspector_selects_what_the_game_draws() {
+    // Through its child, in a window with and without a name. Its only listed
+    // component is then removed.
+    let script = "10:MouseLeft@681,37 20:MouseLeft@865,175 35:MouseLeft@740,122 50:MouseLeft@715,122";
+    for (name, screen) in [
+        ("inspect-named", "screen : Window"),
+        ("inspect-unnamed", "Window"),
+        ("inspect-blank", "_ : Window"),
+    ] {
+        assert_eq!(drawn(name, screen, script), "4 7 5:1 6:1 1.5 false\n");
+    }
+    // Nothing is selected beside it, and Escape gives up.
+    for (name, script) in [
+        ("inspect-miss", script.replace("865,175", "1000,450")),
+        ("inspect-stop", script.replace(" 20:", " 15:Escape 20:")),
+    ] {
+        assert!(drawn(name, "Window", &script).ends_with("other\n"));
+    }
+    // The owner of the bag becomes the entity under the pointer.
+    let script = format!("{SELECT_HERO} 35:MouseLeft@739,220 50:MouseLeft@865,175");
+    assert!(drawn("inspect-target", "Window", &script).contains("1.5 true"));
+}
+
+#[test]
+fn the_inspector_edits_lists() {
+    // Remove the first item, then add one.
+    let script = format!("{SELECT_HERO} 35:MouseLeft@600,156 50:MouseLeft@739,122 65:MouseLeft@682,82");
+    assert!(drawn("inspect-items", "Window", &script).starts_with("7 0 5:1 6:1 "));
+    let script = format!("{SELECT_HERO} 35:MouseLeft@600,188 50:MouseLeft@739,122 65:MouseLeft@682,82");
+    assert!(drawn("inspect-records", "Window", &script).starts_with("4 7 6:1 0:1 "));
+    // An array keeps its length. Its first number follows its handle.
+    let script = format!(
+        "{SELECT_HERO} 35:MouseLeft@600,252 50:Move@453,122 54-70:MouseLeft@453,122 60:Move@553,122"
+    );
+    assert!(drawn("inspect-array", "Window", &script).contains(" 3 false"));
+}
+
+#[test]
+fn the_inspector_needs_a_window() {
     let fixture = fixture("inspect-window");
     fs::write(fixture.0.join("game.ecs"), "struct A(x: u32 = 0)\na { A: {} }\n").unwrap();
     let result = run(&fixture, &["--inspect", "--ticks", "1"]);

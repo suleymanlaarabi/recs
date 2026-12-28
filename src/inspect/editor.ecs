@@ -8,17 +8,19 @@ const __INSP_ROWS: u32 = 72u32;
 const __INSP_BAR: f32 = 40;
 const __INSP_GRIP: f32 = 18;
 
-enum __InspKind { Empty, Header, Frozen, Fixed, Link, Edit, Toggle, Cycle, Choice }
-enum __InspOp { None, Set, Back, Remove, Add }
-enum __InspMode { Browse, Choose, Fill }
+enum __InspKind { Empty, Header, Frozen, Fixed, Link, Edit, Toggle, Cycle, Choice, Point, List, Item }
+enum __InspOp { None, Set, Back, Remove, Add, Push, Drop }
+enum __InspMode { Browse, Choose, Fill, Items }
 enum __InspDrag { None, Move, Size, Scroll, Value }
+// What the next click in the game selects.
+enum __InspAim { None, Select, Target }
 
 // A line of the lists on the left.
 struct __InspLine(list: u32, slot: u32, text: string = "", note: string = "", mark: bool = false, shown: bool = false, active: bool = false)
 // A line of the selected entity. Its cells hold what can be typed.
-struct __InspField(slot: u32, kind: __InspKind = __InspKind.Empty, key: u32 = 0u32, name: string = "", value: string = "",
-    target: entity = __insp_none, shut: bool = false, sure: bool = false, grip: bool = false, tinted: bool = false, tint: UiPaint = UiPaint {})
-struct __InspCell(slot: u32, key: u32 = 0u32, axis: string = "", hue: UiPaint = UiPaint {}, value: string = "", number: bool = false, shown: bool = false, bad: bool = false)
+struct __InspField(slot: u32, kind: __InspKind = __InspKind.Empty, key: u32 = 0u32, item: u32 = 0u32, name: string = "", value: string = "",
+    drop: bool = false, target: entity = __insp_none, shut: bool = false, sure: bool = false, grip: bool = false, tinted: bool = false, tint: UiPaint = UiPaint {})
+struct __InspCell(slot: u32, key: u32 = 0u32, item: u32 = 0u32, axis: string = "", hue: UiPaint = UiPaint {}, value: string = "", number: bool = false, shown: bool = false, bad: bool = false)
 struct __InspView(area: u32)
 struct __InspThumb(area: u32, top: f32 = 0, size: f32 = 0)
 // Carries the row or the cell to the handlers of the elements in it.
@@ -44,6 +46,7 @@ mut __insp_grip: u32 = 0u32;
 mut __insp_held: u32 = 0u32;
 mut __insp_moved: f64 = 0;
 mut __insp_base: f64 = 0;
+mut __insp_writing: bool = false;
 
 mut __insp_query: string = "";
 mut __insp_kind: u32 = 0u32;
@@ -55,12 +58,33 @@ mut __insp_wanted: entity = __insp_none;
 mut __insp_pick: bool = false;
 mut __insp_sel: entity = __insp_none;
 
+mut __insp_aim: __InspAim = __InspAim.None;
+mut __insp_aim_key: u32 = 0u32;
+mut __insp_aim_item: u32 = 0u32;
+mut __insp_aimed: entity = __insp_none;
+mut __insp_hit: entity = __insp_none;
+mut __insp_wait: bool = false;
+mut __insp_miss: bool = false;
+
+// The list on the right: the items of one field, a page at a time.
+mut __insp_list_key: u32 = 0u32;
+mut __insp_back: __InspMode = __InspMode.Browse;
+mut __insp_from: u32 = 0u32;
+mut __insp_size: u32 = 0u32;
+mut __insp_span: u32 = 1u32;
+mut __insp_grows: bool = false;
+mut __insp_at: u32 = 0u32;
+// Ticks that keep a list at its top or bottom, or the chosen lines in sight.
+mut __insp_jump: u32 = 0u32;
+mut __insp_jump_to: f32 = 0;
+mut __insp_reveal: u32 = 0u32;
+
 mut __insp_mode: __InspMode = __InspMode.Browse;
 mut __insp_draft: u32 = 0u32;
 mut __insp_op: __InspOp = __InspOp.None;
 mut __insp_key: u32 = 0u32;
+mut __insp_item: u32 = 0u32;
 mut __insp_text: string = "";
-mut __insp_value: f64 = 0;
 mut __insp_typed: bool = false;
 mut __insp_editing: bool = false;
 mut __insp_ok: bool = true;
@@ -79,9 +103,10 @@ fn __insp_touch() -> bool { return __insp_over; }
 
 fn __insp_refresh() { __insp_next = 0s; }
 
-fn __insp_request(op: __InspOp, key: u32) {
+fn __insp_request(op: __InspOp, key: u32, item: u32) {
     __insp_op = op;
     __insp_key = key;
+    __insp_item = item;
     __insp_refresh();
 }
 
@@ -89,6 +114,46 @@ fn __insp_leave() {
     __insp_mode = __InspMode.Browse;
     __insp_editing = false;
     __insp_refresh();
+}
+
+fn __insp_drafting() -> bool {
+    return __insp_mode == __InspMode.Fill || (__insp_mode == __InspMode.Items && __insp_back == __InspMode.Fill);
+}
+
+fn __insp_open_list(key: u32) {
+    __insp_back = __insp_mode;
+    __insp_mode = __InspMode.Items;
+    __insp_list_key = key;
+    __insp_turn_to(0u32, 0);
+}
+
+fn __insp_turn_to(item: u32, edge: f32) {
+    __insp_editing = false;
+    __insp_from = item;
+    __insp_jump = 4u32;
+    __insp_jump_to = edge;
+    __insp_refresh();
+}
+
+fn __insp_aim_for(aim: __InspAim, key: u32, item: u32) {
+    if __insp_aim == aim && __insp_aim_key == key && __insp_aim_item == item { __insp_aim = __InspAim.None; }
+    else { __insp_aim = aim; __insp_aim_key = key; __insp_aim_item = item; }
+    __insp_miss = false;
+    __insp_refresh();
+}
+
+// Uses the entity that a click found, here or in the game.
+fn __insp_choose(id: entity) {
+    if __insp_aim == __InspAim.Target {
+        __insp_aimed = id;
+        __insp_request(__InspOp.Set, __insp_aim_key, __insp_aim_item);
+    } else {
+        __insp_leave();
+        __insp_wanted = id;
+        __insp_pick = true;
+    }
+    __insp_aim = __InspAim.None;
+    __insp_miss = false;
 }
 
 fn __insp_pixels(v: f32) -> UiLength { return UiLength {v, UiUnit.Pixels}; }
@@ -99,7 +164,7 @@ fn __insp_seen(shown: bool) -> UiVisibility {
 // Whether a row shows the name of a field.
 fn __insp_named(kind: __InspKind) -> bool {
     match kind {
-        Fixed | Link | Edit | Toggle | Cycle => { return true; }
+        Fixed | Link | Edit | Toggle | Cycle | Point | List | Item => { return true; }
         _ => { return false; }
     }
 }
@@ -147,9 +212,13 @@ prefab __InspPick(list: u32, slot: u32) : Button {
     Text { value: bind __InspLine.note hit: None size: 12 weight: 400 wrap: NoWrap color: bind if __InspLine.active { #a9d8cd } else { #7d909c } }
     on Activate {
         if __insp_touch() {
-            __insp_leave();
-            if list == 0u32 { __insp_kind = slot; __insp_first = 0u32; }
-            else if slot < __insp_shown { __insp_wanted = __insp_ids[slot]; __insp_pick = true; }
+            if list == 0u32 {
+                if __insp_aim != __InspAim.Target { __insp_leave(); }
+                __insp_kind = slot;
+                __insp_first = 0u32;
+                __insp_refresh();
+            }
+            else if slot < __insp_shown { __insp_choose(__insp_ids[slot]); }
         }
     }
 }
@@ -162,11 +231,12 @@ prefab __InspBox(slot: u32) : Row {
     visibility: bind __insp_seen(__InspCell.shown)
     Button {
         __InspIn: {slot: slot}
-        label: bind __InspCell.axis
-        variant: Quiet density: Compact width: 22 shrink: 0 height: 100% size: 12 weight: 700 padding: 0 radius: 0
-        color: bind __InspCell.hue
+        accessible_name: "Drag to change"
+        variant: Quiet density: Compact width: 22 shrink: 0 height: 100% padding: 0 radius: 0 direction: Row align: Center justify: Center
         background: bind if __insp_grip == __InspCell.slot + 1u32 { #2a3841 } else { #182026 }
-        visibility: bind __insp_seen(__InspCell.axis != "")
+        visibility: bind __insp_seen(__InspCell.number)
+        Text { value: bind __InspCell.axis size: 12 weight: 700 color: bind __InspCell.hue hit: None visibility: bind __insp_seen(__InspCell.axis != "") }
+        Icon { name: ChevronsLeftRight size: 14 color: #8fa3af hit: None visibility: bind __insp_seen(__InspCell.axis == "") }
         on HoverEnter { if let &at = self[__InspIn] { __insp_hover(at.slot, true); } }
         on HoverLeave { if let &at = self[__InspIn] { __insp_hover(at.slot, false); } }
     }
@@ -175,6 +245,8 @@ prefab __InspBox(slot: u32) : Row {
         value: bind __InspCell.value
         grow: 1 basis: 0 min_width: 0 height: 100% size: 13 padding: {0, 7} density: Compact
         background: #00000000 radius: 0 border: {0, #00000000}
+        on HoverEnter { __insp_writing = true; }
+        on HoverLeave { __insp_writing = false; }
         on EditRequested(e) {
             if let &at = self[__InspIn] {
                 if let &mut c = __insp_cells[at.slot][__InspCell] {
@@ -182,6 +254,7 @@ prefab __InspBox(slot: u32) : Row {
                     c.bad = false;
                     __insp_text = copy(e.value);
                     __insp_key = c.key;
+                    __insp_item = c.item;
                     __insp_editing = true;
                 }
             }
@@ -199,7 +272,7 @@ prefab __InspRow(slot: u32) : Row {
     __InspField: {slot: slot}
     height: bind __insp_pixels(if __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen { 34 } else { 30 })
     shrink: 0 gap: 8 align: Center padding: {0, 4} radius: 6
-    background: bind if __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen { #1e2930 } else { #00000000 }
+    background: bind if __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen { #1e2930 } else if __InspField.kind == __InspKind.Item { #192228 } else { #00000000 }
     visibility: bind __insp_seen(__InspField.kind != __InspKind.Empty)
 
     // The title of a component folds it.
@@ -209,12 +282,16 @@ prefab __InspRow(slot: u32) : Row {
         background: #00000000
         accessible_name: bind __InspField.name
         visibility: bind __insp_seen(__InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen)
-        Icon { name: bind if __InspField.shut { IconName.ChevronRight } else { IconName.ChevronDown } size: 16 color: #8fa3af hit: None }
+        // A tag has nothing to unfold.
+        Icon {
+            name: bind if __InspField.value == "tag" { IconName.Check } else if __InspField.shut { IconName.ChevronRight } else { IconName.ChevronDown }
+            size: 16 color: #8fa3af hit: None
+        }
         Text { value: bind __InspField.name size: 13 weight: 700 color: #f0f5f7 wrap: NoWrap hit: None }
         Text { value: bind __InspField.value size: 12 color: #7d909c wrap: NoWrap hit: None }
         on Activate {
             if __insp_touch() {
-                if let &f = __insp_row(self)[__InspField] { __insp_fold(f.key >> 12u32); }
+                if let &f = __insp_row(self)[__InspField] { if f.value != "tag" { __insp_fold(f.key >> 12u32); } }
             }
         }
     }
@@ -236,7 +313,7 @@ prefab __InspRow(slot: u32) : Row {
         visibility: bind __insp_seen(__InspField.kind == __InspKind.Header && __InspField.sure)
         on Activate {
             if __insp_touch() {
-                if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Remove, f.key); }
+                if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Remove, f.key, f.item); }
             }
         }
     }
@@ -274,7 +351,7 @@ prefab __InspRow(slot: u32) : Row {
         __InspAt: {slot: slot}
         label: bind __InspField.value
         variant: Quiet density: Compact height: 26 size: 13 padding: {0, 8} radius: 6 color: #8be3cf
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Link)
+        visibility: bind __insp_seen(__InspField.kind == __InspKind.Link || __InspField.kind == __InspKind.Point)
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
@@ -285,6 +362,21 @@ prefab __InspRow(slot: u32) : Row {
             }
         }
     }
+    Node { grow: 1 basis: 0 visibility: bind __insp_seen(__InspField.kind == __InspKind.Point || __InspField.kind == __InspKind.Item) }
+    __InspTool(slot: slot, icon: Crosshair, name: "Choose another entity") {
+        visibility: bind __insp_seen(__InspField.kind == __InspKind.Point)
+        color: bind if __insp_aim == __InspAim.Target && __insp_aim_key == __InspField.key && __insp_aim_item == __InspField.item { #8be3cf } else { #9fb1bc }
+        on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_aim_for(__InspAim.Target, f.key, f.item); } } }
+    }
+    Button {
+        __InspAt: {slot: slot}
+        variant: Quiet density: Compact grow: 1 basis: 0 height: 26 padding: {0, 6, 0, 8} radius: 6 direction: Row align: Center gap: 6
+        background: #0c1114 border: {1, #35434d} accessible_name: bind __InspField.name
+        visibility: bind __insp_seen(__InspField.kind == __InspKind.List)
+        Text { value: bind __InspField.value size: 13 weight: 400 color: #e4ebef grow: 1 basis: 0 wrap: NoWrap hit: None }
+        Icon { name: ChevronRight size: 14 color: #8fa3af hit: None }
+        on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_open_list(f.key); } } }
+    }
     Switch {
         __InspAt: {slot: slot}
         label: "" accessible_name: bind __InspField.name density: Compact height: 26 padding: {0, 48, 0, 0} accent: #3aa58f
@@ -292,7 +384,7 @@ prefab __InspRow(slot: u32) : Row {
         visibility: bind __insp_seen(__InspField.kind == __InspKind.Toggle)
         on ToggleRequested {
             if __insp_touch() {
-                if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Set, f.key); }
+                if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Set, f.key, f.item); }
             }
         }
     }
@@ -300,12 +392,16 @@ prefab __InspRow(slot: u32) : Row {
         grow: 1 basis: 0 height: 26 align: Center radius: 6 background: #0c1114 border: {1, #35434d}
         visibility: bind __insp_seen(__InspField.kind == __InspKind.Cycle)
         __InspTool(slot: slot, icon: ChevronLeft, name: "Previous value") {
-            on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Back, f.key); } } }
+            on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Back, f.key, f.item); } } }
         }
         Text { value: bind __InspField.value grow: 1 basis: 0 size: 13 text_align: Center color: #e4ebef wrap: NoWrap max_lines: 1 ellipsis: true }
         __InspTool(slot: slot, icon: ChevronRight, name: "Next value") {
-            on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Set, f.key); } } }
+            on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Set, f.key, f.item); } } }
         }
+    }
+    __InspTool(slot: slot, icon: Trash, name: "Remove item") {
+        visibility: bind __insp_seen(__InspField.drop)
+        on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Drop, __insp_list_key, f.item); } } }
     }
     Button {
         __InspAt: {slot: slot}
@@ -348,7 +444,10 @@ fn __insp_hover_row(id: entity, inside: bool) {
 
 __insp_root : Root {
     (ChildOf, @SCREEN@)
-    background: #00000000 hit: Children z_index: 1000 theme: UiDark
+    background: #00000000 z_index: 1000
+    // The interface of the game does not get the click that selects.
+    hit: bind if __insp_aim != __InspAim.None { UiHit.Both } else { UiHit.Children }
+    theme: UiDark
     Column {
         position: Absolute overflow: Hidden
         left: bind __insp_pixels(__insp_x) top: bind __insp_pixels(__insp_y)
@@ -359,6 +458,11 @@ __insp_root : Root {
             height: 40 shrink: 0 padding: {0, 8, 0, 14} gap: 10 align: Center background: #1b252b
             Icon { name: Search size: 16 color: #58c9b0 hit: None }
             Text { value: "Inspector" grow: 1 weight: 700 size: 14 color: #f0f5f7 hit: None }
+            IconButton {
+                icon: Crosshair accessible_name: "Select in the game" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
+                color: bind if __insp_aim == __InspAim.Select { #8be3cf } else { #c5d1d8 }
+                on Activate { if __insp_touch() { __insp_aim_for(__InspAim.Select, 0u32, 0u32); } }
+            }
             Text { value: "F1" size: 11 weight: 700 color: #8fa3af background: #0f1518 radius: 4 padding: {2, 6} hit: None }
             IconButton {
                 icon: X accessible_name: "Hide the inspector" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
@@ -375,11 +479,14 @@ __insp_root : Root {
                     TextInput {
                         value: bind __insp_query accessible_name: "Filter the components"
                         grow: 1 basis: 0 height: 100% size: 13 padding: {0, 8} density: Compact background: #00000000 border: {0, #00000000}
+                        on HoverEnter { __insp_writing = true; }
+                        on HoverLeave { __insp_writing = false; }
                         on EditRequested(e) { __insp_query = copy(e.value); __insp_refresh(); }
                     }
-                    Text {
-                        value: "Filter components" position: Absolute left: 30 top: 3 size: 13 color: #5f717d hit: None
+                    Row {
+                        position: Absolute left: 30 top: 0 height: 28 align: Center hit: None
                         visibility: bind __insp_seen(__insp_query == "")
+                        Text { value: "Filter components" size: 13 color: #5f717d hit: None }
                     }
                 }
                 __InspArea(area: 0u32) {
@@ -415,20 +522,39 @@ __insp_root : Root {
                     height: 30 shrink: 0 gap: 8 align: Center padding: {0, 12, 0, 0}
                     visibility: bind __insp_seen(__insp_sel != __insp_none)
                     Text { value: bind __insp_title grow: 1 basis: 0 weight: 700 size: 15 color: #f0f5f7 wrap: NoWrap max_lines: 1 ellipsis: true }
+                    IconButton {
+                        icon: ChevronLeft accessible_name: "Previous items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
+                        visibility: bind __insp_seen(__insp_mode == __InspMode.Items && __insp_size > __insp_span)
+                        disabled: bind __insp_from == 0u32
+                        on Activate { if __insp_touch() && __insp_from > 0u32 { __insp_turn_to(__insp_from - min(__insp_from, __insp_span), 0); } }
+                    }
+                    IconButton {
+                        icon: ChevronRight accessible_name: "Next items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
+                        visibility: bind __insp_seen(__insp_mode == __InspMode.Items && __insp_size > __insp_span)
+                        disabled: bind __insp_from + __insp_span >= __insp_size
+                        on Activate { if __insp_touch() && __insp_from + __insp_span < __insp_size { __insp_turn_to(__insp_from + __insp_span, 0); } }
+                    }
                     Button {
-                        label: "Cancel" variant: Quiet density: Compact height: 28 size: 13 padding: {0, 12} radius: 6
+                        label: bind if __insp_mode == __InspMode.Items { "Back" } else { "Cancel" } variant: Quiet density: Compact height: 28 size: 13 padding: {0, 12} radius: 6
                         visibility: bind __insp_seen(__insp_mode != __InspMode.Browse)
-                        on Activate { if __insp_touch() { __insp_leave(); } }
+                        on Activate {
+                            if __insp_touch() {
+                                let back = if __insp_mode == __InspMode.Items { __insp_back } else { __InspMode.Browse };
+                                __insp_leave();
+                                __insp_mode = back;
+                            }
+                        }
                     }
                     Button {
                         variant: Primary density: Compact height: 28 padding: {0, 12} radius: 6 direction: Row align: Center gap: 6
                         accessible_name: "Add a component"
-                        visibility: bind __insp_seen(__insp_mode != __InspMode.Choose)
+                        visibility: bind __insp_seen(__insp_mode != __InspMode.Choose && (__insp_mode != __InspMode.Items || __insp_grows))
                         Icon { name: bind if __insp_mode == __InspMode.Fill { IconName.Check } else { IconName.Plus } size: 14 hit: None color: #0d211c }
-                        Text { value: bind if __insp_mode == __InspMode.Fill { "Add to entity" } else { "Add component" } size: 13 weight: 700 color: #0d211c hit: None }
+                        Text { value: bind if __insp_mode == __InspMode.Fill { "Add to entity" } else if __insp_mode == __InspMode.Items { "Add item" } else { "Add component" } size: 13 weight: 700 color: #0d211c hit: None }
                         on Activate {
                             if __insp_touch() {
-                                if __insp_mode == __InspMode.Fill { __insp_request(__InspOp.Add, __insp_draft); }
+                                if __insp_mode == __InspMode.Fill { __insp_request(__InspOp.Add, __insp_draft, 0u32); }
+                                else if __insp_mode == __InspMode.Items { __insp_request(__InspOp.Push, __insp_list_key, 0u32); }
                                 else { __insp_mode = __InspMode.Choose; __insp_refresh(); }
                             }
                         }
@@ -439,6 +565,13 @@ __insp_root : Root {
                     visibility: bind __insp_seen(__insp_sel == __insp_none)
                     Icon { name: Hand size: 32 color: #4d606c }
                     Text { value: "Choose a component, then an entity" size: 14 color: #8fa3af }
+                    Button {
+                        variant: Quiet density: Compact height: 30 padding: {0, 12} radius: 6 direction: Row align: Center gap: 8
+                        accessible_name: "Select in the game"
+                        Icon { name: Crosshair size: 14 hit: None color: #8be3cf }
+                        Text { value: "or select it in the game" size: 13 hit: None color: #8be3cf }
+                        on Activate { if __insp_touch() { __insp_aim_for(__InspAim.Select, 0u32, 0u32); } }
+                    }
                 }
                 __InspArea(area: 2u32) {
                     visibility: bind __insp_seen(__insp_sel != __insp_none)
@@ -446,7 +579,7 @@ __insp_root : Root {
                 }
                 Text {
                     value: bind __insp_hint() size: 12 shrink: 0 height: 18 color: #7d909c wrap: NoWrap max_lines: 1 ellipsis: true
-                    visibility: bind __insp_seen(__insp_sel != __insp_none)
+                    visibility: bind __insp_seen(__insp_sel != __insp_none || __insp_aim != __InspAim.None)
                 }
             }
         }
@@ -457,10 +590,13 @@ __insp_root : Root {
 }
 
 fn __insp_hint() -> string {
+    if __insp_miss { return "Nothing listed there. Click something else, Escape cancels"; }
+    if __insp_aim == __InspAim.Select { return "Click something in the game, Escape cancels"; }
+    if __insp_aim == __InspAim.Target { return "Click the entity in the game or in the list, Escape cancels"; }
     if __insp_editing { return "Enter applies, Escape cancels"; }
     if __insp_mode == __InspMode.Choose { return "Choose the component to add"; }
     if __insp_mode == __InspMode.Fill { return "Fill in the fields, then add the component"; }
-    return "Drag a name or a letter to change a number, Shift for larger steps";
+    return "Drag a handle to change a number. Shift: larger steps, Ctrl: smaller";
 }
 
 system __InspBuild in Startup {
@@ -505,8 +641,15 @@ system __InspPointer in __InspInput {
             }
             else if __insp_thumb > 0u32 { __insp_drag = __InspDrag.Scroll; __insp_held = __insp_thumb; }
             else if __insp_grip > 0u32 { __insp_take(); }
-            else if y < __INSP_BAR && x < __insp_w - 40 { __insp_drag = __InspDrag.Move; }
-        } else if __insp_open { __ui_blur(); }
+            else if y < __INSP_BAR && x < __insp_w - 110 { __insp_drag = __InspDrag.Move; }
+        } else if __insp_open {
+            __ui_blur();
+            if __insp_aim != __InspAim.None && !__insp_wait {
+                __ui_aim(@SCREEN@, at.x, at.y);
+                __insp_wait = true;
+                __insp_hold = true;
+            }
+        }
     }
     if !down { __insp_hold = false; __insp_drag = __InspDrag.None; }
     match __insp_drag {
@@ -522,26 +665,40 @@ system __InspPointer in __InspInput {
             if step.x != 0 {
                 mut speed = 1.0;
                 if key_down(@SCREEN@, Key.LeftShift | 32768u16) { speed = 10.0; }
+                else if key_down(@SCREEN@, Key.LeftCtrl | 32768u16) { speed = 0.1; }
                 __insp_moved += step.x as f64 * speed;
-                __insp_value = __insp_base + __insp_moved * max(abs(__insp_base) * 0.01, 0.01);
                 __insp_typed = false;
-                __insp_request(__InspOp.Set, __insp_key);
+                __insp_request(__InspOp.Set, __insp_key, __insp_item);
             }
         }
         _ => {}
     }
     __insp_scroll(step.y);
     // A drag that starts in the game keeps going under the panel.
-    let kept = __insp_hold || (over && (pressed || !down));
+    let kept = __insp_hold || (over && (pressed || !down)) || (__insp_open && __insp_aim != __InspAim.None);
     if kept != __insp_over { __insp_over = kept; }
-    __ui_inspect(__insp_open, kept);
+    // The order of `ui_show_cursor`.
+    mut cursor = 0u8;
+    if __insp_drag == __InspDrag.Value { cursor = 1u8; }
+    else if __insp_drag == __InspDrag.Size { cursor = 2u8; }
+    else if __insp_drag == __InspDrag.Move { cursor = 3u8; }
+    else if !over { if __insp_aim != __InspAim.None { cursor = 5u8; } }
+    else if x > __insp_w - __INSP_GRIP && y > __insp_h - __INSP_GRIP { cursor = 2u8; }
+    else if __insp_grip > 0u32 { cursor = 1u8; }
+    else if __insp_writing { cursor = 4u8; }
+    __ui_inspect(__insp_open, kept, cursor);
+    if __insp_aim != __InspAim.None && (!__insp_open || key_pressed(@SCREEN@, Key.Escape | 32768u16)) {
+        __insp_aim = __InspAim.None;
+        __insp_wait = false;
+        __insp_miss = false;
+    }
     if __insp_editing {
         if key_pressed(@SCREEN@, Key.Escape | 32768u16) { __insp_editing = false; __ui_blur(); __insp_refresh(); }
         else if key_pressed(@SCREEN@, Key.Enter | 32768u16) || key_pressed(@SCREEN@, Key.NumpadEnter | 32768u16) {
             __insp_typed = true;
-            __insp_request(__InspOp.Set, __insp_key);
+            __insp_request(__InspOp.Set, __insp_key, __insp_item);
         }
-        else if pressed { __insp_typed = true; __insp_request(__InspOp.Set, __insp_key); }
+        else if pressed { __insp_typed = true; __insp_request(__InspOp.Set, __insp_key, __insp_item); }
     }
     if __insp_sure != 4294967295u32 && time.elapsed > __insp_sure_until { __insp_sure = 4294967295u32; __insp_refresh(); }
 }
@@ -553,6 +710,7 @@ fn __insp_take() {
         if base == base {
             __insp_base = base;
             __insp_key = c.key;
+            __insp_item = c.item;
             __insp_editing = false;
             __insp_drag = __InspDrag.Value;
         }
@@ -572,8 +730,18 @@ fn __insp_scroll(dy: f32) {
             let bar = max(24, l.height * l.height / inner);
             s.offset_y = clamp(from + dy * (inner - l.height) / max(1, l.height - bar), 0, inner - l.height);
         }
+        if inner > l.height {
+            if v.area == 2u32 && __insp_jump > 0u32 { s.offset_y = (inner - l.height) * __insp_jump_to; }
+            if v.area < 2u32 && __insp_reveal > 0u32 {
+                let line = if v.area == 0u32 { __insp_kind } else { __insp_line_of() };
+                let top = line as f32 * 30;
+                if top < from || top + 30 > from + l.height { s.offset_y = clamp(top - l.height * 0.5, 0, inner - l.height); }
+            }
+        }
         offset[v.area] = from;
     }
+    if __insp_jump > 0u32 { __insp_jump -= 1u32; }
+    if __insp_reveal > 0u32 { __insp_reveal -= 1u32; }
     for &mut t: __InspThumb {
         let height = port[t.area];
         let inner = full[t.area];
@@ -588,12 +756,34 @@ fn __insp_scroll(dy: f32) {
     }
 }
 
+fn __insp_line_of() -> u32 {
+    mut n = 0u32;
+    while n < __insp_shown { if __insp_ids[n] == __insp_sel { return n; } n += 1u32; }
+    return 0u32;
+}
+
+// The nearest ancestor of the drawn entity that a list holds.
+fn __insp_resolve() {
+    mut depth = 0u32;
+    while true {
+        let slot = __ui_aimed(depth);
+        if slot == 4294967295u32 { break; }
+        if __insp_seek(slot) { __insp_choose(__insp_hit); return; }
+        depth += 1u32;
+    }
+    __insp_miss = true;
+}
+
 system __InspRun in Update {
-    if __insp_pick { __insp_pick = false; __insp_find(); }
+    if __insp_wait && __ui_aimed(0u32) != 4294967294u32 { __insp_wait = false; __insp_resolve(); }
+    if __insp_pick { __insp_pick = false; __insp_find(); __insp_reveal = 12u32; }
     if __insp_op != __InspOp.None {
         __insp_ok = true;
         __insp_apply();
         if __insp_op == __InspOp.Remove || __insp_op == __InspOp.Add { __insp_leave(); }
+        // The new item is at the end of the last page.
+        else if __insp_op == __InspOp.Push { __insp_turn_to(1073741824u32, 1); }
+        else if __insp_op == __InspOp.Drop { __insp_editing = false; }
         else if !__insp_typed { }
         else if __insp_ok { __insp_editing = false; __ui_blur(); }
         else { __insp_reject(); }
@@ -611,6 +801,7 @@ system __InspRun in Update {
         __insp_cell_at = 4u32;
         if __insp_mode == __InspMode.Browse { __insp_details(); }
         else if __insp_mode == __InspMode.Choose { __insp_choices(); }
+        else if __insp_mode == __InspMode.Items { __insp_items(); __insp_at = 0u32; }
         else { __insp_filling(); }
         __insp_close_row();
         __insp_head();
@@ -623,7 +814,8 @@ fn __insp_head() {
     let name = __insp_label(__insp_sel);
     mut title = "Entity #{__ui_index(__insp_sel)}";
     if name != "" { title = "{name}  #{__ui_index(__insp_sel)}"; }
-    if __insp_mode == __InspMode.Choose && __insp_count == 0u32 { title = "{title} has every component"; }
+    if __insp_mode == __InspMode.Items { title = "{__insp_list_name()}: {__insp_size} items"; }
+    else if __insp_mode == __InspMode.Choose && __insp_count == 0u32 { title = "{title} has every component"; }
     else if __insp_mode == __InspMode.Browse && __insp_count == 0u32 { title = "{title} has nothing to show"; }
     else if __insp_count > __INSP_ROWS { title = "{title}: first {__INSP_ROWS} of {__insp_count} rows"; }
     if title != __insp_title { __insp_title = title; }
@@ -632,9 +824,32 @@ fn __insp_head() {
 fn __insp_reject() {
     mut n = 0u32;
     while n < __INSP_ROWS * 4u32 {
-        if let &mut c = __insp_cells[n][__InspCell] { if c.shown && c.key == __insp_key { c.bad = true; } }
+        if let &mut c = __insp_cells[n][__InspCell] { if c.shown && c.key == __insp_key && c.item == __insp_item { c.bad = true; } }
         n += 1u32;
     }
+}
+
+fn __insp_called(id: entity) -> string {
+    if id == __insp_none { return "none"; }
+    let name = __insp_label(id);
+    if name != "" { return "{name}  #{__ui_index(id)}"; }
+    return "#{__ui_index(id)}";
+}
+
+// The items to show, once their number is known.
+fn __insp_page(size: u32, span: u32, grows: bool) -> u32 {
+    if __insp_size != size { __insp_size = size; }
+    if __insp_span != span { __insp_span = span; }
+    if __insp_grows != grows { __insp_grows = grows; }
+    if size == 0u32 { __insp_from = 0u32; }
+    else if __insp_from >= size { __insp_from = (size - 1u32) / span * span; }
+    return min(size, __insp_from + span);
+}
+
+// The last row can remove its item.
+fn __insp_droppable() {
+    if __insp_count > __INSP_ROWS { return; }
+    if let &mut f = __insp_rows[__insp_count - 1u32][__InspField] { f.drop = true; }
 }
 
 fn __insp_line(list: u32, slot: u32, text: string, note: string, mark: bool, shown: bool, active: bool) {
@@ -690,8 +905,9 @@ fn __insp_cell(key: u32, axis: string, hue: UiPaint, value: string, number: bool
     if __insp_count > __INSP_ROWS || at > 3u32 { return; }
     if let &mut c = __insp_cells[(__insp_count - 1u32) * 4u32 + at][__InspCell] {
         // The text being typed stays in its cell.
-        if __insp_editing && key == __insp_key && c.key == key { return; }
+        if __insp_editing && key == __insp_key && __insp_at == __insp_item && c.key == key && c.item == __insp_at { return; }
         if c.key != key { c.key = key; }
+        if c.item != __insp_at { c.item = __insp_at; }
         if c.axis != axis { c.axis = axis; }
         if c.hue != hue { c.hue = hue; }
         if c.value != value { c.value = value; }
@@ -716,20 +932,23 @@ fn __insp_store(slot: u32, kind: __InspKind, key: u32, name: string, value: stri
     if let &mut f = __insp_rows[slot][__InspField] {
         if f.kind != kind { f.kind = kind; }
         if f.key != key { f.key = key; }
+        if f.item != __insp_at { f.item = __insp_at; }
         if f.name != name { f.name = name; }
         if f.value != value { f.value = value; }
         if f.target != target { f.target = target; }
         if f.shut != shut { f.shut = shut; }
         if f.sure != sure { f.sure = sure; }
         if f.tinted { f.tinted = false; }
+        if f.drop { f.drop = false; }
     }
 }
 
-// The typed or dragged number. A typed one is refused outside the bounds of
+// The typed or dragged number. A pixel is a hundredth of the value at the start
+// of the drag, or `step` when that is more. A typed one is refused outside the bounds of
 // the field, a dragged one stops there.
-fn __insp_number(low: f64, high: f64, whole: bool) -> f64 {
+fn __insp_number(low: f64, high: f64, whole: bool, step: f64) -> f64 {
     if !__insp_typed {
-        let v = clamp(__insp_value, low, high);
+        let v = clamp(__insp_base + __insp_moved * max(abs(__insp_base) * 0.01, step), low, high);
         if whole { return floor(v + 0.5); }
         return floor(v * 10000 + 0.5) / 10000;
     }
@@ -740,7 +959,7 @@ fn __insp_number(low: f64, high: f64, whole: bool) -> f64 {
 }
 
 fn __insp_duration() -> duration {
-    mut left = floor(__insp_number(0, 9000000, false) * 1000000000) as u64;
+    mut left = floor(__insp_number(0, 9000000, false, 0.01) * 1000000000) as u64;
     mut unit = 1ns;
     mut out = 0ns;
     while left > 0u64 {
@@ -765,7 +984,7 @@ fn __insp_round(v: f32) -> f32 { return floor(v * 100 + 0.5) / 100; }
 
 fn __insp_turn(q: Quat, axis: u32) -> Quat {
     mut a = __insp_angles(q);
-    let v = __insp_number(-360, 360, false) as f32;
+    let v = __insp_number(-360, 360, false, 0.5) as f32;
     if !__insp_ok { return q; }
     if axis == 0u32 { a.x = v; } else if axis == 1u32 { a.y = v; } else { a.z = v; }
     let half = 0.008726646f32;

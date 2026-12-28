@@ -824,3 +824,25 @@
         cairo_move_to(cr, 6, 9);
         cairo_line_to(cr, 12, 15);
         cairo_line_to(cr, 18, 9);
+/* icon Crosshair */
+        cairo_move_to(cr, 2, 12);
+        cairo_curve_to(cr, 2, 17.4858, 6.51416, 22, 12, 22);
+        cairo_curve_to(cr, 17.4858, 22, 22, 17.4858, 22, 12);
+        cairo_curve_to(cr, 22, 6.51416, 17.4858, 2, 12, 2);
+        cairo_curve_to(cr, 6.51416, 2, 2, 6.51416, 2, 12);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 22, 12);
+        cairo_line_to(cr, 18, 12);
+        cairo_move_to(cr, 6, 12);
+        cairo_line_to(cr, 2, 12);
+        cairo_move_to(cr, 12, 6);
+        cairo_line_to(cr, 12, 2);
+        cairo_move_to(cr, 12, 22);
+        cairo_line_to(cr, 12, 18);
+/* icon ChevronsLeftRight */
+        cairo_move_to(cr, 9, 7);
+        cairo_line_to(cr, 4, 12);
+        cairo_line_to(cr, 9, 17);
+        cairo_move_to(cr, 15, 7);
+        cairo_line_to(cr, 20, 12);
+        cairo_line_to(cr, 15, 17);

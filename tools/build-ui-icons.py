@@ -62,6 +62,8 @@ ICONS = {
     "Minus": "minus",
     "X": "x",
     "ChevronDown": "chevron-down",
+    "Crosshair": "crosshair",
+    "ChevronsLeftRight": "chevrons-left-right",
 }
 
 

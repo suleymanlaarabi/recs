@@ -1477,6 +1477,18 @@ static eng_instance_ref *eng_bind_rows(uint64_t id, bool casts)
     return &eng_refs[slot];
 }
 
+// The box that stands for several ones merged at compile time, if any.
+static const eng_box_edit *eng_find_box(uint32_t slot)
+{
+    uint32_t lo = 0, hi = eng_scene.box_count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi-lo)/2;
+        if (eng_scene.boxes[mid].slot < slot) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < eng_scene.box_count && eng_scene.boxes[lo].slot == slot ? &eng_scene.boxes[lo] : NULL;
+}
+
 static void eng_place_mesh(uint64_t id, const eng_pose *transform, eng_color color, uint64_t layers, uint16_t mesh,
                           eng_bloom bloom, bool casts)
 {
@@ -1484,19 +1496,11 @@ static void eng_place_mesh(uint64_t id, const eng_pose *transform, eng_color col
         return;
     eng_pose pose = *transform;
     if (eng_hidden(id)) pose.scale = (eng_vec){0, 0, 0};
-    if (!mesh && eng_scene.box_count) {
-        uint32_t lo = 0, hi = eng_scene.box_count;
-        while (lo < hi) {
-            const uint32_t mid = lo + (hi-lo)/2;
-            if (eng_scene.boxes[mid].slot < (uint32_t)id) lo = mid + 1;
-            else hi = mid;
-        }
-        if (lo < eng_scene.box_count && eng_scene.boxes[lo].slot == (uint32_t)id) {
-            const eng_box_edit edit = eng_scene.boxes[lo];
-            if (!edit.scale.x) return;
-            pose.position = edit.position;
-            pose.scale = edit.scale;
-        }
+    const eng_box_edit *edit = mesh ? NULL : eng_find_box((uint32_t)id);
+    if (edit) {
+        if (!edit->scale.x) return;
+        pose.position = edit->position;
+        pose.scale = edit->scale;
     }
     if (ENG_HIERARCHY)
         eng_bind_rows(id, casts);
