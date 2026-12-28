@@ -58,7 +58,7 @@ fn main() {
             &[],
         );
     }
-    archive(
+    publish(
         &out.join("librecs.a"),
         &[
             out.join("core.o"),
@@ -83,9 +83,10 @@ fn main() {
         compile(&runtime.join("audio.c"), &object, &flags);
         let spatial = out.join("audio_spatial.o");
         compile(&runtime.join("audio_spatial.c"), &spatial, &flags);
-        archive(&audio, &[object, spatial]);
+        publish(&audio, &[object, spatial]);
     } else {
         fs::write(&audio, b"").unwrap();
+        fs::write(native_library(&audio), b"").unwrap();
     }
 
     // Eight engine archives: bloom item layout, compact motion layout and
@@ -110,6 +111,8 @@ fn main() {
                 let library = out.join(format!("libengine{variant}.a"));
                 let Some(flags) = flags else {
                     fs::write(&library, b"").unwrap();
+                    fs::write(native_library(&library), b"").unwrap();
+                    fs::write(library.with_extension("hot.bc"), b"").unwrap();
                     return;
                 };
                 let source = out.join(format!("engine{variant}.c"));
@@ -118,7 +121,7 @@ fn main() {
                 let mut args = flags.clone();
                 args.push(format!("-I{}", runtime.canonicalize().unwrap().display()));
                 compile(&source, &object, &args);
-                archive(&library, &[object]);
+                publish_engine(&library, &object);
             });
         }
     });
@@ -167,6 +170,72 @@ fn archive(library: &Path, objects: &[PathBuf]) {
         .status()
         .expect("cannot start llvm-ar");
     assert!(status.success(), "RECS runtime archive creation failed");
+}
+
+/// Loops over entities that run every frame. Fast builds still optimize them
+/// with the constants of the scene.
+const HOT: [&str; 5] = [
+    "eng_move_branches",
+    "eng_place_locals",
+    "eng_glide_local",
+    "eng_add_row",
+    "eng_cull_geometry",
+];
+
+/// Split an engine object: the hot functions stay bitcode, the rest becomes
+/// machine code. Both halves name the symbols they share.
+fn publish_engine(library: &Path, object: &Path) {
+    archive(library, &[object.to_owned()]);
+    let extract = |output: &Path, delete: bool| {
+        let status = Command::new("llvm-extract")
+            .args(delete.then_some("--delete"))
+            .args(HOT.map(|name| format!("--func={name}")))
+            .arg(object)
+            .arg("-o")
+            .arg(output)
+            .status()
+            .expect("cannot start llvm-extract");
+        assert!(status.success(), "the hot engine functions have changed names");
+    };
+    extract(&library.with_extension("hot.bc"), false);
+    let rest = object.with_extension("rest.o");
+    extract(&rest, true);
+    publish_native(library, &[rest]);
+}
+
+/// Archive bitcode for whole-program builds, and the machine code of the same
+/// objects for fast builds.
+fn publish(library: &Path, objects: &[PathBuf]) {
+    archive(library, objects);
+    publish_native(library, objects);
+}
+
+fn publish_native(library: &Path, objects: &[PathBuf]) {
+    let native: Vec<_> = objects
+        .iter()
+        .map(|object| object.with_extension("native.o"))
+        .collect();
+    thread::scope(|scope| {
+        for (object, native) in objects.iter().zip(&native) {
+            scope.spawn(move || {
+                let status = Command::new("clang")
+                    .args(["--target=x86_64-pc-linux-gnu", "-march=x86-64-v3", "-O3"])
+                    .args(["-fPIC", "-ffunction-sections", "-fdata-sections"])
+                    .args(["-x", "ir", "-c"])
+                    .arg(object)
+                    .arg("-o")
+                    .arg(native)
+                    .status()
+                    .expect("cannot start clang to build the RECS runtime");
+                assert!(status.success(), "RECS runtime code generation failed");
+            });
+        }
+    });
+    archive(&native_library(library), &native);
+}
+
+fn native_library(library: &Path) -> PathBuf {
+    library.with_extension("native.a")
 }
 
 /// The engine translation unit of one variant, in the order of the former

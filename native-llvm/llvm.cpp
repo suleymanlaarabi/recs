@@ -1,5 +1,6 @@
-// Parallel whole-program backend. The program, the engine and the runtime
-// become one module. Unused code is dropped once, then partitions that follow
+// Parallel whole-program backend. At -O3 the program, the engine and the
+// runtime become one module. Other levels link the runtime as machine code,
+// except the hot functions of the engine. Unused code is dropped once, then partitions that follow
 // the call graph are optimized and emitted on separate threads. Each function
 // goes through the optimizer once, together with the bodies it can inline.
 #include <llvm/Bitcode/BitcodeReader.h>
@@ -74,8 +75,10 @@ void check(Error error)
 
 // Load the archive members the program references, as a linker does. Members
 // never refer to earlier archives. Only the functions reachable from the
-// program are read from an archive of one member.
-void merge(Module &module, StringRef bytes)
+// program are read from an archive of one member. Without `link`, the program
+// keeps calling the machine code of those members: it takes the attributes of
+// their functions, and `kept` receives the names they expect from it.
+void merge(Module &module, StringRef bytes, bool link, StringSet<> &kept)
 {
     auto archive = check(object::Archive::create(MemoryBufferRef(bytes, "runtime")));
     unsigned members = 0;
@@ -92,10 +95,27 @@ void merge(Module &module, StringRef bytes)
         for (const GlobalValue &value : module.global_values())
             if (value.isDeclaration() && !value.use_empty() && !value.getName().starts_with("llvm."))
                 missing.push_back(value.getName().str());
+        if (!link)
+            for (const auto &name : kept) {
+                const GlobalValue *value = module.getNamedValue(name.getKey());
+                if (!value || value->isDeclaration()) missing.push_back(name.getKey().str());
+            }
         for (const std::string &name : missing) {
             auto child = check(archive->findSym(name));
             if (!child || !loaded.insert(child->getChildOffset()).second) continue;
             auto part = check(getLazyBitcodeModule(check(child->getMemoryBufferRef()), module.getContext()));
+            if (!link) {
+                for (const GlobalValue &value : part->global_values())
+                    if (value.isDeclaration() && !value.getName().starts_with("llvm."))
+                        kept.insert(value.getName());
+                for (const Function &f : *part) {
+                    Function *known = f.isDeclaration() || f.hasLocalLinkage() ? nullptr : module.getFunction(f.getName());
+                    if (known && known->isDeclaration() && known->getFunctionType() == f.getFunctionType())
+                        known->setAttributes(f.getAttributes());
+                }
+                changed = true;
+                continue;
+            }
             // The merge can rename a local function, so mark it by attribute.
             for (Function &f : *part)
                 if (!f.isDeclaration()) f.addFnAttr("recs-runtime");
@@ -105,6 +125,18 @@ void merge(Module &module, StringRef bytes)
             changed = true;
         }
     }
+}
+
+// Add the functions that the machine code of the engine leaves to the program.
+void merge_hot(Module &module, StringRef bytes, StringSet<> &kept)
+{
+    auto part = check(parseBitcodeFile(MemoryBufferRef(bytes, "hot"), module.getContext()));
+    for (Function &f : *part)
+        if (!f.isDeclaration()) {
+            f.addFnAttr("recs-runtime");
+            kept.insert(f.getName());
+        }
+    if (Linker::linkModules(module, std::move(part))) throw Failure{"cannot merge the engine"};
 }
 
 std::unique_ptr<TargetMachine> machine(const Triple &triple, unsigned level)
@@ -198,7 +230,8 @@ Plan divide(Module &module, unsigned level)
     for (GlobalVariable &v : module.globals())
         if (v.hasInitializer())
             symbols(v.getInitializer(), [&](const GlobalValue *r) { references[&v].insert(r); });
-    // Fast builds keep the optimized runtime code out of the program's functions.
+
+    // Fast builds keep the runtime code out of the program's functions.
     const bool imported = level == 3;
 
     // Keep a function next to its only call site, smallest first: the inliner
@@ -343,6 +376,9 @@ void select(Module &module, const Plan &plan, unsigned part)
     }
     for (GlobalVariable *list : lists) list->eraseFromParent();
     check(module.materializeAll());
+    // Later passes visit every symbol of the module.
+    for (GlobalValue &value : make_early_inc_range(module.global_values()))
+        if (value.isDeclaration() && value.use_empty()) value.eraseFromParent();
 }
 
 SmallVector<char, 0> emit(StringRef bitcode, const Plan &plan, unsigned part, unsigned level, StringRef remarks)
@@ -392,18 +428,22 @@ struct recs_bytes {
 // Compile `raw` with the archive members it needs. `collect` receives one
 // object per partition, in a deterministic order. Returns an error message to
 // release with `LLVMDisposeMessage`, or null.
-extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, size_t count, unsigned level,
+extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, size_t count, recs_bytes hot, unsigned level,
                               recs_bytes remarks,
                               void (*collect)(void *, const char *, size_t), void *context)
 {
     try {
         Module &module = *unwrap(raw);
-        for (size_t i = 0; i < count; ++i) merge(module, StringRef(archives[i].data, archives[i].size));
+        StringSet<> kept;
+        for (size_t i = 0; i < count; ++i)
+            merge(module, StringRef(archives[i].data, archives[i].size), level == 3, kept);
+        if (hot.size) merge_hot(module, StringRef(hot.data, hot.size), kept);
         if (module.getPICLevel() == PICLevel::NotPIC) module.setPICLevel(PICLevel::BigPIC);
         for (GlobalValue &value : module.global_values())
             if (!value.isDeclaration() && !value.hasAppendingLinkage() && value.getName() != "main") {
-                value.setVisibility(GlobalValue::DefaultVisibility);
-                value.setLinkage(GlobalValue::InternalLinkage);
+                const bool shared = kept.contains(value.getName());
+                value.setLinkage(shared ? GlobalValue::ExternalLinkage : GlobalValue::InternalLinkage);
+                value.setVisibility(shared ? GlobalValue::HiddenVisibility : GlobalValue::DefaultVisibility);
             }
         auto target = machine(module.getTargetTriple(), level);
         passes(module, *target, [&](PassBuilder &builder, ModulePassManager &manager) {

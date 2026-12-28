@@ -20,6 +20,7 @@ impl Object {
         self,
         opt: Optimization,
         archives: &[&[u8]],
+        hot: &[u8],
         remarks: Option<&Path>,
     ) -> Result<Vec<Vec<u8>>> {
         let archives: Vec<_> = archives.iter().map(|bytes| Bytes::new(bytes)).collect();
@@ -34,6 +35,7 @@ impl Object {
                 self.module,
                 archives.as_ptr(),
                 archives.len(),
+                Bytes::new(hot),
                 level,
                 Bytes::new(remarks.map_or(&[], |path| path.as_os_str().as_encoded_bytes())),
                 collect,

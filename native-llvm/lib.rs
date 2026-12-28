@@ -20,13 +20,14 @@ impl Bytes {
 }
 
 unsafe extern "C" {
-    /// Merge the runtime archives into `module`, then optimize and emit it in
+    /// Merge the runtime archives into `module` at level 3, optimize and emit it in
     /// parallel. `collect` receives each object on the calling thread. The
     /// result is null or an LLVM message.
     pub fn recs_compile(
         module: LLVMModuleRef,
         archives: *const Bytes,
         count: usize,
+        hot: Bytes,
         level: u32,
         remarks: Bytes,
         collect: extern "C" fn(*mut c_void, *const c_char, usize),

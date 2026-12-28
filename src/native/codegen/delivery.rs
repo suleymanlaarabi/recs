@@ -24,7 +24,7 @@ impl Artifact {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Optimization {
     O0,
     /// The default of `recs run`. It compiles quickly.

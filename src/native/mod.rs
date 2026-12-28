@@ -27,7 +27,7 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Artifact, BuildError, Optimization, Report, Runner, Runtime, Unit,
+    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Unit,
     publish_explained_unit, publish_unit,
 };
 

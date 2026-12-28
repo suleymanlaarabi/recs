@@ -29,7 +29,8 @@ impl Gen<'_> {
         let stride = self.size(self.size_of(ty));
         let m = self.module;
         let name = format!("recs_row_write_owner_{resource}");
-        self.func(&name, notice, &[PVOID], attr::INLINE);
+        // The walk over the tables outweighs a call.
+        self.func(&name, notice, &[PVOID], attr::NOINLINE);
         self.define(&name, |g, [address]| {
             let address = g.cast(address, SIZE);
             let probe = |g: &mut Self, base: V, count: V, entities: Option<L>| {
@@ -165,6 +166,7 @@ impl Gen<'_> {
         self.global("recs_rows_dirty", BOOL, Some(self.u8(1).v));
         self.global("recs_observation_epoch", U64, None);
         self.func("recs_observe_rows_now", VOID, &[], 0);
+        let mut shapes = std::collections::BTreeSet::new();
         for (work, reaction) in h.row_reactions() {
             let groups = &reaction.groups;
             let scan = m.functions[work].as_ref().unwrap().scans.start;
@@ -215,14 +217,27 @@ impl Gen<'_> {
                         .p,
                 )
             };
-            let rows = self.global(&format!("recs_observations_{work}"), p, image);
-            let capacity = self.global(
-                &format!("recs_observations_capacity_{work}"),
-                SIZE,
-                Some(self.size(slots).v),
-            );
             if indexed {
-                self.observation_index(work, pairs, rows, capacity);
+                let shape = (self.size_of(row), pairs);
+                if shapes.insert(shape) {
+                    self.observation_index(shape);
+                }
+                let state = self.named(&format!("recs_row_index_{}_{pairs}", shape.0));
+                let state = self.global(&format!("recs_row_index_of_{work}"), state, None);
+                for (name, field, ty) in [
+                    ("recs_observations", "rows", p),
+                    ("recs_observations_capacity", "capacity", SIZE),
+                    ("recs_observations_live", "live", SIZE),
+                ] {
+                    self.alias(&format!("{name}_{work}"), state, field, ty);
+                }
+            } else {
+                self.global(&format!("recs_observations_{work}"), p, image);
+                self.global(
+                    &format!("recs_observations_capacity_{work}"),
+                    SIZE,
+                    Some(self.size(slots).v),
+                );
             }
             self.global(&format!("recs_pending_rows_{work}"), SIZE, None);
             self.func(&format!("recs_clear_observation_{work}"), VOID, &[p], 0);
@@ -249,19 +264,34 @@ impl Gen<'_> {
         self.band(hash, mask)
     }
 
-    fn observation_index(&mut self, work: usize, width: usize, rows: L, cap: L) {
-        let used = self.global(&format!("recs_observations_used_{work}"), SIZE, None);
-        let live = self.global(&format!("recs_observations_live_{work}"), SIZE, None);
-        let stride = self.size_of(self.pointee(rows.t));
+    /// The hash table of the indexed reactions whose rows have one size and one
+    /// number of targets. They share its code: only the values after the
+    /// targets differ, and the table never reads them.
+    fn observation_index(&mut self, (stride, width): (u64, usize)) {
+        let head = 16 + 8 * width.max(1) as u64;
+        let keys = self.array(U64, width.max(1) as u64);
+        let rest = self.array(U8, stride - head);
+        let row = self.struct_ty(
+            &format!("recs_row_shape_{stride}_{width}"),
+            &[("entity", U64), ("seen", U64), ("targets", keys), ("rest", rest)],
+        );
+        let row = self.ptr(row);
+        let state = self.struct_ty(
+            &format!("recs_row_index_{stride}_{width}"),
+            &[("rows", row), ("capacity", SIZE), ("used", SIZE), ("live", SIZE)],
+        );
+        let state = self.ptr(state);
         let targets = self.ptr(U64);
         let advance = |g: &mut Self, i: L, mask: V| {
             let n = g.add(g.load(i), g.size(1));
             let next = g.band(n, mask);
             g.store(i, next);
         };
-        let rehash = format!("recs_rehash_rows_{work}");
-        self.func(&rehash, VOID, &[], attr::COLD | attr::NOINLINE);
-        self.define(&rehash, |g, []| {
+        let rehash = format!("recs_rehash_rows_{stride}_{width}");
+        self.func(&rehash, VOID, &[state], attr::COLD | attr::NOINLINE);
+        self.define(&rehash, |g, [state]| {
+            let [rows, cap, used, live] =
+                ["rows", "capacity", "used", "live"].map(|field| g.arrow(state, field));
             let old = g.load(cap);
             let quarter = g.div(old, g.size(4));
             let twice = g.mul(old, g.size(2));
@@ -295,14 +325,16 @@ impl Gen<'_> {
             g.store(cap, n);
             g.store(used, g.load(live));
         });
-        let name = format!("recs_find_row_observation_{work}");
-        self.func(&name, rows.t, &[U64, targets, BOOL], 0);
-        self.define(&name, |g, [entity, targets, insert]| {
+        let name = format!("recs_find_row_observation_{stride}_{width}");
+        self.func(&name, row, &[state, U64, targets, BOOL], attr::NOINLINE);
+        self.define(&name, |g, [state, entity, targets, insert]| {
+            let [rows, cap, used, live] =
+                ["rows", "capacity", "used", "live"].map(|field| g.arrow(state, field));
             let old = g.load(cap);
             let half = g.div(old, g.size(2));
             let full = g.band(insert, g.ge(g.load(used), half));
             g.if_(full, |g| {
-                g.call(&rehash, &[]);
+                g.call(&rehash, &[state]);
             });
             let n = g.load(cap);
             let missing = |g: &mut Self| g.ret(Some(g.null(rows.t)));
@@ -341,6 +373,66 @@ impl Gen<'_> {
             let p = g.addr(g.elem(rows, g.load(i)));
             g.ret(Some(p));
         });
+    }
+
+    /// Clear the indexed rows the last observation didn't see, and count the
+    /// pending ones. Works with the same layout share the code.
+    fn sweep_rows(&mut self, work: usize) -> V {
+        let m = self.module;
+        let row = self.pointee(self.g(&format!("recs_observations_{work}")).t);
+        let flags: Vec<_> = m.host.works[work]
+            .rows
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|group| self.offset_of(row, &format!("pending_{}", group.index)))
+            .collect();
+        let scan = m.functions[work].as_ref().unwrap().scans.start;
+        let width = row_pairs(&m.scans[scan]).count();
+        let stride = self.size_of(row);
+        let mut name = format!("recs_sweep_rows_{stride}_{width}");
+        for flag in &flags {
+            name.push_str(&format!("_{flag}"));
+        }
+        let state = self.named(&format!("recs_row_index_{stride}_{width}"));
+        let state = self.ptr(state);
+        if !self.has_function(&name) {
+            self.func(&name, SIZE, &[state], attr::NOINLINE);
+            self.define(&name, |g, [state]| {
+                let epoch = g.get("recs_observation_epoch");
+                let rows = g.load(g.arrow(state, "rows"));
+                let live = g.arrow(state, "live");
+                let count = g.spill(g.size(0));
+                let bytes = g.ptr(U8);
+                let n = g.load(g.arrow(state, "capacity"));
+                g.range(SIZE, g.size(0), n, |g, i| {
+                    let row = g.index(rows, i);
+                    g.if_(g.not(g.load(g.member(row, "entity"))), |g| g.cont());
+                    let seen = g.member(row, "seen");
+                    g.if_(g.ne(g.load(seen), epoch), |g| {
+                        let p = g.addr(row);
+                        g.memset(p, 0, g.size(stride));
+                        g.store(seen, g.u64(u64::MAX));
+                        g.dec(live);
+                        g.cont();
+                    });
+                    let start = g.addr(row);
+                    let start = g.cast(start, bytes);
+                    let mut any = g.bool(false);
+                    for &flag in &flags {
+                        let flag = g.load(g.index(start, g.size(flag)));
+                        any = g.bor(any, g.truth(flag));
+                    }
+                    let any = g.truth(any);
+                    let n = g.add(g.load(count), g.cast(any, SIZE));
+                    g.store(count, n);
+                });
+                g.ret(Some(g.load(count)));
+            });
+        }
+        let index = self.addr(self.g(&format!("recs_row_index_of_{work}")));
+        self.call(&name, &[index])
     }
 
     fn row_pending(&mut self, row: L, groups: &[RowGroup]) -> V {
@@ -531,6 +623,16 @@ impl Gen<'_> {
                     }
                     g.call(&f, &[g.bool(true)]);
                     let count = g.g(&format!("recs_pending_rows_{work}"));
+                    let owned = groups
+                        .iter()
+                        .flat_map(|group| &group.sources)
+                        .any(|s| m.layouts.get(s.ty).owned);
+                    if indexed && !owned {
+                        let pending = g.sweep_rows(work);
+                        g.store(count, pending);
+                        g.update_row_reaction_ready(work);
+                        continue;
+                    }
                     g.store(count, g.size(0));
                     let n = if indexed { g.load(cap) } else { slots };
                     g.range(SIZE, g.size(0), n, |g, i| {
@@ -597,10 +699,14 @@ impl Gen<'_> {
                 self.store(self.elem(keys, self.size(i as u64)), v);
             }
             let data = self.addr(keys);
+            let place = self.g(&format!("recs_observations_{work}")).t;
+            let shape = format!("{}_{}", self.size_of(self.pointee(place)), targets.len());
+            let index = self.addr(self.g(&format!("recs_row_index_of_{work}")));
             let p = self.call(
-                &format!("recs_find_row_observation_{work}"),
-                &[entity, data, observe],
+                &format!("recs_find_row_observation_{shape}"),
+                &[index, entity, data, observe],
             );
+            let p = self.cast(p, place);
             self.goto_if(self.not(p), repeat);
             p
         } else {

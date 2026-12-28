@@ -17,6 +17,34 @@ pub const ENGINE: [&[u8]; 8] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/libengine7.a")),
 ];
 
+/// The same archives as machine code, for fast builds.
+pub const NATIVE_CORE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/librecs.native.a"));
+
+pub const NATIVE_AUDIO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libaudio.native.a"));
+
+pub const NATIVE_ENGINE: [&[u8]; 8] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine0.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine1.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine2.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine3.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine4.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine5.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine6.native.a")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine7.native.a")),
+];
+
+/// The engine functions left out of `NATIVE_ENGINE`, as bitcode.
+pub const HOT_ENGINE: [&[u8]; 8] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine0.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine1.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine2.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine3.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine4.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine5.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine6.hot.bc")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/libengine7.hot.bc")),
+];
+
 /// Only used by the compiler's instrumented runtime tests.
 #[doc(hidden)]
 pub const PROBE_DIRECTORY: &str = env!("OUT_DIR");

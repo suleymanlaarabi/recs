@@ -1,9 +1,17 @@
 use super::*;
 
 pub(super) const RUNTIME: Runtime = Runtime {
-    core: recs_runtime::CORE,
-    audio: recs_runtime::AUDIO,
-    engine: recs_runtime::ENGINE,
+    bitcode: Archives {
+        core: recs_runtime::CORE,
+        audio: recs_runtime::AUDIO,
+        engine: recs_runtime::ENGINE,
+    },
+    native: Archives {
+        core: recs_runtime::NATIVE_CORE,
+        audio: recs_runtime::NATIVE_AUDIO,
+        engine: recs_runtime::NATIVE_ENGINE,
+    },
+    hot: recs_runtime::HOT_ENGINE,
 };
 
 fn executable(
@@ -559,6 +567,7 @@ fn link_diagnostic_preserves_lld_output() {
         &stage,
         &[b"\x7fELF".to_vec()],
         false,
+        &[],
         artifact::Output::Executable,
         &[],
     )

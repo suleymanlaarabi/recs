@@ -477,7 +477,7 @@ fn lower(
 }
 
 use super::{Artifact, BuildError, Stage};
-pub use artifact::{LinkError, Runtime};
+pub use artifact::{Archives, LinkError, Runtime};
 
 /// The generated program and the exact runtime requirements for this build.
 pub struct Unit {
@@ -597,7 +597,7 @@ impl Unit {
             Artifact::Object => artifact::Output::Relocatable,
             _ => artifact::Output::Executable,
         };
-        let requirements = artifact::Requirements::new(runtime, self.engine.as_ref(), self.audio)
+        let requirements = artifact::Requirements::new(runtime, self.engine.as_ref(), self.audio, self.opt)
             .map_err(BuildError::Link)?;
         let remarks = self
             .link_remarks
@@ -609,7 +609,7 @@ impl Unit {
             let libraries = matches!(output, artifact::Output::Executable)
                 .then(|| scope.spawn(|| requirements.libraries()));
             let objects = object
-                .compile(self.opt, &requirements.archives, remarks.as_deref())
+                .compile(self.opt, &requirements.archives, requirements.hot, remarks.as_deref())
                 .map_err(BuildError::Backend)?;
             let has_data = data.is_some();
             if let Some(job) = data {
@@ -618,7 +618,7 @@ impl Unit {
             let libraries = libraries
                 .map_or(Ok(Vec::new()), |job| job.join().unwrap())
                 .map_err(BuildError::Link)?;
-            let path = artifact::link(stage, &objects, has_data, output, &libraries)
+            let path = artifact::link(stage, &objects, has_data, &requirements.native, output, &libraries)
                 .map_err(BuildError::Link)?;
             Ok(Staged {
                 path,

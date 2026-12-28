@@ -14,9 +14,17 @@ use recs::{lower_compact, parse_compact};
 const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
-    core: recs_runtime::CORE,
-    audio: recs_runtime::AUDIO,
-    engine: recs_runtime::ENGINE,
+    bitcode: native::Archives {
+        core: recs_runtime::CORE,
+        audio: recs_runtime::AUDIO,
+        engine: recs_runtime::ENGINE,
+    },
+    native: native::Archives {
+        core: recs_runtime::NATIVE_CORE,
+        audio: recs_runtime::NATIVE_AUDIO,
+        engine: recs_runtime::NATIVE_ENGINE,
+    },
+    hot: recs_runtime::HOT_ENGINE,
 };
 
 #[global_allocator]

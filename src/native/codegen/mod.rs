@@ -20,7 +20,7 @@ pub use delivery::{
     Artifact, BuildError, Optimization, Report, publish_explained_unit, publish_unit,
 };
 pub(super) use llvm::emit;
-pub use llvm::{Runtime, Unit};
+pub use llvm::{Archives, Runtime, Unit};
 
 pub use runner::Runner;
 

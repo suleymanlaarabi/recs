@@ -29,6 +29,21 @@ A job wakes only the workers it needs, and an idle worker spins for a few micros
 
 A graphics program runs at the pace of its slowest part: simulation, render thread or GPU. Build a copy of the compiler with `#define ENG_STATS 1` at the top of `src/native/runtime/engine_unit.h` to print the time of each thread and render pass, on the CPU and the GPU, and run the scene with `--ticks N --screenshot out.png`. Measure one scene at a time on mains power. A laptop on battery lowers its clocks.
 
+## Cold build time
+
+`recs run` compiles at `-O1` and links the runtime as machine code, prepared when the compiler is built. The functions listed in `HOT` (`native-runtime/build.rs`) stay bitcode and are optimized with the constants of the scene, because they run for every entity of every frame. Add a function there when its count of instructions per tick rises against `-O3`. At `-O3` the whole runtime is optimized with the program.
+
+Measured on 2026-12-28 on mains power, `recs build -O1`, median of three runs:
+
+| Scene | Before | After |
+| --- | --- | --- |
+| `studio` | 2.89 s | 1.77 s |
+| `pyramid` | 1.50 s | 0.88 s |
+| `port-soleil` | 2.19 s | 1.66 s |
+| `night-train` | 3.88 s | 3.68 s |
+
+`night-train` spends about 30 s of CPU in `geometry::coarse_all`, before LLVM. Row reactions with the same row size and number of targets share their hash table code.
+
 ## ECS operations
 
 `make bench-ecs` measures scans, change detection, spawns, migrations, lookups and events with the programs in `tools/benchmarks/ecs/`. It reports user-mode cycles and instructions per item on one core, without startup, under a memory and time limit. Keep a reference compiler to compare with, and name cases to run only those.

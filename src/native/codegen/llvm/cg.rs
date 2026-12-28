@@ -516,6 +516,17 @@ impl Gen<'_> {
         place
     }
 
+    /// Name a field of a global, with the type its users see.
+    pub fn alias(&mut self, name: &str, base: L, field: &str, ty: Ty) {
+        let index = self.field_index(base.t, field);
+        let p = unsafe {
+            let zero = LLVMConstInt(self.o.int(32), 0, 0);
+            let mut path = [zero, LLVMConstInt(self.o.int(32), index.into(), 0)];
+            LLVMConstInBoundsGEP2(self.mem(base.t), base.p, path.as_mut_ptr(), 2)
+        };
+        self.ir.globals.insert(name.into(), L::new(p, ty));
+    }
+
     /// A global defined by the runtime or exported to it.
     pub fn extern_global(&mut self, name: &str, ty: Ty) -> L {
         if let Some(&place) = self.ir.globals.get(name) {
@@ -556,6 +567,10 @@ impl Gen<'_> {
             .globals
             .get(name)
             .unwrap_or_else(|| panic!("unknown global {name}"))
+    }
+
+    pub fn has_function(&self, name: &str) -> bool {
+        self.ir.functions.contains_key(name)
     }
 
     /// Declare a function once. Later declarations return the first.

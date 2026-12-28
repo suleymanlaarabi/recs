@@ -1,5 +1,5 @@
 //! Select the runtime archives of a program and link its ELF objects.
-use super::super::Stage;
+use super::super::{Optimization, Stage};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,6 +46,17 @@ impl fmt::Display for LinkError {
 /// Precompiled archives linked into generated programs.
 #[derive(Clone, Copy)]
 pub struct Runtime {
+    /// Optimized together with the program at `-O3`.
+    pub bitcode: Archives,
+    /// The same code, linked as is at the other levels.
+    pub native: Archives,
+    /// The engine functions missing from `native`, as bitcode. They are
+    /// optimized with the program at every level.
+    pub hot: [&'static [u8]; 8],
+}
+
+#[derive(Clone, Copy)]
+pub struct Archives {
     pub core: &'static [u8],
     /// Empty when the system libraries were missing.
     pub audio: &'static [u8],
@@ -61,6 +72,9 @@ pub(super) enum Output {
 /// The runtime archives and system libraries one program uses.
 pub(super) struct Requirements {
     pub archives: Vec<&'static [u8]>,
+    pub native: Vec<&'static [u8]>,
+    /// Empty at `-O3` and without an engine.
+    pub hot: &'static [u8],
     packages: Vec<&'static str>,
 }
 
@@ -69,14 +83,22 @@ impl Requirements {
         runtime: &Runtime,
         engine: Option<&super::engine::EngineLink>,
         audio: bool,
+        opt: Optimization,
     ) -> Result<Self, LinkError> {
-        let mut archives = Vec::new();
+        let select = |set: &Archives| {
+            let mut archives = Vec::new();
+            if audio {
+                archives.push(set.audio);
+            }
+            if let Some(engine) = engine {
+                archives.push(set.engine[engine.variant]);
+            }
+            archives.push(set.core);
+            archives
+        };
         let mut packages = Vec::new();
         if audio || engine.is_some() {
             packages.push("sdl3 >= 3.2");
-        }
-        if audio {
-            archives.push(runtime.audio);
         }
         if let Some(engine) = engine {
             if engine.ui {
@@ -88,13 +110,24 @@ impl Requirements {
                     "gio-2.0",
                 ]);
             }
-            archives.push(runtime.engine[engine.variant]);
         }
+        let archives = select(&runtime.bitcode);
         if archives.iter().any(|bytes| bytes.is_empty()) {
             return Err(LinkError::Engine(packages.join(" ")));
         }
-        archives.push(runtime.core);
-        Ok(Self { archives, packages })
+        Ok(Self {
+            archives,
+            native: if opt == Optimization::O3 {
+                Vec::new()
+            } else {
+                select(&runtime.native)
+            },
+            hot: match engine {
+                Some(engine) if opt != Optimization::O3 => runtime.hot[engine.variant],
+                _ => &[],
+            },
+            packages,
+        })
     }
 
     pub fn libraries(&self) -> Result<Vec<String>, LinkError> {
@@ -121,6 +154,7 @@ pub(super) fn link(
     stage: &Stage,
     objects: &[Vec<u8>],
     data: bool,
+    runtime: &[&[u8]],
     output: Output,
     libraries: &[String],
 ) -> Result<PathBuf, LinkError> {
@@ -148,6 +182,11 @@ pub(super) fn link(
     }
     if data {
         command.arg("game.data.o");
+    }
+    for (index, bytes) in runtime.iter().enumerate() {
+        let file = format!("runtime.{index}.a");
+        fs::write(dir.join(&file), bytes).map_err(LinkError::Stage)?;
+        command.arg(file);
     }
     if matches!(output, Output::Executable) {
         command.args(libraries).arg("-lm");
