@@ -34,6 +34,25 @@ impl Program {
         self.text.push_str(part);
     }
 
+    /// Adds a generated file after the linked ones. It imports built-ins only.
+    pub(crate) fn link_generated(&mut self, name: &str, part: &str) -> Result<(), String> {
+        let source = Source::new(FILE, name, part).map_err(|_| size_error(name))?;
+        let start = self.text.len() + 1;
+        if start + part.len() > MAX_SOURCE_BYTES {
+            return Err(size_error(name));
+        }
+        let imports = crate::syntax::imports(&source).last();
+        self.files.push(SourceFile {
+            name: name.into(),
+            start,
+            first_line: 1 + self.text.bytes().filter(|&b| b == b'\n').count(),
+            imports_end: start + imports.map_or(0, |import| import.span.end as usize),
+        });
+        self.paths.push(name.into());
+        self.append(part);
+        Ok(())
+    }
+
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths
     }

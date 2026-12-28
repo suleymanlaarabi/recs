@@ -5,7 +5,7 @@ use crate::ir::{
     Operation, Origin, Place, Site, ValueId,
 };
 use crate::source::Span;
-use crate::syntax::ast::DeclId;
+use crate::syntax::ast::{DeclId, Unary};
 use std::collections::HashSet;
 
 /// One write site and the tables it may modify.
@@ -21,6 +21,8 @@ pub(super) struct Writes<'a, 'm> {
     component: DeclId,
     /// Predecessors of each flow node, built for the first point lookup.
     predecessors: Option<Vec<Vec<FlowId>>>,
+    /// The initial value of each local.
+    bindings: Vec<Option<ValueId>>,
 }
 
 impl<'a, 'm> Writes<'a, 'm> {
@@ -36,6 +38,7 @@ impl<'a, 'm> Writes<'a, 'm> {
             module,
             component,
             predecessors: None,
+            bindings: super::bindings(ecs.hir),
         };
         let mut writes = Vec::new();
         for (index, body) in ecs.hir.analysis.bodies.iter().enumerate() {
@@ -48,23 +51,24 @@ impl<'a, 'm> Writes<'a, 'm> {
                 if !pass.writes_component(effect) {
                     continue;
                 }
-                let tables =
-                    if let Some(targets) = module.engine.and_then(|e| e.tween_targets.get(&work)) {
-                        let mut tables = vec![false; module.world.tables.len()];
-                        for &target in targets {
-                            tables[module.world.location(target).table] = true;
-                        }
-                        tables
-                    } else if let Some(tables) = tween.get_or_insert_with(|| {
-                        let mut tables = vec![false; module.world.tables.len()];
-                        super::tween_tables(ecs.hir, module, work, &mut tables).then_some(tables)
-                    }) {
-                        let mut tables = tables.clone();
-                        pass.intersect(&mut tables, |table| table.contains(component));
-                        tables
-                    } else {
-                        pass.reach(effect, &mut HashSet::new())
-                    };
+                let tables = if let Some(targets) =
+                    module.engine.and_then(|e| e.tween_targets.get(&work))
+                {
+                    let mut tables = vec![false; module.world.tables.len()];
+                    for &target in targets {
+                        tables[module.world.location(target).table] = true;
+                    }
+                    tables
+                } else if let Some(tables) = tween.get_or_insert_with(|| {
+                    let mut tables = vec![false; module.world.tables.len()];
+                    super::tween_tables(ecs.hir, module, work, false, &mut tables).then_some(tables)
+                }) {
+                    let mut tables = tables.clone();
+                    pass.intersect(&mut tables, |table| table.contains(component));
+                    tables
+                } else {
+                    pass.reach(effect, &mut HashSet::new())
+                };
                 writes.push(Write {
                     work,
                     span: effect.span,
@@ -125,13 +129,51 @@ impl<'a, 'm> Writes<'a, 'm> {
                 for (reached, inner) in tables.iter_mut().zip(inner) {
                     *reached &= inner;
                 }
+            } else if let Some(target) = self.lent(call) {
+                self.narrow(&mut tables, target);
             }
         } else if let Site::Value(target) = effect.site {
-            for key in self.required_keys(target) {
-                self.intersect(&mut tables, |table| table.contains(key));
-            }
+            self.narrow(&mut tables, target);
         }
         tables
+    }
+
+    fn narrow(&mut self, tables: &mut [bool], target: ValueId) {
+        if let Some(held) = self.held(target) {
+            for (reached, held) in tables.iter_mut().zip(held) {
+                *reached &= held;
+            }
+        }
+        for key in self.required_keys(target) {
+            self.intersect(tables, |table| table.contains(key));
+        }
+    }
+
+    /// The only place that a call can write the component through, when it is
+    /// its one mutable argument.
+    fn lent(&self, call: ValueId) -> Option<ValueId> {
+        let hir = self.ecs.hir;
+        let Operation::Call(function, ref args) = hir.values[call.index()].operation else {
+            return None;
+        };
+        let direct = self.ecs.body_effects(function);
+        if direct
+            .into_iter()
+            .any(|effect| self.writes_component(effect))
+        {
+            return None;
+        }
+        let args = &hir.operands[args.start as usize..args.end as usize];
+        let mut lent = args
+            .iter()
+            .filter_map(|arg| match hir.values[arg.index()].operation {
+                Operation::Unary(Unary::BorrowMut, place) => Some(place),
+                _ => None,
+            });
+        match (lent.next(), lent.next()) {
+            (Some(place), None) => Some(place),
+            _ => None,
+        }
     }
 
     /// Summaries merge the writes of a callee that share an identity, so join
@@ -166,18 +208,39 @@ impl<'a, 'm> Writes<'a, 'm> {
         tables
     }
 
+    /// The tables of the entities that the handle of a write can name.
+    fn held(&self, target: ValueId) -> Option<Vec<bool>> {
+        let (hir, module) = (self.ecs.hir, self.module);
+        let Operation::Access(entity, _) = hir.values[presence(hir, target)?.1.index()].operation
+        else {
+            return None;
+        };
+        let first = world::handle_tables(hir, &module.world, &self.bindings, entity)?;
+        // A command moves an entity between tables that differ by the
+        // components it names.
+        let fixed = |table: &world::Table| -> Vec<DeclId> {
+            let keys = table.signature.iter().copied();
+            keys.filter(|&key| !module.commands.mutates(key)).collect()
+        };
+        let mut out = vec![false; module.world.tables.len()];
+        for table in first {
+            out[table] = true;
+            if module.commands.settled(table) {
+                continue;
+            }
+            let home = fixed(&module.world.tables[table]);
+            for (reached, other) in out.iter_mut().zip(&module.world.tables) {
+                *reached |= fixed(other) == home;
+            }
+        }
+        Some(out)
+    }
+
     /// The components that an entity has whenever control reaches a write
     /// through `if let` bindings of that entity.
-    fn required_keys(&mut self, mut target: ValueId) -> Vec<DeclId> {
+    fn required_keys(&mut self, target: ValueId) -> Vec<DeclId> {
         let hir = self.ecs.hir;
-        let alias = loop {
-            match hir.values[target.index()].operation {
-                Operation::Field(base, _) | Operation::Index { base, .. } => target = base,
-                Operation::Local(local) => break local,
-                _ => return Vec::new(),
-            }
-        };
-        let Origin::Presence(access) = hir.locals[alias.index()].origin else {
+        let Some((alias, access)) = presence(hir, target) else {
             return Vec::new();
         };
         let Some((entity, _)) = lookup(hir, access) else {
@@ -243,6 +306,22 @@ impl<'a, 'm> Writes<'a, 'm> {
             }
         }
         true
+    }
+}
+
+/// The `if let` alias that a place belongs to, and the lookup it holds.
+fn presence(hir: &Hir, mut place: ValueId) -> Option<(LocalId, ValueId)> {
+    loop {
+        match hir.values[place.index()].operation {
+            Operation::Field(base, _) | Operation::Index { base, .. } => place = base,
+            Operation::Local(local) => {
+                return match hir.locals[local.index()].origin {
+                    Origin::Presence(access) => Some((local, access)),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
     }
 }
 

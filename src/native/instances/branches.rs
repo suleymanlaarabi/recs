@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 // Initial constants are stored in a flat arena, so this also sees handles
 // nested inside records and arrays, including prepared prefab arguments.
 pub(super) struct Index {
+    /// No command can change a parent link or what the renderer reads.
     stable_links: bool,
+    /// No command can create or delete an entity.
+    fixed_population: bool,
     writers: HashSet<crate::ir::QueryId>,
     written: HashSet<usize>,
     folded_counts: HashSet<usize>,
@@ -72,8 +75,9 @@ impl Index {
                 referenced.insert(target.index());
             }
         }
-        use crate::ir::{AccessMode, AccessRoot, EntityIdentity};
+        use crate::ir::{AccessMode, AccessRoot, EntityIdentity, Structural};
         let mut stable_links = true;
+        let mut fixed_population = true;
         let mut writers = HashSet::new();
         let mut written = HashSet::new();
         // Work summaries include transitive calls. Unused helpers (such
@@ -88,8 +92,21 @@ impl Index {
             if Some(effect.span) == hir.engine.as_ref().and_then(|e| e.anchor) {
                 continue;
             }
-            if matches!(effect.kind, EffectKind::Structure(_)) {
-                stable_links = false;
+            if let EffectKind::Structure(structure) = effect.kind {
+                let changed = match structure {
+                    Structural::Add(path) | Structural::Remove(path) => {
+                        hir.analysis.accesses[path.index()].root.resource()
+                    }
+                    Structural::Reserve(_) | Structural::Despawn(_) => {
+                        fixed_population = false;
+                        None
+                    }
+                };
+                stable_links &= changed.is_some_and(|id| {
+                    hir.engine
+                        .as_ref()
+                        .is_none_or(|engine| engine.ignores(hir, id))
+                });
             }
             if let EffectKind::Access(path, AccessMode::Write) = effect.kind
                 && let AccessRoot::Data {
@@ -109,6 +126,7 @@ impl Index {
         }
         Self {
             stable_links,
+            fixed_population,
             writers,
             written,
             folded_counts: HashSet::new(),
@@ -121,7 +139,7 @@ impl Index {
     // but no handles. Include symbolic copies before removing render-only rows.
     pub(super) fn fold_counts(&mut self, hir: &mut Hir) {
         use crate::ir::{Flow, Operation};
-        if !self.stable_links || hir.engine.is_none() {
+        if !self.fixed_population || hir.engine.is_none() {
             return;
         }
         let entities = hir

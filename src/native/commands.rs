@@ -137,6 +137,9 @@ pub(super) struct Plan {
     owned: bool,
     creates_tables: bool,
     unstable_components: HashSet<DeclId>,
+    mutated: HashSet<DeclId>,
+    /// Tables whose first rows a command can move, rewrite or erase.
+    unsettled: Vec<bool>,
     transitions: Vec<Vec<Transition>>,
 }
 
@@ -247,7 +250,11 @@ impl Plan {
             }
             let (action, fields) = match site {
                 Site::Flow(flow) => {
-                    debug_assert!(matches!(hir.flows[flow.index()].kind, Flow::Despawn(..)));
+                    let Flow::Despawn(entity, _) = hir.flows[flow.index()].kind else {
+                        unreachable!("structural flow")
+                    };
+                    let tables = plan.reached(hir, world, bindings, &mut queries, entity);
+                    plan.unsettle(&tables);
                     (Action::Despawn, Vec::new())
                 }
                 Site::Value(value) => {
@@ -278,9 +285,14 @@ impl Plan {
                             continue;
                         }
                     };
-                    let tables = plan
-                        .receiver_tables(hir, world, bindings, &mut queries, entity)
-                        .unwrap_or_else(|| (0..world.tables.len()).collect());
+                    let mut tables = plan.reached(hir, world, bindings, &mut queries, entity);
+                    if !add {
+                        // Elsewhere the component was added first, by a
+                        // command that reaches the original table.
+                        tables.retain(|&table| world.tables[table].contains(component));
+                    }
+                    plan.unsettle(&tables);
+                    plan.mutated.insert(component);
                     // Before an entity's first migration it must match a command
                     // in its original table. Later moves can only introduce keys
                     // named by a mutation, even across publication boundaries.
@@ -347,6 +359,32 @@ impl Plan {
                 });
 
         Ok(plan)
+    }
+
+    /// The original tables of the entities that a command can receive.
+    fn reached(
+        &self,
+        hir: &crate::ir::Hir,
+        world: &world::World,
+        bindings: &[Option<ValueId>],
+        queries: &mut HashMap<crate::ir::QueryId, Vec<usize>>,
+        entity: ValueId,
+    ) -> Vec<usize> {
+        self.receiver_tables(hir, world, bindings, queries, entity)
+            .or_else(|| {
+                world::handle_tables(hir, world, bindings, entity)
+                    .map(|tables| tables.into_iter().collect())
+            })
+            .unwrap_or_else(|| (0..world.tables.len()).collect())
+    }
+
+    fn unsettle(&mut self, tables: &[usize]) {
+        for &table in tables {
+            if self.unsettled.len() <= table {
+                self.unsettled.resize(table + 1, false);
+            }
+            self.unsettled[table] = true;
+        }
     }
 
     fn receiver_tables(
@@ -447,6 +485,16 @@ pub(super) fn site_order(site: &Site) -> (u8, usize) {
 impl Plan {
     pub fn fixed_membership(&self, component: DeclId) -> bool {
         !self.despawn && !self.unstable_components.contains(&component)
+    }
+
+    /// Whether the first rows of a table keep their place and their components.
+    pub fn settled(&self, table: usize) -> bool {
+        !self.unsettled.get(table).copied().unwrap_or(false)
+    }
+
+    /// Whether a command names this component.
+    pub fn mutates(&self, component: DeclId) -> bool {
+        self.mutated.contains(&component)
     }
 
     pub fn creates_tables(&self) -> bool {

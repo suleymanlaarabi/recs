@@ -986,6 +986,13 @@ impl Engine {
         })
     }
 
+    /// Whether a component or relation belongs to the program alone: adding or
+    /// removing it changes no link, pose, material or view.
+    pub fn ignores(&self, hir: &Hir, id: DeclId) -> bool {
+        self.resources.get(&id).is_none_or(|&mask| mask == 0)
+            && !hir.library_names.contains_key(&id.index())
+    }
+
     pub fn can_open_window(&self, hir: &Hir) -> bool {
         let Some(window) = self.window else {
             return false;

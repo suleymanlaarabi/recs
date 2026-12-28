@@ -132,7 +132,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
             let Some((mesh, Some(key))) = meshes.next() else {
                 continue;
             };
-            if meshes.next().is_some() || !module.commands.fixed_membership(*key) {
+            if meshes.next().is_some() || !module.commands.settled(table) {
                 continue;
             }
             // A shape never changes: neighbors with one shape share a run.
@@ -196,6 +196,7 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
     {
         for (index, table) in module.world.tables.iter().enumerate() {
             if written[index]
+                || !module.commands.settled(index)
                 || engine.window.is_some_and(|id| table.contains(id))
                 || !table.contains(cube)
                 || engine.meshes[1..]
@@ -329,15 +330,13 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<T
         return None;
     }
     // A transform writer can move every descendant, including meshes whose
-    // own local transform is never written. Only omit storage with stable membership.
-    let tables = module
-        .pose_tables
-        .as_ref()
-        .filter(|_| module.commands.fixed_membership(transform));
+    // own local transform is never written. Only omit storage of settled rows.
+    let tables = module.pose_tables.as_ref();
     let mut nodes = vec![Node::default(); world.entities.len()];
     for (index, &id) in world.entities.iter().enumerate() {
         let location = world.location(id);
-        nodes[index].moving = tables.is_none_or(|written| written[location.table]);
+        nodes[index].moving = !module.commands.settled(location.table)
+            || tables.is_none_or(|written| written[location.table]);
         nodes[index].writable = nodes[index].moving;
         // Hiding a branch reaches descendants through the same records.
         nodes[index].moving |= engine

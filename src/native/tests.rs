@@ -419,6 +419,28 @@ int main(int argc, char **argv) {
 }
 
 #[test]
+fn strings_hold_variants_durations_and_handles_like_print_does() {
+    let text = r#"
+enum Team { Red, Blue }
+a {}
+mut team: Team = Team.Red;
+mut wait: duration = 5ms;
+mut held: entity = a;
+fn line(team: Team, wait: duration, held: entity) -> string { return "{team} {wait} {held}"; }
+system Show in Startup {
+    team = Team.Blue;
+    println(line(team, wait, held));
+    println("{team} {wait} {held}");
+}
+"#;
+    for output in run_llvm(text, &["--ticks", "0"]) {
+        let text = String::from_utf8(success(output)).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines[0].starts_with("Blue ") && lines[0] == lines[1], "{text}");
+    }
+}
+
+#[test]
 fn string_formatting_matches_prepared_values_and_runtime_inputs() {
     let text = r#"
 mut wide: f64 = 0.0;

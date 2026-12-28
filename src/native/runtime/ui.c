@@ -516,7 +516,7 @@ static void ui_shape(ui_node *n)
     n->changed = true;
     for (int i = 0; i < 2; i++)
         g_clear_object(&n->constrained[i]);
-    PangoLayout *p = n->natural;
+    PangoLayout *p = n->paragraph = n->natural;
     PangoContext *context = pango_layout_get_context(p);
     pango_context_set_base_dir(context, f.direction == 2 ? PANGO_DIRECTION_RTL : PANGO_DIRECTION_LTR);
     pango_context_set_language(context, f.language ? pango_language_from_string(f.language)
@@ -546,29 +546,33 @@ static void ui_shape(ui_node *n)
                                                                            : PANGO_ALIGN_LEFT);
     n->line_width = -2;
 }
-static ui_extent ui_text_measure(ui_node *n, float width)
+// Measures the text at a width. Only a placement chooses what is drawn: an
+// ancestor may try other widths and then leave the node where it is.
+static ui_extent ui_text_measure(ui_node *n, float width, bool place)
 {
     int key = width < 0 || (!n->style.flex.wrap && !n->style.ellipsis)
                   ? -1
                   : (int)fminf(width * PANGO_SCALE, INT_MAX / 2);
-    if (key != n->line_width) {
-        n->line_width = key;
-        n->paragraph = n->natural;
-        if (key >= 0) {
-            unsigned i = 0;
-            while (i < 2 && (!n->constrained[i] || n->widths[i] != key))
-                i++;
-            if (i == 2) {
-                i = n->replace++ % 2;
-                g_clear_object(&n->constrained[i]);
-                n->widths[i] = key;
-                n->constrained[i] = pango_layout_copy(n->natural);
-                pango_layout_set_width(n->constrained[i], key);
-            }
-            n->paragraph = n->constrained[i];
+    PangoLayout *p = n->natural;
+    if (key >= 0) {
+        unsigned i = 0;
+        while (i < 2 && (!n->constrained[i] || n->widths[i] != key))
+            i++;
+        if (i == 2) {
+            i = n->replace++ % 2;
+            if (n->constrained[i] && n->constrained[i] == n->paragraph)
+                i ^= 1;
+            g_clear_object(&n->constrained[i]);
+            n->widths[i] = key;
+            n->constrained[i] = pango_layout_copy(n->natural);
+            pango_layout_set_width(n->constrained[i], key);
         }
+        p = n->constrained[i];
     }
-    PangoLayout *p = n->paragraph;
+    if (place) {
+        n->line_width = key;
+        n->paragraph = p;
+    }
     int w, h;
     pango_layout_get_size(p, &w, &h);
     if (n->style.lines && n->style.lines < (unsigned)pango_layout_get_line_count(p)) {
@@ -1353,7 +1357,7 @@ static ui_extent ui_measure(ui_node *n, float width, float height, float forced)
     float ch = h < 0 ? -1 : fmaxf(0, ui_clamp(s, 1, h, height) - dy);
     ui_extent m = {0};
     if ((UI_TEXT) && (ui_text_content(n)))
-        m = ui_text_measure(n, cw);
+        m = ui_text_measure(n, cw, false);
     else
         if ((UI_IMAGE) && (s->image && n->bitmap))
         m = (ui_extent){{gdk_pixbuf_get_width(n->bitmap), gdk_pixbuf_get_height(n->bitmap)}, 0};
@@ -1413,7 +1417,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     if (n->placed && !n->dirty && r->w == w && r->h == h && r->clip == clip) {
         if (UI_TEXT) {
         if (ui_text_content(n))
-            ui_text_measure(n, r->cw);
+            ui_text_measure(n, r->cw, true);
         }
         if (previous.x != r->x || previous.y != r->y) {
             ui_queue_result(n);
@@ -1434,7 +1438,7 @@ static void ui_place(ui_node *n, float x, float y, float w, float h, uint32_t cl
     r->baseline = h;
     ui_extent m = {0};
     if ((UI_TEXT) && (ui_text_content(n))) {
-        m = ui_text_measure(n, r->cw);
+        m = ui_text_measure(n, r->cw, true);
         r->baseline = r->cy + ui_label_offset(s,r->ch,m.v[1]) + m.baseline;
         if (n->count)
             ui_flow(n, r->cw, r->ch, true);

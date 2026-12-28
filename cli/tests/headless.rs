@@ -321,3 +321,108 @@ eye : Camera3d {}
     lines.sort_unstable();
     assert_eq!(lines, ["0 255", "255 0", "255 0", "default 1", "keys", "loud 0", "spawned 42"]);
 }
+
+const INSPECTED: &str = r#"
+use engine;
+enum Team { Red, Blue }
+struct Health(value: i32, max: u8 = 200)
+struct Unit(name: string, team: Team = Team.Red, wait: duration = 2s)
+struct Bag(items: Buffer<u32> = [])
+tag Marked()
+struct Seen(clicks: u32 = 0, keys: u32 = 0)
+hero : Spatial { position: {12, 0, 0} Health: {10} Unit: {name: "Bob"} }
+other { Health: {25} Seen: {} }
+screen : Window { size: {900, 520} camera : Camera3d {} }
+system Read {
+    if let s = other[Seen] {
+        if key_pressed(Key.Digit5) || key_pressed(Key.Backspace) { s.keys += 1; }
+        if mouse_pressed(screen, MouseButton.Left) { s.clicks += 1; }
+    }
+}
+system Bring { if key_pressed(Key.B) { hero.add(Marked); hero.add(Bag, {}); } }
+"#;
+
+/// The state after a script. Its first clicks select `Health`, then its first
+/// or second entity.
+fn inspect(name: &str, row: u32, script: &str) -> String {
+    let fixture = fixture(name);
+    fs::write(fixture.0.join("game.ecs"), INSPECTED).unwrap();
+    let script = format!("10:MouseLeft@80,117 20:MouseLeft@80,{row} {script}");
+    let state = "Health,Unit,Marked,Seen,Transform3d";
+    let result = run(
+        &fixture,
+        &["--inspect", "--ticks", "120", "--state", state, "--input", &script],
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    String::from_utf8(result.stdout).unwrap()
+}
+
+const HERO: u32 = 331;
+const OTHER: u32 = 361;
+/// The game sees neither the clicks nor the typing.
+const IDLE: &str = "{clicks: 0, keys: 0}";
+
+#[test]
+fn the_inspector_edits_fields() {
+    let edited = inspect("inspect-edit", HERO, "30:MouseLeft@600,156 34:Backspace 42:Enter");
+    assert!(edited.contains("{value: 1, max: 200}") && edited.contains(IDLE), "{edited}");
+    // Escape gives the edit up, and an empty number is refused.
+    let script = "30:MouseLeft@600,156 34:Backspace 42:Escape";
+    let kept = inspect("inspect-escape", HERO, script);
+    assert!(kept.contains("{value: 10, max: 200}"), "{kept}");
+    let script = "30:MouseLeft@600,156 34:Backspace 37:Backspace 42:Enter";
+    let kept = inspect("inspect-empty", HERO, script);
+    assert!(kept.contains("{value: 10, max: 200}"), "{kept}");
+    // A number follows its name, and stops at the bounds of its type.
+    let script = "30:Move@300,188 34-60:MouseLeft@300,188 40:Move@700,188";
+    let dragged = inspect("inspect-value", HERO, script);
+    assert!(dragged.contains("{value: 10, max: 255}"), "{dragged}");
+    // A bar left while it was dragged does not hold the next drag.
+    let script = "24:Move@243,150 28-40:MouseLeft@243,150 32:Move@400,170 \
+        50:Move@300,188 54-70:MouseLeft@300,188 60:Move@700,188";
+    let dragged = inspect("inspect-bar", HERO, script);
+    assert!(dragged.contains("{value: 10, max: 255}"), "{dragged}");
+    // With `Unit` folded, the position and the rotation of the same entity.
+    let script = "30:MouseLeft@400,222 40:MouseLeft@500,292 44:Backspace 50:Enter \
+        60:Move@453,324 64-80:MouseLeft@453,324 70:Move@553,324";
+    let placed = inspect("inspect-place", HERO, script);
+    assert!(placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.00872"), "{placed}");
+}
+
+#[test]
+fn the_inspector_adds_and_removes_components() {
+    // The first click asks, the second one removes.
+    let asked = inspect("inspect-ask", HERO, "30:MouseLeft@740,122");
+    assert!(asked.contains("{value: 10"), "{asked}");
+    let removed = inspect("inspect-remove", HERO, "30:MouseLeft@740,122 45:MouseLeft@715,122");
+    assert!(!removed.contains("{value: 10") && removed.contains("{value: 25"), "{removed}");
+    // Add, choose `Unit`, change its team, then confirm.
+    let script = "30:MouseLeft@682,82 45:MouseLeft@400,120 60:MouseLeft@739,188 75:MouseLeft@682,82";
+    let added = inspect("inspect-add", OTHER, script);
+    let unit = r#"{name: "", team: Blue, wait: 2000000000ns}"#;
+    assert!(added.contains(unit) && added.contains(IDLE), "{added}");
+}
+
+#[test]
+fn the_inspector_shares_the_window_with_the_game() {
+    // Outside the panel, and once it is hidden, the game gets its input back.
+    for (name, hide) in [("inspect-key", "40:F1"), ("inspect-close", "40:MouseLeft@753,37")] {
+        let script = format!("30:MouseLeft@850,300 {hide} 55:MouseLeft@80,117 65:Digit5");
+        let shared = inspect(name, OTHER, &script);
+        assert!(shared.contains("{clicks: 2, keys: 1}"), "{shared}");
+    }
+    // The panel follows its title bar, and its buttons with it.
+    let script = "30-45:MouseLeft@200,37 33-45:Move@300,47 60:MouseLeft@840,132 75:MouseLeft@815,132";
+    let moved = inspect("inspect-drag", HERO, script);
+    assert!(!moved.contains("{value: 10"), "{moved}");
+}
+
+#[test]
+fn the_inspector_needs_a_named_window() {
+    let fixture = fixture("inspect-window");
+    fs::write(fixture.0.join("game.ecs"), "struct A(x: u32 = 0)\na { A: {} }\n").unwrap();
+    let result = run(&fixture, &["--inspect", "--ticks", "1"]);
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success() && errors.contains("needs a Window"), "{errors}");
+}

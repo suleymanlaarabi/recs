@@ -815,3 +815,12 @@
 /* icon Minus */
         cairo_move_to(cr, 5, 12);
         cairo_line_to(cr, 19, 12);
+/* icon X */
+        cairo_move_to(cr, 18, 6);
+        cairo_line_to(cr, 6, 18);
+        cairo_move_to(cr, 6, 6);
+        cairo_line_to(cr, 18, 18);
+/* icon ChevronDown */
+        cairo_move_to(cr, 6, 9);
+        cairo_line_to(cr, 12, 15);
+        cairo_line_to(cr, 18, 9);

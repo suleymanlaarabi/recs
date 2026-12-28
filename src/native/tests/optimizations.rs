@@ -1290,6 +1290,7 @@ fn nudge(e: entity) {
     if let &o, &mut t = e[Other, Transform3d] { t.position.x += 1; }
 }
 fn shift(t: &mut Transform3d) { t.position.x += 1; }
+mut held: entity = fixed;
 "#;
     // fixed, aimed, other, both
     for (body, expected) in [
@@ -1324,6 +1325,24 @@ fn shift(t: &mut Transform3d) { t.position.x += 1; }
         (
             "if let &mut t = target[Transform3d] { shift(&mut t); }",
             [true, true, true, true],
+        ),
+        (
+            "if let &a, &mut t = target[Aim, Transform3d] { shift(&mut t); }",
+            [false, true, false, true],
+        ),
+        // A global handle names what it was assigned, even through a copy.
+        (
+            "for e: entity, Other { held = e; } let h = held; if let &mut t = h[Transform3d] { t.position.x += 1; }",
+            [true, false, true, true],
+        ),
+        (
+            "held = target; if let &mut t = held[Transform3d] { t.position.x += 1; }",
+            [true, true, true, true],
+        ),
+        // Without its tag, the entity joins the table of `fixed`.
+        (
+            "if let &a, &mut t = aimed[Aim, Transform3d] { t.position.x += 1; } for e: entity, Aim, !Other { e.remove(Aim); held = e; }",
+            [false, true, false, false],
         ),
     ] {
         let text = format!("{scene}system Edit {{ for id, target in Views {{ {body} }} }}");
@@ -1389,6 +1408,43 @@ system Move {
         );
         assert_eq!(success(output), expected.as_bytes(), "{extra}");
     }
+}
+
+#[test]
+fn drawn_rows_follow_entities_that_gain_and_lose_game_components() {
+    if !sdl_available() {
+        return;
+    }
+    // Every entity moves by one power of ten, so the sum names what moved.
+    let input = r#"
+use engine;
+screen : Window { camera : Camera3d { position: {0, 0, 8} } }
+struct Moving(rate: f32 = 0)
+tag Marked()
+root : Spatial { Moving: {} child : Cube { position: {1, 0, 0} } }
+far : Cube { position: {100, 0, 0} Moving: {} }
+still : Cube { position: {1000, 0, 0} }
+mut tick = 0;
+mut held: entity = root;
+system Move {
+    tick += 1;
+    if tick == 2 { root.remove(Moving); held = far; }
+    if tick == 3 { if let &mut t = root[Transform3d] { t.position.x = 10; } held.remove(Moving); held.add(Marked); }
+    if tick == 4 { root.add(Moving, {}); if let &mut t = held[Transform3d] { t.position.x = 200; } }
+    if tick == 5 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 20; } }
+}
+"#;
+    let output = engine_probe(input, false, Optimization::O3, 5, |code| {
+        code.replace(
+            "/* probe */",
+            r#"
+    float x = 0;
+    for (size_t i = 0; i < eng_instance_count; ++i) x += eng_instance_bounds[i].x;
+    printf("%.0f\n", x);
+"#,
+        )
+    });
+    assert_eq!(success(output), b"1101\n1101\n1111\n1211\n1221\n");
 }
 
 #[test]

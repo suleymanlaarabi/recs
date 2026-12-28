@@ -327,6 +327,35 @@ impl Gen<'_> {
                 let v = self.join_text(s, length, "UI edit");
                 self.ret(Some(v));
             }
+            "__engine_ui_number" => {
+                let (text, length) = self.string_parts(call.args[0].0);
+                let v = self.call("ui_number", &[text, length]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_match" => {
+                let (text, length) = self.string_parts(call.args[0].0);
+                let (part, size) = self.string_parts(call.args[1].0);
+                let v = self.call("ui_match", &[text, length, part, size]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_offset" => {
+                let v = self.call("ui_offset", &[call.value(self, 0)]);
+                self.ret(Some(v));
+            }
+            "__engine_ui_blur" => {
+                self.call("ui_blur", &[]);
+            }
+            "__engine_ui_index" => {
+                let id = call.value(self, 0);
+                let index = self.convert(id, U32);
+                self.ret(Some(index));
+            }
+            "__engine_ui_inspect" => {
+                self.call(
+                    "ui_inspect_input",
+                    &[call.value(self, 0), call.value(self, 1)],
+                );
+            }
             "__engine_ui_prevent" => {
                 self.call("ui_prevent", &[]);
             }

@@ -11,7 +11,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     core: recs_runtime::CORE,
@@ -63,6 +63,7 @@ enum Action {
         run: Option<Vec<OsString>>,
         report: Option<OsString>,
         state: Option<OsString>,
+        inspect: bool,
     },
 }
 
@@ -110,6 +111,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut destination = None;
             let mut report = None;
             let mut state = None;
+            let mut inspect = false;
             let mut screenshot = false;
             let mut input = false;
             let mut artifact = None;
@@ -154,6 +156,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         runtime_args.push(flag);
                         runtime_args.push(args.next()?);
                     }
+                    "--inspect" if run && !inspect => inspect = true,
                     "--state" if run && state.is_none() => state = Some(args.next()?),
                     "--screenshot" if run && !screenshot => {
                         screenshot = true;
@@ -185,6 +188,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 run: run.then_some(runtime_args),
                 report,
                 state,
+                inspect,
             }
         }
         _ => return None,
@@ -209,6 +213,9 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
     let mut program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
+    if let Action::Build { inspect: true, .. } = &action {
+        recs::inspect::panel(&mut program).map_err(|error| eprintln!("{error}"))?;
+    }
     if let Action::Build {
         state: Some(names), ..
     } = &action
@@ -253,6 +260,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             run,
             report: report_path,
             state: _,
+            inspect: _,
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| failure(&source, error);

@@ -15,17 +15,23 @@ use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, Filter, PassMode, Unary};
 use std::collections::{HashMap, HashSet};
 
-pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
-    let mut command_sites: Vec<_> = ecs.command_sites().collect();
-    command_sites.sort_unstable_by_key(super::commands::site_order);
-    command_sites.dedup();
-    let hir = ecs.hir;
+/// The initial value of each local.
+fn bindings(hir: &Hir) -> Vec<Option<ValueId>> {
     let mut bindings = vec![None; hir.locals.len()];
     for node in &hir.flows {
         if let Flow::Bind(local, value, _) = node.kind {
             bindings[local.index()] = Some(value);
         }
     }
+    bindings
+}
+
+pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layout::Error> {
+    let mut command_sites: Vec<_> = ecs.command_sites().collect();
+    command_sites.sort_unstable_by_key(super::commands::site_order);
+    command_sites.dedup();
+    let hir = ecs.hir;
+    let bindings = bindings(hir);
     let noops = super::commands::noops(hir, &command_sites, &bindings);
     command_sites.retain(|site| !noops.contains(site));
     let mut module = lower_bodies(ecs, &command_sites, &bindings, &noops)?;
@@ -150,16 +156,23 @@ pub(super) fn change_modes(
     modes
 }
 
-// A tween tick writes through a stored handle. Use only source
-// filters whose membership cannot change between capture and playback.
-fn tween_tables(hir: &Hir, module: &Module<'_>, tick: DeclId, tables: &mut [bool]) -> bool {
+// A tween tick writes through a stored handle. With `fixed`, use only source
+// filters whose membership cannot change between capture and playback. Without,
+// the caller also accounts for the rows that commands move out of their table.
+fn tween_tables(
+    hir: &Hir,
+    module: &Module<'_>,
+    tick: DeclId,
+    fixed: bool,
+    tables: &mut [bool],
+) -> bool {
     let Some(track) = module
         .engine
         .and_then(|e| e.tweens.iter().find(|t| t.tick == tick))
     else {
         return false;
     };
-    tween_arguments(hir, module, track.start, 0, true, tables)
+    tween_arguments(hir, module, track.start, 0, fixed, true, tables)
 }
 
 fn tween_arguments(
@@ -167,6 +180,7 @@ fn tween_arguments(
     module: &Module<'_>,
     function: DeclId,
     argument: u32,
+    fixed: bool,
     follow: bool,
     tables: &mut [bool],
 ) -> bool {
@@ -208,6 +222,7 @@ fn tween_arguments(
                 module,
                 DeclId::from_index(owner),
                 slot.0 - decl.parameters.start,
+                fixed,
                 false,
                 tables,
             ) {
@@ -230,7 +245,8 @@ fn tween_arguments(
         let terms = hir.queries[query.index()].terms.clone();
         for term in &hir.terms[terms.start as usize..terms.end as usize] {
             if let crate::ir::Match::Component(id) = term.selector
-                && !module.commands.fixed_membership(id)
+                && fixed
+                && module.commands.mutates(id)
             {
                 return false;
             }
@@ -256,12 +272,12 @@ fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Op
         || track.custom
         || track.kind != "Color"
         || tracks.next().is_some()
-        || !tween_tables(hir, module, track.tick, &mut targets)
+        || !tween_tables(hir, module, track.tick, true, &mut targets)
+        || (0..targets.len()).any(|table| targets[table] && !module.commands.settled(table))
         || module
             .projections
             .values()
             .any(|p| p.components.iter().any(|(id, _)| *id == color))
-        || !module.commands.fixed_membership(color)
         || engine.host_work[Engine::RESTYLE].is_none()
         || !matches!(
             module.world_use.routes.get(color.index()),
@@ -645,8 +661,13 @@ fn lower_bodies<'a, 'p>(
         && let Some(color) = lower.module.engine.and_then(|e| e.color)
     {
         lower.module.tint_tables = Some(written_tables(ecs, &lower.module, color));
-        lower.module.fixed_meshes = lower.module.commands.sites.keys().all(|site| {
-            matches!(site, Site::Value(value) if Some(hir.values[value.index()].span) == hir.engine.as_ref().unwrap().anchor)
+        let engine = hir.engine.as_ref().unwrap();
+        let commands = &lower.module.commands;
+        lower.module.fixed_meshes = commands.sites.iter().all(|(site, id)| {
+            use super::commands::Action;
+            matches!(site, Site::Value(value) if Some(hir.values[value.index()].span) == engine.anchor)
+                || matches!(commands.commands[id.0].action,
+                    Action::Mutate { component, .. } if engine.ignores(hir, component))
         });
     }
     Ok(lower.module)

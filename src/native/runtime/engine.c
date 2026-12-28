@@ -30,7 +30,7 @@ struct eng_window {
     uint64_t refresh, focus_canvas, captured_display, hover_canvas, captured_view;
     bool canvas_capture, invalidated;
     eng_color clear;
-    bool seen, close_requested, fullscreen;
+    bool seen, close_requested, fullscreen, relative_mouse;
     uint32_t width, height;
     char *title;
     size_t title_size, title_capacity;
@@ -39,6 +39,11 @@ struct eng_window {
     uint8_t keys[SDL_SCANCODE_COUNT];
     uint8_t buttons[8];
 };
+
+// The panel of `recs run --inspect` is open: it frees a captured pointer and
+// keeps the keys typed in a field. The game hears nothing when the panel has the pointer.
+static bool eng_inspecting, eng_input_muted;
+static bool eng_types(const eng_window *window);
 
 // The renderer's side. It follows the packets and never reads the one above.
 typedef struct {
@@ -477,6 +482,14 @@ static void eng_close_screen(uint64_t id)
     }
 }
 
+static void eng_capture_pointer(eng_window *window)
+{
+    const bool relative = window->relative_mouse && !eng_inspecting;
+    if (window->native && SDL_GetWindowRelativeMouseMode(window->native) != relative
+        && !SDL_SetWindowRelativeMouseMode(window->native, relative) && !eng_offscreen)
+        eng_sdl_error("cannot change Window relative mouse mode");
+}
+
 ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint32_t width,
                            uint32_t height, eng_color clear, bool relative_mouse, bool fullscreen)
 {
@@ -553,9 +566,8 @@ ENG_API void eng_set_window(uint64_t id, const char *title, size_t length, uint3
             eng_sdl_error("cannot change Window fullscreen mode");
         window->fullscreen = fullscreen;
     }
-    if (SDL_GetWindowRelativeMouseMode(window->native) != relative_mouse
-        && !SDL_SetWindowRelativeMouseMode(window->native, relative_mouse) && !eng_offscreen)
-        eng_sdl_error("cannot change Window relative mouse mode");
+    window->relative_mouse = relative_mouse;
+    eng_capture_pointer(window);
     window->width = width;
     window->height = height;
 }
@@ -724,6 +736,14 @@ ENG_API void eng_poll(void)
     }
 }
 
+#if !ENG_UI
+static bool eng_types(const eng_window *window)
+{
+    (void)window;
+    return false;
+}
+#endif
+
 ENG_API bool eng_close_requested(uint64_t id)
 {
     eng_window *window = eng_find_window(id);
@@ -733,6 +753,8 @@ ENG_API bool eng_close_requested(uint64_t id)
 ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, bool mouse)
 {
     if (ENG_INPUT & 3) {
+    if (code & 0x8000) code &= 0x7fff;
+    else if (eng_input_muted || (eng_inspecting && !mouse && eng_types(window))) return false;
     if (ENG_INPUT & 2) {
     if (mouse)
         return code < sizeof(window->buttons) && (window->buttons[code] & flag);
@@ -749,8 +771,11 @@ ENG_API eng_input eng_get_input(uint64_t id)
 {
     if (ENG_INPUT & 4) {
     const eng_window *window = eng_find_window(id);
-    if (window)
-        return window->input;
+    if (window) {
+        eng_input input = window->input;
+        if (eng_input_muted || (eng_inspecting && window->relative_mouse)) input.dx = input.dy = 0;
+        return input;
+    }
     }
     return (eng_input){0};
 }

@@ -60,6 +60,8 @@ ICONS = {
     "RotateCcw": "rotate-ccw",
     "Plus": "plus",
     "Minus": "minus",
+    "X": "x",
+    "ChevronDown": "chevron-down",
 }
 
 

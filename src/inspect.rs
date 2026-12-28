@@ -1,6 +1,8 @@
 //! `recs run --state`: a generated `Shutdown` system prints the selected state.
 //! It uses ordinary queries, so storage and scheduling need no special case.
+mod editor;
 mod mesh;
+pub use editor::panel;
 pub use mesh::{meshes, triangles};
 
 use crate::source::{FileId, Program, Source, render_diagnostics};

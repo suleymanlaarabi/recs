@@ -280,6 +280,50 @@ ENG_API bool ui_default(void)
     }
     return false;
 }
+// The whole text must be one finite decimal number.
+ENG_API double ui_number(const char *text, size_t length)
+{
+    char copy[64];
+    if (!length || length >= sizeof(copy) || strspn(text, "+-.0123456789eE") < length)
+        return NAN;
+    memcpy(copy, text, length);
+    copy[length] = 0;
+    char *end;
+    const double value = strtod(copy, &end);
+    return end == copy + length && isfinite(value) ? value : NAN;
+}
+ENG_API bool ui_match(const char *text, size_t length, const char *part, size_t size)
+{
+    for (size_t i = 0; i + size <= length; ++i)
+        if (!g_ascii_strncasecmp(text + i, part, size))
+            return true;
+    return false;
+}
+ENG_API double ui_offset(uint64_t id)
+{
+    const ui_node *n = ui_lookup(id);
+    return n ? n->offset[1] : 0;
+}
+ENG_API void ui_blur(void)
+{
+    for (size_t i = 0; i < eng_window_count; ++i)
+        if (eng_windows[i].routing)
+            ui_focus(eng_windows[i].routing, 0, false);
+}
+ENG_API void ui_inspect_input(bool open, bool capture)
+{
+    eng_input_muted = open && capture;
+    if (eng_inspecting == open)
+        return;
+    eng_inspecting = open;
+    for (size_t i = 0; i < eng_window_count; ++i)
+        eng_capture_pointer(&eng_windows[i]);
+}
+static bool eng_types(const eng_window *window)
+{
+    const ui_node *n = window->routing ? ui_owner(window->routing->focus) : NULL;
+    return n && n->style.control.role == 4;
+}
 ENG_API const char *ui_edit_value(void)
 {
     if (UI_EDIT) {

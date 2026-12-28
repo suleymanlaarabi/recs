@@ -597,9 +597,8 @@ impl Verifier<'_, '_> {
             .get(range)
             .ok_or("interpolation operands")?;
         for &temp in args {
-            let ty = self.observe(temp)?;
             require(
-                ty.is_numeric() || matches!(ty, Type::Bool | Type::String),
+                self.observe(temp)?.is_formattable(),
                 "interpolation operand type",
             )?;
         }
