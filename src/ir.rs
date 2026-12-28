@@ -53,6 +53,8 @@ pub enum Type {
     AnimationClip,
     /// A 3D model, embedded as the tables of a `MeshData`.
     MeshFile,
+    /// A picture that a surface samples.
+    Texture,
     Duration,
     Entity,
     Int {
@@ -213,11 +215,44 @@ pub enum BufferOp {
     Push,
     Clear,
     Truncate,
+    Append,
+    Insert,
+    Remove,
+    SwapRemove,
 }
 
 impl BufferOp {
     pub fn writes(self) -> bool {
         !matches!(self, Self::Count | Self::Capacity | Self::CheckedEnd)
+    }
+
+    /// The types of the arguments of a buffer of `element`.
+    pub fn arguments(self, buffer: ArrayId, element: Type) -> [Option<Type>; 2] {
+        match self {
+            Self::Count | Self::Capacity | Self::Clear => [None; 2],
+            Self::CheckedEnd | Self::Reserve | Self::Truncate | Self::Remove | Self::SwapRemove => {
+                [Some(U32), None]
+            }
+            Self::Push => [Some(element), None],
+            Self::Insert => [Some(U32), Some(element)],
+            Self::Append => [Some(Type::Buffer(buffer)), None],
+        }
+    }
+
+    /// Whether an index that was in range can leave it.
+    pub fn shrinks(self) -> bool {
+        matches!(
+            self,
+            Self::Clear | Self::Truncate | Self::Remove | Self::SwapRemove
+        )
+    }
+
+    /// Whether the operation checks an index or a length given by the program.
+    pub fn checks_index(self) -> bool {
+        matches!(
+            self,
+            Self::CheckedEnd | Self::Insert | Self::Remove | Self::SwapRemove
+        )
     }
 }
 
@@ -249,7 +284,7 @@ pub enum Operation {
     Buffer {
         base: ValueId,
         op: BufferOp,
-        argument: Option<ValueId>,
+        arguments: [Option<ValueId>; 2],
     },
     Access(ValueId, Key),
     /// The target of the entity's pair of an exclusive relation, or a handle
@@ -628,6 +663,7 @@ pub struct Hir {
     pub(crate) avatar_models: Vec<Vec<u8>>,
     pub(crate) animation_clips: Vec<Vec<u8>>,
     pub(crate) mesh_files: Vec<Vec<u8>>,
+    pub(crate) textures: Vec<std::sync::Arc<crate::semantic::texture::Picture>>,
     pub(crate) instances: Vec<InstanceSet>,
     #[cfg(feature = "native")]
     pub(crate) spawn_batches: std::collections::BTreeMap<usize, Vec<SpawnRecipe>>,
@@ -714,6 +750,8 @@ pub(crate) struct Surface {
     pub shade: DeclId,
     /// Hands the values of one entity to the renderer.
     pub paint: DeclId,
+    /// Writes `Material.alpha`.
+    pub sheer: bool,
     /// The systems that paint every row, then the changed ones.
     pub works: [DeclId; 2],
 }
@@ -735,6 +773,10 @@ pub(crate) struct Engine {
     pub materials: Vec<(usize, crate::semantic::Data)>,
     /// `__color_lerp` and `__color_scale`: exact on the GPU.
     pub color_math: [Option<DeclId>; 2],
+    /// Reads a texture, for the GPU and for the CPU.
+    pub texel: Option<DeclId>,
+    /// What a surface answers.
+    pub material: Option<DeclId>,
     pub bindings: Vec<UiBinding>,
     pub window: Option<DeclId>,
     pub meshes: [Option<DeclId>; Self::PRIMITIVES.len()],
@@ -958,8 +1000,11 @@ impl Engine {
                 | "__engine_primary_key_pressed"
                 | "__engine_primary_key_released",
             ) => 1,
-            Some("mouse_down" | "mouse_pressed" | "mouse_released") => 2,
-            Some("window_input") => 4,
+            Some(
+                "mouse_down" | "mouse_pressed" | "mouse_released" | "scene_down" | "scene_pressed"
+                | "scene_released",
+            ) => 2,
+            Some("window_input" | "scene_wheel") => 4,
             Some("window_size") => 8,
             _ => 0,
         }
@@ -1049,7 +1094,10 @@ impl Engine {
                 self.canvas
                     .is_some_and(|id| Self::can_have_component(hir, id)),
             ) * Self::CANVAS)
-            | (u16::from(self.contact.is_some_and(|id| Self::can_have_component(hir, id))) * Self::CONTACTS)
+            | (u16::from(
+                self.contact
+                    .is_some_and(|id| Self::can_have_component(hir, id)),
+            ) * Self::CONTACTS)
             | (u16::from(self.fog.is_some_and(|id| Self::can_have_component(hir, id))) * Self::FOG)
             | (u16::from(bloom) * Self::BLOOM)
     }
@@ -1152,11 +1200,8 @@ impl Value {
             {
                 Some(RuntimeCheck::NumericConversion)
             }
-            Operation::Buffer {
-                op: BufferOp::CheckedEnd,
-                ..
-            }
-            | Operation::Index { checked: true, .. }
+            Operation::Buffer { op, .. } if op.checks_index() => Some(RuntimeCheck::IndexBounds),
+            Operation::Index { checked: true, .. }
             | Operation::QueryRows { index: Some(_), .. } => Some(RuntimeCheck::IndexBounds),
             Operation::Add(..) => Some(RuntimeCheck::AddAtPublication),
             Operation::Spawn(..) => Some(RuntimeCheck::SpawnAtPublication),

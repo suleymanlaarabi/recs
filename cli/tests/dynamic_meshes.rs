@@ -153,6 +153,136 @@ system drop after fill { for id: entity, Bag, Old { despawn id; } }
     );
 }
 
+/// Ranges, elements in place, buffers in locals and parameters, and the moves
+/// of memory give the same result with and without optimization.
+#[test]
+fn loops_go_through_ranges_buffers_and_arrays() {
+    let fixture = fixture("loops");
+    fs::write(
+        fixture.0.join("loops.ecs"),
+        r#"
+struct Item(at: u32, weight: f32 = 1)
+struct Bag(items: Buffer<Item>, names: Buffer<u32>)
+const TABLE: [u32; 3] = [5, 6, 7];
+mut shared: Buffer<u32> = [];
+mut table: [f32; 4] = [1, 2, 3, 4];
+hold { Bag: {} }
+
+fn show(label: string, from: &Buffer<u32>) {
+    print("{label} {from.count}:");
+    for v in from { print(" {v}"); }
+    println("");
+}
+fn fill(out: &mut Buffer<u32>, n: u32) { out.clear(); for i in 0..n { out.push(i + 1); } }
+fn first_above(items: &Buffer<u32>, limit: u32) -> u32 {
+    for i, v in items { if v > limit { return i; } }
+    return 99;
+}
+const fn power(base: u32, n: u32) -> u32 { mut r: u32 = 1; for i in 0..n { r *= base; } return r; }
+const EIGHT: u32 = power(2, 3);
+
+system start in Startup {
+    mut near: Buffer<u32> = [];
+    for i in 2..5 { near.push(i); }
+    show("range", &near);
+    fill(&mut shared, 5);
+    show("fill", &shared);
+    near.append(&shared);
+    show("append", &near);
+    near.append(&near);
+    show("self", &near);
+    near.truncate(4);
+    near.insert(0, 9); near.insert(5, 8); near.insert(2, 7);
+    show("insert", &near);
+    near.remove(0); show("remove", &near);
+    near.swap_remove(0); show("swap", &near);
+    near.remove(near.count - 1); show("last", &near);
+    for &mut v in near { v += 1; }
+    show("write", &near);
+    for v in shared { if v == 2 { continue; } if v == 4 { break; } println("v {v}"); }
+    for t in TABLE { print("{t} "); }
+    for &mut t in table { t *= 2; }
+    for i, t in table { print("{i}:{t} "); }
+    println("{EIGHT} {first_above(&shared, 3)} {first_above(&shared, 30)}");
+    mut bag = Bag {};
+    for i in 0..3 { bag.items.push(Item {at: i}); }
+    for &mut item in bag.items { item.weight = item.at as f32 * 2; }
+    for i, item in bag.items { bag.names.push(item.at + i); }
+    show("bag", &bag.names);
+    fill(&mut bag.names, 3);
+    for a in bag.names { for b in bag.names { if a != b { shared.push(a * b); } } }
+    show("nested", &shared);
+    if let &mut b = hold[Bag] {
+        for i in 0..4 { b.names.push(i); }
+        b.names.append(&shared);
+        b.names.remove(0);
+        show("component", &b.names);
+        for v in b.names { if v > 5 { break; } }
+    }
+    for i in 5..2 { println("never"); }
+    mut count = near.count;
+    for i in 0..count { count = 0; print("x"); }
+}
+system twice { mut local: Buffer<f32> = []; for i in 0..3 { mut deep: Buffer<f32> = []; deep.push(1); local.append(&deep); } for v in local { if v < 0 { break; } } println("local {local.count}"); }
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O3"] {
+        let output = recs(&fixture.0, &["run", "loops.ecs", level, "--ticks", "1"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "\
+range 3: 2 3 4\n\
+fill 5: 1 2 3 4 5\n\
+append 8: 2 3 4 1 2 3 4 5\n\
+self 16: 2 3 4 1 2 3 4 5 2 3 4 1 2 3 4 5\n\
+insert 7: 9 2 7 3 4 1 8\n\
+remove 6: 2 7 3 4 1 8\n\
+swap 5: 8 7 3 4 1\n\
+last 4: 8 7 3 4\n\
+write 4: 9 8 4 5\n\
+v 1\n\
+v 3\n\
+5 6 7 0:2 1:4 2:6 3:8 8 3 99\n\
+bag 3: 0 2 4\n\
+nested 11: 1 2 3 4 5 2 3 2 6 3 6\n\
+component 14: 1 2 3 1 2 3 4 5 2 3 2 6 3 6\n\
+xxxxlocal 3\n\
+"
+        );
+    }
+}
+
+#[test]
+fn a_buffer_index_out_of_range_stops_the_program() {
+    let fixture = fixture("buffer-index");
+    for text in [
+        "mut b: Buffer<u32> = []; b.push(1); b.remove(1);",
+        "mut b: Buffer<u32> = []; b.swap_remove(0);",
+        "mut b: Buffer<u32> = []; b.insert(1, 4);",
+        "g.push(1); g.push(2); for v in g { print(\"{v}\"); empty(); }",
+        "h.push(1); h.push(2); for v in h { print(\"{v}\"); shorten_h(); }",
+    ] {
+        fs::write(
+            fixture.0.join("index.ecs"),
+            format!(
+                "mut g: Buffer<u32> = [];\nmut h: Buffer<u32> = [];\nfn empty() {{ g.clear(); }}\nfn shorten(b: &mut Buffer<u32>) {{ b.clear(); }}\nfn shorten_h() {{ shorten(&mut h); }}\nsystem s in Startup {{ {text} }}\n"
+            ),
+        )
+        .unwrap();
+        for level in ["-O0", "-O3"] {
+            let output = recs(&fixture.0, &["run", "index.ecs", level, "--ticks", "1"]);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && errors.contains("N111"),
+                "{text}\n{errors}"
+            );
+        }
+    }
+}
+
 #[test]
 fn component_buffer_rules_have_diagnostics() {
     let fixture = fixture("buffer-rules");
@@ -187,6 +317,24 @@ fn component_buffer_rules_have_diagnostics() {
             "struct Early(list: Buffer<Late>) struct Late(list: Buffer<u32>)",
         ),
         ("E304", "fn f(list: Buffer<u32>) {}"),
+        ("E304", "system s { let b: Buffer<u32> = []; }"),
+        ("E304", "system s { mut b: Buffer<u32> = [1]; }"),
+        (
+            "E320",
+            "system s { for &mut m: Bag { for v in m.items { m.items.push(v); } } }",
+        ),
+        (
+            "E320",
+            "fn f(b: &mut Buffer<u32>) {} system s { for &mut m: Bag { for v in m.items { f(&mut m.items); } } }",
+        ),
+        (
+            "E306",
+            "system s { for &mut m: Bag { for v in m.items { v = 1; } } }",
+        ),
+        ("E306", "fn f(m: &Bag) { for &mut v in m.items { v = 1; } }"),
+        ("E306", "system s { for i in 0..4 { i = 1; } }"),
+        ("E305", "system s { let n = 4; for v in n {} }"),
+        ("E207", "system s { for a, b in 0..4 {} }"),
         (
             "E306",
             "fn f() -> Bag { return Bag {}; } system s { println(\"{f().items.count}\"); }",
@@ -909,6 +1057,23 @@ actor : MeshInstance {{ (ShapeOf, clay) {place} MeshPose: {{}} }}"
     near("slid", &slid, &own(&first(slide)));
     near("bent", &bent, &own(&first(bones)));
     let all = near("both", &both, &own(&first(&format!("{bones}{slide}"))));
+    // `mesh_bake` follows the same formula on the CPU.
+    let baked = format!(
+        "{base}
+clay : DynamicMesh {{ {place} }}
+system build in Startup {{
+    mut m = MeshData {{}}; bar(&mut m, false, 0, true);
+    mut p = MeshPose {{}};
+    {bones} {slide}
+    if let &mut out = clay[MeshData] {{ out = mesh_bake(&m, &p); }}
+}}"
+    );
+    let baked = shot(&fixture.0, "baked", &baked, "4").unwrap();
+    assert!(
+        difference(&all, &baked) < 0.05,
+        "{}",
+        difference(&all, &baked)
+    );
     let twins = near("twin", &both, &twin(&first(&format!("{bones}{slide}"))));
     assert!(all == twins, "an instance bends like the mesh");
     // The pose comes later, changes in a parallel loop, or goes away.
@@ -1185,7 +1350,7 @@ fn square() -> Vec<u8> {
     );
     let mut text = format!(
         r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,2]}}],
-"nodes":[{{"name":"low","children":[1]}},{{"name":"high","translation":[0,2,0]}},{{"mesh":0,"skin":0}}],
+"nodes":[{{"name":"low","children":[1]}},{{"name":"high","translation":[0,2,0]}},{{"name":"skirt","mesh":0,"skin":0}}],
 "skins":[{{"joints":[1,0],"inverseBindMatrices":5}}],
 "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}}],
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"JOINTS_0":2,"WEIGHTS_0":3}},
@@ -1241,6 +1406,24 @@ system start in Startup {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "4 2 4 0 4 1\n255 0 1 2 0.5\n2 0 2 0 0 1\n0 1 true\ntrue 5\n"
+    );
+
+    // The mesh has no name of its own: its node gives one.
+    let named = |shape: &str| {
+        let source = fs::read_to_string(fixture.0.join("load.ecs")).unwrap();
+        let source = source.replace("square.glb", &format!("square.glb#{shape}"));
+        fs::write(fixture.0.join("named.ecs"), source).unwrap();
+        recs(&fixture.0, &["run", "named.ecs", "--ticks", "1"])
+    };
+    let one = named("skirt");
+    assert_eq!(
+        String::from_utf8_lossy(&one.stdout),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let errors = String::from_utf8_lossy(&named("hat").stderr).into_owned();
+    assert!(
+        errors.contains("no shape is named `hat`, the file holds `skirt`"),
+        "{errors}"
     );
 
     let mut broken = square();
@@ -1331,4 +1514,433 @@ system build {
 "#
     .replace("for x in [0, 1] {", "mut x: u32 = 0; while x < 2 { x += 1;");
     shot(&fixture.0, "shrink", &source, "5");
+}
+
+/// Every tool fills the tables of the points it makes.
+#[test]
+fn mesh_tools_keep_every_table() {
+    let fixture = fixture("mesh-tools");
+    let source = r#"
+use engine;
+fn grid(n: u32) -> MeshData {
+    mut m = MeshData {};
+    for y in 0..n + 1 { for x in 0..n + 1 {
+        m.points.push(Vec3 {x as f32 / n as f32, y as f32 / n as f32, 0});
+        m.colors.push(Color {(x * 20) as u8, (y * 20) as u8, 0});
+        m.uvs.push(Vec2 {x as f32, y as f32});
+        m.joints.push([x as u16, 0, 0, 0]); m.weights.push([1, 0, 0, 0]);
+    } }
+    for y in 0..n { for x in 0..n {
+        let a = y * (n + 1) + x;
+        m.faces.push([a, a + 1, a + n + 2]); m.faces.push([a, a + n + 2, a + n + 1]);
+    } }
+    for i in 0..m.points.count { m.moves.push(SliderMove {0, i, Vec3 {0, 0, m.points[i].x}}); }
+    return m;
+}
+fn area(m: &MeshData) -> f32 {
+    mut sum: f32 = 0;
+    for f in m.faces { sum += cross(m.points[f[1]] - m.points[f[0]], m.points[f[2]] - m.points[f[0]]).z * 0.5; }
+    return sum;
+}
+fn whole(m: &MeshData) -> bool {
+    let n = m.points.count;
+    return m.colors.count == n && m.uvs.count == n && m.joints.count == n && m.weights.count == n;
+}
+system start in Startup {
+    mut m = grid(10);
+    let edge = mesh_rims(&m);
+    println("{edge.points.count} {edge.ends.count}");
+    // A square hole whose sides cross the faces.
+    mut keep: Buffer<f32> = [];
+    for p in m.points { keep.push(max(abs(p.x - 0.5), abs(p.y - 0.5)) - 0.25); }
+    mesh_cut(&mut m, &keep);
+    mut worst: f32 = 0;
+    for i, u in m.uvs { worst = max(worst, abs(u.x - m.points[i].x * 10)); }
+    let rims = mesh_rims(&m);
+    println("{whole(&m)} {rims.ends.count} {area(&m) > 0.74 && area(&m) < 0.79} {worst < 0.0001}");
+    let down = Vec3 {0, 0, -1}; let up = Vec3 {0, 0, 1};
+    let at = Vec3 {0.12, 0.13, 2}; let under = Vec3 {0.12, 0.13, -2};
+    let hit = shape_hit(&m, Ray3d {copy(at), copy(down)});
+    let point = mesh_at(&m, &hit);
+    println("{hit.hit} {hit.distance} {point.uv.x} {point.uv.y} {point.color.r}");
+    println("{shape_hit(&m, Ray3d {Vec3 {0.5, 0.5, 2}, copy(down)}).hit} {shape_hit(&m, Ray3d {copy(under), copy(up)}).hit} {shape_hit(&m, Ray3d {copy(under), copy(up), true}).hit}");
+    mut pose = MeshPose {}; pose.sliders.push(2);
+    let baked = mesh_bake(&m, &pose);
+    println("{baked.moves.count} {shape_bounds(&baked).max.z}");
+    // Never below the floor.
+    mut floor: Buffer<MeshFloor> = [];
+    for p in m.points { floor.push(MeshFloor {copy(p), copy(up), if p.x < 0.05 { 0.5 } else { 0 }}); }
+    mesh_relax(&mut m, &floor, 14);
+    let tight = shape_bounds(&m);
+    println("{whole(&m)} {tight.max.z} {tight.min.z >= 0}");
+    // A tube takes the tables of its stops, and joins what is there.
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..5 { path.push(TubeStop {MeshPoint {position: Vec3 {i as f32, 0, 0}, normal: Vec3 {0, 1, 0}, color: #102030}, 0.1, 0.1}); }
+    mut tube = MeshData {};
+    mesh_tube(&mut tube, &path, false);
+    let open = mesh_rims(&tube);
+    println("{open.ends.count} {tube.colors[3].b}");
+    let old = m.points.count; let faces = m.faces.count;
+    mesh_append(&mut m, &tube);
+    println("{whole(&m)} {m.points.count == old + tube.points.count} {m.faces[faces][0] >= old}");
+}
+"#;
+    fs::write(fixture.0.join("tools.ecs"), source).unwrap();
+    for level in ["-O0", "-O3"] {
+        let output = recs(&fixture.0, &["run", "tools.ecs", level, "--ticks", "1"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "40 1\ntrue 2 true true\ntrue 2 1.2 1.3 24\nfalse false true\n0 2\ntrue 0.5 true\n0 48\ntrue true true\n",
+            "{level}"
+        );
+    }
+    for (name, call) in [
+        ("keep", "mut k: Buffer<f32> = [1]; mesh_cut(&mut m, &k);"),
+        (
+            "floor",
+            "mut f: Buffer<MeshFloor> = [MeshFloor {}]; mesh_relax(&mut m, &f, 1);",
+        ),
+    ] {
+        let call = call.replace(" = [1];", " = []; k.push(1);");
+        let call = call.replace(" = [MeshFloor {}];", " = []; f.push(MeshFloor {});");
+        let start = source.find("system start").unwrap();
+        let source = format!(
+            "{}system start in Startup {{ mut m = grid(2); {call} }}",
+            &source[..start]
+        );
+        fs::write(fixture.0.join("wrong.ecs"), source).unwrap();
+        let output = recs(&fixture.0, &["run", "wrong.ecs", "--ticks", "1"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains("R030"),
+            "{name}: {errors}"
+        );
+    }
+}
+
+/// An 8-bit PNG with four channels, without compression.
+fn picture(width: u32, height: u32, color: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let mut rows = Vec::new();
+    for y in 0..height {
+        rows.push(0);
+        (0..width).for_each(|x| rows.extend(color(x, y)));
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &rows {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    let size = u16::try_from(rows.len()).unwrap();
+    let mut data = vec![0x78, 1, 1];
+    data.extend(size.to_le_bytes());
+    data.extend((!size).to_le_bytes());
+    data.extend(rows);
+    data.extend((b << 16 | a).to_be_bytes());
+    let mut head = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    head.extend([8, 6, 0, 0, 0]);
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", head), (b"IDAT", data), (b"IEND", Vec::new())] {
+        file.extend((data.len() as u32).to_be_bytes());
+        let body = [kind.to_vec(), data].concat();
+        let crc = body.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |c, _| {
+                c >> 1 ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 }
+            })
+        });
+        file.extend(body);
+        file.extend((!crc).to_be_bytes());
+    }
+    file
+}
+
+/// A square of two meters seen from the front, in an image of 200 by 200.
+const PLATE: &str = "
+use engine;
+window : Window { size: {200, 200} clear: #000000
+    camera : Camera3d { position: {0, 0, 4} look_at: {0, 0, 0} } }
+DirectionalLight { ambient: 1 intensity: 0 }
+fn plate(m: &mut MeshData) {
+    m.points.push(Vec3 {-1, -1, 0}); m.points.push(Vec3 {1, -1, 0});
+    m.points.push(Vec3 {1, 1, 0}); m.points.push(Vec3 {-1, 1, 0});
+    m.uvs.push(Vec2 {0, 1}); m.uvs.push(Vec2 {1, 1}); m.uvs.push(Vec2 {1, 0}); m.uvs.push(Vec2 {0, 0});
+    m.faces.push([0, 1, 2]); m.faces.push([0, 2, 3]);
+}
+";
+
+fn pixel(image: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let all = pixels(image);
+    let size = all.len() / 40_000;
+    std::array::from_fn(|k| all[(y * 200 + x) * size + k])
+}
+
+#[test]
+fn surfaces_read_pictures() {
+    let fixture = fixture("textures");
+    // Blue in the top left corner, a hole in the top right one.
+    let corners = picture(16, 16, |x, y| match (x < 8, y < 8) {
+        (true, true) => [0, 0, 255, 255],
+        (false, true) => [255, 255, 255, 0],
+        _ => [255, 0, 0, 255],
+    });
+    fs::write(fixture.0.join("corners.png"), corners).unwrap();
+    let green = picture(2, 2, |_, _| [0, 255, 0, 255]);
+    fs::write(fixture.0.join("green.png"), green).unwrap();
+    fs::write(
+        fixture.0.join("cpu.ecs"),
+        r#"
+use engine;
+surface Print(from: Texture = "corners.png") { return Material {color: sample(from, p.uv).color}; }
+system start in Startup {
+    let t: Texture = "corners.png";
+    let a = sample(t, Vec2 {0.25, 0.25}); let b = sample(t, Vec2 {0.75, 0.25});
+    let c = sample(t, Vec2 {-0.25, 1.75}); let d = sample(t, Vec2 {0.375, 0.125}, 2);
+    println("{a.color.r} {a.color.b} {a.alpha} | {b.alpha} | {c.color.r} {c.color.b} | {d.alpha}");
+}
+"#,
+    )
+    .unwrap();
+    let output = recs(&fixture.0, &["run", "cpu.ecs", "--ticks", "1"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "0 255 1 | 0 | 255 0 | 0\n"
+    );
+    // A constant that a scene loop makes the compiler read early keeps the
+    // folder of its file.
+    fs::create_dir(fixture.0.join("inner")).unwrap();
+    fs::copy(fixture.0.join("green.png"), fixture.0.join("inner/leaf.png")).unwrap();
+    fs::write(
+        fixture.0.join("inner/main.ecs"),
+        r#"
+use engine;
+const LEAF: Texture = "leaf.png";
+const COUNT: u32 = 2;
+surface Print() { return Material {color: sample(LEAF, p.uv).color}; }
+prefab Tile(const n: u32) : Cube { Print: {} position: {n as f32, 0, 0} }
+tiles : Spatial { for n in 0..COUNT { Tile(n: n) {} } }
+"#,
+    )
+    .unwrap();
+    let output = recs(&fixture.0, &["check", "inner/main.ecs"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+
+    let source = |change: &str| {
+        format!(
+            r#"{PLATE}
+surface Print(from: Texture = "corners.png", times: f32 = 1) {{
+    let t = sample(from, p.uv, times);
+    return Material {{color: t.color, alpha: t.alpha}};
+}}
+clay : DynamicMesh {{ Print: {{}} }}
+mut tick: u32 = 0;
+system build in Startup {{ if let &mut m = clay[MeshData] {{ plate(&mut m); }} }}
+system change {{ tick += 1; if tick == 2 {{ if let &mut p = clay[Print] {{ {change} }} }} }}"#
+        )
+    };
+    let Some(image) = shot(&fixture.0, "once", &source(""), "4") else {
+        return;
+    };
+    let blue = |c: [u8; 3]| c[2] > 200 && c[0] < 40;
+    let red = |c: [u8; 3]| c[0] > 200 && c[2] < 40;
+    assert!(blue(pixel(&image, 75, 75)), "{:?}", pixel(&image, 75, 75));
+    assert!(red(pixel(&image, 75, 125)) && red(pixel(&image, 125, 125)));
+    // Nothing is drawn in the hole.
+    assert_eq!(pixel(&image, 125, 75), [0; 3]);
+    let twice = shot(&fixture.0, "twice", &source("p.times = 2;"), "4").unwrap();
+    let four = [60, 115].map(|at| pixel(&twice, at, at));
+    assert!(four.into_iter().all(blue), "{four:?}");
+    let swap = source("p.from = \"green.png\";");
+    let swapped = shot(&fixture.0, "swapped", &swap, "4").unwrap();
+    assert!(pixel(&swapped, 75, 75)[1] > 200 && pixel(&swapped, 125, 75)[1] > 200);
+
+    fs::write(fixture.0.join("green.png"), b"\x89PNG\r\n\x1a\nno").unwrap();
+    let output = recs(&fixture.0, &["check", "swapped.ecs"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && errors.contains("texture `green.png`"),
+        "{errors}"
+    );
+}
+
+/// What lets light through mixes with everything behind it, in any order.
+#[test]
+fn alpha_mixes_from_back_to_front() {
+    let fixture = fixture("mesh-alpha");
+    let entities = [
+        "back : DynamicMesh { position: {0, 0, -0.5} Solid: {} }\n",
+        "middle : DynamicMesh { Veil: {tint: #ff0000} }\n",
+        "front : DynamicMesh { position: {0, 0, 0.5} Veil: {tint: #0000ff} }\n",
+    ];
+    let source = |order: [usize; 3], alpha: &str, extra: &str| {
+        let entities: String = order.iter().map(|&i| entities[i]).collect();
+        format!(
+            "{PLATE}
+surface Solid() {{ return Material {{color: #00ff00}}; }}
+surface Veil(tint: Color = #ffffff) {{ mut m = Material {{color: tint}}; {alpha} return m; }}
+{entities}{extra}
+system build in Startup {{ for &mut m: MeshData {{ plate(&mut m); }} }}"
+        )
+    };
+    let half = "m.alpha = 0.5;";
+    let Some(image) = shot(&fixture.0, "sorted", &source([0, 1, 2], half, ""), "3") else {
+        return;
+    };
+    let [r, g, b] = pixel(&image, 100, 100);
+    assert!(r > 40 && g > 40 && b > 100 && b > r, "{r} {g} {b}");
+    let other = shot(&fixture.0, "reversed", &source([2, 1, 0], half, ""), "3").unwrap();
+    assert!(image == other, "the order of the entities shows");
+    // Without `alpha`, the nearest hides the others.
+    let solid = shot(&fixture.0, "solid", &source([2, 1, 0], "", ""), "3").unwrap();
+    assert_eq!(pixel(&solid, 100, 100)[..2], [0, 0]);
+    // The other path of the renderer.
+    let glow = "Sphere { position: {0, 0, -0.2} scale: {0.3, 0.3, 0.3} Bloom: {color: #ffffff, intensity: 2} }";
+    let bright = shot(&fixture.0, "glow", &source([1, 0, 2], half, glow), "3").unwrap();
+    let [r, g, b] = pixel(&bright, 70, 70);
+    assert!(r > 40 && g > 40 && b > 100, "{r} {g} {b}");
+    assert!(pixel(&bright, 100, 100)[1] > g, "the glow shows through");
+}
+
+/// Far contours keep their width, the edge of a drawn shadow moves.
+#[test]
+fn contours_and_shadows_follow_the_drawing() {
+    let fixture = fixture("mesh-drawing");
+    let source = |outline: &str, limit: &str| {
+        format!(
+            "{PLATE}
+surface Paper() {{ return Material {{color: #ffffff, toon: 1, limit: {limit}, shade: #000000}}; }}
+clay : DynamicMesh {{ Paper: {{}} {outline} }}
+system build in Startup {{ if let &mut m = clay[MeshData] {{
+    plate(&mut m);
+    m.uvs.clear(); m.points.push(Vec3 {{0, 0, -1}});
+    m.faces.push([1, 0, 4]); m.faces.push([2, 1, 4]); m.faces.push([3, 2, 4]); m.faces.push([0, 3, 4]);
+}} }}"
+        )
+        .replace("ambient: 1 intensity: 0", "ambient: 0 rotation: {0, 90deg, 0}")
+    };
+    let thin =
+        |pixels: u32| format!("Outline: {{color: #ff0000, width: 0.0001, pixels: {pixels}}}");
+    let red = |image: &[u8]| {
+        let line = (0..100).map(|x| pixel(image, x, 100));
+        line.filter(|c| c[0] > 200 && c[1] < 60).count()
+    };
+    let Some(none) = shot(&fixture.0, "none", &source(&thin(0), "0"), "3") else {
+        return;
+    };
+    assert!(red(&none) <= 1);
+    let six = shot(&fixture.0, "six", &source(&thin(6), "0"), "3").unwrap();
+    // The normals lean at the corners, which narrows the line a little.
+    assert!((3..=6).contains(&red(&six)), "{}", red(&six));
+    let dark = pixel(&none, 100, 100)[0];
+    let lit = shot(&fixture.0, "lit", &source(&thin(0), "1"), "3").unwrap();
+    assert!(pixel(&lit, 100, 100)[0] > dark + 60, "{dark}");
+}
+
+/// The scene hears only what no control took, and handles follow the mouse.
+#[test]
+fn the_scene_and_the_controls_share_the_mouse() {
+    let fixture = fixture("scene-input");
+    let libs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scenes/libs");
+    let libs = libs.canonicalize().unwrap();
+    let mut manifest = String::from("[dependencies]\n");
+    for name in ["curve", "orbit", "handles"] {
+        let file = format!("{name}.ecs");
+        fs::copy(libs.join(name).join(&file), fixture.0.join(&file)).unwrap();
+        manifest += &format!(
+            "{name} = \"./{file}\"
+"
+        );
+    }
+    fs::write(fixture.0.join("recs.toml"), manifest).unwrap();
+    let source = r#"
+use orbit;
+use handles;
+use curve;
+use ui;
+window : Window { size: {640, 480}
+  camera : Camera3d { Orbit: {target: {0, 0, 0}, distance: 4, pitch: 0} }
+  screen : Root { background: #00000000 Panel { position: Absolute left: 10 top: 10 width: 100 Button { label: "Hi" on Activate { println("button"); } } } }
+}
+knob : Sphere { Handle scale: 0.2
+  on HandleMoved(e) { if e.ray.direction.x > 0.05 { moved = true; } }
+  on HandleReleased { println("released {moved}"); }
+  on HandleRemoved { println("removed"); }
+}
+mut moved = false;
+system Lock after UseHandles before OrbitCamera { if let &mut o = window.camera[Orbit] { o.locked = handle_held; } }
+system Tell {
+    if scene_pressed(window, MouseButton.Left) { println("scene"); }
+    if scene_wheel(window) != 0 { println("wheel"); }
+}
+system Curves in Startup {
+    mut c = Curve {};
+    for i in 0..3 { c.points.push(Vec2 {i as f32 * 10, if i == 1 { 5 } else { 0 }}); }
+    println("{curve_at(&c, 10)} {curve_at(&c, 9) <= 5} {curve_insert(&mut c, Vec2 {5, 3})} {c.points.count}");
+    curve_move(&mut c, 1, Vec2 {99, 1}, 1);
+    println("{c.points[1].x}");
+}
+"#;
+    fs::write(fixture.0.join("mouse.ecs"), source).unwrap();
+    let script = "3:MouseLeft@50,35 8:Move@320,240 10-14:MouseLeft@320,240 12-14:Move@400,240 18:MouseLeft@600,460 22:Wheel@1 26:MouseRight@320,240";
+    let output = recs(
+        &fixture.0,
+        &[
+            "run",
+            "mouse.ecs",
+            "--ticks",
+            "30",
+            "--input",
+            script,
+            "--screenshot",
+            "x.png",
+        ],
+    );
+    let errors = String::from_utf8_lossy(&output.stderr);
+    if errors.contains("Vulkan") || errors.contains("SDL 3.4") {
+        return;
+    }
+    assert!(output.status.success(), "{errors}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text,
+        "5 true 1 4\n9\nbutton\nscene\nreleased true\nscene\nwheel\nremoved\n"
+    );
+}
+
+#[test]
+fn a_parallel_body_checks_the_loans_of_its_function() {
+    let fixture = fixture("parallel-loans");
+    fs::write(
+        fixture.0.join("bag.ecs"),
+        r#"
+struct Sculpt(k: f32 = 2)
+struct Piece(points: Buffer<f32> = [])
+mut out: Buffer<f32> = [];
+mut piece: Piece = Piece {};
+mut sculpt: Sculpt = Sculpt {};
+fn one(s: &Sculpt, x: f32) -> f32 { return x * s.k; }
+fn work(m: &mut Piece, s: &Sculpt) {
+    let count = m.points.count;
+    out.clear();
+    for i in 0..count { out.push(0); }
+    parallel for i in 0..count { out[i] = one(&s, m.points[i]); }
+    for i in 0..count { m.points[i] = out[i]; }
+}
+system Go in Startup {
+    for i in 0..1000 { piece.points.push(i as f32); }
+    mut c = copy(piece);
+    work(&mut c, &sculpt);
+    work(&mut piece, &sculpt);
+    println("{c.points[999]} {piece.points[500]}");
+}
+"#,
+    )
+    .unwrap();
+    let output = recs(&fixture.0, &["run", "bag.ecs", "-O0", "--ticks", "1"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1998 1000\n");
 }

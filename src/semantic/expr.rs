@@ -9,18 +9,27 @@ impl Checker<'_, '_> {
             Type::AudioClip => "audio clip",
             Type::AvatarModel => "avatar model",
             Type::MeshFile => "mesh file",
+            Type::Texture => "texture",
             _ => "animation clip",
         };
         let mut path = String::new();
         for part in self.ast.parts(parts) {
-            let text = part.text(self.source).ok_or_else(|| {
-                format!("{name} requires a path literal without interpolation")
-            })?;
+            let text = part
+                .text(self.source)
+                .ok_or_else(|| format!("{name} requires a path literal without interpolation"))?;
             path.push_str(&text);
         }
         if path.is_empty() {
             return Err(format!("{name} requires a nonempty path"));
         }
+        // One shape of a model: `body.glb#Hair`.
+        let shape = match path.rfind(".glb#") {
+            Some(at) if ty == Type::MeshFile => {
+                let shape = path.split_off(at + 4);
+                Some(shape[1..].to_owned())
+            }
+            _ => None,
+        };
         let base = self.source.path_at(span.start as usize);
         let resolved = base
             .parent()
@@ -28,7 +37,7 @@ impl Checker<'_, '_> {
             .join(&path)
             .canonicalize()
             .map_err(|error| format!("cannot resolve {kind} `{path}`: {error}"))?;
-        if let Some(&id) = self.asset_paths.get(&(ty, resolved.clone())) {
+        if let Some(&id) = self.asset_paths.get(&(ty, resolved.clone(), shape.clone())) {
             return Ok(id);
         }
         let context = |error| format!("{kind} `{path}`: {error}");
@@ -48,9 +57,14 @@ impl Checker<'_, '_> {
                 self.hir.avatar_models.len()
             }
             Type::MeshFile => {
-                let mesh = gltf::load(&resolved).map_err(context)?;
+                let mesh = gltf::load(&resolved, shape.as_deref()).map_err(context)?;
                 self.hir.mesh_files.push(mesh);
                 self.hir.mesh_files.len()
+            }
+            Type::Texture => {
+                let picture = texture::load(&resolved).map_err(context)?;
+                self.hir.textures.push(picture);
+                self.hir.textures.len()
             }
             _ => {
                 let clip = avatar::animation(&resolved).map_err(context)?;
@@ -59,7 +73,7 @@ impl Checker<'_, '_> {
             }
         } as u32
             - 1;
-        self.asset_paths.insert((ty, resolved), id);
+        self.asset_paths.insert((ty, resolved, shape), id);
         Ok(id)
     }
 
@@ -398,8 +412,13 @@ impl Checker<'_, '_> {
             ),
             Expr::Number(number) => return self.number(span, number, expected, false),
             Expr::String(parts)
-                if let Some(ty @ (Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile)) =
-                    expected =>
+                if let Some(
+                    ty @ (Type::AudioClip
+                    | Type::AvatarModel
+                    | Type::AnimationClip
+                    | Type::MeshFile
+                    | Type::Texture),
+                ) = expected =>
             {
                 return match self.asset(span, parts, ty) {
                     Ok(id) => self.value(
@@ -500,7 +519,9 @@ impl Checker<'_, '_> {
                         if self.initial != Initial::Runtime {
                             self.world_read(span);
                         }
-                        if mutable {
+                        if mutable && matches!(ty, Type::Buffer(_)) {
+                            self.lend_buffer(span, value);
+                        } else if mutable {
                             self.writable(value);
                         } else if ty != Type::Error
                             && !matches!(self.get(value).place, Place::Addressable { .. })
@@ -749,7 +770,11 @@ impl Checker<'_, '_> {
                         self.error("E305", span, "unit has no equality operation");
                     }
                     if self.hir.owns_buffer(operand) {
-                        self.error("E305", span, "a value that owns a buffer has no equality operation");
+                        self.error(
+                            "E305",
+                            span,
+                            "a value that owns a buffer has no equality operation",
+                        );
                     }
                     Type::Bool
                 }
@@ -1312,6 +1337,20 @@ impl Checker<'_, '_> {
                 );
                 return self.index_value(name.span, base, |_, _| value);
             }
+            if let Some(&(base, mutable)) = self.scope.elements.get(&local) {
+                // The name's span belongs to the element alone: editors read types
+                // from spans.
+                self.hir.values[value.index()].span = self.get(base).span;
+                let base = self.repeated(base);
+                let item = self.index_value(name.span, base, |_, _| value);
+                if !mutable && let Place::Addressable { alias, .. } = self.get(item).place {
+                    self.hir.values[item.index()].place = Place::Addressable {
+                        mutable: false,
+                        alias,
+                    };
+                }
+                return item;
+            }
             if let Origin::Event(event) = descriptor.origin
                 && matches!(
                     self.ast.declaration(event).kind,
@@ -1515,7 +1554,7 @@ impl Checker<'_, '_> {
                     Operation::Buffer {
                         base,
                         op,
-                        argument: None,
+                        arguments: [None; 2],
                     },
                 );
             }
@@ -1533,10 +1572,12 @@ impl Checker<'_, '_> {
                 Place::Addressable {
                     mutable,
                     alias: true,
-                } if !matches!(ty, Type::Record(_) | Type::Array(_) | Type::Buffer(_)) => Place::Addressable {
-                    mutable,
-                    alias: false,
-                },
+                } if !matches!(ty, Type::Record(_) | Type::Array(_) | Type::Buffer(_)) => {
+                    Place::Addressable {
+                        mutable,
+                        alias: false,
+                    }
+                }
                 other => other,
             };
             return self.value(span, ty, place, Operation::Field(base, FieldId(index)));
@@ -1742,6 +1783,132 @@ impl Checker<'_, '_> {
         Some((candidates[0].0, values))
     }
 
+    /// The type of a path of variables, fields and elements, without effects.
+    /// `remove` is a command on an entity and a method of a buffer.
+    fn place_type(&self, id: ExprId) -> Option<Type> {
+        match self.ast.expression(id).kind {
+            Expr::Group(inner) => self.place_type(inner),
+            Expr::Name(name) => match self.scope.get(name.symbol) {
+                Some(local) => match self.scope.elements.get(&local) {
+                    Some(&(base, _)) => match self.get(base).ty {
+                        Type::Buffer(id) | Type::Array(id) => {
+                            Some(self.hir.arrays[id.index()].element)
+                        }
+                        _ => None,
+                    },
+                    None => Some(self.hir.locals[local.index()].ty),
+                },
+                None => self
+                    .find(name)
+                    .filter(|&id| matches!(self.ast.declaration(id).kind, Decl::Global { .. }))
+                    .and_then(|id| self.hir.declarations[id.index()].result),
+            },
+            Expr::Member { base, field } => {
+                let Some(Type::Record(owner)) = self.place_type(base) else {
+                    return None;
+                };
+                let &index = self.members.get(&(owner, field.symbol))?;
+                Some(self.hir.fields[index as usize].ty)
+            }
+            Expr::Index { base, .. } => match self.place_type(base)? {
+                Type::Buffer(id) | Type::Array(id) => Some(self.hir.arrays[id.index()].element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether a loop can name this place again for each of its elements:
+    /// nothing in its path can change meanwhile.
+    pub(super) fn repeatable(&self, id: ValueId) -> bool {
+        match self.get(id).operation {
+            Operation::Global(_) | Operation::Local(_) => true,
+            Operation::Field(base, _) => self.repeatable(base),
+            Operation::Index { base, index, .. } => {
+                self.repeatable(base)
+                    && match self.get(index).operation {
+                        Operation::Literal(_) => true,
+                        Operation::Local(local) => matches!(
+                            self.hir.locals[local.index()].place,
+                            Place::Addressable { mutable: false, .. }
+                        ),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// The same place in a new expression.
+    fn repeated(&mut self, id: ValueId) -> ValueId {
+        let mut value = self.get(id).clone();
+        value.operation = match value.operation {
+            Operation::Field(base, field) => Operation::Field(self.repeated(base), field),
+            Operation::Index {
+                base,
+                index,
+                checked,
+            } => Operation::Index {
+                base: self.repeated(base),
+                index: self.repeated(index),
+                checked,
+            },
+            other => other,
+        };
+        let id = ValueId(self.hir.values.len() as u32);
+        self.hir.values.push(value);
+        id
+    }
+
+    /// The callee can change the length of a buffer lent with `&mut`.
+    fn lend_buffer(&mut self, span: Span, base: ValueId) {
+        if !matches!(
+            self.get(base).place,
+            Place::Addressable { mutable: true, .. }
+        ) {
+            self.error("E306", span, "expected a mutable place");
+        }
+        if self.parallel_depth > 0 {
+            self.error(
+                "E315",
+                span,
+                "buffer structural mutation is forbidden inside a parallel for loop",
+            );
+        }
+        self.not_iterated(span, base);
+    }
+
+    fn not_iterated(&mut self, span: Span, base: ValueId) {
+        if self
+            .iterated
+            .iter()
+            .any(|&other| self.same_place(base, other))
+        {
+            self.error(
+                "E320",
+                span,
+                "a loop goes through this buffer: change its length after the loop",
+            );
+        }
+    }
+
+    fn same_place(&self, a: ValueId, b: ValueId) -> bool {
+        match (&self.get(a).operation, &self.get(b).operation) {
+            (Operation::Global(a), Operation::Global(b)) => a == b,
+            (Operation::Local(a), Operation::Local(b)) => a == b,
+            (&Operation::Field(a, f), &Operation::Field(b, g)) => f == g && self.same_place(a, b),
+            (
+                &Operation::Index {
+                    base: a, index: i, ..
+                },
+                &Operation::Index {
+                    base: b, index: j, ..
+                },
+            ) => self.same_place(a, b) && self.same_place(i, j),
+            _ => false,
+        }
+    }
+
     fn buffer_call(&mut self, span: Span, base: ExprId, field: Name, args: &[ExprId]) -> ValueId {
         use ir::BufferOp;
         let base = self.expression(base, None);
@@ -1752,18 +1919,29 @@ impl Checker<'_, '_> {
             }
             return self.bad(span);
         };
-        let (op, argument_type) = match self.spelling(field) {
-            "checked_end" => (BufferOp::CheckedEnd, Some(U32)),
-            "clear" => (BufferOp::Clear, None),
-            "push" => (BufferOp::Push, Some(self.hir.arrays[shape.index()].element)),
-            "reserve" => (BufferOp::Reserve, Some(U32)),
-            "truncate" => (BufferOp::Truncate, Some(U32)),
+        let element = self.hir.arrays[shape.index()].element;
+        let op = match self.spelling(field) {
+            "append" => BufferOp::Append,
+            "checked_end" => BufferOp::CheckedEnd,
+            "clear" => BufferOp::Clear,
+            "insert" => BufferOp::Insert,
+            "push" => BufferOp::Push,
+            "remove" => BufferOp::Remove,
+            "reserve" => BufferOp::Reserve,
+            "swap_remove" => BufferOp::SwapRemove,
+            "truncate" => BufferOp::Truncate,
             _ => {
                 self.error("E308", field.span, "unknown buffer method");
                 return self.bad(span);
             }
         };
-        if op.writes() && !matches!(self.get(base).place, Place::Addressable { mutable: true, .. }) {
+        let types = op.arguments(shape, element);
+        if op.writes()
+            && !matches!(
+                self.get(base).place,
+                Place::Addressable { mutable: true, .. }
+            )
+        {
             self.error("E306", self.get(base).span, "expected a mutable place");
         }
         if !op.writes() && !self.stored_buffer(base) {
@@ -1776,16 +1954,27 @@ impl Checker<'_, '_> {
                 "buffer structural mutation is forbidden inside a parallel for loop",
             );
         }
-        self.arity(span, args.len(), usize::from(argument_type.is_some()));
-        let argument = args
-            .first()
-            .zip(argument_type)
-            .map(|(&argument, ty)| self.owned(argument, Some(ty), true));
+        if op.writes() {
+            self.not_iterated(span, base);
+        }
+        self.arity(span, args.len(), types.iter().flatten().count());
+        let mut arguments = [None; 2];
+        for (index, (&argument, ty)) in args.iter().zip(types.into_iter().flatten()).enumerate() {
+            arguments[index] = Some(if op == BufferOp::Append {
+                self.argument(argument, Some(ty), Origin::Parameter(PassMode::Shared))
+            } else {
+                self.owned(argument, Some(ty), true)
+            });
+        }
         self.value(
             span,
             if op.writes() { Type::Unit } else { U32 },
             Place::Owned,
-            Operation::Buffer { base, op, argument },
+            Operation::Buffer {
+                base,
+                op,
+                arguments,
+            },
         )
     }
 
@@ -1845,10 +2034,11 @@ impl Checker<'_, '_> {
                 return self.buffer_call(span, base, field, args);
             }
             Expr::Member { base, field }
-                if matches!(
-                    self.spelling(field),
-                    "push" | "clear" | "truncate" | "reserve" | "checked_end"
-                ) && matches!(self.ast.expression(base).kind, Expr::Member { .. }) =>
+                if matches!(self.place_type(base), Some(Type::Buffer(_)))
+                    || matches!(
+                        self.spelling(field),
+                        "push" | "clear" | "truncate" | "reserve" | "checked_end"
+                    ) && matches!(self.ast.expression(base).kind, Expr::Member { .. }) =>
             {
                 return self.buffer_call(span, base, field, args);
             }
@@ -2418,19 +2608,28 @@ impl Checker<'_, '_> {
         }
         // The mesh is built outside functions: a local cannot shape it.
         let mut names = Vec::new();
-        self.ast.names_in(extent.args.iter().map(|arg| arg.value), &mut names);
-        let local = names.iter().any(|name| self.scope.get(name.symbol).is_some());
+        self.ast
+            .names_in(extent.args.iter().map(|arg| arg.value), &mut names);
+        let local = names
+            .iter()
+            .any(|name| self.scope.get(name.symbol).is_some());
         let Some(value) = extent.value.filter(|_| !local) else {
-            self.diagnostics.push(extent.fault.as_deref().filter(|_| !local).cloned().unwrap_or_else(|| {
-                Diagnostic::new("E209", span, "the size of a mesh needs constant arguments")
-            }));
+            self.diagnostics.push(
+                extent
+                    .fault
+                    .as_deref()
+                    .filter(|_| !local)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Diagnostic::new("E209", span, "the size of a mesh needs constant arguments")
+                    }),
+            );
             return self.bad(span);
         };
         let first = self.hir.declarations[vector.index()].fields.start;
         let ty = Type::Float { bits: 32 };
-        let values = value.map(|v| {
-            self.value(span, ty, Place::Owned, Operation::Literal(Constant::F32(v)))
-        });
+        let values =
+            value.map(|v| self.value(span, ty, Place::Owned, Operation::Literal(Constant::F32(v))));
         let start = self.hir.record_fields.len() as u32;
         let fields = (first..).map(FieldId).zip(values);
         self.hir.record_fields.extend(fields);

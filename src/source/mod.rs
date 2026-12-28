@@ -35,6 +35,7 @@ pub(crate) struct SourceFile {
     pub imports_end: usize,
 }
 
+#[derive(Clone, Copy)]
 /// Borrows the original text. Line offsets are built only for rendering.
 pub struct Source<'a> {
     id: FileId,

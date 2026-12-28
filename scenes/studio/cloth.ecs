@@ -1,14 +1,19 @@
+use engine;
+use handles;
 use "./design.ecs";
 
-// Cloth: the triangles of the torso between two edges, off the skin, drawn
-// tight, then hems, cords and charms as tubes.
+// Cloth: the part of the torso between two edges, off the skin, drawn tight,
+// then hems, cords and charms as tubes.
 
 const AXIS: f32 = -0.008;      // z of the axis of the torso
 const OFF_SKIN: f32 = 0.0022;  // m
-const GUSSET: f32 = 0.011;     // m, half of the narrowest place between the legs
-const TIGHTEN: u32 = 14;
-const NOBODY: u32 = 4294967295;
+const GUSSET: f32 = 0.014;     // m, half of the narrowest place between the legs
+// Cloth can go from the ankles to the cut of the neck.
+const FORM_LOW: f32 = 0.09;
+const FORM_HIGH: f32 = 1.303;
 
+const LEAVES: Texture = "leaves.png"; // the print is its alpha, 9 cm wide
+const RIM: Color = #4c443c;
 surface Fabric(color: Color = #ffffff, trim: Color = #ffffff, pattern: u32 = 0, tone: f32 = 0.85) {
     let size: f32 = 0.022;
     let x = p.uv.x / size;
@@ -25,699 +30,724 @@ surface Fabric(color: Color = #ffffff, trim: Color = #ffffff, pattern: u32 = 0, 
     let mark = if pattern == 1 { stripes }
         else if pattern == 2 { 1 - smooth(dot_edge, soft) }
         else if pattern == 3 { (stripes + columns) * 0.5 }
+        else if pattern == 4 { sample(LEAVES, p.uv, 1 / 0.09).alpha }
         else { 0 };
-    return Material {color: lerp(color, trim, mark), toon: tone, shade: #a89cb0};
+    return Material {color: lerp(color, trim, mark), toon: tone, shade: #a89cb0, rim: RIM};
 }
 // The color of the points: hems, cords and charms.
 surface Trim(tone: f32 = 0.85) { return Material {color: p.color, toon: tone, shade: #a89cb0}; }
 surface Dummy(color: Color = #b7a99c, tone: f32 = 0.85) {
-    return Material {color: color, toon: tone, shade: #a597a4};
+    return Material {color: color, toon: tone, shade: #a597a4, limit: 0.08, rim: RIM};
 }
 const fn smooth(v: f32, soft: f32) -> f32 {
     let t = clamp(v / soft * 0.5 + 0.5, 0, 1);
     return t * t * (3 - 2 * t);
 }
 
-body : DynamicMesh { Dummy: {} Outline: {color: #57474d, width: 0.0014} MeshPose: {} }
-top_cloth : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} MeshPose: {} }
-bottom_cloth : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} MeshPose: {} }
-trims : DynamicMesh { Trim: {} Outline: {color: #3a2f3c, width: 0.0008} MeshPose: {} }
-// The torso without arms. The mouse points at `shell`. `core` shows its faces to
-// the axis: a ray from there finds the skin at an angle and a height.
-shell : DynamicMesh { Visible: {shown: false} }
-core : DynamicMesh { Visible: {shown: false} }
+body : DynamicMesh { Dummy: {} Outline: {color: #57474d, width: 0.0014} }
+top_cloth : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} }
+bottom_cloth : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} }
+stockings : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} }
+sleeves : DynamicMesh { Fabric: {} Outline: {color: #3a2f3c, width: 0.0012} }
+hems : DynamicMesh { Trim: {} Outline: {color: #3a2f3c, width: 0.0008} }
+trims : DynamicMesh { Trim: {} Outline: {color: #3a2f3c, width: 0.0008} }
+shell : DynamicMesh { HandleWall Visible: {shown: false} }
 
-// The torso, then the piece being cut.
-mut skin: Buffer<Vec3> = [];
-mut skin_out: Buffer<Vec3> = [];
-mut skin_joints: Buffer<[u16; 4]> = [];
-mut skin_weights: Buffer<[f32; 4]> = [];
-mut skin_faces: Buffer<[u32; 3]> = [];
-mut at: Buffer<Vec3> = [];
-mut out: Buffer<Vec3> = [];
-mut joints: Buffer<[u16; 4]> = [];
-mut weights: Buffer<[f32; 4]> = [];
-mut faces: Buffer<[u32; 3]> = [];
-mut old_faces: Buffer<[u32; 3]> = [];
-mut place: Buffer<f32> = [];
-// Lists of sides, by their first point.
-struct Side(to: u32, made: u32, next: u32)
-mut sides: Buffer<Side> = [];
-mut first_side: Buffer<u32> = [];
-mut arm: Buffer<bool> = [];
-mut renamed_to: Buffer<u32> = [];
-mut rim_from: Buffer<u32> = [];
-mut rim_to: Buffer<u32> = [];
-mut spot: Buffer<Vec3> = [];
-mut sums: Buffer<Vec3> = [];
-mut shares: Buffer<f32> = [];
+// The form as written, the torso alone as written, and the torso as the figure
+// bends it. Edges are cut on the second, which never changes.
+mut written: MeshData = MeshData {};
+mut form: MeshData = MeshData {};
+mut torso: MeshData = MeshData {};
+mut sculpt: Sculpt = Sculpt {};
+mut fits: u32 = 0;
+mut arm_bone: Buffer<bool> = [];
+mut arm_joint: Vec3 = Vec3 {}; // the left shoulder, as written
+mut arm_share: Buffer<f32> = []; // of each point of `written`
 
+const TURN: f32 = 0.0022; // m of cloth for a degree
 fn angle_of(p: Vec3) -> f32 { return atan2(abs(p.x), p.z - AXIS) * 57.29578; }
 
-system load_body in Startup {
+// The height that places use. Over the shoulders the skin is almost level: there it
+// also grows towards the neck.
+const LEVEL: f32 = 1.2; // m, both are the same up to here
+fn rise_of(p: Vec3) -> f32 {
+    let far = sqrt(p.x * p.x + (p.z - AXIS) * (p.z - AXIS));
+    return p.y + clamp((p.y - 1.23) / 0.03, 0, 1) * max(0.11 - far, 0);
+}
+// Above `LEVEL`, rays leave one place upwards. For each angle, the height that each meets.
+const TILTS: u32 = 60;
+const SPREADS: u32 = 61;
+const TILT: f32 = 0.0261799; // 1.5 degrees
+mut rises: Buffer<f32> = [];
+fn ray_up(turn: f32, tilt: f32) -> Ray3d {
+    return Ray3d {Vec3 {0, LEVEL, AXIS}, Vec3 {sin(turn) * cos(tilt), sin(tilt), cos(turn) * cos(tilt)}, true};
+}
+fn learn_shoulders() {
+    rises.clear();
+    for a in 0..SPREADS {
+        for k in 0..TILTS {
+            let hit = shape_hit(&form, ray_up(a as f32 * 3 / 57.29578, k as f32 * TILT));
+            rises.push(if hit.hit { rise_of(copy(hit.position)) } else { -1 });
+        }
+    }
+}
+// The tilt of the ray that meets this height, or less than zero. Above the cut of the neck, the last one.
+fn tilt_at(column: u32, height: f32) -> f32 {
+    mut last: f32 = -1;
+    for k in 0..TILTS {
+        let here = rises[column * TILTS + k];
+        if here < 0 { continue; }
+        if here >= height {
+            if last < 0 { return if here - height < 0.004 { k as f32 } else { -1 }; }
+            let prior = rises[column * TILTS + last as u32];
+            return lerp(last, k as f32, (height - prior) / max(here - prior, 0.00001));
+        }
+        last = k as f32;
+    }
+    return last;
+}
+
+// An arm that comes down takes the skin around it along little by little: a sudden change
+// would fold the skin and the cloth under the arm.
+const SHARE_ROUNDS: u32 = 40;
+fn even_shares() {
+    mut sums: Buffer<f32> = [];
+    mut counts: Buffer<f32> = [];
+    for i in 0..arm_share.count { sums.push(0); counts.push(0); }
+    for round in 0..SHARE_ROUNDS {
+        for i in 0..arm_share.count { sums[i] = arm_share[i]; counts[i] = 1; }
+        for face in written.faces {
+            let a = face[0];
+            let b = face[1];
+            let c = face[2];
+            let all = arm_share[a] + arm_share[b] + arm_share[c];
+            sums[a] += all - arm_share[a]; counts[a] += 2;
+            sums[b] += all - arm_share[b]; counts[b] += 2;
+            sums[c] += all - arm_share[c]; counts[c] += 2;
+        }
+        for i in 0..arm_share.count { arm_share[i] = sums[i] / counts[i]; }
+    }
+}
+system LoadBody in Startup {
     let file: MeshFile = "body.glb";
-    if let &mut m = body[MeshData] {
-        load_mesh(&mut m, file);
-        mut i: u32 = 0;
-        let left = mesh_bone(file, "J_Bip_L_UpperArm");
-        let right = mesh_bone(file, "J_Bip_R_UpperArm");
-        while i < m.bones.count {
-            let parent = m.bones[i].parent;
-            mut is_arm = i == left || i == right;
-            if parent != NO_BONE { is_arm = is_arm || arm[parent]; }
-            arm.push(is_arm);
-            i += 1;
-        }
-        renamed_to.clear();
-        i = 0;
-        while i < m.points.count {
-            mut share: f32 = 0;
-            mut k: u32 = 0;
-            while k < 4 {
-                if arm[m.joints[i][k] as u32] { share += m.weights[i][k]; }
-                k += 1;
-            }
-            if share < 0.45 && m.points[i].y > 0.68 && m.points[i].y < 1.3 {
-                renamed_to.push(skin.count);
-                skin.push(copy(m.points[i]));
-                skin_out.push(copy(m.normals[i]));
-                skin_joints.push(copy(m.joints[i]));
-                skin_weights.push(copy(m.weights[i]));
-            } else { renamed_to.push(NOBODY); }
-            i += 1;
-        }
-        i = 0;
-        while i < m.faces.count {
-            let a = renamed_to[m.faces[i][0]];
-            let b = renamed_to[m.faces[i][1]];
-            let c = renamed_to[m.faces[i][2]];
-            if a != NOBODY && b != NOBODY && c != NOBODY { skin_faces.push([a, b, c]); }
-            i += 1;
-        }
+    load_mesh(&mut written, file);
+    for i, bone in written.bones {
+        mut is_arm = i == mesh_bone(file, "J_Bip_L_UpperArm") || i == mesh_bone(file, "J_Bip_R_UpperArm");
+        if bone.parent != NO_BONE { is_arm = is_arm || arm_bone[bone.parent]; }
+        arm_bone.push(is_arm);
     }
-    if let &mut s = shell[MeshData] { fill_torso(&mut s, false); }
-    if let &mut c = core[MeshData] { fill_torso(&mut c, true); }
-    for id: entity, &mut m: MeshData, MeshPose {
-        if id != body {
-            if let from = body[MeshData] {
-                mut i: u32 = 0;
-                while i < from.bones.count { m.bones.push(copy(from.bones[i])); i += 1; }
-            }
-        }
+    let left = mesh_bone(file, "J_Bip_L_UpperArm");
+    let right = mesh_bone(file, "J_Bip_R_UpperArm");
+    for i in 0..written.points.count {
+        mut share: f32 = 0;
+        for k in 0..4 { if arm_bone[written.joints[i][k] as u32] { share += written.weights[i][k]; } }
+        arm_share.push(share);
     }
+    even_shares();
+    mut at = Vec3 {};
+    mut bone = left;
+    while bone != NO_BONE {
+        let rest = copy(written.bones[bone].rest);
+        at = rest.position + rest.rotation * at;
+        bone = written.bones[bone].parent;
+    }
+    arm_joint = at;
+    // Only the arms move: two bones say it all, and new points on the edges stay smooth.
+    for i, share in arm_share {
+        let arm = (if written.points[i].x < 0 { right } else { left }) as u16;
+        written.joints[i] = [0, arm, 0, 0];
+        written.weights[i] = [1 - share, share, 0, 0];
+    }
+    form = copy(written);
+    mut keep: Buffer<f32> = [];
+    for i, p in form.points {
+        keep.push(min(0.45 - arm_share[i], min(p.y - FORM_LOW, FORM_HIGH - p.y)));
+        form.uvs.push(Vec2 {angle_of(copy(p)) * TURN, rise_of(copy(p))});
+    }
+    mesh_cut(&mut form, &keep);
+    learn_shoulders();
+    fit();
 }
-fn fill_torso(m: &mut MeshData, inside: bool) {
-    mut i: u32 = 0;
-    while i < skin.count { m.points.push(copy(skin[i])); i += 1; }
-    i = 0;
-    while i < skin_faces.count {
-        let f = copy(skin_faces[i]);
-        m.faces.push(if inside { [f[0], f[2], f[1]] } else { [f[0], f[1], f[2]] });
-        i += 1;
+system Refit when changed (Design.figure, arms) { fit(); }
+fn fit() {
+    if written.points.count == 0 { return; }
+    let file: MeshFile = "body.glb";
+    sculpt = sculpt_of(&Design.figure);
+    torso = copy(form);
+    shape(&mut torso);
+    if let &mut m = body[MeshData] { m = copy(written); shape(&mut m); }
+    if let &mut s = shell[MeshData] { s = copy(torso); }
+    fits += 1;
+}
+// From the written form to the form that wears the cloth: the figure, then the arms come
+// down. Cloth and cords are laid on the result, so nothing bends them later.
+mut arms: f32 = 48;
+fn shape(m: &mut MeshData) {
+    sculpt_mesh(&mut m, &sculpt);
+    for i in 0..m.points.count {
+        let share = share_of(&m.joints[i], &m.weights[i]);
+        if share == 0 { continue; }
+        let to = lowered(copy(m.points[i]), copy(m.normals[i]), share);
+        m.points[i] = copy(to.position);
+        m.normals[i] = copy(to.normal);
     }
+    m.bones.clear();
+    m.joints.clear();
+    m.weights.clear();
+}
+fn share_of(joints: &[u16; 4], weights: &[f32; 4]) -> f32 {
+    mut share: f32 = 0;
+    for k in 0..4 { if joints[k] != 0 { share += weights[k]; } }
+    return share;
+}
+// Around the axis of the shoulder that points forward.
+fn lowered(p: Vec3, n: Vec3, share: f32) -> Placed {
+    let side: f32 = if p.x < 0 { -1 } else { 1 };
+    let joint = Vec3 {(arm_joint.x + sculpt.shoulder) * side, arm_joint.y, arm_joint.z};
+    let half = arms / 57.29578 * -0.5 * side;
+    let turned = Quat {0, 0, sin(half), cos(half)} * (p - joint) + joint;
+    return Placed {lerp(p, turned, share), Quat {0, 0, sin(half * share), cos(half * share)} * n};
 }
 
-// The skin at an angle and a height.
-struct SkinPlace(found: bool = false, position: Vec3 = Vec3 {}, out: Vec3 = Vec3 {0, 0, 1}, point: u32 = 0)
-fn skin_at(angle: f32, height: f32) -> SkinPlace {
+// The skin at a place of the form: as written, then as it is worn.
+struct SkinPlace(found: bool = false, at: MeshPoint = MeshPoint {})
+fn form_at(angle: f32, height: f32) -> SkinPlace {
     let turn = angle / 57.29578;
-    let way = Vec3 {sin(turn), 0, cos(turn)};
-    let hit = mesh_hit(core, Ray3d {Vec3 {0, height / 1000, AXIS}, copy(way)});
-    if !hit.hit { return SkinPlace {}; }
-    return SkinPlace {true, copy(hit.position), hit.normal * -1, skin_faces[hit.face][0]};
-}
-
-// The height of an edge: a smooth curve through its points, level at the
-// middle of the body.
-struct EdgeSpan(first: u32 = 0, count: u32 = 0)
-fn edge_span(piece: u32, edge: u32) -> EdgeSpan {
-    mut span = EdgeSpan {};
-    mut i: u32 = 0;
-    while i < Design.points.count {
-        if Design.points[i].piece == piece && Design.points[i].edge == edge {
-            if span.count == 0 { span.first = i; }
-            span.count += 1;
-        }
-        i += 1;
+    if height / 1000 > LEVEL && rises.count > 0 {
+        let around = abs(angle - floor(angle / 360 + 0.5) * 360) / 3;
+        let column = min(around as u32, SPREADS - 2);
+        let a = tilt_at(column, height / 1000);
+        let b = tilt_at(column + 1, height / 1000);
+        if a < 0 && b < 0 { return SkinPlace {}; }
+        let tilt = if a < 0 { b } else if b < 0 { a } else { lerp(a, b, around - column as f32) };
+        let hit = shape_hit(&form, ray_up(turn, tilt * TILT));
+        return SkinPlace {hit.hit, mesh_at(&form, &hit)};
     }
-    return span;
+    let hit = shape_hit(&form, Ray3d {Vec3 {0, height / 1000, AXIS}, Vec3 {sin(turn), 0, cos(turn)}, true});
+    return SkinPlace {hit.hit, mesh_at(&form, &hit)};
 }
-fn edge_slope(span: &EdgeSpan, i: u32) -> f32 {
-    let here = Design.points[i].angle;
-    if here <= 0 || here >= 180 { return 0; }
-    let a = if i > span.first { i - 1 } else { i };
-    let b = if i + 1 < span.first + span.count { i + 1 } else { i };
-    let run = Design.points[b].angle - Design.points[a].angle;
-    if run <= 0.01 { return 0; }
-    return (Design.points[b].height - Design.points[a].height) / run;
+fn bent(place: SkinPlace) -> SkinPlace {
+    mut out = place;
+    let moved = sculpt_place(&sculpt, copy(out.at.position), copy(out.at.normal));
+    let to = lowered(copy(moved.position), copy(moved.normal), share_of(&out.at.joints, &out.at.weights));
+    out.at.position = copy(to.position);
+    out.at.normal = copy(to.normal);
+    out.at.weights = [0, 0, 0, 0];
+    return out;
 }
-fn edge_height(span: &EdgeSpan, angle: f32) -> f32 {
-    if span.count == 0 { return 0; }
-    let last = span.first + span.count - 1;
-    if angle <= Design.points[span.first].angle { return Design.points[span.first].height; }
-    if angle >= Design.points[last].angle { return Design.points[last].height; }
-    mut i = span.first;
-    while Design.points[i + 1].angle < angle { i += 1; }
-    let run = max(Design.points[i + 1].angle - Design.points[i].angle, 0.01);
-    let t = (angle - Design.points[i].angle) / run;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    return Design.points[i].height * (2 * t3 - 3 * t2 + 1) + Design.points[i + 1].height * (3 * t2 - 2 * t3)
-        + edge_slope(&span, i) * run * (t3 - 2 * t2 + t) + edge_slope(&span, i + 1) * run * (t3 - t2);
-}
+fn skin_at(angle: f32, height: f32) -> SkinPlace { return bent(form_at(angle, height)); }
 
-fn list_side(from: u32, to: u32, made: u32) {
-    sides.push(Side {to, made, first_side[from]});
-    first_side[from] = sides.count - 1;
-}
-fn find_side(from: u32, to: u32) -> u32 {
-    mut i = first_side[from];
-    while i != NOBODY {
-        if sides[i].to == to { return sides[i].made; }
-        i = sides[i].next;
+// The edges and the flat cloth of the pieces: `whole` before its openings, which the
+// figure does not change, and `cloth` with them. `skin` is where its points are worn.
+struct Piece(upper: Curve = Curve {}, lower: Curve = Curve {}, right_upper: Curve = Curve {}, right_lower: Curve = Curve {}, whole: MeshData = MeshData {}, edges: u32 = 0,
+             cloth: MeshData = MeshData {}, skin: Buffer<Vec3>, cuts: u32 = 0)
+mut top_piece: Piece = Piece {};
+mut bottom_piece: Piece = Piece {};
+
+fn heights(c: &Curve, out: &mut Buffer<f32>) { for i in 0..182 { out.push(curve_at(&c, i as f32) / 1000); } }
+// Openings are drawn on the form as it is worn, so that a circle is round there. `right`
+// and `up` lie on the skin at the middle, `round` is how far that is from the axis.
+struct Opening(hole: Hole, reach: f32, written: Vec3, middle: Vec3, right: Vec3, up: Vec3, out_of: Vec3, round: f32)
+mut openings: Buffer<Opening> = [];
+mut cuts_due: u32 = 0;
+mut holes_read: u32 = 0;
+system Openings when changed (hole_edits, fits) after Refit {
+    if Design.holes.count > 0 || holes_read != hole_edits { cuts_due += 1; }
+    holes_read = hole_edits;
+    openings.clear();
+    for hole in Design.holes {
+        // Between the legs no skin faces the axis: the closest above does.
+        mut higher: f32 = 0;
+        mut skin = skin_at(hole.at.x, hole.at.y);
+        while !skin.found && higher < 200 { higher += 4; skin = skin_at(hole.at.x, hole.at.y + higher); }
+        if !skin.found { continue; }
+        mut out_of = copy(skin.at.normal);
+        mut middle = copy(skin.at.position);
+        middle.y -= higher / 1000;
+        if abs(hole.at.x) < 0.5 || abs(abs(hole.at.x) - 180) < 0.5 { out_of.x = 0; middle.x = 0; }
+        out_of = normalize(out_of);
+        let across = cross(Vec3 {0, 1, 0}, out_of);
+        let right = if dot(across, across) > 0.0001 { normalize(across) } else { Vec3 {1, 0, 0} };
+        let round = max(sqrt(middle.x * middle.x + (middle.z - AXIS) * (middle.z - AXIS)), 0.05);
+        openings.push(Opening {copy(hole), length(hole.size) / 2000 + 0.03, copy(form_at(hole.at.x, hole.at.y + higher).at.position), middle, copy(right), cross(out_of, right), copy(out_of), round});
     }
-    return NOBODY;
 }
-fn no_sides() {
-    sides.clear();
-    first_side.clear();
-    mut i: u32 = 0;
-    while i < at.count { first_side.push(NOBODY); i += 1; }
+// Where a place of the skin is from the middle of an opening, in metres, before its turn.
+fn from_middle(o: &Opening, p: Vec3) -> Vec2 {
+    let d = p - o.middle;
+    return Vec2 {atan2(dot(d, o.right), o.round + dot(d, o.out_of)) * o.round, dot(d, o.up)};
+}
+// About the distance to a heart, 0.56 wide on each side and 1.09 high: a disk around
+// (0.27, 0.8), and what is between the middle and the side that goes from the tip at 0 to
+// where it touches the disk.
+fn heart(x: f32, y: f32) -> f32 {
+    let disk = sqrt((x - 0.27) * (x - 0.27) + (y - 0.8) * (y - 0.8)) - 0.29;
+    let below = max(max(x * 0.7799 - y * 0.6259, x * 0.6259 + y * 0.7799 - 0.7929), y - 0.8);
+    return min(disk, below);
+}
+// How far a place of the skin is outside an opening, about in metres. `x` goes to its right.
+fn outside(o: &Opening, side: f32, p: Vec3) -> f32 {
+    let hole = o.hole;
+    let seen = Vec3 {p.x * side, p.y, p.z};
+    let apart = distance(copy(seen), copy(o.middle)) - o.reach;
+    if apart > 0 { return apart + 0.03; }
+    let at = from_middle(&o, seen);
+    let far = at.x;
+    let up = at.y;
+    let c = cos(hole.turn / 57.29578);
+    let s = sin(hole.turn / 57.29578);
+    let wide = max(abs(hole.size.x), 0.1) / 2000;
+    let high = max(abs(hole.size.y), 0.1) / 2000;
+    let x = abs(far * c - up * s) / wide;
+    let y = (far * s + up * c) / high;
+    let v = if hole.shape == HoleShape.Diamond { x + abs(y) - 1 }
+        else if hole.shape == HoleShape.Slit { max(abs(y) - 1, x - sqrt(max(1 - y * y, 0))) }
+        else if hole.shape == HoleShape.Drop { max(abs(y) - 1, x - sqrt(max(1 - y * y, 0)) * (0.75 - 0.5 * clamp(y, -1, 1))) }
+        else if hole.shape == HoleShape.Heart { heart(x * 0.56, (y + 1) * 0.545) / 0.56 }
+        else { sqrt(x * x + y * y) - 1 };
+    return v * min(wide, high);
+}
+// Splits the faces that have an edge near one of these points.
+const NO_POINT: u32 = 4294967295;
+struct Splits(first: Buffer<u32>, next: Buffer<u32>, other: Buffer<u32>, points: Buffer<MeshPoint>)
+fn split(m: &MeshData, s: &mut Splits, near: &Buffer<bool>, face: u32, a: u32, b: u32) -> u32 {
+    if !near[a] && !near[b] { return NO_POINT; }
+    let low = min(a, b);
+    let high = max(a, b);
+    mut i = s.first[low];
+    while i != NO_POINT { if s.other[i] == high { return m.points.count + i; } i = s.next[i]; }
+    i = s.points.count;
+    s.next.push(s.first[low]);
+    s.other.push(high);
+    s.first[low] = i;
+    let middle = MeshHit {hit: true, face: face, local: (m.points[a] + m.points[b]) * 0.5};
+    s.points.push(mesh_at(&m, &middle));
+    return m.points.count + i;
+}
+fn refine(m: &mut MeshData, near: &Buffer<bool>) {
+    mut s = Splits {};
+    for i in 0..m.points.count { s.first.push(NO_POINT); }
+    mut faces: Buffer<[u32; 3]> = [];
+    for i, f in m.faces {
+        let ab = split(&m, &mut s, &near, i, f[0], f[1]);
+        let bc = split(&m, &mut s, &near, i, f[1], f[2]);
+        let ca = split(&m, &mut s, &near, i, f[2], f[0]);
+        if ab != NO_POINT && bc != NO_POINT && ca != NO_POINT {
+            faces.push([ab, bc, ca]);
+            faces.push([f[0], ab, ca]);
+            faces.push([ab, f[1], bc]);
+            faces.push([ca, bc, f[2]]);
+        } else if ab != NO_POINT && bc != NO_POINT { halve(&mut faces, f[0], f[1], f[2], ab, bc); }
+        else if bc != NO_POINT && ca != NO_POINT { halve(&mut faces, f[1], f[2], f[0], bc, ca); }
+        else if ca != NO_POINT && ab != NO_POINT { halve(&mut faces, f[2], f[0], f[1], ca, ab); }
+        else { faces.push(copy(f)); }
+    }
+    for p in s.points {
+        m.points.push(copy(p.position));
+        m.normals.push(copy(p.normal));
+        m.uvs.push(copy(p.uv));
+        m.joints.push(copy(p.joints));
+        m.weights.push(copy(p.weights));
+    }
+    m.faces.clear();
+    m.faces.append(&faces);
+}
+fn halve(faces: &mut Buffer<[u32; 3]>, a: u32, b: u32, c: u32, ab: u32, bc: u32) {
+    faces.push([ab, b, bc]);
+    faces.push([a, ab, bc]);
+    faces.push([a, bc, c]);
+}
+// Below zero in an opening.
+fn hole_distance(p: Vec3) -> f32 {
+    mut v: f32 = 1;
+    for o in openings {
+        v = min(v, outside(&o, 1, copy(p)));
+        if o.hole.both { v = min(v, outside(&o, -1, copy(p))); }
+    }
+    return v;
+}
+// What a piece keeps of the form.
+struct Cutter(upper: Buffer<f32>, lower: Buffer<f32>, bottom: bool = false, start: f32 = 0, end: f32 = 180, half: f32 = 0, soft: f32 = 0)
+// About how far a place is inside the piece, in metres.
+fn inside(c: &Cutter, p: Vec3, uv: Vec2) -> f32 {
+    let angle = uv.x / TURN;
+    let k = min(angle as u32, 180) + if p.x < 0 { 182 } else { 0 };
+    let part = angle - floor(angle);
+    mut v = uv.y - lerp(c.lower[k], c.lower[k + 1], part);
+    if c.bottom {
+        // The strip between the legs joins the leg edges without a corner.
+        let apart = v - min(c.half - abs(p.x), p.y - (CROTCH - 5) / 1000 + max(c.half - GUSSET, 0) * 0.4);
+        v += 0.5 * (sqrt(apart * apart + c.soft * c.soft) - apart);
+    }
+    v = min(v, lerp(c.upper[k], c.upper[k + 1], part) - uv.y);
+    if c.start > 0 { v = min(v, (angle - c.start) * 0.002); }
+    if c.end < 180 { v = min(v, (c.end - angle) * 0.002); }
+    return v;
+}
+fn measure_cut(c: &Cutter, cloth: &MeshData, out: &mut Buffer<f32>) {
+    out.clear();
+    for i, p in cloth.points { out.push(inside(&c, copy(p), copy(cloth.uvs[i]))); }
+}
+fn cut(piece: &mut Piece, bottom: bool) {
+    mut c = Cutter {bottom: bottom, half: Design.between / 2000};
+    c.start = max(piece.upper.points[0].x, piece.lower.points[0].x);
+    c.end = min(piece.upper.points[piece.upper.points.count - 1].x, piece.lower.points[piece.lower.points.count - 1].x);
+    heights(&piece.upper, &mut c.upper);
+    heights(&piece.lower, &mut c.lower);
+    // Those of the right side follow.
+    heights(&piece.right_upper, &mut c.upper);
+    heights(&piece.right_lower, &mut c.lower);
+    c.soft = min(abs(c.half) * 0.5, 0.008) + max(c.half - GUSSET, 0) * 1.2;
+    piece.whole = copy(form);
+    mut keep: Buffer<f32> = [];
+    // Only the faces that the piece needs, then small ones along its edges.
+    measure_cut(&c, &piece.whole, &mut keep);
+    for i in 0..keep.count { keep[i] = keep[i] + 0.03; }
+    mesh_cut(&mut piece.whole, &keep);
+    for round in 0..2 {
+        mut near: Buffer<bool> = [];
+        measure_cut(&c, &piece.whole, &mut keep);
+        for v in keep { near.push(abs(v) < if round == 0 { 0.009 } else { 0.004 }); }
+        refine(&mut piece.whole, &near);
+    }
+    measure_cut(&c, &piece.whole, &mut keep);
+    mesh_cut(&mut piece.whole, &keep);
+    piece.edges += 1;
+}
+// The openings of a piece. They are few: only what is around them is measured again.
+fn open_up(piece: &mut Piece) {
+    piece.cloth = copy(piece.whole);
+    piece.cuts += 1;
+    if openings.count == 0 { return; }
+    mut keep: Buffer<f32> = [];
+    for round in 0..4 {
+        // The points that the last round made are the last ones.
+        measure_openings(&piece.cloth, &mut keep);
+        if round == 3 { break; }
+        mut near: Buffer<bool> = [];
+        mut some = false;
+        for v in keep { let close = abs(v) < if round == 0 { 0.009 } else if round == 1 { 0.004 } else { 0.002 }; near.push(close); some = some || close || v < 0; }
+        if !some { return; }
+        refine(&mut piece.cloth, &near);
+    }
+    mesh_cut(&mut piece.cloth, &keep);
+}
+fn measure_openings(cloth: &MeshData, keep: &mut Buffer<f32>) {
+    mut part = MeshData {};
+    mut at: Buffer<u32> = [];
+    for i in keep.count..cloth.points.count {
+        keep.push(1);
+        if !may_open(&cloth.points[i]) { continue; }
+        at.push(i);
+        part.points.push(copy(cloth.points[i]));
+        part.normals.push(copy(cloth.normals[i]));
+        part.joints.push(copy(cloth.joints[i]));
+        part.weights.push(copy(cloth.weights[i]));
+    }
+    if at.count == 0 { return; }
+    shape(&mut part);
+    for k, i in at { keep[i] = hole_distance(copy(part.points[k])); }
+}
+// The figure never takes a place of the written form twice as far from another.
+fn may_open(p: &Vec3) -> bool {
+    for o in openings {
+        let d = Vec3 {if o.hole.both { abs(p.x) - abs(o.written.x) } else { p.x - o.written.x }, p.y - o.written.y, p.z - o.written.z};
+        if dot(d, d) < o.reach * o.reach * 4 { return true; }
+    }
+    return false;
 }
 
-// The point where the side from `a`, kept, to `b` leaves the cloth.
-fn cross_side(a: u32, b: u32) -> u32 {
-    let known = find_side(a, b);
-    if known != NOBODY { return known; }
-    let t = clamp(place[a] / (place[a] - place[b]), 0.02, 0.98);
-    let made = at.count;
-    let p = lerp(at[a], at[b], t);
-    let n = normalize(lerp(out[a], out[b], t));
-    // The nearest end gives its bones: the ends are millimetres apart.
-    let near = if t < 0.5 { a } else { b };
-    let j = copy(joints[near]);
-    let w = copy(weights[near]);
-    at.push(p);
-    out.push(n);
-    joints.push(j);
-    weights.push(w);
-    list_side(a, b, made);
-    return made;
+// The cloth on the figure, off the skin, drawn tight.
+fn drape(piece: &mut Piece) -> MeshData {
+    mut cloth = worn(&piece.cloth);
+    piece.skin.clear();
+    piece.skin.append(&cloth.points);
+    mut floor: Buffer<MeshFloor> = [];
+    for i, p in cloth.points { floor.push(MeshFloor {copy(p), copy(cloth.normals[i]), OFF_SKIN}); }
+    mesh_relax(&mut cloth, &floor, 14);
+    return cloth;
 }
-// Keep the part of the faces where `place` is positive.
-fn trim_faces() {
-    no_sides();
-    old_faces.clear();
-    mut i: u32 = 0;
-    while i < faces.count { old_faces.push(copy(faces[i])); i += 1; }
-    faces.clear();
-    i = 0;
-    while i < old_faces.count {
-        let f = copy(old_faces[i]);
-        i += 1;
-        let ka = place[f[0]] > 0;
-        let kb = place[f[1]] > 0;
-        let kc = place[f[2]] > 0;
-        if ka && kb && kc { faces.push(f); }
-        else if ka || kb || kc {
-            // Turn the face until its lone point comes first.
-            let turn: u32 = if ka != kb && ka != kc { 0 } else if kb != ka && kb != kc { 1 } else { 2 };
-            let a = f[turn];
-            let b = f[(turn + 1) % 3];
-            let c = f[(turn + 2) % 3];
-            if place[a] > 0 {
-                let ab = cross_side(a, b);
-                let ac = cross_side(a, c);
-                faces.push([a, ab, ac]);
-            } else {
-                let ba = cross_side(b, a);
-                let ca = cross_side(c, a);
-                faces.push([ba, b, c]);
-                faces.push([ba, c, ca]);
+// Where the skin is.
+fn worn(flat: &MeshData) -> MeshData {
+    mut cloth = copy(flat);
+    shape(&mut cloth);
+    return cloth;
+}
+
+// The places of the edges as they are worn: cords hold to them.
+mut top_rim: Buffer<MeshPoint> = [];
+mut bottom_rim: Buffer<MeshPoint> = [];
+fn learn_rim(cloth: &MeshData, out: &mut Buffer<MeshPoint>) {
+    out.clear();
+    let rims = mesh_rims(&cloth);
+    for p in rims.points { out.push(mesh_point(&cloth, p)); }
+}
+// Hems follow the edges, and ruffles hang from them: `frill` is their depth, then the
+// length of a wave. Around a limb there is room everywhere.
+fn hem(m: &mut MeshData, cloth: entity, skin: &Buffer<Vec3>, look: &Look, frill: Vec2, limb: bool) {
+    let bordered = !limb && Design.borders.count > 0;
+    if look.hem <= 0 && frill.x == 0 && !bordered { return; }
+    if let &c = cloth[MeshData] {
+        let rims = mesh_rims(&c);
+        mut first: u32 = 0;
+        for end in rims.ends {
+            mut path: Buffer<TubeStop> = [];
+            mut owners: Buffer<u32> = [];
+            mut around: f32 = 0;
+            for i in first + 1..end { around += distance(copy(c.points[rims.points[i]]), copy(c.points[rims.points[i - 1]])); }
+            let step = min(HEM_STEP, around / 60);
+            for i in first..end {
+                mut at = mesh_point(&c, rims.points[i]);
+                // Points that are too close would twist the tube.
+                if path.count > 0 && distance(copy(at.position), copy(path[path.count - 1].at.position)) < step { continue; }
+                at.color = copy(look.trim);
+                // Between the legs there is no room for the whole width.
+                let room: f32 = if limb { 1 } else { max((abs(at.position.x) - 0.012) / 0.025, (at.uv.y - CROTCH / 1000 - 0.012) / 0.03) };
+                let width = max(look.hem, 0.01) / 1000 * lerp(0.15, 1, smooth(room * 2 - 1, 1));
+                path.push(TubeStop {at, width, min(width, 0.0016)});
+                owners.push(if bordered { border_of(copy(skin[rims.points[i]])) } else { NOWHERE });
             }
-        }
-    }
-}
-
-fn cut_piece(piece: u32) {
-    at.clear(); out.clear(); joints.clear(); weights.clear(); faces.clear();
-    mut i: u32 = 0;
-    while i < skin.count {
-        at.push(copy(skin[i]));
-        out.push(copy(skin_out[i]));
-        joints.push(copy(skin_joints[i]));
-        weights.push(copy(skin_weights[i]));
-        i += 1;
-    }
-    i = 0;
-    while i < skin_faces.count { faces.push(copy(skin_faces[i])); i += 1; }
-    let upper = edge_span(piece, UPPER);
-    let lower = edge_span(piece, LOWER);
-    if upper.count == 0 || lower.count == 0 { at.clear(); faces.clear(); rim_from.clear(); rim_to.clear(); return; }
-    let start = max(Design.points[upper.first].angle, Design.points[lower.first].angle);
-    let end = min(Design.points[upper.first + upper.count - 1].angle, Design.points[lower.first + lower.count - 1].angle);
-    mut step: u32 = 0;
-    while step < 4 {
-        if step < 2 || (step == 2 && start > 0) || (step == 3 && end < 180) {
-            place.clear();
-            i = 0;
-            while i < at.count {
-                let p = copy(at[i]);
-                let angle = angle_of(copy(p));
-                mut v: f32 = 0;
-                if step == 0 { v = edge_height(&upper, angle) / 1000 - p.y; }
-                else if step == 1 {
-                    v = p.y - edge_height(&lower, angle) / 1000;
-                    if piece == BOTTOM { v = max(v, min(GUSSET - abs(p.x), p.y - (CROTCH - 12) / 1000)); }
-                }
-                else if step == 2 { v = (angle - start) * 0.002; }
-                else { v = (end - angle) * 0.002; }
-                place.push(v);
-                i += 1;
-            }
-            trim_faces();
-        }
-        step += 1;
-    }
-    drop_unused();
-    find_rim();
-    tighten();
-}
-fn drop_unused() {
-    renamed_to.clear();
-    mut i: u32 = 0;
-    while i < at.count { renamed_to.push(NOBODY); i += 1; }
-    i = 0;
-    while i < faces.count {
-        renamed_to[faces[i][0]] = 0; renamed_to[faces[i][1]] = 0; renamed_to[faces[i][2]] = 0;
-        i += 1;
-    }
-    mut used: u32 = 0;
-    i = 0;
-    while i < at.count {
-        if renamed_to[i] != NOBODY {
-            renamed_to[i] = used;
-            at[used] = copy(at[i]);
-            out[used] = copy(out[i]);
-            joints[used] = copy(joints[i]);
-            weights[used] = copy(weights[i]);
-            used += 1;
-        }
-        i += 1;
-    }
-    at.truncate(used); out.truncate(used); joints.truncate(used); weights.truncate(used);
-    i = 0;
-    while i < faces.count {
-        let f = copy(faces[i]);
-        faces[i] = [renamed_to[f[0]], renamed_to[f[1]], renamed_to[f[2]]];
-        i += 1;
-    }
-}
-// A side with a face on one side only is on the rim.
-fn find_rim() {
-    no_sides();
-    mut i: u32 = 0;
-    while i < faces.count {
-        let f = copy(faces[i]);
-        list_side(f[0], f[1], 0); list_side(f[1], f[2], 0); list_side(f[2], f[0], 0);
-        i += 1;
-    }
-    rim_from.clear(); rim_to.clear();
-    i = 0;
-    while i < at.count { rim_from.push(NOBODY); rim_to.push(NOBODY); i += 1; }
-    i = 0;
-    while i < at.count {
-        mut s = first_side[i];
-        while s != NOBODY {
-            let to = sides[s].to;
-            if find_side(to, i) == NOBODY { rim_to[i] = to; rim_from[to] = i; }
-            s = sides[s].next;
-        }
-        i += 1;
-    }
-}
-// Cloth under tension: every point goes to the middle of its neighbors, but
-// never into the skin.
-fn tighten() {
-    spot.clear();
-    mut i: u32 = 0;
-    while i < at.count { spot.push(at[i] + out[i] * OFF_SKIN); i += 1; }
-    mut round: u32 = 0;
-    while round < TIGHTEN {
-        sums.clear(); shares.clear();
-        i = 0;
-        while i < at.count { sums.push(Vec3 {}); shares.push(0); i += 1; }
-        i = 0;
-        while i < at.count {
-            if rim_to[i] != NOBODY && rim_from[i] != NOBODY {
-                sums[i] = spot[rim_to[i]] + spot[rim_from[i]];
-                shares[i] = 2;
-            } else {
-                mut s = first_side[i];
-                while s != NOBODY {
-                    sums[i] = sums[i] + spot[sides[s].to];
-                    shares[i] += 1;
-                    s = sides[s].next;
-                }
-            }
-            i += 1;
-        }
-        i = 0;
-        while i < at.count {
-            if shares[i] > 0 {
-                let p = lerp(spot[i], sums[i] * (1 / shares[i]), 0.6);
-                let depth = dot(p - at[i], out[i]);
-                spot[i] = if depth < OFF_SKIN { p + out[i] * (OFF_SKIN - depth) } else { p };
-            }
-            i += 1;
-        }
-        round += 1;
-    }
-}
-fn show_piece(m: &mut MeshData) {
-    m.points.clear(); m.joints.clear(); m.weights.clear(); m.uvs.clear(); m.faces.clear();
-    mut i: u32 = 0;
-    while i < at.count {
-        m.points.push(copy(spot[i]));
-        m.joints.push(copy(joints[i]));
-        m.weights.push(copy(weights[i]));
-        m.uvs.push(Vec2 {angle_of(copy(at[i])) * 0.0022, at[i].y});
-        i += 1;
-    }
-    i = 0;
-    while i < faces.count { m.faces.push(copy(faces[i])); i += 1; }
-}
-
-// Tubes. `width` lies on the skin, `thick` stands on it.
-struct Stop(at: Vec3, out: Vec3, width: f32, thick: f32, joints: [u16; 4], weights: [f32; 4])
-const ROUND: u32 = 8;
-mut path: Buffer<Stop> = [];
-// The hems of each piece, kept while the other one changes.
-mut hems: Buffer<Stop> = [];
-struct HemLoop(piece: u32, first: u32, count: u32)
-mut hem_loops: Buffer<HemLoop> = [];
-mut kept_hems: Buffer<Stop> = [];
-mut kept_loops: Buffer<HemLoop> = [];
-
-fn tube(m: &mut MeshData, closed: bool, color: Color) {
-    let n = path.count;
-    if n < 2 { return; }
-    let base = m.points.count;
-    mut i: u32 = 0;
-    while i < n {
-        let a = if i > 0 { i - 1 } else if closed { n - 1 } else { 0 };
-        let b = if i + 1 < n { i + 1 } else if closed { 0 } else { i };
-        let along = path[b].at - path[a].at;
-        let side = cross(path[i].out, along);
-        let size = length(side);
-        let across = if size > 0.0000001 { side * (1 / size) } else { Vec3 {1, 0, 0} };
-        mut k: u32 = 0;
-        while k < ROUND {
-            let turn = k as f32 * 6.2831853 / ROUND as f32;
-            m.points.push(path[i].at + across * (path[i].width * cos(turn)) + path[i].out * (path[i].thick * sin(turn)));
-            m.colors.push(copy(color));
-            m.joints.push(copy(path[i].joints));
-            m.weights.push(copy(path[i].weights));
-            k += 1;
-        }
-        i += 1;
-    }
-    i = 0;
-    while i < n {
-        if i + 1 < n || closed {
-            let here = base + i * ROUND;
-            let there = base + ((i + 1) % n) * ROUND;
-            mut k: u32 = 0;
-            while k < ROUND {
-                let l = (k + 1) % ROUND;
-                m.faces.push([here + k, here + l, there + k]);
-                m.faces.push([here + l, there + l, there + k]);
-                k += 1;
-            }
-        }
-        i += 1;
-    }
-}
-
-fn keep_hems(piece: u32) {
-    kept_hems.clear(); kept_loops.clear();
-    mut l: u32 = 0;
-    while l < hem_loops.count {
-        let ring = copy(hem_loops[l]);
-        if ring.piece != piece {
-            kept_loops.push(HemLoop {ring.piece, kept_hems.count, ring.count});
+            first = end;
+            let count = path.count;
+            if count < 3 { continue; }
+            if bordered { even_owners(&mut owners); }
+            // An edge goes through an opening that reaches it: each keeps its own part.
+            mut start: u32 = 0;
+            for i in 0..count { if owners[i] != owners[(i + count - 1) % count] { start = i; break; } }
+            if owners[start] == owners[(start + count - 1) % count] { edge(&mut m, &mut path, true, owners[0], &look, copy(frill)); continue; }
             mut i: u32 = 0;
-            while i < ring.count { kept_hems.push(copy(hems[ring.first + i])); i += 1; }
-        }
-        l += 1;
-    }
-    hems.clear(); hem_loops.clear();
-    l = 0;
-    while l < kept_loops.count { hem_loops.push(copy(kept_loops[l])); l += 1; }
-    l = 0;
-    while l < kept_hems.count { hems.push(copy(kept_hems[l])); l += 1; }
-    mut i: u32 = 0;
-    while i < at.count {
-        if rim_to[i] != NOBODY {
-            let first = hems.count;
-            mut p = i;
-            while p != NOBODY {
-                hems.push(Stop {copy(spot[p]), copy(out[p]), 0, 0, copy(joints[p]), copy(weights[p])});
-                let next = rim_to[p];
-                rim_to[p] = NOBODY;
-                p = if next != NOBODY && rim_to[next] != NOBODY { next } else { NOBODY };
+            while i < count {
+                let owner = owners[(start + i) % count];
+                mut part: Buffer<TubeStop> = [];
+                while i < count && owners[(start + i) % count] == owner { part.push(copy(path[(start + i) % count])); i += 1; }
+                part.push(copy(path[(start + i) % count]));
+                edge(&mut m, &mut part, false, owner, &look, copy(frill));
             }
-            if hems.count - first > 3 { hem_loops.push(HemLoop {piece, first, hems.count - first}); }
         }
-        i += 1;
     }
 }
-
-// A cord along the skin, through places of the torso, on both sides.
-struct CordStop(angle: f32, height: f32)
-mut cord: Buffer<CordStop> = [];
-mut reach: Buffer<f32> = [];
-const CORD: f32 = 0.0021;
-fn run_cord(m: &mut MeshData, color: Color) {
-    mut side: f32 = 1;
-    while side > -2 {
-        path.clear(); reach.clear();
-        mut c: u32 = 0;
-        while c + 1 < cord.count {
-            let steps: u32 = 14;
-            mut i: u32 = if c == 0 { 0 } else { 1 };
-            while i <= steps {
-                let t = i as f32 / steps as f32;
-                let angle = lerp(cord[c].angle, cord[c + 1].angle, t);
-                let height = lerp(cord[c].height, cord[c + 1].height, t);
-                let found = skin_at(angle * side, height);
-                if found.found {
-                    let flat = Vec3 {found.position.x, 0, found.position.z - AXIS};
-                    path.push(Stop {copy(found.position), copy(found.out), CORD, CORD,
-                        copy(skin_joints[found.point]), copy(skin_weights[found.point])});
-                    reach.push(length(flat));
-                }
-                i += 1;
-            }
-            c += 1;
+// The border of its own that a place of the rim has.
+fn border_of(p: Vec3) -> u32 {
+    for o in openings {
+        let i = border_at(o.hole.id);
+        if i != NOWHERE && (abs(outside(&o, 1, copy(p))) < 0.0025 || o.hole.both && abs(outside(&o, -1, copy(p))) < 0.0025) { return i; }
+    }
+    return NOWHERE;
+}
+// One place alone does not change the border.
+fn even_owners(owners: &mut Buffer<u32>) {
+    let count = owners.count;
+    for round in 0..3 {
+        for i in 0..count {
+            let before_it = owners[(i + count - 1) % count];
+            if before_it == owners[(i + 1) % count] { owners[i] = before_it; }
         }
-        // Tight: a cord jumps over hollows, but never enters the skin.
-        mut round: u32 = 0;
-        while round < 80 && path.count > 2 {
-            mut i: u32 = 0;
-            while i < path.count {
-                let mid = if i > 0 && i + 1 < path.count { (path[i - 1].at + path[i + 1].at) * 0.5 } else { copy(path[i].at) };
-                let flat = Vec3 {mid.x, 0, mid.z - AXIS};
-                let size = max(length(flat), 0.001);
-                let grown = flat * (max(size, reach[i] + OFF_SKIN) / size);
-                path[i].at = Vec3 {grown.x, path[i].at.y, grown.z + AXIS};
-                i += 1;
-            }
-            round += 1;
-        }
-        tube(&mut m, false, copy(color));
-        side -= 2;
     }
 }
-
-fn add_stop(from: &SkinPlace, x: f32, y: f32, z: f32, thick: f32) {
-    let right = normalize(cross(Vec3 {0, 1, 0}, from.out));
-    let up = cross(from.out, right);
-    path.push(Stop {from.position + right * x + up * y + from.out * (z + 0.004), copy(from.out), thick, thick,
-        copy(skin_joints[from.point]), copy(skin_weights[from.point])});
-}
-fn bead(m: &mut MeshData, from: &SkinPlace, size: f32, color: Color) {
-    path.clear();
-    mut i: u32 = 0;
-    while i <= 8 {
-        let turn = i as f32 * 3.1415927 / 8;
-        add_stop(&from, -cos(turn) * size, 0, size * 0.5, sin(turn) * size + 0.00005);
-        i += 1;
-    }
-    tube(&mut m, false, copy(color));
-}
-fn draw_charm(m: &mut MeshData, charm: Charm) {
-    let from = skin_at(charm.angle, charm.height);
-    if !from.found { return; }
-    if charm.kind == CharmKind.Bead { bead(&mut m, &from, 0.006, copy(charm.color)); return; }
-    if charm.kind == CharmKind.Ring {
-        path.clear();
-        mut i: u32 = 0;
-        while i < 24 {
-            let turn = i as f32 * 6.2831853 / 24;
-            add_stop(&from, cos(turn) * 0.011, sin(turn) * 0.011, 0, 0.0018);
-            i += 1;
-        }
-        tube(&mut m, true, copy(charm.color));
+fn edge(m: &mut MeshData, path: &mut Buffer<TubeStop>, closed: bool, owner: u32, look: &Look, frill: Vec2) {
+    mut around: f32 = 0;
+    for i in 1..path.count { around += distance(copy(path[i].at.position), copy(path[i - 1].at.position)); }
+    // A crumb of cloth has no hem.
+    if path.count < 3 || around < if owner == NOWHERE && closed { 0.03 } else { 0.006 } { return; }
+    even_out(&mut path, closed);
+    if owner == NOWHERE {
+        if look.hem > 0 { mesh_tube(&mut m, &path, closed); }
+        if frill.x != 0 { ruffle(&mut m, &path, frill, look.hem / 1000, closed, false); }
         return;
     }
-    mut side: f32 = 1;
-    while side > -2 {
-        path.clear();
-        mut i: u32 = 0;
-        while i < 20 {
-            let turn = i as f32 * 6.2831853 / 20;
-            add_stop(&from, side * 0.0125 * (1 - cos(turn)), 0.0085 * sin(turn) + 0.004 * (1 - cos(turn)), 0.002, CORD);
-            i += 1;
-        }
-        tube(&mut m, true, copy(charm.color));
-        path.clear();
-        i = 0;
-        while i <= 8 {
-            let t = i as f32 / 8;
-            add_stop(&from, side * (0.004 * t + 0.012 * t * t), -0.042 * t, 0.001, if i == 8 { 0.0004 } else { CORD });
-            i += 1;
-        }
-        tube(&mut m, false, copy(charm.color));
-        side -= 2;
+    let border = Design.borders[owner];
+    let half = max(border.size, 0) / 2000;
+    for &mut stop_here in path {
+        if border.line.own_color { stop_here.at.color = copy(border.line.color); }
+        stop_here.width = half;
+        stop_here.thick = border.line.thick / 2000;
     }
-    bead(&mut m, &from, 0.0048, copy(charm.color));
+    if half > 0 { lay_strands(&mut m, &path, &border.line, half * 2, closed); }
+    if border.frill.x != 0 { ruffle(&mut m, &path, copy(border.frill), 0, closed, true); }
 }
 
-fn build_trims(m: &mut MeshData) {
-    m.points.clear(); m.colors.clear(); m.joints.clear(); m.weights.clear(); m.faces.clear();
-    mut l: u32 = 0;
-    while l < hem_loops.count {
-        let part = copy(hem_loops[l]);
-        let look = piece_of(part.piece);
-        if look.shown && look.hem > 0 {
-            path.clear();
-            mut i: u32 = 0;
-            while i < part.count {
-                path.push(copy(hems[part.first + i]));
-                path[i].width = look.hem / 1000;
-                path[i].thick = min(look.hem / 1000, 0.0016);
-                i += 1;
+const HEM_STEP: f32 = 0.0035; // m
+// A line without the small waves of the faces that it follows. Its corners stay, and so do
+// the ends of an open one.
+const CORNER: f32 = 0.6; // cosine of the least turn of a corner
+fn even_out(path: &mut Buffer<TubeStop>, closed: bool) {
+    let count = path.count;
+    mut turns: Buffer<f32> = [];
+    for i in 0..count {
+        let inner = closed && count > 6 || i > 1 && i + 2 < count;
+        turns.push(if !inner { 1 } else {
+            dot(normalize(path[i].at.position - path[(i + count - 2) % count].at.position), normalize(path[(i + 2) % count].at.position - path[i].at.position))
+        });
+    }
+    mut stays: Buffer<bool> = [];
+    for i in 0..count {
+        let sharpest = turns[i] < CORNER && turns[i] <= turns[(i + count - 1) % count] && turns[i] < turns[(i + 1) % count];
+        stays.push(sharpest || !closed && (i == 0 || i + 1 == count));
+    }
+    for round in 0..4 {
+        mut last = copy(path[count - 1].at);
+        let first = copy(path[0].at);
+        for i in 0..count {
+            let here = copy(path[i].at);
+            let next = copy(if i + 1 < count { path[i + 1].at } else { first });
+            if !stays[i] {
+                path[i].at.position = here.position * 0.5 + (last.position + next.position) * 0.25;
+                path[i].at.normal = normalize(here.normal * 2 + last.normal + next.normal);
             }
-            tube(&mut m, true, copy(look.trim));
-        }
-        l += 1;
-    }
-    if Design.top.shown && Design.top.cords { top_cords(&mut m); }
-    if Design.bottom.shown && Design.bottom.cords {
-        let upper = edge_span(BOTTOM, UPPER);
-        let height = edge_height(&upper, 90) - 4;
-        draw_charm(&mut m, Charm {CharmKind.Bow, 90, height, copy(Design.bottom.trim)});
-        draw_charm(&mut m, Charm {CharmKind.Bow, -90, height, copy(Design.bottom.trim)});
-    }
-    l = 0;
-    while l < Design.charms.count { draw_charm(&mut m, copy(Design.charms[l])); l += 1; }
-}
-fn top_cords(m: &mut MeshData) {
-    let upper = edge_span(TOP, UPPER);
-    let lower = edge_span(TOP, LOWER);
-    if upper.count == 0 || lower.count == 0 { return; }
-    let color = copy(Design.top.trim);
-    // Around the neck, from the highest point.
-    mut high = upper.first;
-    mut i = upper.first;
-    while i < upper.first + upper.count {
-        if Design.points[i].height > Design.points[high].height { high = i; }
-        i += 1;
-    }
-    let tip = Design.points[high].height;
-    cord.clear();
-    cord.push(CordStop {Design.points[high].angle, tip - 2});
-    cord.push(CordStop {52, max(tip + 6, 1240)});
-    cord.push(CordStop {78, max(tip + 8, 1270)});
-    cord.push(CordStop {180, max(tip + 10, 1278)});
-    run_cord(&mut m, copy(color));
-    // Around the back, and between the cups.
-    let last = lower.first + lower.count - 1;
-    let end = Design.points[last].angle;
-    if end < 179 {
-        cord.clear();
-        cord.push(CordStop {end - 1, Design.points[last].height + 3});
-        cord.push(CordStop {180, Design.points[last].height + 8});
-        run_cord(&mut m, copy(color));
-        draw_charm(&mut m, Charm {CharmKind.Bow, 180, Design.points[last].height + 8, copy(color)});
-    }
-    if Design.points[lower.first].angle > 1 {
-        cord.clear();
-        cord.push(CordStop {Design.points[lower.first].angle + 1, Design.points[lower.first].height + 3});
-        cord.push(CordStop {0, Design.points[lower.first].height + 3});
-        run_cord(&mut m, copy(color));
-    }
-}
-
-mut toon: f32 = 0.85;
-mut arms: f32 = 48;
-mut posed: f32 = -1;
-
-fn paint(id: entity, piece: Piece) {
-    if let &mut f = id[Fabric] {
-        f.color = copy(piece.color);
-        f.trim = copy(piece.trim);
-        f.pattern = piece.pattern as u32;
-        f.tone = toon;
-    }
-    if let &mut v = id[Visible] { v.shown = piece.shown; }
-}
-fn cut(id: entity, piece: u32) {
-    if let &mut m = id[MeshData] { cut_piece(piece); show_piece(&mut m); keep_hems(piece); }
-    stale[piece] = false;
-}
-system Sew {
-    if stale[TOP] { cut(top_cloth, TOP); }
-    if stale[BOTTOM] { cut(bottom_cloth, BOTTOM); }
-    if trims_stale {
-        if let &mut m = trims[MeshData] { build_trims(&mut m); }
-        trims_stale = false;
-    }
-    paint(top_cloth, copy(Design.top));
-    paint(bottom_cloth, copy(Design.bottom));
-    if let &mut d = body[Dummy] { d.tone = toon; }
-    if let &mut t = trims[Trim] { t.tone = toon; }
-}
-
-// The arms come down around the axis that points forward. The other bones rest.
-mut pose: Buffer<Transform3d> = [];
-mut facing: Buffer<Quat> = [];
-system Pose when arms != posed {
-    let file: MeshFile = "body.glb";
-    posed = arms;
-    pose.clear(); facing.clear();
-    if let m = body[MeshData] {
-        let left = mesh_bone(file, "J_Bip_L_UpperArm");
-        let right = mesh_bone(file, "J_Bip_R_UpperArm");
-        mut i: u32 = 0;
-        while i < m.bones.count {
-            mut t = copy(m.bones[i].rest);
-            mut above = Quat {};
-            if m.bones[i].parent != NO_BONE { above = copy(facing[m.bones[i].parent]); }
-            if i == left || i == right {
-                let half = arms / 57.29578 * if i == left { -0.5 } else { 0.5 };
-                let back = Quat {-above.x, -above.y, -above.z, above.w};
-                t.rotation = back * Quat {0, 0, sin(half), cos(half)} * above * t.rotation;
-            }
-            facing.push(above * t.rotation);
-            pose.push(t);
-            i += 1;
+            last = here;
         }
     }
-    for &mut p: MeshPose {
-        p.bones.clear();
-        mut i: u32 = 0;
-        while i < pose.count { p.bones.push(copy(pose[i])); i += 1; }
+}
+const RUFFLE_ROWS: u32 = 4;
+// A strip along an edge, away from the cloth, in waves: down its outer face and
+// back up its inner one.
+fn ruffle(m: &mut MeshData, rim: &Buffer<TubeStop>, frill: Vec2, full: f32, closed: bool, calm: bool) {
+    mut track = Track {};
+    track.path.append(&rim);
+    if closed { track.path.push(copy(rim[0])); }
+    let far = measure(&mut track);
+    let waves = max(floor(far / (max(abs(frill.y), 1) / 1000) + 0.5), 3);
+    let count = min((waves * 10) as u32, 12000);
+    let around = RUFFLE_ROWS * 2;
+    // Towards the middle of an opening there is less room for the waves.
+    let room_in = if calm { clamp(1 - frill.x / 1000 / max(far / 6.2831853, 0.001), 0, 1) } else { 1 };
+    let first = m.points.count;
+    for i in 0..count {
+        let s = far * i as f32 / (if closed { count } else { count - 1 }) as f32;
+        let spot = spot_at(&mut track, s);
+        let room = if full > 0 { track.path[track.step].width / full } else { 1 };
+        let deep = frill.x / 1000 * room;
+        let wave = room_in * sin(s / far * waves * 6.2831853) * min(abs(frill.y) * 0.0002, abs(deep) * 0.4);
+        for row in 0..around {
+            let inner = row >= RUFFLE_ROWS;
+            let t = (if inner { around - 1 - row } else { row }) as f32 / (RUFFLE_ROWS - 1) as f32;
+            let at = off(&spot, 0, -deep * t, 0.0016 + (abs(deep) * 0.12 + abs(frill.y) * 0.0002) * t + wave * t + if inner { -0.0006 } else { 0.0006 });
+            m.points.push(copy(at.position));
+            m.colors.push(copy(at.color));
+            m.uvs.push(copy(at.uv));
+        }
     }
+    for i in 0..if closed { count } else { count - 1 } {
+        for row in 0..around {
+            let a = first + i * around + row;
+            let b = first + (i + 1) % count * around + row;
+            let c = first + i * around + (row + 1) % around;
+            let d = first + (i + 1) % count * around + (row + 1) % around;
+            if frill.x > 0 { m.faces.push([a, c, b]); m.faces.push([b, c, d]); }
+            else { m.faces.push([a, b, c]); m.faces.push([b, d, c]); }
+        }
+    }
+}
+
+// A place along a line: `along`, `side` and `up` are its three directions.
+struct Track(path: Buffer<TubeStop>, far: Buffer<f32>, step: u32 = 0)
+struct Spot(at: MeshPoint = MeshPoint {}, along: Vec3 = Vec3 {}, side: Vec3 = Vec3 {}, up: Vec3 = Vec3 {})
+// Fills `far`, and returns the whole length.
+fn measure(track: &mut Track) -> f32 {
+    mut far: f32 = 0;
+    for i in 0..track.path.count {
+        if i > 0 { far += length(track.path[i].at.position - track.path[i - 1].at.position); }
+        track.far.push(far);
+    }
+    return far;
+}
+fn spot_at(track: &mut Track, s: f32) -> Spot {
+    let last = track.path.count - 1;
+    while track.step > 0 && track.far[track.step] > s { track.step -= 1; }
+    while track.step + 2 <= last && track.far[track.step + 1] < s { track.step += 1; }
+    let a = track.path[track.step].at;
+    let b = track.path[track.step + 1].at;
+    let t = (s - track.far[track.step]) / max(track.far[track.step + 1] - track.far[track.step], 0.000001);
+    mut at = copy(a);
+    at.position = lerp(a.position, b.position, t);
+    let along = normalize(b.position - a.position);
+    let side = normalize(cross(lerp(a.normal, b.normal, t), along));
+    let up = cross(along, side);
+    at.normal = copy(up);
+    return Spot {at, along, side, up};
+}
+fn off(spot: &Spot, along: f32, side: f32, up: f32) -> MeshPoint {
+    mut at = copy(spot.at);
+    at.position += spot.along * along + spot.side * side + spot.up * up;
+    return at;
+}
+fn wear_limb(id: entity, limb: &Limb, legs: bool) {
+    if written.points.count == 0 { return; }
+    let flat = if limb.worn { limb_cut(&limb, legs) } else { MeshData {} };
+    if let &mut m = id[MeshData] {
+        m = worn(&flat);
+        for i in 0..m.points.count { m.points[i] = m.points[i] + m.normals[i] * OFF_SKIN; }
+    }
+}
+fn limb_cut(limb: &Limb, legs: bool) -> MeshData {
+    mut out = copy(written);
+    out.uvs.clear();
+    mut keep: Buffer<f32> = [];
+    for i, p in written.points {
+        let side: f32 = if p.x < 0 { -1 } else { 1 };
+        if legs {
+            keep.push(min(min(limb.from / 1000 - p.y, p.y - limb.until / 1000), 0.4 - arm_share[i]));
+            out.uvs.push(Vec2 {atan2(p.x - side * 0.076, p.z) * 0.07, p.y});
+        } else {
+            let x = abs(p.x);
+            keep.push(min(min(x - limb.from / 1000, limb.until / 1000 - x), arm_share[i] - 0.05));
+            out.uvs.push(Vec2 {atan2(p.y - 1.232, p.z + 0.025) * 0.045, x});
+        }
+    }
+    mesh_cut(&mut out, &keep);
+    return out;
+}
+
+system CutTop when changed (Design.top, Design.gap, Design.around, Design.side, Design.arch, Design.one_piece, Design.bottom, Design.front, Design.between, Design.strip, Design.moved, Design.moved_right, added_edits) after Refit {
+    let whole = Design.one_piece;
+    let lower = if whole { BOTTOM_LOWER } else { TOP_LOWER };
+    top_piece.upper = edge_of(TOP_UPPER, 1);
+    top_piece.lower = edge_of(lower, 1);
+    top_piece.right_upper = edge_of(TOP_UPPER, -1);
+    top_piece.right_lower = edge_of(lower, -1);
+    cut(&mut top_piece, whole);
+}
+system CutBottom when changed (Design.bottom, Design.front, Design.between, Design.strip, Design.open_sides, Design.dip, Design.one_piece, Design.moved, Design.moved_right, added_edits) after Refit {
+    bottom_piece.upper = edge_of(BOTTOM_UPPER, 1);
+    bottom_piece.lower = edge_of(BOTTOM_LOWER, 1);
+    bottom_piece.right_upper = edge_of(BOTTOM_UPPER, -1);
+    bottom_piece.right_lower = edge_of(BOTTOM_LOWER, -1);
+    cut(&mut bottom_piece, true);
+}
+system OpenTop when changed (top_piece.edges, cuts_due) after CutTop after Openings { open_up(&mut top_piece); }
+system OpenBottom when changed (bottom_piece.edges, cuts_due) after CutBottom after Openings { open_up(&mut bottom_piece); }
+system DrapeTop when changed (top_piece.cuts, fits) after OpenTop {
+    if let &mut m = top_cloth[MeshData] { m = drape(&mut top_piece); learn_rim(&m, &mut top_rim); }
+}
+system DrapeBottom when changed (bottom_piece.cuts, fits) after OpenBottom {
+    if let &mut m = bottom_cloth[MeshData] { m = drape(&mut bottom_piece); learn_rim(&m, &mut bottom_rim); }
+    if let &mut v = bottom_cloth[Visible] { v.shown = !Design.one_piece; }
+}
+mut limb_cuts: u32 = 0;
+// Stockings and sleeves each have a mesh, for each has a look.
+system DrapeLimbs when changed (Design.stockings, Design.sleeves, fits) after Refit {
+    wear_limb(stockings, &Design.stockings, true);
+    wear_limb(sleeves, &Design.sleeves, false);
+    limb_cuts += 1;
+}
+system Hems when changed (border_edits, Design.top_look, Design.bottom_look, Design.top_frill, Design.bottom_frill, top_piece.cuts, bottom_piece.cuts, limb_cuts, fits) after DrapeTop after DrapeBottom after DrapeLimbs {
+    if let &mut m = hems[MeshData] {
+        m = MeshData {};
+        hem(&mut m, top_cloth, &top_piece.skin, &Design.top_look, copy(Design.top_frill), false);
+        if !Design.one_piece { hem(&mut m, bottom_cloth, &bottom_piece.skin, &Design.bottom_look, copy(Design.bottom_frill), false); }
+        if Design.stockings.worn { hem(&mut m, stockings, &form.points, &Design.stockings.look, Vec2 {}, true); }
+        if Design.sleeves.worn { hem(&mut m, sleeves, &form.points, &Design.sleeves.look, Vec2 {}, true); }
+    }
+}
+
+const TOON: f32 = 0.85;
+
+fn paint(id: entity, look: Look) {
+    if let &mut f = id[Fabric] { f = Fabric {copy(look.color), copy(look.trim), look.pattern as u32, TOON}; }
+}
+system Paint when changed (Design.top_look, Design.bottom_look, Design.stockings.look, Design.sleeves.look) {
+    paint(stockings, copy(Design.stockings.look));
+    paint(sleeves, copy(Design.sleeves.look));
+    paint(top_cloth, copy(Design.top_look));
+    paint(bottom_cloth, copy(Design.bottom_look));
 }

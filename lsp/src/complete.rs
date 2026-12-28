@@ -102,14 +102,14 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
             "profile" => &["create", "select", "delete", "flush", "at"],
             "save" => &[
                 "create", "load", "commit", "close", "discard", "delete", "autosave", "at",
-                "exists",
+                "exists", "copy", "mark", "undo", "redo", "forget",
             ],
             _ => &[],
         };
         let properties: &[&str] = match group {
             "settings" => &["dirty", "editing"],
             "profile" => &["ready", "current", "dirty", "count"],
-            "save" => &["active", "current", "dirty", "saving", "progress", "count"],
+            "save" => &["active", "current", "dirty", "saving", "progress", "count", "undo_count", "redo_count"],
             _ => &[],
         };
         for property in properties {

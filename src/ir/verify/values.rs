@@ -70,9 +70,21 @@ impl Verify<'_, '_> {
                                 && value.ty == array.element
                                 && matches!(
                                     base.operation,
-                                    Operation::Global(_) | Operation::Field(..)
+                                    Operation::Global(_)
+                                        | Operation::Field(..)
+                                        | Operation::Local(_)
                                 )
-                                && value.place == base.place,
+                                // The element of a loop can be read only.
+                                && match (value.place, base.place) {
+                                    (
+                                        Place::Addressable { mutable, alias },
+                                        Place::Addressable {
+                                            mutable: owner,
+                                            alias: other,
+                                        },
+                                    ) => mutable <= owner && alias == other,
+                                    (place, owner) => place == owner,
+                                },
                             "buffer index types",
                         );
                     }
@@ -94,24 +106,37 @@ impl Verify<'_, '_> {
                 };
                 key && value.ty == array.element && readable(base) && readable(index)
             }
-            Operation::Buffer { base, op, argument } => {
+            Operation::Buffer {
+                base,
+                op,
+                arguments,
+            } => {
                 use crate::ir::{BufferOp, U32};
                 let base = input(*base)?;
                 let Type::Buffer(id) = base.ty else {
                     return Err(at.error("buffer operation receiver type"));
                 };
-                let expected = match op {
-                    BufferOp::Count | BufferOp::Capacity | BufferOp::Clear => None,
-                    BufferOp::Push => Some(at.get(&hir.arrays, id.index())?.element),
-                    BufferOp::CheckedEnd | BufferOp::Reserve | BufferOp::Truncate => Some(U32),
-                };
-                let actual = argument.map(|id| input(id).map(|arg| arg.ty)).transpose()?;
-                matches!(base.operation, Operation::Global(_) | Operation::Field(..))
-                    && match base.place {
-                        Place::Addressable { mutable, .. } => mutable || !op.writes(),
-                        _ => false,
+                let element = at.get(&hir.arrays, id.index())?.element;
+                let expected = op.arguments(id, element);
+                let mut actual = [None; 2];
+                for (slot, &id) in actual.iter_mut().zip(arguments) {
+                    if let Some(id) = id {
+                        let argument = input(id)?;
+                        at.check(
+                            matches!(argument.place, Place::Reference { mutable: false })
+                                == (*op == BufferOp::Append),
+                            "buffer operation argument mode",
+                        )?;
+                        *slot = Some(argument.ty);
                     }
-                    && expected == actual
+                }
+                matches!(
+                    base.operation,
+                    Operation::Global(_) | Operation::Field(..) | Operation::Local(_)
+                ) && match base.place {
+                    Place::Addressable { mutable, .. } => mutable || !op.writes(),
+                    _ => false,
+                } && expected == actual
                     && value.ty == if op.writes() { Type::Unit } else { U32 }
             }
             Operation::Array(range) => {
@@ -170,7 +195,13 @@ impl Verify<'_, '_> {
             Operation::Follow(base, relation) => {
                 let kind = self.kind(at, *relation)?;
                 input(*base)?.ty == Type::Entity
-                    && matches!(kind, DeclarationKind::Relation { exclusive: true, .. })
+                    && matches!(
+                        kind,
+                        DeclarationKind::Relation {
+                            exclusive: true,
+                            ..
+                        }
+                    )
                     && value.ty == Type::Entity
                     && value.place == Place::Owned
             }

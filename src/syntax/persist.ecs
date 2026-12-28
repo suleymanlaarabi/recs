@@ -11,12 +11,20 @@ mut __profile_op: u32 = 0;
 mut __profile_arg: string = "";
 mut __profile_result: u32 = 0;
 mut __settings_op: u32 = 0;
+// 1 ends a step, 2 undoes one, 3 redoes one, 4 forgets them all.
+mut __save_step: u32 = 0;
+mut __save_undo_count: u32 = 0;
+mut __save_redo_count: u32 = 0;
 
 event SaveCreated()
 event SaveLoaded()
 event SaveCompleted()
 event SaveClosed()
 event SaveFailed(message: string)
+// After `save.undo()` and `save.redo()`.
+event SaveRestored()
+// After `save.copy(id)`: the active slot goes on under its new name.
+event SaveCopied()
 event ProfileChanged()
 event ProfileFailed(message: string)
 
@@ -26,6 +34,11 @@ fn __save_commit() { __save_op = 3; }
 fn __save_close() { __save_op = 4; }
 fn __save_discard() { __save_op = 5; }
 fn __save_delete(slot: string) { __save_arg = copy(slot); __save_op = 6; }
+fn __save_copy(slot: string) { __save_arg = copy(slot); __save_op = 7; }
+fn __save_mark() { if __save_step == 0 { __save_step = 1; } }
+fn __save_undo() { __save_step = 2; }
+fn __save_redo() { __save_step = 3; }
+fn __save_forget() { __save_step = 4; }
 fn __save_autosave(interval: duration) { __save_interval = interval; }
 fn __profile_create(id: string) { __profile_arg = copy(id); __profile_op = 1; }
 fn __profile_select(id: string) { __profile_arg = copy(id); __profile_op = 2; }
@@ -38,7 +51,7 @@ fn __persist_restore() {}
 system __persist_results {
     let result = __save_result;
     __save_result = 0;
-    if result == 1 || result == 2 || result == 4 { __persist_restore(); }
+    if result == 1 || result == 2 || result == 4 || result == 12 { __persist_restore(); }
     if result == 1 { emit SaveCreated(); }
     if result == 2 { emit SaveLoaded(); }
     if result == 3 { emit SaveCompleted(); }
@@ -50,6 +63,8 @@ system __persist_results {
     if result == 9 { emit SaveFailed("NotFound"); }
     if result == 10 { emit SaveFailed("CapacityExceeded"); }
     if result == 11 { emit SaveFailed("Busy"); }
+    if result == 12 { emit SaveRestored(); }
+    if result == 13 { emit SaveCopied(); }
     let profile_result = __profile_result;
     __profile_result = 0;
     if profile_result == 1 { emit ProfileChanged(); }

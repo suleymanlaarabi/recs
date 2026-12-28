@@ -114,8 +114,9 @@ struct MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Co
 // Bends what one entity draws. `bones` hold where each bone is from its
 // parent, or nothing for the rest pose. A missing slider is at zero.
 struct MeshPose(bones: Buffer<Transform3d>, sliders: Buffer<f32>)
-// A line around what one entity draws from a `MeshData`. `width` is in units of the world.
-struct Outline(color: Color = Color {0, 0, 0}, width: f32 = 0.01)
+// A line around what one entity draws from a `MeshData`. `width` is in units of the
+// world. From afar the line keeps at least `pixels`.
+struct Outline(color: Color = Color {0, 0, 0}, width: f32 = 0.01, pixels: f32 = 1)
 // Draws the `MeshData` of the target.
 relation ShapeOf() exclusive
 
@@ -188,6 +189,13 @@ fn __engine_primary_key_released(key: u16) -> bool { return false; }
 fn mouse_down(window: entity, button: u16) -> bool { return false; }
 fn mouse_pressed(window: entity, button: u16) -> bool { return false; }
 fn mouse_released(window: entity, button: u16) -> bool { return false; }
+// The mouse, when no control of the interface took the event. A press that
+// begins in the scene stays there until its release.
+fn scene_down(window: entity, button: u16) -> bool { return false; }
+fn scene_pressed(window: entity, button: u16) -> bool { return false; }
+fn scene_released(window: entity, button: u16) -> bool { return false; }
+// Steps of the wheel in this tick, positive away from the user.
+fn scene_wheel(window: entity) -> f32 { return 0; }
 fn window_input(window: entity) -> WindowInput { return WindowInput {}; }
 fn window_size(window: entity) -> WindowSize { return WindowSize {}; }
 fn __engine_uniform(value: f32) -> Vec3 { return Vec3 {value, value, value}; }
@@ -724,14 +732,15 @@ fn world_pose(id: entity) -> Transform3d {
     return result;
 }
 
-struct Ray3d(origin: Vec3 = Vec3 {}, direction: Vec3 = Vec3 {})
+// With `inside`, a ray meets the back of the faces.
+struct Ray3d(origin: Vec3 = Vec3 {}, direction: Vec3 = Vec3 {}, inside: bool = false)
 // `distance`, `position` and `normal` are in the world, `local` and
 // `local_normal` in the axes of the mesh.
 struct MeshHit(hit: bool = false, face: u32 = 0, distance: f32 = 0, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {},
                local: Vec3 = Vec3 {}, local_normal: Vec3 = Vec3 {})
 struct MeshNear(points: Buffer<u32>, distances: Buffer<f32>)
 struct __MeshCross(face: u32 = 4294967295, distance: f32 = 0)
-fn __engine_mesh_hit(data: &MeshData, origin: Vec3, direction: Vec3) -> __MeshCross { return __MeshCross {}; }
+fn __engine_mesh_hit(data: &MeshData, origin: Vec3, direction: Vec3, inside: bool) -> __MeshCross { return __MeshCross {}; }
 fn __engine_mesh_near(data: &MeshData, center: Vec3, scale: Vec3, radius: f32, near: &mut MeshNear) {}
 fn __engine_mesh_box(data: &MeshData) -> MeshBounds { return MeshBounds {}; }
 
@@ -764,18 +773,82 @@ fn mesh_hit(id: entity, ray: Ray3d) -> MeshHit {
         let d = back * direction;
         let from = Vec3 {o.x / s.x, o.y / s.y, o.z / s.z};
         let along = Vec3 {d.x / s.x, d.y / s.y, d.z / s.z};
-        let cross_at = __engine_mesh_hit(&mesh, from, along);
-        if cross_at.face == 4294967295 { return MeshHit {}; }
-        let face = mesh.faces[cross_at.face];
-        let a = mesh.points[face[0]];
-        let n = normalize(cross(mesh.points[face[1]] - a, mesh.points[face[2]] - a));
-        return MeshHit {
-            true, cross_at.face, cross_at.distance, ray.origin + direction * cross_at.distance,
-            normalize(pose.rotation * Vec3 {n.x / s.x, n.y / s.y, n.z / s.z}),
-            from + along * cross_at.distance, n,
-        };
+        mut hit = __shape_cross(&mesh, from, along, ray.inside);
+        if hit.hit {
+            let n = hit.local_normal;
+            hit.position = ray.origin + direction * hit.distance;
+            hit.normal = normalize(pose.rotation * Vec3 {n.x / s.x, n.y / s.y, n.z / s.z});
+        }
+        return hit;
     }
     return MeshHit {};
+}
+fn __shape_cross(mesh: &MeshData, from: Vec3, along: Vec3, inside: bool) -> MeshHit {
+    let cross_at = __engine_mesh_hit(&mesh, from, along, inside);
+    if cross_at.face == 4294967295 { return MeshHit {}; }
+    let face = mesh.faces[cross_at.face];
+    let a = mesh.points[face[0]];
+    let n = normalize(cross(mesh.points[face[1]] - a, mesh.points[face[2]] - a));
+    let at = from + along * cross_at.distance;
+    return MeshHit {true, cross_at.face, cross_at.distance, at, n, at, n};
+}
+// The same questions about a `MeshData` that no entity needs to draw. The ray
+// and the center are in its axes.
+fn shape_hit(data: &MeshData, ray: Ray3d) -> MeshHit {
+    let size = length(ray.direction);
+    if !(size > 0) { return MeshHit {}; }
+    return __shape_cross(&data, ray.origin, ray.direction / size, ray.inside);
+}
+fn shape_near(data: &MeshData, center: Vec3, radius: f32) -> MeshNear {
+    mut near = MeshNear {};
+    __engine_mesh_near(&data, center, Vec3 {1, 1, 1}, radius, &mut near);
+    return near;
+}
+fn shape_bounds(data: &MeshData) -> MeshBounds { return __engine_mesh_box(&data); }
+
+// One point of a `MeshData` with a value from each of its tables.
+struct MeshPoint(position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {}, color: Color = Color {}, uv: Vec2 = Vec2 {},
+                 joints: [u16; 4] = [0; 4], weights: [f32; 4] = [0; 4])
+// A plane that a point stays above, by at least `height`.
+struct MeshFloor(position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {0, 1, 0}, height: f32 = 0)
+// A ring of a tube. `width` lies across the normal of `at`, `thick` along it.
+struct TubeStop(at: MeshPoint, width: f32 = 0.01, thick: f32 = 0.01)
+// The open sides of a shape as loops. One ends at `ends[i]`, where the next one begins.
+struct MeshRims(points: Buffer<u32>, ends: Buffer<u32>)
+// Keeps the part of the faces where `keep`, one value per point, is positive.
+fn mesh_cut(data: &mut MeshData, keep: &Buffer<f32>) {}
+// Draws a shape tight: every point goes to the middle of its neighbors, but
+// stays above its floor. A rim follows itself only.
+fn mesh_relax(data: &mut MeshData, floor: &Buffer<MeshFloor>, rounds: u32) {}
+// Adds the points, faces and sliders of another shape.
+fn mesh_append(data: &mut MeshData, other: &MeshData) {}
+// Adds a tube of eight sides along a path.
+fn mesh_tube(data: &mut MeshData, path: &Buffer<TubeStop>, closed: bool) {}
+fn __engine_mesh_rims(data: &MeshData, rims: &mut MeshRims) {}
+fn mesh_rims(data: &MeshData) -> MeshRims {
+    mut rims = MeshRims {};
+    __engine_mesh_rims(&data, &mut rims);
+    return rims;
+}
+fn __engine_mesh_point(data: &MeshData, point: u32, out: &mut MeshPoint) {}
+fn mesh_point(data: &MeshData, point: u32) -> MeshPoint {
+    mut out = MeshPoint {};
+    __engine_mesh_point(&data, point, &mut out);
+    return out;
+}
+fn __engine_mesh_at(data: &MeshData, face: u32, at: Vec3, out: &mut MeshPoint) {}
+// The place that a ray met, with the values of the corners around it.
+fn mesh_at(data: &MeshData, hit: &MeshHit) -> MeshPoint {
+    mut out = MeshPoint {};
+    if hit.hit { __engine_mesh_at(&data, hit.face, copy(hit.local), &mut out); }
+    return out;
+}
+fn __engine_mesh_bake(data: &mut MeshData, pose: &MeshPose) {}
+// The shape as `pose` bends it, for tools and questions. Its bones rest there.
+fn mesh_bake(data: &MeshData, pose: &MeshPose) -> MeshData {
+    mut out = copy(data);
+    __engine_mesh_bake(&mut out, &pose);
+    return out;
 }
 
 // The points of a `MeshData` at most `radius` away from a point of the world,

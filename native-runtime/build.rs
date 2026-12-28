@@ -45,6 +45,12 @@ fn main() {
         &out.join("mesh_query.o"),
         &[],
     );
+    compile(
+        &runtime.join("mesh_tools.c"),
+        &out.join("mesh_tools.o"),
+        &[],
+    );
+    compile(&runtime.join("texture.c"), &out.join("texture.o"), &[]);
     for unit in ["toml", "storage"] {
         compile(
             &runtime.join(format!("persist/{unit}.c")),
@@ -64,6 +70,8 @@ fn main() {
             out.join("profile.o"),
             out.join("workers.o"),
             out.join("mesh_query.o"),
+            out.join("mesh_tools.o"),
+            out.join("texture.o"),
             out.join("persist_toml.o"),
             out.join("persist_storage.o"),
         ],

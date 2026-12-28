@@ -210,7 +210,7 @@ ENG_API void eng_forget_paints(void)
 
 ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component)
 {
-    const uint32_t *words = eng_scene.surfaces + eng_scene.surfaces[2 * surface], count = eng_scene.surfaces[2 * surface + 1];
+    const uint32_t *words = eng_scene.surfaces + eng_scene.surfaces[2 * surface], count = eng_scene.surfaces[2 * surface + 1] & INT32_MAX;
     const size_t bytes = eng_scene.material_stride * sizeof(uint32_t);
     eng_paint_op *op = eng_append(ENG_PAINTS, sizeof(*op) + bytes);
     *op = (eng_paint_op){ENG_OP_PAINT, id};

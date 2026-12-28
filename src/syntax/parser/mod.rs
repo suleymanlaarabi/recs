@@ -132,6 +132,8 @@ struct Parser<'a, T> {
     symbols: HashMap<&'a str, Symbol>,
     tokens: T,
     source: &'a str,
+    /// The same text with the files it comes from, which a path is relative to.
+    linked: Source<'a>,
     file: FileId,
     diagnostics: Diagnostics,
     current: Token,
@@ -165,6 +167,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             symbols: HashMap::default(),
             tokens,
             source: source.text(),
+            linked: *source,
             file: source.id(),
             diagnostics,
             current,
@@ -312,13 +315,12 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 }
             }
         }
-        assert!(
-            parser.diagnostics.finish().is_empty(),
-            "invalid engine declarations"
-        );
+        let issues = parser.diagnostics.finish();
+        assert!(issues.is_empty(), "invalid engine declarations: {issues:?}");
         self.ast = parser.ast;
         self.symbols = parser.symbols;
         self.scenes.roots.extend(parser.scenes.roots);
+        self.scenes.reactive.extend(parser.scenes.reactive);
         self.expand_surfaces(anchor);
         self.expand_tweens(anchor);
     }

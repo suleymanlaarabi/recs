@@ -626,6 +626,7 @@ impl Index {
             Type::AvatarModel => "AvatarModel".into(),
             Type::AnimationClip => "AnimationClip".into(),
             Type::MeshFile => "MeshFile".into(),
+            Type::Texture => "Texture".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => format!("{}{bits}", if signed { 'i' } else { 'u' }),

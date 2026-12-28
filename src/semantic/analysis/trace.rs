@@ -291,14 +291,24 @@ impl Pass<'_> {
                 tasks.push(Task::Access(id, mode));
                 self.address_tasks(id, tasks);
             }
-            Operation::Buffer { base, op, argument } => {
+            Operation::Buffer {
+                base,
+                op,
+                arguments,
+            } => {
                 let mode = if op.writes() {
                     AccessMode::Write
                 } else {
                     AccessMode::Read
                 };
                 tasks.push(Task::Access(base, mode));
-                tasks.extend(argument.map(|id| Task::Value(id, AccessMode::Read)));
+                tasks.extend(
+                    arguments
+                        .into_iter()
+                        .rev()
+                        .flatten()
+                        .map(|id| Task::Value(id, AccessMode::Read)),
+                );
             }
             Operation::QueryIndex { entity, .. } => {
                 tasks.push(Task::Value(entity, AccessMode::Read))

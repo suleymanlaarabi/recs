@@ -40,13 +40,7 @@ impl Plan {
     ) {
         let by_global: Vec<_> = by_global.iter().map(Vec::as_slice).collect();
         let by_data: Vec<_> = by_data.iter().map(Vec::as_slice).collect();
-        let persistent: BTreeMap<_, _> = hir
-            .persist
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.id.index(), i))
-            .collect();
+        let persistent: BTreeSet<_> = hir.persist.fields.iter().map(|f| f.id.index()).collect();
         let world: BTreeSet<_> = hir
             .persist
             .world
@@ -55,7 +49,7 @@ impl Plan {
             .collect();
         let classify = |target: Target| {
             (world.contains(&target.path().global.index())
-                || persistent.contains_key(&target.path().global.index())
+                || persistent.contains(&target.path().global.index())
                 || target
                     .index(&by_global, &by_data)
                     .iter()
@@ -142,11 +136,12 @@ impl Plan {
                         .or_default()
                         .insert(usize::MAX);
                 }
-                if let Some(&index) = persistent.get(&target.path().global.index()) {
+                if persistent.contains(&target.path().global.index()) {
+                    let path = target.path();
                     self.persist_writes
                         .entry(place.0)
                         .or_default()
-                        .insert(index);
+                        .extend(hir.persist.parts(path.global, &path.fields));
                 }
                 for &(path, signal) in target.index(&by_global, &by_data) {
                     if path.overlaps(&target.path().fields) {
@@ -201,7 +196,7 @@ impl Plan {
         }
     }
 }
-fn root(module: &Module<'_>, mut place: PlaceId) -> (Address, Vec<FieldId>) {
+pub(in crate::native) fn root(module: &Module<'_>, mut place: PlaceId) -> (Address, Vec<FieldId>) {
     let mut fields = Vec::new();
     loop {
         match module.places[place.0].address {

@@ -1,5 +1,7 @@
 """Turn the body of the mz2 studio into a glTF model: a dummy without a head, with its skeleton.
 
+The sliders of the figure are in `scenes/studio/figure.ecs`.
+
     python3 tools/mz2-body.py ../mz2 scenes/studio/body.glb
 """
 import json

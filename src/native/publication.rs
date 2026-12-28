@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod projections;
 mod subscriptions;
-mod writes;
+pub(super) mod writes;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Signal {

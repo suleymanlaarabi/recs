@@ -34,7 +34,7 @@ typedef struct {
 } eng_dynamic_op;
 // The bones, then the sliders, follow.
 typedef struct { uint8_t op; uint32_t bones, sliders; uint64_t id; } eng_bend_op;
-typedef struct { uint8_t op; eng_color color; float width; uint64_t id; } eng_outline_op;
+typedef struct { uint8_t op; eng_color color; float width, pixels; uint64_t id; } eng_outline_op;
 
 /* The simulation's half. */
 
@@ -210,10 +210,10 @@ ENG_API void eng_pose_mesh(uint64_t id, const eng_mesh_bend *bend)
     if (more) memcpy((char *)(op + 1) + size, sliders, more);
 }
 
-ENG_API void eng_outline_mesh(uint64_t id, eng_color color, float width)
+ENG_API void eng_outline_mesh(uint64_t id, eng_color color, float width, float pixels)
 {
-    if (!(width >= 0) || !isfinite(width)) eng_error("Outline width must be finite and positive");
-    if (width > 0) ENG_RECORD(ENG_SURFACES, eng_outline_op, ENG_OP_OUTLINE, color, width, id);
+    if (!(width >= 0 && pixels >= 0) || !isfinite(width) || !isfinite(pixels)) eng_error("Outline width and pixels must be finite and positive");
+    if (width > 0) ENG_RECORD(ENG_SURFACES, eng_outline_op, ENG_OP_OUTLINE, color, width, pixels, id);
 }
 
 ENG_API void eng_add_dynamic(uint64_t id, eng_pose pose, eng_color color, uint64_t layers, eng_bloom bloom,
@@ -335,7 +335,7 @@ typedef struct {
     bool was_bent; // before this pass
     bool rebend; // `vertices` are out of date
     uint32_t shape; // UINT32_MAX without a shape
-    float outline; // width, zero without one
+    float outline, outline_pixels; // width, zero without one, and its least on screen
     uint32_t outline_color;
     eng_pose pose;
     eng_bounds bounds; // in the world
@@ -982,6 +982,7 @@ static void eng_outline_dynamic(const eng_outline_op *op)
 {
     eng_placed *placed = eng_find_placed(op->id);
     placed->outline = op->width;
+    placed->outline_pixels = op->pixels;
     // Never zero: the shader tells dynamic meshes by it.
     placed->outline_color = op->color.r | (uint32_t)op->color.g << 8 | (uint32_t)op->color.b << 16 | 0xff000000u;
 }
@@ -1366,16 +1367,67 @@ static void eng_draw_blocks(const eng_placed *placed, const eng_dynamic *mesh, c
 
 // The outline of an entity: its shape grown along the normals, seen from
 // behind. The depth test keeps what the shape itself does not cover.
-static void eng_draw_outline(const eng_placed *placed, gpu_slice vertices, gpu_slice faces, uint32_t count, uint32_t row)
+static void eng_draw_outline(const eng_placed *placed, gpu_slice vertices, gpu_slice faces, uint32_t count, uint32_t row, float focal)
 {
     vkCmdBindVertexBuffers(gpu.commands, 0, 1, &vertices.buffer, &vertices.offset);
     vkCmdBindIndexBuffer(gpu.commands, faces.buffer, faces.offset, VK_INDEX_TYPE_UINT32);
     vkCmdSetCullMode(gpu.commands, placed->mirrored ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT);
     uint32_t width;
     memcpy(&width, &placed->outline, 4);
-    gpu_constants(&(eng_draw_constants){0, width, row, placed->outline_color, placed->layers, ENG_SIDE_OUTLINE},
+    gpu_constants(&(eng_draw_constants){0, width, row, placed->outline_color, placed->layers, ENG_SIDE_OUTLINE,
+                                       placed->outline_pixels / focal},
                   sizeof(eng_draw_constants));
     gpu_draw_indexed(count * 3, 1, 0, 0);
+}
+
+// What lets light through waits for the end of the pass.
+typedef struct { uint32_t row, at; uint8_t level; float depth; } eng_sheer_item;
+static eng_sheer_item *eng_sheer_items;
+static size_t eng_sheer_count, eng_sheer_capacity;
+static gpu_slice eng_sheer_list;
+static float eng_sheer_focal;
+
+static bool eng_is_sheer(uint32_t row)
+{
+    const uint32_t material = eng_dynamic_items[row].color_ba >> 16;
+    if (!eng_scene.surfaces_sheer || !material) return false;
+    return eng_scene.surfaces[2 * eng_material_words[(size_t)material * eng_scene.material_stride] + 1] >> 31;
+}
+
+static int eng_farther(const void *a, const void *b)
+{
+    const eng_sheer_item *x = a, *y = b;
+    return x->depth != y->depth ? (x->depth < y->depth) - (x->depth > y->depth) : (x->row > y->row) - (x->row < y->row);
+}
+
+// From back to front, the inside of each shape before its outside. The depth
+// they leave keeps the outline around the shape.
+static void eng_draw_sheer(unsigned pipeline)
+{
+    if (!eng_sheer_count) return;
+    qsort(eng_sheer_items, eng_sheer_count, sizeof(*eng_sheer_items), eng_farther);
+    gpu_bind(GPU_LEAVES, eng_leaves_gpu);
+    gpu_bind(GPU_ROWS, eng_dynamic_items_gpu);
+    gpu_bind(GPU_VISIBLE, eng_sheer_list);
+    gpu_bind(GPU_DRAWS, eng_leaves_gpu);
+    eng_bind_pipeline(ENG_SHEER + pipeline, false, true);
+    for (size_t i = 0; i < eng_sheer_count; ++i) {
+        const eng_sheer_item item = eng_sheer_items[i];
+        const eng_placed *placed = &eng_placed_rows[item.row];
+        const eng_dynamic *mesh = &eng_dynamics[placed->shape];
+        const gpu_slice vertices = placed->bent ? placed->vertices : mesh->vertices_gpu;
+        const gpu_slice faces = item.level ? mesh->levels[item.level - 1].faces : mesh->faces_gpu;
+        const uint32_t count = item.level ? mesh->levels[item.level - 1].count : mesh->counts[ENG_FACES];
+        gpu_bind(GPU_UVS, mesh->uvs_gpu.size ? mesh->uvs_gpu : eng_leaves_gpu);
+        vkCmdBindVertexBuffers(gpu.commands, 0, 1, &vertices.buffer, &vertices.offset);
+        vkCmdBindIndexBuffer(gpu.commands, faces.buffer, faces.offset, VK_INDEX_TYPE_UINT32);
+        for (unsigned side = 0; side < 2; ++side) {
+            vkCmdSetCullMode(gpu.commands, side != placed->mirrored ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT);
+            eng_draw_faces(placed, count, 1, 0, item.at);
+        }
+        if (placed->outline > 0) eng_draw_outline(placed, vertices, faces, count, item.at, eng_sheer_focal);
+    }
+    eng_sheer_count = 0;
 }
 
 // Draw with the pipelines of the other meshes, from the buffers of each shape.
@@ -1384,6 +1436,7 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
     static uint8_t *levels;
     static uint32_t *rows;
     static size_t level_capacity, row_capacity;
+    if (!shadow) eng_sheer_count = 0;
     if (!eng_placed_count) return;
     levels = eng_reserve(levels, &level_capacity, eng_placed_count, 1);
     rows = eng_reserve(rows, &row_capacity, eng_placed_count, sizeof(*rows));
@@ -1407,6 +1460,17 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
             const eng_placed *placed = &eng_placed_rows[row];
             const uint8_t level = levels[row];
             if (level == ENG_LEVEL_HIDDEN) continue;
+            if (!shadow && eng_is_sheer(row)) {
+                const eng_vec c = {placed->bounds.x - frustum->origin.x, placed->bounds.y - frustum->origin.y,
+                                   placed->bounds.z - frustum->origin.z};
+                const float *m = frustum->matrix;
+                eng_sheer_items = eng_reserve(eng_sheer_items, &eng_sheer_capacity, eng_sheer_count + 1, sizeof(*eng_sheer_items));
+                eng_sheer_items[eng_sheer_count++] = (eng_sheer_item){row, used, level == ENG_LEVEL_BLOCKS ? 0 : level,
+                                                                      -(m[8] * c.x + m[9] * c.y + m[10] * c.z)};
+                rows[used++] = row;
+                levels[row] = ENG_LEVEL_HIDDEN;
+                continue;
+            }
             if (level != ENG_LEVEL_BLOCKS && !placed->bent) {
                 ++starts[level * 2 + placed->mirrored + 1];
                 continue;
@@ -1420,7 +1484,7 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
             else eng_draw_faces(placed, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], 1, 0, used);
             if (placed->outline > 0 && !shadow)
                 eng_draw_outline(placed, vertices, faces, level == ENG_LEVEL_BLOCKS || !level ? mesh->counts[ENG_FACES]
-                                 : mesh->levels[level - 1].count, used);
+                                 : mesh->levels[level - 1].count, used, focal);
             rows[used++] = row;
         }
         uint32_t total = 0;
@@ -1453,13 +1517,17 @@ static void eng_draw_dynamics(const eng_frustum *frustum, float focal, unsigned 
             for (uint32_t i = starts[group]; i < ends[group] && !shadow; ++i) {
                 const eng_placed *placed = &eng_placed_rows[rows[i]];
                 if (placed->outline > 0)
-                    eng_draw_outline(placed, mesh->vertices_gpu, faces, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], i);
+                    eng_draw_outline(placed, mesh->vertices_gpu, faces, level ? mesh->levels[level - 1].count : mesh->counts[ENG_FACES], i, focal);
             }
         }
         used += total;
     }
     // The device reads the list once the frame is complete.
     memcpy(written, rows, used * sizeof(*rows));
+    if (!shadow) {
+        eng_sheer_list = list;
+        eng_sheer_focal = focal;
+    }
     gpu_retire(&list);
 }
 

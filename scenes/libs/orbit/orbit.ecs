@@ -1,0 +1,31 @@
+use engine;
+
+// Turns a camera of a Window around a place. Drag with the left button to turn,
+// with the middle one to slide, use the wheel to come closer. The interface
+// keeps its own clicks. `locked` leaves the left button to the program.
+struct Orbit(target: Vec3 = Vec3 {}, yaw: f32 = 0, pitch: f32 = 0.3, distance: f32 = 5,
+             near: f32 = 0.5, far: f32 = 50, low: f32 = -1.5, high: f32 = 1.5,
+             // Moves the target to the right on screen, in distances.
+             aside: f32 = 0, locked: bool = false)
+query OrbitViews(window: entity, input: WindowInput, Window, (View, as viewer))
+
+system OrbitCamera {
+    for window, input, viewer in OrbitViews {
+        if let &mut o, &mut t = viewer[Orbit, Transform3d] {
+            if scene_down(window, MouseButton.Left) && !scene_pressed(window, MouseButton.Left) && !o.locked {
+                o.yaw -= input.dx * 0.007;
+                o.pitch += input.dy * 0.005;
+            }
+            if scene_down(window, MouseButton.Middle) {
+                let step = o.distance * 0.0009;
+                o.target += t.rotation * Vec3 {-input.dx * step, input.dy * step, 0};
+            }
+            let turns = scene_wheel(window);
+            if turns != 0 { o.distance *= 1 - clamp(turns * 0.1, -0.5, 0.5); }
+            o.distance = clamp(o.distance, o.near, o.far);
+            o.pitch = clamp(o.pitch, o.low, o.high);
+            t.rotation = rotation_euler(-o.pitch, o.yaw, 0);
+            t.position = o.target + t.rotation * Vec3 {-o.aside * o.distance, 0, o.distance};
+        }
+    }
+}

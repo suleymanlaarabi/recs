@@ -1,0 +1,288 @@
+use engine;
+
+// The morphology of Rose, from `src/avatar/sculpt.rs` of mz2: the same field, in
+// the same order, for a dress form. A slider goes from -100 to 100.
+
+enum Trait {
+    Bust, Waist, Hips, Seat, Thighs, Shoulders, Height,
+    BustHeight, BustSpacing, BustRound, BustDepth, Ribs, UpperBack, Abdomen, Arch, HipCurve,
+    SeatHeight, SeatRound, SeatDepth, ThighCurve, Calves, Arms, Forearms, Delts, Neck,
+}
+const TRAITS: u32 = 25;
+const MAIN_TRAITS: u32 = 7; // the first ones, enough most of the time
+const TRAIT_NAMES: [string; TRAITS] = [
+    "Bust", "Waist", "Hips", "Seat", "Thighs", "Shoulders", "Leg length",
+    "Bust height", "Bust spacing", "Bust roundness", "Bust depth", "Rib cage", "Upper back", "Abdomen", "Lower back", "Hip curve",
+    "Seat height", "Seat roundness", "Seat depth", "Thigh curve", "Calves", "Upper arms", "Forearms", "Deltoids", "Neck",
+];
+
+const NATURAL: u32 = 0;
+const FIGURES: u32 = 5;
+const FIGURE_NAMES: [string; FIGURES] = ["Natural", "Slim", "Athletic", "Curvy", "Hourglass"];
+// `Natural` is Rose as mz2 opens her.
+const FIGURE_VALUES: [[f32; TRAITS]; FIGURES] = [
+    //bust waist hips seat thigh should leg | lift space round depth | ribs back belly arch hipcv | lift round depth | thighcv calves arms fore delts neck
+    [67, -35, -7, 49, 31, 0, 0,     5, -9, 59, 40,   0, 0, 9, 42, 21,   -6, 48, 46,   20, 0, 0, 0, 0, 0],
+    [-38, -18, -27, -18, -25, -14, 0,   0, 0, 0, 0,   -12, 0, 0, 0, 0,   0, 0, 0,   0, -14, -10, 0, 0, 0],
+    [6, -18, 12, 40, 36, 40, 0,   20, 0, 0, 0,   12, 24, 0, 0, 0,   0, 0, 0,   0, 41, 32, 26, 40, 12],
+    [46, -25, 79, 78, 84, 13, 0,   10, 0, 0, 0,   0, 0, 0, 0, 0,   0, 0, 0,   0, 42, 15, 10, 0, 0],
+    [88, -59, 64, 60, 48, 26, 0,   17, -10, 0, 0,   18, 0, 0, 0, 0,   0, 0, 0,   0, 28, 14, 12, 8, 0],
+];
+
+// Joints of the skeleton, on the left side.
+const ARM: Vec3 = {0.10586, 1.23244, -0.02539};
+const ELBOW_X: f32 = 0.31323;
+const WRIST_X: f32 = 0.51398;
+const HIP: Vec3 = {0.07579, 0.83796, 0.00008};
+const KNEE_Y: f32 = 0.50508;
+const SCALE: f32 = 1.31111; // ARM.y / 0.94
+
+// What the sliders come to, once they are balanced against each other.
+struct Sculpt(shoulder: f32 = 0, stance: f32 = 0, legs: f32 = 0, delts: f32 = 0, arms: f32 = 0, forearms: f32 = 0, neck: f32 = 0, ribs: f32 = 0, back: f32 = 0, waist: f32 = 0,
+              bust: f32 = 0, lift: f32 = 0, split: f32 = 0, hips: f32 = 0, seat: f32 = 0, thighs: f32 = 0, calves: f32 = 0,
+              round: f32 = 0, depth: f32 = 0, belly: f32 = 0, arch: f32 = 0, hip_curve: f32 = 0, height: f32 = 0, fullness: f32 = 0, projection: f32 = 0, contour: f32 = 0)
+
+fn trait_value(v: &[f32; TRAITS], slot: Trait, low: f32) -> f32 {
+    let t = v[slot as u32] / 100;
+    return if t < 0 { t * low } else { t };
+}
+// What a trait takes from another one. It takes no more beyond the usual range.
+fn less(share: f32, by: f32) -> f32 { return 1 - share * min(abs(by), 1); }
+fn sculpt_of(v: &[f32; TRAITS]) -> Sculpt {
+    let bust = trait_value(&v, Trait.Bust, 0.52);
+    let hips = trait_value(&v, Trait.Hips, 0.65);
+    let seat = trait_value(&v, Trait.Seat, 0.48);
+    let thighs = trait_value(&v, Trait.Thighs, 0.67);
+    let ribs = trait_value(&v, Trait.Ribs, 0.59);
+    let back = trait_value(&v, Trait.UpperBack, 0.52);
+    let waist = trait_value(&v, Trait.Waist, 0.68);
+    let delts = trait_value(&v, Trait.Delts, 0.38);
+    // A smaller base leaves less volume to move around.
+    let chest_limit = 1 - 0.58 * clamp(-bust / 0.52, 0, 1);
+    let seat_limit = 1 - 0.64 * clamp(-seat / 0.48, 0, 1);
+    let torso = 1 / (1 + 0.55 * abs(ribs * back) + 0.25 * abs(bust));
+    return Sculpt {
+        shoulder: 0.03 * trait_value(&v, Trait.Shoulders, 0.49) + 0.004 * delts,
+        stance: 0.009 * hips + 0.005 * thighs,
+        legs: v[Trait.Height as u32] / 100,
+        delts: delts, arms: trait_value(&v, Trait.Arms, 0.42), forearms: trait_value(&v, Trait.Forearms, 0.5),
+        neck: trait_value(&v, Trait.Neck, 0.48), ribs: ribs * torso, back: back * torso, waist: waist * less(0.22, waist),
+        bust: bust,
+        lift: trait_value(&v, Trait.BustHeight, 1) * less(0.38, bust),
+        split: trait_value(&v, Trait.BustSpacing, 1) * less(0.42, bust),
+        hips: hips, seat: seat, thighs: thighs, calves: trait_value(&v, Trait.Calves, 0.66),
+        round: trait_value(&v, Trait.BustRound, 1) * chest_limit, depth: trait_value(&v, Trait.BustDepth, 1) * chest_limit,
+        belly: trait_value(&v, Trait.Abdomen, 1), arch: trait_value(&v, Trait.Arch, 1),
+        hip_curve: trait_value(&v, Trait.HipCurve, 1) * less(0.45, hips),
+        height: trait_value(&v, Trait.SeatHeight, 1) * seat_limit, fullness: trait_value(&v, Trait.SeatRound, 1) * seat_limit,
+        projection: trait_value(&v, Trait.SeatDepth, 1) * seat_limit,
+        contour: trait_value(&v, Trait.ThighCurve, 1) * (1 - 0.4 * abs(thighs)),
+    };
+}
+
+// Two points at once, each with its three neighbors that show how it turns.
+struct Lanes(v: f32x8)
+inline const operator + (a: Lanes, b: Lanes) -> Lanes { return Lanes {a.v + b.v}; }
+inline const operator + (a: Lanes, b: f32) -> Lanes { return Lanes {a.v + f32x8(b)}; }
+inline const operator + (a: f32, b: Lanes) -> Lanes { return Lanes {f32x8(a) + b.v}; }
+inline const operator - (a: Lanes, b: Lanes) -> Lanes { return Lanes {a.v - b.v}; }
+inline const operator - (a: Lanes, b: f32) -> Lanes { return Lanes {a.v - f32x8(b)}; }
+inline const operator - (a: f32, b: Lanes) -> Lanes { return Lanes {f32x8(a) - b.v}; }
+inline const operator * (a: Lanes, b: Lanes) -> Lanes { return Lanes {a.v * b.v}; }
+inline const operator * (a: Lanes, b: f32) -> Lanes { return Lanes {a.v * f32x8(b)}; }
+inline const operator * (a: f32, b: Lanes) -> Lanes { return Lanes {f32x8(a) * b.v}; }
+inline const operator / (a: Lanes, b: f32) -> Lanes { return Lanes {a.v / f32x8(b)}; }
+
+// exp(-(d / w)^2), within 0.00001.
+inline const fn bell(d: Lanes, w: f32) -> Lanes {
+    let q = d.v / f32x8(w);
+    let y = min(q * q, f32x8(40)) * f32x8(0.03125);
+    let one = f32x8(1);
+    let r = one / fma(y, fma(y, fma(y, fma(y, f32x8(0.0416667), f32x8(0.1666667)), f32x8(0.5)), one), one);
+    let r2 = r * r;
+    let r4 = r2 * r2;
+    let r8 = r4 * r4;
+    let r16 = r8 * r8;
+    return Lanes {r16 * r16};
+}
+// From zero at `a` to one at `b`, which can be lower.
+inline const fn rise(x: Lanes, a: f32, b: f32) -> Lanes {
+    let u = clamp((x.v - f32x8(a)) * f32x8(1 / (b - a)), f32x8(0), f32x8(1));
+    return Lanes {u * u * (f32x8(3) - f32x8(2) * u)};
+}
+
+// Where the sliders take points of the form as written. `a` is the distance to the
+// middle. What a block adds fades to nothing before its bounds, so that all
+// lanes can follow the two points.
+struct Places(x: Lanes, y: Lanes, z: Lanes)
+fn sculpt_points(s: &Sculpt, a: Lanes, y: Lanes, z: Lanes) -> Places {
+    let t = y / SCALE;
+    let u = a / SCALE;
+    let low = min(t.v[0], t.v[4]);
+    let high_up = max(t.v[0], t.v[4]);
+    let near = min(a.v[0], a.v[4]);
+    let far = max(a.v[0], a.v[4]);
+    mut ox = a;
+    mut oy = y;
+    mut oz = z;
+    if low < 0.84 {
+        // Hips, thighs and calves.
+        let side = rise(a, 0, 0.117);
+        let leg = (y - KNEE_Y) / (HIP.y - KNEE_Y);
+        let outer = bell(leg - 0.58, 0.49);
+        let quad = bell(leg - 0.61, 0.39);
+        let calf = bell(y / KNEE_Y - 0.7, 0.185);
+        let knee = bell(leg, 0.34);
+        let pelvis = bell(t - 0.623, 0.087);
+        let step = s.stance * rise(a, 0, 0.053) * rise(t, 0.766, 0.62);
+        let inside = bell(a - 0.032, 0.031) * rise(a, 0, 0.029);
+        let trunk = rise(t, 0.817, 0.735);
+        ox += step + trunk * (side * (0.022 * s.hips * pelvis + 0.019 * s.thighs * outer + 0.004 * (s.calves + s.thighs) * knee)
+            - inside * 0.008 * s.thighs * quad + s.calves * calf * (a - HIP.x) * 0.26);
+        oz += trunk * ((z - 0.003) * (0.08 * s.hips * pelvis + 0.211 * s.thighs * quad)
+            + (z + 0.004) * 0.245 * s.calves * calf + 0.006 * s.thighs * quad * rise(z, 0.024, 0.072));
+    }
+    if high_up > 0.625 && low < 1.05 {
+        // Waist, ribs, back and neck.
+        let core = 1 - rise(u, 0.085, 0.143);
+        let side = rise(a, 0, 0.122);
+        let mid = bell(t - 0.773, 0.047);
+        let rib = bell(t - 0.854, 0.057);
+        let lat = bell(t - 0.857, 0.068);
+        let trunk = 1 - rise(t, 0.95, 0.997);
+        let taper = core * trunk * rise(t, 0.625, 0.7);
+        let pit = rise(t, 0.844, 0.918) * rise(u, 0.06, 0.122);
+        ox += taper * side * (1 - 0.73 * pit) * (0.028 * s.waist * mid + 0.022 * s.ribs * rib + 0.024 * s.back * lat);
+        oz += taper * ((z - 0.033) * (0.205 * s.waist * mid + 0.105 * s.ribs * rib) + 0.023 * s.back * lat * (rise(z, -0.09, 0.01) - 1));
+        let collar = rise(t, 0.878, 0.951) * rise(t, 1.012, 0.963) * bell(a, 0.081);
+        ox += a * 0.47 * s.neck * collar;
+        oz += (z + 0.025) * 0.24 * s.neck * collar;
+        oy += 0.027 * s.neck * bell(a - 0.078, 0.054) * bell(t - 0.956, 0.036) * trunk;
+    }
+    if high_up > 0.695 && far > 0.04 {
+        // Shoulders and arms.
+        let high = rise(t, 0.747, 0.941) * rise(t, 1.042, 0.985);
+        let upper_arm = 1 - rise(z, 0.012, 0.084) * rise(t, 0.944, 0.893);
+        ox += s.shoulder * rise(a, 0.04, ARM.x + 0.018) * high * upper_arm;
+        let h = (a - ARM.x) / (ELBOW_X - ARM.x);
+        let f = (a - ELBOW_X) / (WRIST_X - ELBOW_X);
+        let mask = rise(h, -0.23, 0.113) * rise(t, 0.78, 0.897) * rise(f, 1.16, 0.89);
+        if max(mask.v[0], mask.v[4]) > 0 {
+            let dy = y - (ARM.y - 0.005);
+            let dz = z - (ARM.z + 0.006 - 0.01 * rise(h, 0.54, 1));
+            let cap = bell(h - 0.133, 0.257) * s.delts;
+            let flex = bell(h - 0.541, 0.271);
+            let tri = bell(h - 0.465, 0.395);
+            let fore = bell(f - 0.31, 0.376);
+            let amount = mask * 0.77 * upper_arm;
+            let muscle = (0.503 * flex + 0.185 * tri + 0.184 * bell(h - 0.96, 0.279)) * s.arms;
+            let extensor = (0.213 * fore + 0.142 * bell(f - 0.71, 0.49)) * s.forearms;
+            oy += amount * (dy * (0.626 * cap + muscle + extensor) + 0.012 * cap + 0.001 * s.forearms * fore);
+            oz += amount * (dz * (0.5 * cap + 0.99 * muscle + extensor) + (0.005 * flex - 0.004 * tri) * s.arms);
+        }
+    }
+    if near < 0.235 && high_up > 0.345 && low < 0.986 {
+        let center = rise(a, 0, 0.045);
+        let edge = rise(a, 0.235, 0.156);
+        let trunk = edge * rise(t, 0.986, 0.933);
+        let front = rise(z, 0.014, 0.099);
+        let rear = rise(z, 0.007, -0.075);
+        if high_up > 0.735 {
+            // The root stays on the ribs while the lower part moves down and out.
+            let lateral = (a - 0.061) / 0.061;
+            let vertical = (t - 0.859) / 0.045;
+            let root = trunk * front * rise(t, 0.735, 0.79);
+            let lobe = root * bell(a - 0.061, 0.059 + 0.008 * s.bust - 0.004 * s.split) * bell(t - 0.858, 0.046);
+            let pole = lobe * rise(z, 0.021, 0.108);
+            let low = bell(t - 0.838, 0.026);
+            let gap = s.split * (1 - 0.28 * abs(s.bust));
+            oy += front * bell(a, 0.027) * bell(t - 0.824, 0.036) * (0.014 * s.bust + 0.006 * s.round);
+            let rim = lateral * lateral + vertical * vertical;
+            let push = 0.03 * s.bust + 0.018 * s.depth * (1 - 0.35 * abs(s.bust));
+            ox += center * lobe * (lateral * (0.02 * s.bust + 0.012 * s.round) + (0.012 * gap + 0.003 * s.bust));
+            oy += pole * (vertical * (0.023 * s.bust + 0.015 * s.round) + (0.015 * s.lift + 0.002 * s.bust));
+            oz += pole * ((0.02 * rim - 0.003) * s.round + low * (0.011 * s.bust - 0.005 * s.lift) + push)
+                - root * bell(a, 0.024) * bell(t - 0.853, 0.046) * (0.01 * s.bust + 0.006 * gap);
+        }
+        // The abdomen and the small of the back go together.
+        let lumbar = trunk * bell(t - 0.739, 0.068);
+        let abdomen = trunk * front * bell(a, 0.084) * bell(t - 0.715, 0.048);
+        oz += (lumbar * (0.6 * rear + 0.4) * 0.014 - 0.005 * trunk * bell(t - 0.642, 0.043)) * s.arch + s.belly * 0.018 * abdomen;
+        oy -= 0.004 * s.belly * abdomen;
+        ox += center * (0.005 * s.belly * abdomen + s.hip_curve * trunk * (0.013 * bell(t - 0.659, 0.048) - 0.004 * bell(t - 0.732, 0.042)));
+        let thigh = edge * rise(t, 0.345, 0.46) * bell(t - 0.546, 0.083);
+        ox += s.contour * thigh * center * (0.006 + 0.005 * rise(a, 0.07, 0.14));
+        oz += s.contour * thigh * (0.009 * front - 0.004 * rear);
+        // The seat, each side apart.
+        let haunch = trunk * rear * bell(a - 0.069, 0.074 + 0.006 * s.hips);
+        let pole = haunch * bell(t - 0.651, 0.057);
+        let lower = haunch * bell(t - 0.622, 0.035);
+        let groove = trunk * rear * bell(a, 0.023) * bell(t - 0.647, 0.053);
+        let outward = (a - 0.068) / 0.075;
+        let up = (t - 0.65) / 0.055;
+        let load = s.seat;
+        let support = s.height * (1 - 0.25 * abs(load));
+        ox += center * pole * (0.007 * load + 0.006 * s.fullness * outward);
+        oy += pole * (0.008 * up * s.fullness + 0.016 * support) - 0.005 * lower * load;
+        oz -= pole * ((up * up + outward * outward) * (0.011 * s.fullness) + up * (0.01 * support) + (0.031 * load + 0.016 * s.projection * (1 - 0.32 * abs(load))))
+            + lower * (0.008 * load + 0.006 * s.fullness - 0.004 * s.thighs * load)
+            - groove * (0.009 * load + 0.005 * s.fullness);
+        let volume = 0.6 * max(load, 0) + 0.4 * max(s.fullness, 0);
+        ox += volume * edge * rise(a, 0.079, 0.151) * (0.009 * bell(t - 0.637, 0.046) - 0.01 * bell(t - 0.554, 0.078));
+        let pad = volume * rear * rise(a, 0, 0.018) * bell(a - 0.044, 0.062);
+        let under = pad * bell(t - 0.614, 0.039);
+        ox -= 0.008 * pad * bell(t - 0.62, 0.04);
+        ox *= 1 - 0.7 * volume * bell(a, 0.036) * bell(t - 0.595, 0.044);
+        oy -= 0.019 * under * rise(a, 0.089, 0.019) + 0.02 * volume * rear * bell(a, 0.032) * bell(t - 0.618, 0.038);
+        oz -= 0.022 * pad * bell(t - 0.665, 0.06) + 0.013 * under + 0.013 * volume * pole;
+        oz += 0.009 * volume * rear * lumbar;
+    }
+    // Not in mz2: longer legs, away from the bones.
+    if low < 0.65 { oy += (Lanes {min(max(y.v, f32x8(0.08)), f32x8(0.84))} - 0.84) * 0.07 * s.legs; }
+    return Places {ox, oy, oz};
+}
+
+struct Placed(position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
+const NEIGHBOR: f32 = 0.0002;
+fn sculpt_two(s: &Sculpt, p: Vec3, n: Vec3, q: Vec3, m: Vec3) -> [Placed; 2] {
+    let left: f32 = if p.x < 0 { -1 } else { 1 };
+    let right: f32 = if q.x < 0 { -1 } else { 1 };
+    let a = p.x * left;
+    let b = q.x * right;
+    let to = sculpt_points(&s,
+        Lanes {f32x8(a, a + NEIGHBOR, a, a, b, b + NEIGHBOR, b, b)},
+        Lanes {f32x8(p.y, p.y, p.y + NEIGHBOR, p.y, q.y, q.y, q.y + NEIGHBOR, q.y)},
+        Lanes {f32x8(p.z, p.z, p.z, p.z + NEIGHBOR, q.z, q.z, q.z, q.z + NEIGHBOR)});
+    return [placed(&to, 0, left, n), placed(&to, 4, right, m)];
+}
+inline fn placed(to: &Places, k: u32, side: f32, n: Vec3) -> Placed {
+    let at = Vec3 {to.x.v[k], to.y.v[k], to.z.v[k]};
+    let x = Vec3 {to.x.v[k + 1], to.y.v[k + 1], to.z.v[k + 1]} - at;
+    let y = Vec3 {to.x.v[k + 2], to.y.v[k + 2], to.z.v[k + 2]} - at;
+    let z = Vec3 {to.x.v[k + 3], to.y.v[k + 3], to.z.v[k + 3]} - at;
+    let turned = cross(y, z) * (n.x * side) + cross(z, x) * n.y + cross(x, y) * n.z;
+    let size = dot(turned, turned);
+    return Placed {Vec3 {at.x * side, at.y, at.z},
+        if size > 0 { Vec3 {turned.x * side, turned.y, turned.z} * (1 / sqrt(size)) } else { n }};
+}
+fn sculpt_place(s: &Sculpt, p: Vec3, n: Vec3) -> Placed {
+    let both = sculpt_two(&s, copy(p), copy(n), copy(p), copy(n));
+    return copy(both[0]);
+}
+// Moves the points and turns the normals of a shape that still has its written form.
+mut placed_pairs: Buffer<[Placed; 2]> = [];
+fn sculpt_mesh(m: &mut MeshData, s: &Sculpt) {
+    let count = m.points.count;
+    let pairs = (count + 1) / 2;
+    placed_pairs.clear();
+    for i in 0..pairs { placed_pairs.push([Placed {}; 2]); }
+    parallel for i in 0..pairs {
+        let a = i * 2;
+        let b = min(a + 1, count - 1);
+        placed_pairs[i] = sculpt_two(&s, copy(m.points[a]), copy(m.normals[a]), copy(m.points[b]), copy(m.normals[b]));
+    }
+    for i in 0..count {
+        m.points[i] = copy(placed_pairs[i / 2][i % 2].position);
+        m.normals[i] = copy(placed_pairs[i / 2][i % 2].normal);
+    }
+}

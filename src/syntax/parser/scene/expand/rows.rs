@@ -435,6 +435,7 @@ impl<T: TokenStream> Parser<'_, T> {
             Stmt::For {
                 terms,
                 query: Some(query),
+                source: None,
                 body,
             },
         );

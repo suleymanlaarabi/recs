@@ -513,9 +513,19 @@ pub enum Stmt {
         scrutinee: ExprId,
         arms: List<Arm>,
     },
+    /// `for i in start..end`.
+    Range {
+        index: Name,
+        start: ExprId,
+        end: ExprId,
+        body: BlockId,
+    },
     For {
         terms: List<QueryTerm>,
         query: Option<Name>,
+        /// What follows `in`. A lone name is also in `query`: it can name a
+        /// query, a buffer or an array.
+        source: Option<ExprId>,
         body: BlockId,
     },
     Return(Option<ExprId>),
@@ -815,6 +825,8 @@ pub struct Ast<'source> {
     pub(crate) kept: Vec<DeclId>,
     pub(crate) persist: Vec<PersistField>,
     pub(crate) persist_api: Vec<(String, DeclId)>,
+    /// The program calls `save.mark()`.
+    pub(crate) persist_steps: bool,
     /// Source targets keyed by the synthetic callee, retained only for editor parses.
     pub editor_tracks: std::collections::HashMap<ExprId, (Vec<Name>, Option<Name>)>,
     /// Compiled timeline length in nanoseconds and distinct destination count.
@@ -1057,7 +1069,11 @@ impl Ast<'_> {
             if index { &mut indices } else { &mut *out }.push(name);
             false
         });
-        out.retain(|name| indices.iter().all(|index: &Name| index.symbol != name.symbol));
+        out.retain(|name| {
+            indices
+                .iter()
+                .all(|index: &Name| index.symbol != name.symbol)
+        });
     }
 
     pub fn expression(&self, id: ExprId) -> &Node<Expr> {
@@ -1109,6 +1125,8 @@ pub(crate) struct PersistField {
     pub key: String,
     pub storage_key: String,
     pub id: DeclId,
+    /// The fields from the record `id` to an owned value stored on its own.
+    pub path: Vec<crate::ir::FieldId>,
     pub range: Option<(f64, f64)>,
     pub bounds: Option<[ExprId; 2]>,
     pub step: Option<ExprId>,

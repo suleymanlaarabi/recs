@@ -1,0 +1,66 @@
+use engine;
+
+// Places that the mouse drags in a view. A `Handle` is caught within `reach`
+// units of the window, unless the mesh of a `HandleWall` hides it.
+struct Handle(reach: f32 = 15, hover: bool = false, held: bool = false)
+// How far behind the surface a handle can still be caught.
+struct HandleWall(slack: f32 = 0.03)
+// The program moves its handle: `ray` goes from the camera through the mouse.
+event HandleMoved(target: entity, ray: Ray3d)
+event HandleReleased(target: entity)
+// A click with the right button.
+event HandleRemoved(target: entity)
+query HandleViews(window: entity, input: WindowInput, Window, (View, as viewer))
+query Handles(id: entity, h: Handle, place: Transform3d)
+
+// Whether the left button holds a handle, or was pressed on one in this tick.
+mut handle_held = false;
+// Whether the mouse is over a handle.
+mut handle_near = false;
+
+system UseHandles {
+    for window, input, viewer in HandleViews {
+        let mouse = Vec2 {input.x, input.y};
+        let ray = view_ray(window, viewer, copy(mouse));
+        let left = scene_down(window, MouseButton.Left);
+        let pressed = scene_pressed(window, MouseButton.Left);
+        let removed = scene_pressed(window, MouseButton.Right);
+        if !left {
+            for id, h, place in Handles { if h.held { h.held = false; emit HandleReleased(id); } }
+            handle_held = false;
+        }
+        if handle_held && !pressed {
+            if input.dx != 0 || input.dy != 0 {
+                for id, h, place in Handles { if h.held { emit HandleMoved(id, copy(ray)); } }
+            }
+            continue;
+        }
+        mut wall: f32 = 1000000;
+        for id: entity, w: HandleWall {
+            let hit = mesh_hit(id, copy(ray));
+            if hit.hit { wall = min(wall, hit.distance + w.slack); }
+        }
+        handle_near = false;
+        mut best: f32 = 1000000;
+        for id, h, place in Handles {
+            if h.hover { h.hover = false; }
+            let far = handle_distance(window, viewer, &mouse, &place, &ray, wall);
+            if far < h.reach { best = min(best, far); }
+        }
+        if best == 1000000 { continue; }
+        for id, h, place in Handles {
+            if handle_distance(window, viewer, &mouse, &place, &ray, wall) == best {
+                h.hover = true;
+                handle_near = true;
+                if pressed { h.held = true; handle_held = true; }
+                else if removed { emit HandleRemoved(id); }
+                break;
+            }
+        }
+    }
+}
+fn handle_distance(window: entity, viewer: entity, mouse: &Vec2, place: &Transform3d, ray: &Ray3d, wall: f32) -> f32 {
+    let seen = project_to_view(window, viewer, copy(place.position));
+    if seen.status != ProjectionState.Visible || distance(copy(place.position), copy(ray.origin)) > wall { return 1000000; }
+    return distance(copy(seen.position), copy(mouse));
+}

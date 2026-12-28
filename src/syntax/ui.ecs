@@ -152,7 +152,7 @@ struct UiButtonStyles(secondary: UiRecipe, primary: UiRecipe, quiet: UiRecipe, d
 struct UiStatusStyles(neutral: UiRecipe, success: UiRecipe, warning: UiRecipe, danger: UiRecipe)
 struct UiStyles(panel: UiRecipe, button: UiButtonStyles, input: UiRecipe, checkbox: UiRecipe, toggle: UiRecipe,
     slider: UiRecipe, badge: UiStatusStyles, progress: UiRecipe, separator: UiRecipe,
-    modal: UiRecipe, menu: UiRecipe, tooltip: UiRecipe, divider: UiRecipe, row: UiRecipe)
+    modal: UiRecipe, menu: UiRecipe, tooltip: UiRecipe, divider: UiRecipe, row: UiRecipe, swatch: UiRecipe)
 struct UiTheme(palette: UiPalette, typography: UiTypography, metrics: UiMetrics, styles: UiStyles)
 
 const fn __ui_button_recipe(background: UiPaint, foreground: UiPaint, hover: UiPaint, pressed: UiPaint,
@@ -234,8 +234,19 @@ const fn ui_theme(palette: UiPalette, typography: UiTypography, metrics: UiMetri
     mut row = quiet;
     row.base.padding = __engine_edges(0, metrics.control_padding);
     row.base.gap = metrics.gap;
-    let styles = UiStyles {panel, UiButtonStyles {secondary, primary, quiet, danger}, input, checkbox, toggle,
-        slider, badge, progress, separator, modal, menu, tooltip, divider, row};
+    mut swatch = secondary;
+    swatch.base.padding = UiEdges {};
+    swatch.hover = UiHover {};
+    swatch.pressed = UiPressed {};
+    swatch.checked = UiChecked {outline: palette.accent, mask: 8};
+    // The chosen button of a group.
+    let chosen = UiChecked {background: palette.accent, color: palette.on_accent, mask: 3};
+    mut choice = secondary;
+    choice.checked = chosen;
+    mut tab = quiet;
+    tab.checked = chosen;
+    let styles = UiStyles {panel, UiButtonStyles {choice, primary, tab, danger}, input, checkbox, toggle,
+        slider, badge, progress, separator, modal, menu, tooltip, divider, row, swatch};
     return UiTheme {palette, typography, metrics, styles};
 }
 
@@ -253,7 +264,7 @@ enum UiControlSize { Regular, Compact }
 enum UiHeadingLevel { Title, Section }
 enum UiTextTone { Default, Muted }
 enum UiStatusTone { Neutral, Success, Warning, Danger }
-enum __UiKind { Text, Heading, Panel, Button, Input, Toggle, Slider, Badge, Progress, Separator, Icon, PanelActions, Field, FieldLabel, FieldDescription, FieldError, IconButton, Switch }
+enum __UiKind { Text, Heading, Panel, Button, Input, Toggle, Slider, Badge, Progress, Separator, Icon, PanelActions, Field, FieldLabel, FieldDescription, FieldError, IconButton, Switch, Swatch }
 struct __UiLook(kind: __UiKind = __UiKind.Text, variant: UiButtonVariant = UiButtonVariant.Secondary,
     density: UiControlSize = UiControlSize.Regular, level: UiHeadingLevel = UiHeadingLevel.Title,
     tone: UiTextTone = UiTextTone.Default, status: UiStatusTone = UiStatusTone.Neutral)
@@ -509,6 +520,7 @@ prefab Option : Button {
 prefab Button : Text {
     UiControl: {role: UiRole.Button}
     expose UiText.value as label
+    expose UiControl.checked as selected
     __UiLook: {kind: __UiKind.Button}
     expose __UiLook.variant
     expose __UiLook.density
@@ -535,6 +547,74 @@ prefab Slider : Node {
     expose UiControl.step
     __UiLook: {kind: __UiKind.Slider}
     expose __UiLook.density
+}
+
+// A control that answers for the field around it.
+struct __UiPart(owner: entity)
+struct __UiNamed(label: string = "")
+// `low` and `high` count the ranges opened below and above the usual one.
+struct __UiRange(value: f32 = 0, min: f32 = 0, max: f32 = 1, step: f32 = 0.01, low: f32 = 0, high: f32 = 0)
+fn __ui_ranges(over: f32, span: f32) -> f32 { return if span <= 0 || over <= span * 0.0001 { 0 } else { -floor(0.0001 - over / span) }; }
+fn __ui_low(r: __UiRange) -> f32 { return r.min - (r.max - r.min) * max(r.low, __ui_ranges(r.min - r.value, r.max - r.min)); }
+fn __ui_high(r: __UiRange) -> f32 { return r.max + (r.max - r.min) * max(r.high, __ui_ranges(r.value - r.max, r.max - r.min)); }
+// The range stays open while the hand moves back.
+fn __ui_open(owner: entity, value: f32) {
+    if let &mut r = owner[__UiRange] {
+        r.low = max(r.low, __ui_ranges(r.min - value, r.max - r.min));
+        r.high = max(r.high, __ui_ranges(value - r.max, r.max - r.min));
+    }
+}
+struct __UiNudge(by: f32 = 1)
+prefab __UiStep : Button {
+    __UiNudge: {}
+    expose __UiNudge.by
+    variant: Quiet density: Compact width: 26 padding: 0
+    on Activate(e) {
+        if let part = e.target[__UiPart] {
+            if let nudge = e.target[__UiNudge] {
+                if let r = part.owner[__UiRange] {
+                    let value = (floor(r.value / r.step + 0.5) + nudge.by) * r.step;
+                    __ui_open(part.owner, value);
+                    emit SliderRequested(part.owner, value);
+                }
+            }
+        }
+    }
+}
+// A named slider with its value in words. The request comes from the field.
+// `min` and `max` are the usual range: the buttons go past it, and the track
+// then opens one more range.
+prefab SliderField : Column {
+    __UiNamed: {}
+    expose __UiNamed.label
+    __UiRange: {}
+    expose __UiRange.value
+    expose __UiRange.min
+    expose __UiRange.max
+    expose __UiRange.step
+    gap: 0
+    Row {
+        gap: 2 align: Center
+        Text { value: bind __UiNamed.label size: 14 grow: 1 }
+        less : __UiStep { by: -1 __UiPart: {self} label: "−" accessible_name: "Less" }
+        amount : Text { size: 14 tone: Muted max_lines: 1 }
+        more : __UiStep { __UiPart: {self} label: "+" accessible_name: "More" }
+    }
+    track : Slider {
+        __UiPart: {self} accessible_name: bind __UiNamed.label density: Compact
+        value: bind __UiRange.value step: bind __UiRange.step
+        min: bind __ui_low(__UiRange)
+        max: bind __ui_high(__UiRange)
+        on SliderRequested(e) { if let part = e.target[__UiPart] { __ui_open(part.owner, e.value); emit SliderRequested(part.owner, e.value); } }
+    }
+    expose amount.value as text
+    expose track.disabled as disabled
+}
+
+// A color to choose: `background` is the color, `label` its name.
+prefab Swatch : Button {
+    __UiLook: {kind: __UiKind.Swatch}
+    width: 28 height: 28
 }
 
 prefab IconButton : Button {

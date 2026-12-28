@@ -28,7 +28,9 @@ pub(crate) fn words(hir: &Hir, color: DeclId, ty: Type, out: &mut Vec<Word>) -> 
             bytes: 1,
             signed: false,
         }),
-        Type::Float { bits: 32 } | Type::Int { bits: 32, .. } => out.push(Word::Plain),
+        Type::Float { bits: 32 } | Type::Int { bits: 32, .. } | Type::Texture => {
+            out.push(Word::Plain);
+        }
         Type::Int { signed, bits } if bits < 32 => out.push(Word::Small {
             bytes: bits / 8,
             signed,
@@ -111,6 +113,8 @@ pub(crate) struct Shader {
     pub words: Vec<u32>,
     /// Some surface reads the time.
     pub animated: bool,
+    /// Which surfaces write `Material.alpha`.
+    pub sheer: Vec<bool>,
 }
 
 /// Any template tells whether the surfaces can run.
@@ -149,6 +153,7 @@ pub(crate) fn translate(
     Ok(Shader {
         words: out,
         animated: module.animated,
+        sheer: module.surfaces,
     })
 }
 
@@ -220,6 +225,10 @@ struct Module<'a> {
     /// Translated functions. `None` while the body is being translated.
     called: HashMap<DeclId, Option<u32>>,
     animated: bool,
+    /// The current function writes `Material.alpha`, and those that do.
+    sheer: bool,
+    clear: HashSet<DeclId>,
+    surfaces: Vec<bool>,
     errors: Vec<Diagnostic>,
 }
 
@@ -260,6 +269,9 @@ impl<'a> Module<'a> {
             functions: Vec::new(),
             called: HashMap::new(),
             animated: false,
+            sheer: false,
+            clear: HashSet::new(),
+            surfaces: Vec::new(),
             errors: Vec::new(),
         };
         for code in instructions(&template[5..]) {
@@ -368,7 +380,7 @@ impl<'a> Module<'a> {
         match ty {
             Type::Unit => self.declare(19, &[]),
             Type::Bool => self.bool(),
-            Type::Enum(_) => self.uint(),
+            Type::Enum(_) | Type::Texture => self.uint(),
             Type::Int { signed, bits } if bits <= 32 => self.declare(21, &[32, u32::from(signed)]),
             Type::Float { bits: 32 } => self.float(),
             Type::Record(id) if id == self.color => self.vector(),
@@ -510,6 +522,23 @@ impl<'a> Module<'a> {
         self.emit(body, FUNCTION_CALL, to, &[function, variable])
     }
 
+    /// Read a picture: its number, two coordinates and how often it repeats.
+    fn texel(&mut self, body: &mut Body, kind: u32, args: &[u32]) -> u32 {
+        let (float, uint, vector) = (self.float(), self.uint(), self.vector());
+        let mut places = vec![self.names["recs_image(u1;f1;f1;f1;"]];
+        for (&arg, ty) in args.iter().zip([uint, float, float, float]) {
+            let variable = self.variable(body, ty);
+            push(&mut body.code, STORE, &[variable, arg]);
+            places.push(variable);
+        }
+        let four = self.declare(23, &[float, 4]);
+        let pixel = self.emit(body, FUNCTION_CALL, four, &places);
+        let axes = [0, 1, 2].map(|at| self.emit(body, EXTRACT, float, &[pixel, at]));
+        let color = self.emit(body, COMPOSE, vector, &axes);
+        let alpha = self.emit(body, EXTRACT, float, &[pixel, 3]);
+        self.emit(body, COMPOSE, kind, &[color, alpha])
+    }
+
     fn color_from(&mut self, body: &mut Body, channels: &[u32]) -> u32 {
         let float = self.float();
         let scale = self.real(1. / 255.);
@@ -541,6 +570,13 @@ impl<'a> Module<'a> {
         let owner = self.hir.fields[field.index()].owner;
         let first = self.hir.declarations[owner.index()].fields.start;
         (owner, field.0 - first)
+    }
+
+    /// The last field of `Material`.
+    fn writes_alpha(&self, field: FieldId) -> bool {
+        let (owner, at) = self.offset(field);
+        self.engine.material == Some(owner)
+            && self.hir.declarations[owner.index()].fields.len() as u32 == at + 1
     }
 
     /// The address of a variable or of a part of it.
@@ -750,6 +786,9 @@ impl<'a> Module<'a> {
                     return self.emit(body, 142, kind, &args);
                 }
                 let mut args = self.operands(body, args);
+                if engine.texel == Some(*function) {
+                    return self.texel(body, kind, &args);
+                }
                 let id = self.function(*function, span);
                 args.insert(0, id);
                 self.emit(body, FUNCTION_CALL, kind, &args)
@@ -769,6 +808,10 @@ impl<'a> Module<'a> {
                 let given = &hir.record_fields[range.start as usize..range.end as usize];
                 let mut values = HashMap::new();
                 for &(field, value) in given {
+                    // The constructor also gives the defaults.
+                    if !matches!(hir.values[value.index()].operation, Operation::Default(_)) {
+                        self.sheer |= self.writes_alpha(field);
+                    }
                     values.insert(field, self.value(body, value));
                 }
                 // Copying the time to another point does not read it.
@@ -1099,7 +1142,10 @@ impl<'a> Module<'a> {
 
     fn function(&mut self, id: DeclId, span: Span) -> u32 {
         match self.called.get(&id) {
-            Some(Some(known)) => return *known,
+            Some(Some(known)) => {
+                self.sheer |= self.clear.contains(&id);
+                return *known;
+            }
             Some(None) => {
                 self.error(span, "recursion");
                 return 0;
@@ -1107,6 +1153,7 @@ impl<'a> Module<'a> {
             None => {}
         }
         self.called.insert(id, None);
+        let outside = std::mem::take(&mut self.sheer);
         let hir = self.hir;
         let declaration = &hir.declarations[id.index()];
         let result = declaration.result.unwrap_or(Type::Unit);
@@ -1146,6 +1193,10 @@ impl<'a> Module<'a> {
         push(&mut out, FUNCTION_END, &[]);
         self.functions.extend(out);
         self.called.insert(id, Some(function));
+        if self.sheer {
+            self.clear.insert(id);
+        }
+        self.sheer |= outside;
         function
     }
 
@@ -1359,6 +1410,9 @@ impl<'a> Module<'a> {
         let hir = self.hir;
         let node = &hir.values[target.index()];
         let kind = self.ty(node.ty, span);
+        if let Operation::Field(_, field) = node.operation {
+            self.sheer |= self.writes_alpha(field);
+        }
         let op = match op {
             Assign::Set => None,
             Assign::Add => Some(Binary::Add),
@@ -1455,7 +1509,7 @@ impl<'a> Module<'a> {
                 let zero = self.number(0);
                 self.emit(body, NOT_EQUAL, kind, &[raw, zero])
             }
-            Type::Enum(_) | Type::Int { signed: false, .. } => word(self),
+            Type::Enum(_) | Type::Texture | Type::Int { signed: false, .. } => word(self),
             _ => {
                 let raw = word(self);
                 self.emit(body, BITCAST, kind, &[raw])
@@ -1514,7 +1568,9 @@ impl<'a> Module<'a> {
             self.label(&mut body, label);
             let ty = Type::Record(surface.component);
             let own = self.read(&mut body, base, &mut 1, ty, span);
+            self.sheer = false;
             let function = self.function(surface.shade, span);
+            self.surfaces.push(self.sheer);
             let result = hir.declarations[surface.shade.index()].result;
             let Some(result @ Type::Record(owner)) = result else {
                 continue;
@@ -1531,6 +1587,9 @@ impl<'a> Module<'a> {
                     "glow",
                     "toon",
                     "shade_color",
+                    "limit",
+                    "rim",
+                    "alpha",
                 ][at];
                 let ty = self.ty(hir.fields[field.index()].ty, span);
                 let value = self.emit(&mut body, EXTRACT, ty, &[result, at as u32]);

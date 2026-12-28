@@ -38,6 +38,8 @@ layout(push_constant) uniform Draw {
     // sends 4 when its points have uvs, 8 for its outline: `leaf_count` is then
     // the width and `boxes` the color.
     uint side;
+    // The least width of an outline, for one unit of depth.
+    float least;
 };
 
 #if SURFACE && !BOX
@@ -179,7 +181,8 @@ void main() {
     vec3 normal = vec3(surface_normal, 1 - abs(surface_normal.x) - abs(surface_normal.y));
     normal.xy -= clamp(-normal.z, 0, 1) * mix(vec2(-1), vec2(1), greaterThanEqual(surface_normal, vec2(0)));
     normal = normalize(rotate(rotation, normal / scale));
-    if (side == 8) world += normal * uintBitsToFloat(leaf_count);
+    if (side == 8)
+        world += normal * max(uintBitsToFloat(leaf_count), least * (projection_view * vec4(world, 1)).w);
 #endif
 #endif
     gl_Position = projection_view * vec4(world, 1);

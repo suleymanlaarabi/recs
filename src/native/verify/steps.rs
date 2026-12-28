@@ -142,7 +142,7 @@ impl Verifier<'_, '_> {
                 Op::BufferSubscript(base, index) => {
                     let place = get(&self.module.places, base.0)?;
                     require(
-                        matches!(place.address, Address::Global(_) | Address::Field(..))
+                        !matches!(place.address, Address::Index(..))
                             && matches!(place.ty, Type::Buffer(_)),
                         "buffer index receiver",
                     )?;
@@ -167,9 +167,9 @@ impl Verifier<'_, '_> {
                     out,
                     base,
                     op,
-                    argument,
+                    arguments,
                     site,
-                } => self.buffer(*out, *base, *op, *argument, *site, step.span)?,
+                } => self.buffer(*out, *base, *op, *arguments, *site, step.span)?,
                 Op::TakeIndex(out, from, index) => match self.take(*from)? {
                     Type::Array(id) => {
                         let array = *get(&self.module.layouts.arrays, id.index())?;
@@ -441,13 +441,12 @@ impl Verifier<'_, '_> {
         out: Temp,
         base: PlaceId,
         op: BufferOp,
-        argument: Option<Temp>,
+        arguments: [Option<Temp>; 2],
         site: ValueId,
         span: Span,
     ) -> Result {
-        use crate::ir::U32;
         self.sequence.see(Event::Buffer(site))?;
-        if op == BufferOp::CheckedEnd {
+        if op.checks_index() {
             self.sequence
                 .see(Event::Check(crate::ir::Site::Value(site), span))?;
         }
@@ -460,7 +459,7 @@ impl Verifier<'_, '_> {
             Address::Global(global) => self.module.globals[global.index()]
                 .as_ref()
                 .is_some_and(|global| global.mutable),
-            Address::Field(..) => true,
+            Address::Field(..) | Address::Local(_) => true,
             _ => false,
         };
         let shape = get(&self.module.layouts.arrays, id.index())?;
@@ -469,12 +468,20 @@ impl Verifier<'_, '_> {
             layout.size > 0 && layout.align <= 32 && !layout.owned && owner,
             "buffer element layout or ownership",
         )?;
-        let expected = match op {
-            BufferOp::Push => Some(shape.element),
-            BufferOp::CheckedEnd | BufferOp::Reserve | BufferOp::Truncate => Some(U32),
-            _ => None,
-        };
-        let actual = argument.map(|arg| self.take(arg)).transpose()?;
+        let expected = op.arguments(id, shape.element);
+        let mut actual = [None; 2];
+        for (slot, argument) in actual.iter_mut().zip(arguments) {
+            let Some(argument) = argument else { continue };
+            *slot = Some(if op == BufferOp::Append {
+                require(
+                    *get(&self.module.references, argument.0)? == Storage::Shared,
+                    "appended buffer is borrowed",
+                )?;
+                self.consume(argument)?
+            } else {
+                self.take(argument)?
+            });
+        }
         require(
             actual == expected
                 && self.define(out)? == value.ty

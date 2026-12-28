@@ -108,6 +108,7 @@ impl Gen<'_> {
             .flatten()
             .map(|global| global.ty)
             .chain(self.module.field_types.iter().copied())
+            .chain(self.module.local_types.iter().copied())
             .any(|ty| matches!(ty, Type::Buffer(_)))
         {
             self.runtime("recs_buffer_grow", PVOID, &[PVOID, U32, U32, size, PCHAR]);
@@ -605,6 +606,18 @@ impl Gen<'_> {
         for &g in claims.iter() {
             field_specs.push((format!("gen_{}", g.index()), U64));
         }
+        // The body checks loans against those that the function received.
+        let mut loans: Vec<String> = Vec::new();
+        for param in &self.module.loans.parameters[fn_index] {
+            loans.push(format!("a{}", param.id));
+            if param.trace {
+                loans.push(format!("c{}", param.id));
+            }
+        }
+        for name in &loans {
+            let ty = self.get(name).t;
+            field_specs.push((name.clone(), ty));
+        }
         if field_specs.is_empty() {
             field_specs.push(("empty".into(), U8));
         }
@@ -653,6 +666,10 @@ impl Gen<'_> {
                 for &id in claims.iter() {
                     let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
                     g.let_(&format!("pgen_{}", id.index()), epoch);
+                }
+                for name in &loans {
+                    let loan = g.load(g.arrow(ctx, name));
+                    g.let_(name, loan);
                 }
                 let inputs = function.parameters.len()
                     + usize::from(g.module.host.works[fn_index].handler.is_some());
@@ -712,6 +729,10 @@ impl Gen<'_> {
         for &cap in captures.iter() {
             let ptr = self.addr(self.lp(cap.index()));
             self.store(self.member(ctx, &format!("cap_{}", cap.index())), ptr);
+        }
+        for name in &loans {
+            let loan = self.get(name);
+            self.store(self.member(ctx, name), loan);
         }
         for &id in claims.iter() {
             let count = if let Some(&query) = self.module.buffers.columns.get(&id) {
@@ -1180,21 +1201,14 @@ impl Gen<'_> {
         out: Temp,
         base: PlaceId,
         op: crate::ir::BufferOp,
-        argument: Option<Temp>,
+        arguments: [Option<Temp>; 2],
         span: Span,
     ) {
         use crate::ir::BufferOp;
-        if matches!(op, BufferOp::Push | BufferOp::Clear | BufferOp::Truncate) {
+        let [first, second] = arguments;
+        if op.writes() && op != BufferOp::Reserve {
             self.invalidate_place(base);
-            if let Address::Global(id) = self.module.places[base.0].address
-                && let Some(i) = self.module.persist.fields.iter().position(|f| f.id == id)
-            {
-                self.persist_mark(
-                    i,
-                    self.null(PVOID),
-                    if op == BufferOp::Push { 0 } else { u64::MAX },
-                );
-            }
+            self.persist_table(base, if op == BufferOp::Push { 0 } else { u64::MAX });
         }
         if op.writes() {
             let dirty = self.store_dirty(base);
@@ -1212,7 +1226,7 @@ impl Gen<'_> {
         let data = self.member(buffer, "base");
         let value = match op {
             BufferOp::CheckedEnd => {
-                let end = self.tv(argument.expect("exclusive end"));
+                let end = self.tv(first.expect("exclusive end"));
                 let length = self.load(count);
                 self.fail_if(
                     self.gt(end, length),
@@ -1229,61 +1243,151 @@ impl Gen<'_> {
                 self.u8(0)
             }
             BufferOp::Truncate => {
-                let requested = self.tv(argument.expect("length"));
+                let requested = self.tv(first.expect("length"));
                 let old = self.load(count);
                 self.assign(count, self.select(self.lt(requested, old), requested, old));
                 self.u8(0)
             }
-            BufferOp::Reserve | BufferOp::Push => {
-                let value = self.tv(argument.expect("buffer argument"));
+            BufferOp::Reserve => {
+                let needed = self.tv(first.expect("capacity"));
+                self.grow_buffer(data, capacity, needed, span);
+                self.u8(0)
+            }
+            BufferOp::Push | BufferOp::Insert => {
                 let length = self.load(count);
-                let needed = if op == BufferOp::Push {
-                    self.add(length, self.u32(1))
+                let value = if op == BufferOp::Push { first } else { second };
+                let value = self.tv(value.expect("element"));
+                let at = if op == BufferOp::Push {
+                    length
                 } else {
-                    value
+                    let at = self.tv(first.expect("index"));
+                    self.fail_if(
+                        self.gt(at, length),
+                        "N111",
+                        "buffer index out of bounds",
+                        span,
+                    );
+                    at
                 };
+                let needed = self.add(length, self.u32(1));
                 if !self.module.buffers.reserved.contains(&out.0) {
                     let available = self.load(capacity);
-                    let grow = if op == BufferOp::Push {
-                        self.eq(length, available)
-                    } else {
-                        self.gt(needed, available)
-                    };
-                    self.if_(grow, |g| {
-                        if op == BufferOp::Push {
-                            g.fail_if(
-                                g.eq(length, g.u32(u32::MAX.into())),
-                                "N107",
-                                "buffer length exhausted",
-                                span,
-                            );
-                        }
-                        let size = g.size_of(g.pointee(data.t));
-                        let pointer = g.load(data);
-                        let site = g.location(span);
-                        let limit = g.size((u32::MAX as u64).min(i64::MAX as u64 / size));
-                        let next = g.call(
-                            "recs_capacity",
-                            &[g.cast(available, SIZE), g.cast(needed, SIZE), limit],
+                    self.if_(self.eq(length, available), |g| {
+                        g.fail_if(
+                            g.eq(length, g.u32(u32::MAX.into())),
+                            "N107",
+                            "buffer length exhausted",
+                            span,
                         );
-                        let next = g.cast(next, U32);
-                        let grown = g.call(
-                            "recs_buffer_grow",
-                            &[pointer, available, next, g.size(size), site],
-                        );
-                        g.assign(data, grown);
-                        g.assign(capacity, next);
+                        g.grow_buffer_now(data, capacity, needed, span);
                     });
                 }
-                if op == BufferOp::Push {
-                    let slot = self.elem(data, length);
-                    self.assign(slot, value);
-                    self.assign(count, needed);
+                if op == BufferOp::Insert {
+                    let next = self.add(at, self.u32(1));
+                    let tail = self.sub(length, at);
+                    self.move_elements(data, at, next, tail);
                 }
+                let slot = self.elem(data, at);
+                self.assign(slot, value);
+                self.assign(count, needed);
+                self.u8(0)
+            }
+            BufferOp::Append => {
+                // The source can be this buffer: its elements are found again
+                // after the growth.
+                let source = self.deref(self.tv(first.expect("source")));
+                let more = self.load(self.member(source, "count"));
+                let length = self.load(count);
+                let needed = self.add(length, more);
+                self.fail_if(
+                    self.lt(needed, length),
+                    "N107",
+                    "buffer length exhausted",
+                    span,
+                );
+                self.grow_buffer(data, capacity, needed, span);
+                self.if_(self.ne(more, self.u32(0)), |g| {
+                    let from = g.load(g.member(source, "base"));
+                    let to = g.addr(g.elem(data, length));
+                    let size = g.size_of(g.pointee(data.t));
+                    let bytes = g.mul(g.cast(more, SIZE), g.size(size));
+                    g.memcpy(to, g.cast(from, PVOID), bytes);
+                });
+                self.assign(count, needed);
+                self.u8(0)
+            }
+            BufferOp::Remove | BufferOp::SwapRemove => {
+                let at = self.tv(first.expect("index"));
+                let length = self.load(count);
+                self.check_buffer_index(length, at, span);
+                let last = self.sub(length, self.u32(1));
+                if op == BufferOp::Remove {
+                    let next = self.add(at, self.u32(1));
+                    let tail = self.sub(last, at);
+                    self.move_elements(data, next, at, tail);
+                } else {
+                    let from = self.load(self.elem(data, last));
+                    let slot = self.elem(data, at);
+                    self.assign(slot, from);
+                }
+                self.assign(count, last);
                 self.u8(0)
             }
         };
         self.put(out, value);
+    }
+
+    /// Tell the save that a table of a global changed.
+    pub(super) fn persist_table(&mut self, place: PlaceId, length: u64) {
+        if self.module.persist.fields.is_empty() {
+            return;
+        }
+        let (Address::Global(id), path) = crate::native::publication::writes::root(self.module, place)
+        else {
+            return;
+        };
+        let plan = self.module.persist;
+        for i in plan.parts(id, &path) {
+            self.persist_mark(i, self.null(PVOID), length);
+        }
+    }
+
+    /// Give a buffer room for `needed` elements.
+    fn grow_buffer(&mut self, data: L, capacity: L, needed: V, span: Span) {
+        let available = self.load(capacity);
+        self.if_(self.gt(needed, available), |g| {
+            g.grow_buffer_now(data, capacity, needed, span);
+        });
+    }
+
+    fn grow_buffer_now(&mut self, data: L, capacity: L, needed: V, span: Span) {
+        let available = self.load(capacity);
+        let size = self.size_of(self.pointee(data.t));
+        let pointer = self.load(data);
+        let site = self.location(span);
+        let limit = self.size((u32::MAX as u64).min(i64::MAX as u64 / size));
+        let next = self.call(
+            "recs_capacity",
+            &[self.cast(available, SIZE), self.cast(needed, SIZE), limit],
+        );
+        let next = self.cast(next, U32);
+        let grown = self.call(
+            "recs_buffer_grow",
+            &[pointer, available, next, self.size(size), site],
+        );
+        self.assign(data, grown);
+        self.assign(capacity, next);
+    }
+
+    /// Move `length` elements inside a buffer. The ranges can overlap.
+    fn move_elements(&mut self, data: L, from: V, to: V, length: V) {
+        self.if_(self.ne(length, self.u32(0)), |g| {
+            let from = g.addr(g.elem(data, from));
+            let to = g.addr(g.elem(data, to));
+            let size = g.size_of(g.pointee(data.t));
+            let bytes = g.mul(g.cast(length, SIZE), g.size(size));
+            g.memmove(to, from, bytes);
+        });
     }
 
     /// The C type of a RECS type.
@@ -1291,7 +1395,7 @@ impl Gen<'_> {
         match ty {
             Type::Unit | Type::Enum(_) => U8,
             Type::Bool => BOOL,
-            Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile => U32,
+            Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile | Type::Texture => U32,
             Type::String => self.named("recs_string"),
             Type::Duration | Type::Entity => U64,
             Type::Int { signed, bits } => self.int_ty(bits, signed),
@@ -1518,7 +1622,7 @@ impl Gen<'_> {
                             let empty = g.zero(index.t);
                             g.store(index, empty);
                             let changes = g.arrow(value, &format!("m{}", members.end - 1));
-                            g.store(changes, g.u32(65535));
+                            g.store(changes, g.u32(0x1ff01ff));
                         }
                         for raw in members {
                             let ty = g.module.field_types[raw as usize];

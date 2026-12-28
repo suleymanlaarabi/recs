@@ -167,11 +167,14 @@ static void eng_push(SDL_Event event)
         eng_sdl_error("cannot queue scripted input");
 }
 
+// The buttons that the script holds, as motion events report them.
+static SDL_MouseButtonFlags eng_script_buttons;
 static void eng_move_pointer(SDL_WindowID window, float dx, float dy)
 {
     eng_pointer_x += dx;
     eng_pointer_y += dy;
     eng_push((SDL_Event){.motion = {.type = SDL_EVENT_MOUSE_MOTION, .windowID = window,
+        .state = eng_script_buttons,
         .x = eng_pointer_x, .y = eng_pointer_y, .xrel = dx, .yrel = dy}});
 }
 
@@ -208,10 +211,13 @@ static void eng_play_script(void)
             if (step->kind == ENG_KEY)
                 eng_push((SDL_Event){.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .windowID = window,
                     .scancode = step->code, .key = SDL_GetKeyFromScancode(step->code, SDL_KMOD_NONE, false), .down = down}});
-            else
+            else {
+                if (down) eng_script_buttons |= SDL_BUTTON_MASK(step->code);
+                else eng_script_buttons &= ~SDL_BUTTON_MASK(step->code);
                 eng_push((SDL_Event){.button = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,
                     .windowID = window, .button = step->code, .down = down, .clicks = 1,
                     .x = eng_pointer_x, .y = eng_pointer_y}});
+            }
         } else if (active) {
             if (step->kind == ENG_MOVE)
                 eng_move_pointer(window, step->x - eng_pointer_x, step->y - eng_pointer_y);

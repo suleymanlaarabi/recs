@@ -131,7 +131,7 @@ pub(super) enum Op {
         out: Temp,
         base: PlaceId,
         op: crate::ir::BufferOp,
-        argument: Option<Temp>,
+        arguments: [Option<Temp>; 2],
         site: ValueId,
     },
     Array(Temp, Range<usize>),
@@ -318,6 +318,8 @@ pub(super) struct Projection {
 
 #[derive(Default, PartialEq)]
 pub(super) struct BufferFacts {
+    /// Indices proven within the buffer of a local or of a field.
+    pub within: std::collections::HashSet<usize>,
     pub versioned: std::collections::BTreeSet<usize>,
     pub stable_shape: std::collections::HashSet<usize>,
     pub partition_entries: std::collections::HashSet<usize>,
@@ -408,6 +410,7 @@ pub(super) struct Module<'a> {
     pub avatar_models: &'a [Vec<u8>],
     pub animation_clips: &'a [Vec<u8>],
     pub mesh_files: &'a [Vec<u8>],
+    pub textures: &'a [std::sync::Arc<crate::semantic::texture::Picture>],
     pub constant_fields: &'a [ConstantId],
     pub variant_names: &'a [Box<str>],
     pub enum_variants: Vec<Range<u32>>,
@@ -449,7 +452,10 @@ impl Module<'_> {
     }
 
     pub fn persist_relocates(&self) -> bool {
-        self.persist.world.iter().any(|field| self.persist_moves(field))
+        self.persist
+            .world
+            .iter()
+            .any(|field| self.persist_moves(field))
     }
 
     pub fn scan_lookups(&self, scan: usize) -> Vec<ScanLookup> {

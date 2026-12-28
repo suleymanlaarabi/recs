@@ -1,4 +1,4 @@
-use crate::ir::{Constant, Hir, Type};
+use crate::ir::{Constant, FieldId, Hir, Type};
 use crate::source::{Diagnostic, Diagnostics, ImportResolver, Source};
 use crate::syntax::ast::{Ast, DeclId, PersistField};
 use std::collections::BTreeMap;
@@ -8,19 +8,64 @@ pub(crate) struct Plan {
     pub game: String,
     pub anchor: Option<crate::source::Span>,
     pub fields: Vec<PersistField>,
+    /// The program steps back in its edits.
+    pub steps: bool,
     pub api: BTreeMap<String, DeclId>,
     pub variants: BTreeMap<usize, String>,
     pub world: Vec<WorldField>,
     pub member_names: BTreeMap<usize, String>,
 }
 
-fn supported(hir: &Hir, ty: Type, nested: bool, plan: &mut Plan, depth: u32) -> bool {
+impl Plan {
+    /// The type of a stored field.
+    pub fn ty(&self, hir: &Hir, field: &PersistField) -> Type {
+        field.path.last().map_or_else(
+            || hir.declarations[field.id.index()].result.unwrap(),
+            |id| hir.fields[id.index()].ty,
+        )
+    }
+
+    /// The stored fields that a write to a path of a global changes.
+    pub fn parts<'a>(
+        &'a self,
+        global: DeclId,
+        path: &'a [FieldId],
+    ) -> impl Iterator<Item = usize> + 'a {
+        let own = move |field: &PersistField| field.id == global;
+        let inside = self.fields.iter().any(|field| {
+            own(field) && !field.path.is_empty() && path.starts_with(&field.path)
+        });
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(move |(_, field)| {
+                own(field)
+                    && if inside {
+                        !field.path.is_empty() && path.starts_with(&field.path)
+                    } else {
+                        field.path.is_empty() || field.path.starts_with(path)
+                    }
+            })
+            .map(|(index, _)| index)
+    }
+}
+
+/// Where a value stands: on its own, or in a record or an array.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Text and buffers are stored as fields of their own.
+    Split,
+    Whole,
+    Nested,
+}
+
+fn supported(hir: &Hir, ty: Type, place: Place, plan: &mut Plan, depth: u32) -> bool {
     if depth > 64 {
         return false;
     }
     match ty {
         Type::Bool | Type::Int { .. } | Type::Float { .. } | Type::Duration => true,
-        Type::String => !nested,
+        Type::String => place != Place::Nested,
         Type::Enum(id) => {
             let names = hir.declarations[id.index()]
                 .variants
@@ -33,16 +78,59 @@ fn supported(hir: &Hir, ty: Type, nested: bool, plan: &mut Plan, depth: u32) -> 
         }
         Type::Record(id) => {
             let members = hir.declarations[id.index()].fields.clone();
+            let inner = if place == Place::Split {
+                place
+            } else {
+                Place::Nested
+            };
             !members.is_empty()
                 && members
                     .into_iter()
-                    .all(|i| supported(hir, hir.fields[i as usize].ty, true, plan, depth + 1))
+                    .all(|i| supported(hir, hir.fields[i as usize].ty, inner, plan, depth + 1))
         }
-        Type::Buffer(_) if nested => false,
+        Type::Buffer(_) if place == Place::Nested => false,
         Type::Buffer(id) | Type::Array(id) => {
-            supported(hir, hir.arrays[id.index()].element, true, plan, depth + 1)
+            supported(
+                hir,
+                hir.arrays[id.index()].element,
+                Place::Nested,
+                plan,
+                depth + 1,
+            )
         }
         _ => false,
+    }
+}
+
+/// Whether a record keeps something once its text and buffers are apart.
+fn plain(hir: &Hir, ty: Type) -> bool {
+    match ty {
+        Type::String | Type::Buffer(_) => false,
+        Type::Record(id) => (hir.declarations[id.index()].fields.clone())
+            .any(|field| plain(hir, hir.fields[field as usize].ty)),
+        _ => true,
+    }
+}
+
+/// Store each text and buffer of a record as a field of its own.
+fn split(hir: &Hir, field: &PersistField, ty: Type, path: &mut Vec<FieldId>, plan: &mut Plan) {
+    let Type::Record(id) = ty else {
+        if matches!(ty, Type::String | Type::Buffer(_)) {
+            let mut part = field.clone();
+            for id in path.iter() {
+                let name = &plan.member_names[&id.index()];
+                part.key.extend([".", name]);
+                part.storage_key.extend([".", name]);
+            }
+            part.path.clone_from(path);
+            plan.fields.push(part);
+        }
+        return;
+    };
+    for raw in hir.declarations[id.index()].fields.clone() {
+        path.push(FieldId(raw));
+        split(hir, field, hir.fields[raw as usize].ty, path, plan);
+        path.pop();
     }
 }
 
@@ -57,6 +145,7 @@ pub(super) fn plan(
         return plan;
     };
     plan.anchor = Some(anchor);
+    plan.steps = ast.persist_steps;
     let path = source.path_at(0);
     plan.game = match ImportResolver::new(path).game_id() {
         Ok(Some(id))
@@ -108,7 +197,7 @@ pub(super) fn plan(
         let decl = &hir.declarations[field.id.index()];
         let ty = decl.result.unwrap();
         if (field.scope == 0 && matches!(ty, Type::Buffer(_) | Type::Array(_) | Type::Record(_)))
-            || !supported(hir, ty, false, &mut plan, 0)
+            || !supported(hir, ty, Place::Split, &mut plan, 0)
         {
             errors.push(Diagnostic::new(
                 "E209",
@@ -138,7 +227,15 @@ pub(super) fn plan(
                 ));
             }
         }
+        let whole = plan.fields.len();
         plan.fields.push(field.clone());
+        if let Type::Record(_) = ty {
+            split(hir, field, ty, &mut Vec::new(), &mut plan);
+            // Nothing is left for the record itself.
+            if plan.fields.len() > whole + 1 && !plain(hir, ty) {
+                plan.fields.remove(whole);
+            }
+        }
     }
     for (id, node) in ast.declarations() {
         if ast.kept.is_empty() || !matches!(node.kind, crate::syntax::ast::Decl::Entity { .. }) {
@@ -208,7 +305,7 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
             }
             found = true;
             let ty = hir.fields[index as usize].ty;
-            if id == marker || matches!(ty, Type::Buffer(_)) || !supported(hir, ty, false, plan, 0)
+            if id == marker || matches!(ty, Type::Buffer(_)) || !supported(hir, ty, Place::Whole, plan, 0)
             {
                 errors.push(Diagnostic::new(
                     "E209",

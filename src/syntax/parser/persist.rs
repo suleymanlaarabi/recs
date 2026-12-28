@@ -166,6 +166,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 key,
                 storage_key,
                 id,
+                path: Vec::new(),
                 range,
                 bounds,
                 step,
@@ -266,7 +267,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 && let (Some(&base), Some(&member)) =
                     (self.symbols.get(group), self.symbols.get(field))
             {
-                if !matches!(field, "op" | "arg" | "interval" | "result") {
+                if !matches!(field, "op" | "arg" | "interval" | "result" | "step") {
                     members.insert((base, member), name.symbol);
                 }
             }
@@ -276,6 +277,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 && let Expr::Name(group) = self.ast.expression(base).kind
                 && let Some(&symbol) = members.get(&(group.symbol, field.symbol))
             {
+                self.ast.persist_steps |= self.symbols.get("__save_mark") == Some(&symbol);
                 self.ast.expressions[i].kind = Expr::Name(Name {
                     symbol,
                     span: field.span,
@@ -375,6 +377,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 storage_key: key.clone(),
                 key,
                 id: DeclId::from_index(first + 2),
+                path: Vec::new(),
                 range: None,
                 bounds: None,
                 step: None,

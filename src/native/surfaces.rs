@@ -64,7 +64,9 @@ impl Plan {
             let start = values.len();
             offsets(hir, layouts, color, Type::Record(surface.component), 0, &mut values);
             let first = 2 * engine.surfaces.len() + start;
-            plan.table.extend([first as u32, (values.len() - start) as u32]);
+            // The highest bit marks what lets light through.
+            let count = (values.len() - start) as u32 | (u32::from(surface.sheer) << 31);
+            plan.table.extend([first as u32, count]);
         }
         plan.table.extend(values);
         for (row, (surface, data)) in engine.materials.iter().enumerate() {

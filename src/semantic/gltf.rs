@@ -3,6 +3,8 @@
 //! Every triangle of the scene joins one shape. Points of a skinned mesh are
 //! where the skin binds them, the others follow their node. Materials give the
 //! color of the points, morph targets the sliders. Pictures are left out.
+//! `file.glb#Name` keeps the nodes or meshes of that name, and what is below
+//! them. All shapes of a skin keep every bone, so that they share a pose.
 use serde_json::Value;
 use std::path::Path;
 
@@ -250,7 +252,7 @@ struct Shape {
     mapped: bool,
 }
 
-pub(super) fn load(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn load(path: &Path, name: Option<&str>) -> Result<Vec<u8>, String> {
     if !path.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("expected a regular file".into());
     }
@@ -277,10 +279,10 @@ pub(super) fn load(path: &Path) -> Result<Vec<u8>, String> {
             .ok_or_else(damaged)?,
         None => &[],
     };
-    build(&File { doc, bin })
+    build(&File { doc, bin }, name)
 }
 
-fn build(file: &File<'_>) -> Result<Vec<u8>, String> {
+fn build(file: &File<'_>, name: Option<&str>) -> Result<Vec<u8>, String> {
     let nodes = list(&file.doc["nodes"]);
     let mut parents = vec![usize::MAX; nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
@@ -323,10 +325,21 @@ fn build(file: &File<'_>) -> Result<Vec<u8>, String> {
     let mut shape = Shape::default();
     let mut skin = None;
     let mut sliders = 0;
+    let mut wanted = vec![name.is_none(); nodes.len()];
+    let mut names = Vec::new();
     for &node in &order {
-        let Some(mesh) = number(&nodes[node]["mesh"]) else {
+        let mesh = number(&nodes[node]["mesh"]);
+        let own = nodes[node]["name"].as_str();
+        let inner = mesh.and_then(|mesh| file.doc["meshes"][mesh]["name"].as_str());
+        wanted[node] |= parents[node] != usize::MAX && wanted[parents[node]];
+        wanted[node] |= name.is_some() && (own == name || inner == name);
+        let Some(mesh) = mesh else {
             continue;
         };
+        names.extend(own.or(inner));
+        if !wanted[node] {
+            continue;
+        }
         let own = number(&nodes[node]["skin"]);
         if own.is_some() && skin.is_some() && skin != own {
             return Err("only one skeleton is supported".into());
@@ -346,6 +359,14 @@ fn build(file: &File<'_>) -> Result<Vec<u8>, String> {
             most = most.max(add(file, &mut shape, part, own.is_some(), &world, sliders)?);
         }
         sliders += most;
+    }
+    if let Some(name) = name
+        && shape.faces.is_empty()
+    {
+        let names = names.join("`, `");
+        return Err(format!(
+            "no shape is named `{name}`, the file holds `{names}`"
+        ));
     }
     if shape.faces.is_empty() {
         return Err("the scene holds no triangle".into());

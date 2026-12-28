@@ -23,7 +23,7 @@
 | Tags / layers | `NoShadowCast` (receives shadows only), `KeepAlive` (survives closing last window), `RenderLayers(mask: u64 = 1)`. |
 
 - **Math (`inline const`):** `Vec2 Vec3 Quat` with `+ - * /`, `dot cross length normalize distance lerp smoothstep`, `q * v`, `q * r`, `conj axis_angle(axis, rad) rotation_y rotation_euler(p, y, r) look_at(eye, target, up) look_along(fwd, up) heading(Vec2) from_xz(v2, y) to_xz(v3) sin_cos(a).s/.c wrap_angle time_fraction(period_s)`.
-- **Input:** `key_down`/`key_pressed`/`key_released` take `(Key.X)` (primary window, auto-handoff on close) or `(w, Key.X)`. `mouse_down`/`mouse_pressed`/`mouse_released` take `(w, MouseButton.Left|Middle|Right)`. Press and release can both be true in one tick; focus loss releases held keys/buttons.
+- **Input:** `key_down`/`key_pressed`/`key_released` take `(Key.X)` (primary window, auto-handoff on close) or `(w, Key.X)`. `mouse_down`/`mouse_pressed`/`mouse_released` take `(w, MouseButton.Left|Middle|Right)`. For the 3D scene behind a UI use `scene_down/pressed/released` and `scene_wheel(w)`: controls keep what they take. Press and release can both be true in one tick; focus loss releases held keys/buttons.
 - `Key` constants: `A`–`Z`, `Digit0`–`Digit9`, `F1`–`F12`, `Enter Escape Backspace Tab Space`, `Up Down Left Right`, `Home End PageUp PageDown Insert Delete CapsLock`, punctuation (`Comma Period Slash Minus Equals`...), `Numpad0`–`Numpad9`, `NumpadPlus`..., `LeftShift RightShift LeftCtrl RightCtrl LeftAlt RightAlt LeftSuper RightSuper`.
 - **Reactive window components:** `window_input(w)` (`focused x y dx dy`) and `window_size(w)` (`width height pixel_width pixel_height`); `WindowInput` and `WindowSize` can also be read by `derive`/`changed`.
 - `world_pose(id)` composes parents. `project_to_view(window,cam,p)` returns logical `.position`, `.depth`, `.status` (Visible/Outside/Behind/Unavailable). `use picking;` for raycasts.
@@ -65,7 +65,7 @@ surface Rock(tint: Color = #707680, moss: f32 = 0.4) {
 Sphere { Rock: {moss: 0.8} }                                 // component: systems can write its fields
 mesh Tree() { Cylinder { Bark: {} } Cone { Leaf: {} color: #2c5a34 } } // constant on parts
 ```
-- `p`: `position local normal color pixel distance time uv` (`uv`: the `uvs` of a dynamic mesh). `Material`: `color bump roughness 1 metallic sparkle glow toon shade`. `bump` is a height: keep it under a tenth of the pattern size.
+- `p`: `position local normal color pixel distance time uv` (`uv`: the `uvs` of a dynamic mesh). `Material`: `color bump roughness 1 metallic sparkle glow toon shade limit rim alpha`. `alpha` under 1 shows what is behind, on dynamic meshes only. Pictures: field `base: Texture = "skin.png"`, then `sample(base, p.uv).color`, with a third argument to repeat it. `bump` is a height: keep it under a tenth of the pattern size.
 - `noise(p, size)`, `fbm(p, size)`, `cells(p, size)` (cracks, pebbles), `detail(p, size)` fade with distance. Raw `noise(Vec3)` stretches patterns: multiply it by `detail`. Moving or rotating object: `let q = on_object(p);`.
 - Combine: `let under = shade(Rock {}, p);`. Animate with `p.time`.
 - Cost per pixel: `fbm` ≈ 5 `noise`, `cells` ≈ 1.5. Put what only shows sometimes behind `if`. Two `fbm` full screen ≈ 2 ms on an integrated GPU.

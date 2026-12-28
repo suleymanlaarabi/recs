@@ -314,6 +314,15 @@ static uint64_t ui_hit(ui_input *in, float x, float y)
     }
     return best;
 }
+// Whether the interface answers at a point. A bare root leaves it to the scene.
+static bool ui_takes(const eng_window *window, float x, float y)
+{
+    ui_input *in = window->routing;
+    if (!in) return false;
+    if (in->modal || in->popup) return true;
+    const ui_node *node = ui_owner(ui_hit(in, x, y));
+    return node && !node->authored.root;
+}
 static void ui_flags(ui_input *in, uint64_t id)
 {
     ui_node *n = ui_owner(id);

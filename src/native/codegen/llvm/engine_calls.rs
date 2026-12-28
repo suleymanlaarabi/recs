@@ -64,6 +64,8 @@ impl Call<'_> {
     }
 }
 
+pub(super) const TEXTURES: &str = "eng_textures";
+
 fn field(g: &Gen<'_>, place: L, name: &str) -> V {
     g.load(g.member(place, name))
 }
@@ -88,6 +90,15 @@ impl Gen<'_> {
                     | "__engine_mesh_hit"
                     | "__engine_mesh_near"
                     | "__engine_mesh_box"
+                    | "mesh_cut"
+                    | "__engine_mesh_rims"
+                    | "mesh_relax"
+                    | "mesh_append"
+                    | "mesh_tube"
+                    | "__engine_mesh_point"
+                    | "__engine_mesh_at"
+                    | "__engine_mesh_bake"
+                    | "__engine_texel"
                     | "__engine_mesh_load"
                     | "__engine_mesh_bone"
                     | "__engine_shape_of"
@@ -125,6 +136,11 @@ impl Gen<'_> {
                 self.mesh_query(&call)
             }
             "__engine_mesh_load" | "__engine_mesh_bone" => self.mesh_file(&call),
+            "__engine_texel" => self.texel(&call),
+            "mesh_cut" | "__engine_mesh_rims" | "mesh_relax" | "mesh_append" | "mesh_tube"
+            | "__engine_mesh_point" | "__engine_mesh_at" | "__engine_mesh_bake" => {
+                self.mesh_tool(&call)
+            }
             "__engine_shape_of" => self.window_function(&call),
             _ if name.starts_with("__engine_rows_") => self.table_function(&call),
             _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
@@ -133,6 +149,61 @@ impl Gen<'_> {
             _ => self.window_function(&call),
         }
         true
+    }
+
+    /// The table of the pictures, then their pixels.
+    pub(super) fn textures(&mut self) {
+        let pictures = self.module.textures;
+        if self.has_global(TEXTURES) || pictures.is_empty() {
+            return;
+        }
+        let mut start = 3 * pictures.len() as u32;
+        let mut bytes = Vec::new();
+        for picture in pictures {
+            for word in [picture.width, picture.height, start] {
+                bytes.extend(word.to_le_bytes());
+            }
+            start += picture.width * picture.height;
+        }
+        for picture in pictures {
+            bytes.extend(&picture.pixels);
+        }
+        self.table_global(TEXTURES, U32, &bytes, true);
+    }
+
+    /// Read a picture on the CPU, see `texture.c`.
+    fn texel(&mut self, call: &Call<'_>) {
+        self.textures();
+        let ty = self.rty(call.result);
+        let out = self.temp(ty);
+        self.clear(out);
+        // A program without a picture never calls this.
+        if self.has_global(TEXTURES) {
+            self.runtime("recs_texel", VOID, &[PVOID, U32, F32, F32, PVOID, PVOID]);
+            let Type::Record(owner) = call.result else {
+                unreachable!()
+            };
+            let [color, alpha] = [0, 1].map(|at| {
+                let field = self.module.records[owner.index()].start + at;
+                let place = self.member(out, &format!("m{field}"));
+                let place = self.addr(place);
+                self.cast(place, PVOID)
+            });
+            let table = self.g(TEXTURES);
+            let repeat = call.value(self, 3);
+            let [u, v] = [1, 2].map(|at| {
+                let value = call.value(self, at);
+                self.mul(value, repeat)
+            });
+            let table = V {
+                v: table.p,
+                t: PVOID,
+            };
+            let picture = call.value(self, 0);
+            self.call("recs_texel", &[table, picture, u, v, color, alpha]);
+        }
+        let result = self.load(out);
+        self.ret(Some(result));
     }
 
     /// Read an embedded `MeshFile`, see `mesh_query.c`.
@@ -190,10 +261,11 @@ impl Gen<'_> {
             }
             "__engine_mesh_hit" => {
                 let ty = self.struct_ty("recs_mesh_cross", &[("face", U32), ("distance", F32)]);
-                self.runtime("recs_mesh_hit", ty, &[PVOID, F32, F32, F32, F32, F32, F32]);
+                self.runtime("recs_mesh_hit", ty, &[PVOID, F32, F32, F32, F32, F32, F32, BOOL]);
                 for vector in 1..3 {
                     args.extend((0..3).map(|axis| call.scalar(self, vector, axis)));
                 }
+                args.push(call.value(self, 3));
                 let cross = self.call("recs_mesh_hit", &args);
                 let cross = self.spill(cross);
                 let items = ["face", "distance"].map(|name| Init::V(field(self, cross, name)));
@@ -216,6 +288,49 @@ impl Gen<'_> {
                 self.call("recs_mesh_near", &args);
             }
         }
+    }
+
+    /// Changes of the shape of a `MeshData`, see `mesh_tools.c`. Records and
+    /// tables go by address.
+    fn mesh_tool(&mut self, call: &Call<'_>) {
+        let (name, types): (&str, &[Ty]) = match call.name {
+            "mesh_cut" => ("recs_mesh_cut", &[PVOID; 2]),
+            "__engine_mesh_rims" => ("recs_mesh_rims", &[PVOID; 3]),
+            "mesh_relax" => ("recs_mesh_relax", &[PVOID, PVOID, U32]),
+            "mesh_append" => ("recs_mesh_append", &[PVOID; 2]),
+            "mesh_tube" => ("recs_mesh_tube", &[PVOID, PVOID, BOOL]),
+            "__engine_mesh_point" => ("recs_mesh_point", &[PVOID, U32, PVOID]),
+            "__engine_mesh_at" => ("recs_mesh_at", &[PVOID, U32, F32, F32, F32, PVOID]),
+            _ => ("recs_mesh_bake", &[PVOID; 3]),
+        };
+        let mut args = Vec::new();
+        let count = call.args.len();
+        for index in 0..count {
+            match call.name {
+                "__engine_mesh_at" if index == 2 => {
+                    args.extend((0..3).map(|axis| call.scalar(self, index, axis)));
+                    continue;
+                }
+                "__engine_mesh_rims" if index == 1 => {}
+                "__engine_mesh_bake" if index == 1 => {}
+                _ if types[args.len()] != PVOID => {
+                    args.push(call.value(self, index));
+                    continue;
+                }
+                _ => {
+                    let place = self.addr(call.args[index].0);
+                    args.push(self.cast(place, PVOID));
+                    continue;
+                }
+            }
+            // Both tables of a record.
+            for field in 0..2 {
+                let place = self.addr(call.member(self, index, field).0);
+                args.push(self.cast(place, PVOID));
+            }
+        }
+        self.runtime(name, VOID, types);
+        self.call(name, &args);
     }
 
     /// Queue the despawn of a whole subtree, children first.
@@ -979,6 +1094,7 @@ impl Gen<'_> {
                         call.value(self, 0),
                         call.component(self, 1, 0, "eng_color", 3),
                         call.scalar(self, 1, 1),
+                        call.scalar(self, 1, 2),
                     ];
                     self.call("eng_outline_mesh", &args);
                 }
@@ -1142,6 +1258,12 @@ impl Gen<'_> {
                     ["focused", "x", "y", "dx", "dy"].map(|name| Init::V(field(self, input, name)));
                 call.result(self, &items);
             }
+            "scene_wheel" => {
+                let input = self.call("eng_get_input", &[call.value(self, 0)]);
+                let input = self.spill(input);
+                let wheel = field(self, input, "wheel");
+                self.ret(Some(wheel));
+            }
             "window_size" => {
                 let size = self.call("eng_get_size", &[call.value(self, 0)]);
                 let size = self.spill(size);
@@ -1191,8 +1313,13 @@ impl Gen<'_> {
                 } else {
                     let window = self.call("eng_find_window", &[call.value(self, 0)]);
                     let some = self.truth(window);
-                    let code = call.value(self, 1);
-                    let mouse = self.bool(key.starts_with("mouse_"));
+                    let scene = key.starts_with("scene_");
+                    let mut code = call.value(self, 1);
+                    if scene {
+                        let flag = self.int(code.t, 0x4000);
+                        code = self.arith(Arith::Or, code, flag);
+                    }
+                    let mouse = self.bool(scene || key.starts_with("mouse_"));
                     let v = self.and(some, |g| {
                         g.call("eng_button", &[window, code, event, mouse])
                     });

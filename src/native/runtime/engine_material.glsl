@@ -1,12 +1,21 @@
 // The compiler replaces the bodies of `recs_shade` by the surfaces of the
 // program. It finds these variables and functions by name.
 layout(binding = 16, std430) readonly buffer Paints { uint paints[]; };
-vec3 recs_position, recs_local, recs_normal, recs_color, recs_shade_color = vec3(0);
+vec3 recs_position, recs_local, recs_normal, recs_color, recs_shade_color = vec3(0), recs_rim = vec3(0);
 vec2 recs_uv;
 float recs_pixel, recs_distance, recs_time;
 uint recs_material;
 float recs_bump = 0, recs_roughness = 1, recs_metallic = 0, recs_sparkle = 0, recs_glow = 0, recs_toon = 0;
+float recs_limit = 0, recs_alpha = 1;
 bool recs_shiny = false;
+
+// The pictures of the program. Their level of detail follows the uvs of the
+// mesh, so that a surface can read them anywhere, in a branch too.
+layout(set = 1, binding = 0) uniform sampler2D images[];
+vec2 recs_across, recs_along;
+vec4 recs_image(uint picture, float u, float v, float repeat) {
+    return textureGrad(images[nonuniformEXT(picture)], vec2(u, v) * repeat, recs_across * repeat, recs_along * repeat);
+}
 
 uint recs_word(uint at) { return paints[at]; }
 uint recs_hash(uint x) {
@@ -17,6 +26,7 @@ uint recs_hash(uint x) {
 float recs_linear(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
 float recs_coded(float v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055; }
 void recs_shade() {
+    recs_color = recs_image(recs_material, recs_time, recs_time, recs_time).rgb;
     recs_bump = recs_coded(recs_linear(float(recs_hash(recs_word(recs_material)))));
 }
 
@@ -27,6 +37,8 @@ vec3 shade_material(vec3 normal) {
     recs_local = local_position;
     recs_normal = normal;
     recs_uv = surface_uv;
+    recs_across = dFdx(surface_uv);
+    recs_along = dFdy(surface_uv);
     recs_color = lit_color;
     recs_pixel = max(length(px), length(py));
     recs_distance = distance(eye_time.xyz, world_position);
@@ -38,6 +50,8 @@ vec3 shade_material(vec3 normal) {
     recs_metallic = clamp(recs_metallic, 0, 1);
     recs_toon = clamp(recs_toon, 0, 1);
     recs_shade_color = max(recs_shade_color, vec3(0));
+    recs_rim = max(recs_rim, vec3(0));
+    recs_alpha = clamp(recs_alpha, 0, 1);
     recs_shiny = recs_roughness < 1 || recs_metallic > 0 || recs_sparkle > 0;
     // The slope of the height along the surface.
     vec3 across = cross(py, normal), along = cross(normal, px);

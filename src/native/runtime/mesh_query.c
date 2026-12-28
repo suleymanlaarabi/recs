@@ -233,10 +233,12 @@ static inline bool crosses(const box *b, const slab_ray *ray, float limit)
     return near <= far * 1.000002f + 1e-30f;
 }
 
-// The first face whose front the ray meets, with the distance in lengths of
+// The first face whose front the ray meets, or whose back from `inside`, with the distance in lengths of
 // the direction. The face is UINT32_MAX when there is none.
-RECS_API recs_mesh_cross recs_mesh_hit(mesh_data *mesh, float ox, float oy, float oz, float dx, float dy, float dz)
+RECS_API recs_mesh_cross recs_mesh_hit(mesh_data *mesh, float ox, float oy, float oz, float dx, float dy, float dz,
+                                       bool inside)
 {
+    const float side = inside ? -1 : 1;
     recs_mesh_cross best = {UINT32_MAX, INFINITY};
     if (!mesh->points.count || !mesh->faces.count) return best;
     const mesh_index index = current_index(mesh);
@@ -264,9 +266,9 @@ RECS_API recs_mesh_cross recs_mesh_hit(mesh_data *mesh, float ox, float oy, floa
         for (int corner = 0; corner < 3; ++corner) {
             float (*const a)[PAGE] = p[(corner + 1) % 3], (*const b)[PAGE] = p[(corner + 2) % 3];
             for (uint32_t i = 0; i < PAGE; ++i)
-                sides[corner][i] = dx * (a[1][i] * b[2][i] - a[2][i] * b[1][i])
+                sides[corner][i] = side * (dx * (a[1][i] * b[2][i] - a[2][i] * b[1][i])
                     + dy * (a[2][i] * b[0][i] - a[0][i] * b[2][i])
-                    + dz * (a[0][i] * b[1][i] - a[1][i] * b[0][i]);
+                    + dz * (a[0][i] * b[1][i] - a[1][i] * b[0][i]));
         }
         uint8_t met[PAGE];
         for (uint32_t i = 0; i < PAGE; ++i)
@@ -281,7 +283,7 @@ RECS_API recs_mesh_cross recs_mesh_hit(mesh_data *mesh, float ox, float oy, floa
             }
             const double normal[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
             const double facing = normal[0] * dx + normal[1] * dy + normal[2] * dz;
-            if (!(facing < 0)) continue;
+            if (!(facing * side < 0)) continue;
             const float distance =
                 (float)((normal[0] * first[0] + normal[1] * first[1] + normal[2] * first[2]) / facing);
             if (distance >= 0 && distance < best.distance) best = (recs_mesh_cross){start + i, distance};

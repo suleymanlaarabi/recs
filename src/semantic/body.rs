@@ -507,6 +507,213 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// A buffer variable starts empty.
+    fn empty_buffer(&mut self, ty: TypeRef, value: ExprId) -> ValueId {
+        let node = self.ast.expression(value);
+        if !matches!(node.kind, Expr::Array(items) if self.ast.args(items).is_empty()) {
+            self.error("E304", node.span, "a buffer must start with []");
+        }
+        let element = self.value_type_ref(ty, false);
+        let ty = self.plain_buffer(ty.span, element);
+        if ty == Type::Error {
+            return self.bad(node.span);
+        }
+        self.value(
+            node.span,
+            ty,
+            Place::Owned,
+            Operation::Literal(Constant::EmptyBuffer),
+        )
+    }
+
+    /// Whether a lone name after `in` is a variable and not a query.
+    fn names_elements(&self, name: Name) -> bool {
+        self.scope.get(name.symbol).is_some()
+            || self
+                .find(name)
+                .is_some_and(|id| matches!(self.ast.declaration(id).kind, Decl::Global { .. }))
+    }
+
+    /// `for item in items` and `for i, item in items`: the item is the element
+    /// at a hidden index, not a copy.
+    fn each(
+        &mut self,
+        span: Span,
+        terms: List<QueryTerm>,
+        source: ExprId,
+        body: BlockId,
+        after: FlowId,
+    ) -> Flow {
+        let base = self.expression(source, None);
+        let input = self.get(base);
+        let (ty, at, place) = (input.ty, input.span, input.place);
+        let mut names = Vec::new();
+        for term in self.ast.terms(terms) {
+            match term.selector {
+                Selector::Name(name) if term.binding.is_none() => names.push((name, term.borrow)),
+                _ => self.error("E207", term.span, "a loop over elements takes plain names"),
+            }
+        }
+        let (index, (item, borrow)) = match names[..] {
+            [item] => (None, item),
+            [(index, None), item] => (Some(index), item),
+            _ => {
+                self.error(
+                    "E207",
+                    span,
+                    "write for item in items or for i, item in items",
+                );
+                return Flow::Jump(after);
+            }
+        };
+        let end = match ty {
+            Type::Error => return Flow::Jump(after),
+            _ if !self.repeatable(base) => {
+                self.error(
+                    "E306",
+                    at,
+                    "a loop needs a variable or a field here: name the value first with let or if let",
+                );
+                return Flow::Jump(after);
+            }
+            Type::Buffer(_) => Operation::Buffer {
+                base,
+                op: crate::ir::BufferOp::Count,
+                arguments: [None; 2],
+            },
+            Type::Array(id) if self.hir.arrays[id.index()].index.is_none() => {
+                let length = self.hir.arrays[id.index()].length;
+                Operation::Literal(Constant::Int(length.into()))
+            }
+            _ => {
+                let label = self.type_label(ty).into_owned();
+                self.error("E305", at, format!("a loop cannot go through {label}"));
+                return Flow::Jump(after);
+            }
+        };
+        let end = self.value(at, U32, Place::Owned, end);
+        let mutable = borrow.is_some_and(|mode| matches!(mode, PassMode::Exclusive));
+        if mutable && !matches!(place, Place::Addressable { mutable: true, .. }) {
+            self.error("E306", at, "expected a mutable place");
+        }
+        let zero = self.value(at, U32, Place::Owned, Operation::Literal(Constant::Int(0)));
+        self.iterated.push(base);
+        let flow = self.counted(
+            span,
+            index.unwrap_or(item),
+            Some((index.map(|_| item), base, mutable)),
+            zero,
+            end,
+            body,
+            after,
+        );
+        self.iterated.pop();
+        flow
+    }
+
+    /// Run `body` with `index` from `start` to `end`, which are read once.
+    /// `element` is the name of the element when it is not `index` itself, what
+    /// holds it, and whether the body can write it.
+    #[allow(clippy::too_many_arguments)]
+    fn counted(
+        &mut self,
+        span: Span,
+        index: Name,
+        element: Option<(Option<Name>, ValueId, bool)>,
+        start: ValueId,
+        end: ValueId,
+        body: BlockId,
+        after: FlowId,
+    ) -> Flow {
+        let fixed = Place::Addressable {
+            mutable: false,
+            alias: false,
+        };
+        let moving = Place::Addressable {
+            mutable: true,
+            alias: false,
+        };
+        let scopes = self.scope.marks.len();
+        self.scope.enter();
+        let [cursor, limit] = [moving, fixed].map(|place| {
+            let id = LocalId(self.hir.locals.len() as u32);
+            self.hir.locals.push(Local {
+                previous: None,
+                ty: U32,
+                place,
+                span: index.span,
+                origin: Origin::Owned,
+            });
+            self.install_hidden(index.symbol, id);
+            id
+        });
+        let exit = self.leaving(span, after, scopes);
+        self.scope.enter();
+        let local = self.bind(index, U32, fixed, Origin::Owned);
+        let row = self.flow(span, Flow::End);
+        let mut first = self.flow(span, Flow::End);
+        let value = self.value(index.span, U32, moving, Operation::Local(cursor));
+        self.patch(row, Flow::Bind(local, value, first));
+        if let Some((name, base, mutable)) = element {
+            let holder = if let Some(name) = name {
+                let holder = self.bind(name, U32, fixed, Origin::Owned);
+                let value = self.value(name.span, U32, fixed, Operation::Local(local));
+                let next = self.flow(span, Flow::End);
+                self.patch(first, Flow::Bind(holder, value, next));
+                first = next;
+                holder
+            } else {
+                local
+            };
+            self.scope.elements.insert(holder, (base, mutable));
+        }
+        let header = self.flow(span, Flow::End);
+        let target = self.value(index.span, U32, moving, Operation::Local(cursor));
+        let one = self.value(
+            index.span,
+            U32,
+            Place::Owned,
+            Operation::Literal(Constant::Int(1)),
+        );
+        let increment = self.flow(
+            index.span,
+            Flow::Assign {
+                target,
+                op: Assign::Add,
+                value: one,
+                next: header,
+            },
+        );
+        self.loops.push(Loop {
+            next: increment,
+            exit,
+            scopes: scopes + 1,
+            parallel: false,
+        });
+        self.block_in_scope(body, first, increment);
+        self.loops.pop();
+        self.scope.leave();
+        self.scope.leave();
+        let left = self.value(index.span, U32, moving, Operation::Local(cursor));
+        let right = self.value(index.span, U32, fixed, Operation::Local(limit));
+        let condition = self.value(
+            index.span,
+            Type::Bool,
+            Place::Owned,
+            Operation::Binary(Binary::Less, left, right),
+        );
+        self.patch(
+            header,
+            Flow::Branch {
+                condition,
+                yes: row,
+                no: exit,
+            },
+        );
+        let second = self.flow(span, Flow::Bind(limit, end, header));
+        Flow::Bind(cursor, start, second)
+    }
+
     // Each alias holds the same immutable row. Name resolution projects
     // column aliases through it, preserving ordinary indexing and loan rules.
     fn bind_dense(
@@ -577,7 +784,16 @@ impl Checker<'_, '_> {
         let node = *self.ast.statement(id);
         let span = node.span;
         self.hir.flows[at.index()].span = span;
+        let elements = match node.kind {
+            Stmt::For {
+                source: Some(source),
+                query,
+                ..
+            } if query.is_none_or(|name| self.names_elements(name)) => Some(source),
+            _ => None,
+        };
         if self.initial == Initial::Function
+            && elements.is_none()
             && matches!(
                 node.kind,
                 Stmt::For { .. }
@@ -601,8 +817,18 @@ impl Checker<'_, '_> {
                 ty,
                 value,
             } => {
-                let ty = ty.map(|ty| self.type_ref(ty, false));
-                let value = self.owned(value, ty, true);
+                let value = match ty {
+                    Some(ty) if ty.buffer => {
+                        if !mutable {
+                            self.error("E304", ty.span, "a buffer variable needs mut");
+                        }
+                        self.empty_buffer(ty, value)
+                    }
+                    ty => {
+                        let ty = ty.map(|ty| self.type_ref(ty, false));
+                        self.owned(value, ty, true)
+                    }
+                };
                 let local = self.bind(
                     name,
                     self.get(value).ty,
@@ -811,7 +1037,22 @@ impl Checker<'_, '_> {
                     next: after,
                 }
             }
-            Stmt::For { terms, query, body } => {
+            Stmt::Range {
+                index,
+                start,
+                end,
+                body,
+            } => {
+                let start = self.owned(start, Some(U32), false);
+                let end = self.owned(end, Some(U32), false);
+                self.counted(span, index, None, start, end, body, after)
+            }
+            Stmt::For { terms, body, .. } if let Some(source) = elements => {
+                self.each(span, terms, source, body, after)
+            }
+            Stmt::For {
+                terms, query, body, ..
+            } => {
                 let mut scopes = self.scope.marks.len();
                 self.scope.enter();
                 let mut ordinal = None;

@@ -280,10 +280,22 @@ impl Item {
             ),
             Self::Stmt(id) => match ast.statement(id).kind {
                 Stmt::Block(block) => pending.push(Self::Block(block)),
-                Stmt::For { terms, query, body } => {
+                Stmt::For {
+                    terms,
+                    query,
+                    source,
+                    body,
+                } => {
                     pending.push(Self::Block(body));
-                    pending.push(query.map_or(Self::Terms(terms), Self::Name));
+                    pending.push(match (query, source) {
+                        (Some(query), _) => Self::Name(query),
+                        (None, Some(source)) => Self::Expr(source),
+                        (None, None) => Self::Terms(terms),
+                    });
                 }
+                Stmt::Range {
+                    start, end, body, ..
+                } => pending.extend([Self::Expr(start), Self::Expr(end), Self::Block(body)]),
                 Stmt::Bind { ty, value, .. } => {
                     pending.push(Self::Expr(value));
                     pending.extend(ty.map(|ty| Self::Name(ty.name)));

@@ -11,7 +11,7 @@ mod values;
 
 #[derive(Default)]
 pub struct Scenes {
-    reactive: std::collections::HashSet<ExprId>,
+    pub(super) reactive: std::collections::HashSet<ExprId>,
     /// Whether the next record is a component of a scene entry, whose fields
     /// accept `bind`.
     pub(super) bindable: bool,
@@ -564,7 +564,6 @@ impl<T: TokenStream> Parser<'_, T> {
         let (exposed, aliases): (Vec<_>, Vec<_>) = aliases
             .into_iter()
             .partition(|alias: &Alias| alias.field.is_some() && named(&children, alias.component));
-        self.scenes.exposes |= !exposed.is_empty();
         Ok(Rc::new(Scene {
             span: self.span_from(name.span.start),
             name,

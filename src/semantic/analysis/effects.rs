@@ -121,11 +121,11 @@ impl Pass<'_> {
                 | Operation::QueryIndex { entity: a, .. }
                 | Operation::Print { input: a, .. } => value_stack.push(*a),
                 Operation::Index { base, index, .. } => value_stack.extend([*base, *index]),
-                Operation::Buffer { base, argument, .. } => {
+                Operation::Buffer {
+                    base, arguments, ..
+                } => {
                     value_stack.push(*base);
-                    if let Some(arg) = argument {
-                        value_stack.push(*arg);
-                    }
+                    value_stack.extend(arguments.iter().flatten());
                 }
                 Operation::Access(base, key) => {
                     value_stack.push(*base);

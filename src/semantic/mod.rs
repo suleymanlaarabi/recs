@@ -2,15 +2,16 @@
 mod analysis;
 pub(crate) mod audio;
 mod avatar;
-mod gltf;
 mod body;
 pub(crate) mod engine;
 pub(crate) mod eval;
 mod expr;
+mod gltf;
 mod graph;
 mod instances;
 pub(crate) mod numeric;
 pub(crate) mod persist;
+pub(crate) mod texture;
 mod projection;
 mod query;
 mod world;
@@ -104,7 +105,13 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
             && !engine.surfaces.is_empty()
         {
             match crate::surface::translate(&hir, engine, crate::surface::PLAIN) {
-                Ok(shader) => hir.engine.as_mut().unwrap().animated = shader.animated,
+                Ok(shader) => {
+                    let engine = hir.engine.as_mut().unwrap();
+                    engine.animated = shader.animated;
+                    for (surface, sheer) in engine.surfaces.iter_mut().zip(shader.sheer) {
+                        surface.sheer = sheer;
+                    }
+                }
                 Err(errors) => errors.into_iter().for_each(|error| diagnostics.push(error)),
             }
         }
@@ -440,6 +447,7 @@ fn asset(name: &str) -> Option<Type> {
         "AvatarModel" => Type::AvatarModel,
         "AnimationClip" => Type::AnimationClip,
         "MeshFile" => Type::MeshFile,
+        "Texture" => Type::Texture,
         _ => return None,
     })
 }
@@ -458,6 +466,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         pending_defaults: Vec::new(),
         buffer_fields: Vec::new(),
         parallel_index: None,
+        iterated: Vec::new(),
         projection_exprs: Vec::new(),
         projection_names: HashMap::default(),
         projection_stack: Vec::new(),
@@ -633,7 +642,14 @@ impl SceneConstants {
         expression: ExprId,
         expect: Expect,
     ) -> Result<Data, NoConstant> {
-        self.constant(source, ast, expression, expect, "expected a constant value", Data::read)
+        self.constant(
+            source,
+            ast,
+            expression,
+            expect,
+            "expected a constant value",
+            Data::read,
+        )
     }
 
     /// The value of an expression at many points. `axes` are constants of
@@ -647,13 +663,19 @@ impl SceneConstants {
         axes: [Symbol; N],
         points: &[[Constant; N]],
     ) -> Result<Vec<Data>, NoConstant> {
-        self.with(source, ast, expression, expect, |checker, evaluator, value| {
-            let axes = axes.map(|axis| checker.symbols[axis.index()]);
-            if axes.contains(&None) {
-                return None;
-            }
-            evaluator.samples(checker, value, axes.map(Option::unwrap), points)
-        })
+        self.with(
+            source,
+            ast,
+            expression,
+            expect,
+            |checker, evaluator, value| {
+                let axes = axes.map(|axis| checker.symbols[axis.index()]);
+                if axes.contains(&None) {
+                    return None;
+                }
+                evaluator.samples(checker, value, axes.map(Option::unwrap), points)
+            },
+        )
     }
 
     fn constant<T>(
@@ -665,15 +687,21 @@ impl SceneConstants {
         message: &'static str,
         extract: impl FnOnce(&Hir, ConstantId) -> Option<T>,
     ) -> Result<T, NoConstant> {
-        self.with(source, ast, expression, expect, |checker, evaluator, value| {
-            let result = evaluator
-                .evaluate(checker, value)
-                .and_then(|result| extract(&checker.hir, result));
-            if result.is_none() && checker.diagnostics.is_empty() && checker.missing.is_none() {
-                checker.error("E209", ast.expression(expression).span, message);
-            }
-            result
-        })
+        self.with(
+            source,
+            ast,
+            expression,
+            expect,
+            |checker, evaluator, value| {
+                let result = evaluator
+                    .evaluate(checker, value)
+                    .and_then(|result| extract(&checker.hir, result));
+                if result.is_none() && checker.diagnostics.is_empty() && checker.missing.is_none() {
+                    checker.error("E209", ast.expression(expression).span, message);
+                }
+                result
+            },
+        )
     }
 
     fn with<T>(
@@ -783,6 +811,9 @@ type ScopedLocal = (LocalId, usize);
 
 struct Scope {
     columns: HashMap<LocalId, DeclId>,
+    /// Locals that hold the index of an element and are read as the element:
+    /// the buffer or array, and whether it can be written.
+    elements: HashMap<LocalId, (ValueId, bool)>,
     names: Vec<Option<ScopedLocal>>,
     changes: Vec<(Symbol, LocalId, Option<ScopedLocal>)>,
     floor: usize,
@@ -793,6 +824,7 @@ impl Scope {
     fn new(symbols: usize) -> Self {
         Self {
             columns: HashMap::default(),
+            elements: HashMap::default(),
             names: vec![None; symbols],
             changes: Vec::new(),
             marks: Vec::new(),
@@ -849,7 +881,7 @@ macro_rules! checker {
 }
 
 checker! {
-    asset_paths: HashMap<(Type, std::path::PathBuf), u32>,
+    asset_paths: HashMap<(Type, std::path::PathBuf, Option<String>), u32>,
     clip_samples: u32,
     hir: Hir,
     diagnostics: Diagnostics,
@@ -858,6 +890,8 @@ checker! {
     pending_defaults: Vec<(FieldId, ExprId)>,
     buffer_fields: Vec<FieldId>,
     parallel_index: Option<LocalId>,
+    /// Buffers that the enclosing loops go through.
+    iterated: Vec<ValueId>,
     projection_exprs: Vec<Option<ExprId>>,
     projection_names: HashMap<DeclId, Vec<Name>>,
     projection_stack: Vec<FieldId>,
@@ -1036,12 +1070,16 @@ impl Checker<'_, '_> {
 
     fn type_ref(&mut self, ty: TypeRef, allow_reference: bool) -> Type {
         if ty.buffer {
-            self.error(
-                "E304",
-                ty.span,
-                "Buffer is only allowed on a mutable global or a struct field",
-            );
-            return Type::Error;
+            if !allow_reference || matches!(ty.mode, PassMode::Value) {
+                self.error(
+                    "E304",
+                    ty.span,
+                    "Buffer is only allowed on a mutable variable, a struct field or a borrowed parameter",
+                );
+                return Type::Error;
+            }
+            let element = self.value_type_ref(ty, true);
+            return self.plain_buffer(ty.span, element);
         }
         self.value_type_ref(ty, allow_reference)
     }
@@ -1063,6 +1101,19 @@ impl Checker<'_, '_> {
             result = self.array_type(ty.span, result, length, index);
         }
         result
+    }
+
+    /// A buffer of elements that are already declared.
+    fn plain_buffer(&mut self, span: Span, element: Type) -> Type {
+        if element != Type::Error && !self.plain_buffer_element(element) {
+            self.error(
+                "E304",
+                span,
+                "buffer elements must have a fixed layout without owned values",
+            );
+            return Type::Error;
+        }
+        self.buffer_type(span, element)
     }
 
     fn buffer_type(&mut self, span: Span, element: Type) -> Type {
@@ -1253,6 +1304,7 @@ impl Checker<'_, '_> {
                         component: DeclId::from_index(surface.shade.index() - 1),
                         shade: surface.shade,
                         paint: surface.paint,
+                        sheer: false,
                         works: [next(3), next(4)],
                     }
                 })
@@ -1285,7 +1337,10 @@ impl Checker<'_, '_> {
                 if self.source.text().get(name.span.range()) != Some(builtin) {
                     let track = ast.tweens.iter().find(|tween| tween.tick == id);
                     let name = track.map_or(builtin.into(), |tween| {
-                        let path = tween.path.iter().filter_map(|&s| ast.spelling(self.source, s));
+                        let path = tween
+                            .path
+                            .iter()
+                            .filter_map(|&s| ast.spelling(self.source, s));
                         format!("animate {}", path.collect::<Vec<_>>().join("."))
                     });
                     self.hir.library_names.insert(id.index(), name.into());
@@ -1342,6 +1397,8 @@ impl Checker<'_, '_> {
                     match builtin {
                         "__color_lerp" => engine.color_math[0] = Some(id),
                         "__color_scale" => engine.color_math[1] = Some(id),
+                        "__engine_texel" => engine.texel = Some(id),
+                        "Material" => engine.material = Some(id),
                         "__Shape" => engine.shape = Some(id),
                         "SpawnParticleBurst" => engine.burst = Some(id),
                         "PlaySound" => engine.play_sound = Some(id),
@@ -1404,11 +1461,11 @@ impl Checker<'_, '_> {
                         name if name.starts_with("Ui") => Engine::UI_DIRTY,
                         "Visible" => Engine::VISIBLE_DIRTY,
                         "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox" | "Avatar" | "Animator" | "MeshData"
-                        | "MeshPose" | "Outline" | "ShapeOf" => {
-                            Engine::SURFACES_DIRTY
-                        },
-                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" | "ContactShadow" => 4,
+                        "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox"
+                        | "Avatar" | "Animator" | "MeshData" | "MeshPose" | "Outline"
+                        | "ShapeOf" => Engine::SURFACES_DIRTY,
+                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog"
+                        | "ContactShadow" => 4,
                         "View" | "CameraDisplay" => 8,
                         "CameraCanvas" | "Camera3d" => 9,
                         "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
@@ -1780,6 +1837,7 @@ impl Checker<'_, '_> {
             Type::AvatarModel => "AvatarModel".into(),
             Type::AnimationClip => "AnimationClip".into(),
             Type::MeshFile => "MeshFile".into(),
+            Type::Texture => "Texture".into(),
             Type::Duration => "duration".into(),
             Type::Entity => "entity".into(),
             Type::Int { signed, bits } => {

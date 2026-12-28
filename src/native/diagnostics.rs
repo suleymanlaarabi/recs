@@ -161,10 +161,7 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
                             checks += 1;
                         }
                     }
-                    Op::Buffer {
-                        op: crate::ir::BufferOp::CheckedEnd,
-                        ..
-                    } => checks += 1,
+                    Op::Buffer { op, .. } if op.checks_index() => checks += 1,
                     Op::Store(mut place, _) => loop {
                         match module.places[place.0].address {
                             Address::Field(base, _) => place = base,
@@ -186,9 +183,13 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
     let shapes = module.engine.map_or(&[][..], |engine| &engine.shapes);
     let mut separator = "";
     for (shape, coarse) in shapes.iter().zip(crate::geometry::coarse_all(shapes)) {
-        let levels = std::iter::once(Some(&shape.fine.mesh)).chain(coarse.iter().map(Option::as_ref));
+        let levels =
+            std::iter::once(Some(&shape.fine.mesh)).chain(coarse.iter().map(Option::as_ref));
         // A missing level reuses the one before it.
-        let triangles: Vec<_> = levels.clone().map(|mesh| mesh.map_or(0, |m| m.triangles())).collect();
+        let triangles: Vec<_> = levels
+            .clone()
+            .map(|mesh| mesh.map_or(0, |m| m.triangles()))
+            .collect();
         let bytes: usize = levels.flatten().map(|mesh| mesh.bytes()).sum();
         write!(json, r#"{separator}{{"name":{},"triangles":{triangles:?},"bytes":{bytes},"constant_steps":{}}}"#, quote(&shape.name), shape.steps).unwrap();
         separator = ",";

@@ -1063,6 +1063,7 @@ static void eng_render_bloom_view(const gpu_target *surface, const eng_view *vie
     }
     eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
     eng_draw_panels(view,true);
+    eng_draw_sheer(features);
     gpu_end_pass();
     GPU_MARK(opaque);
     eng_contact_view(&targets[0], depth.image, view, effects, 0, 0, false, true);

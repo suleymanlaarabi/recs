@@ -25,17 +25,24 @@ Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/engine_si
 - [x] 4. Deformation on the GPU: skeletons and sliders (`MeshPose`), and `examples/mesh-instances.ecs`.
 - [x] 5. `uvs`, `.glb` files (`MeshFile`, `load_mesh`, `mesh_bone`), two-tone light (`Material.toon`, `shade`) and `Outline`.
 - [x] 6. `scenes/studio`, a first editor in RECS after the swimwear studio of mz2.
+- [x] 7. The [mesh toolkit](mesh-toolkit.md): tools, sliders of the figure, textures, transparency, undo and libraries.
 
 ## The studio
 
-`design.ecs` holds what is saved, `cloth.ecs` cuts and sews, `main.ecs` holds the window and the mouse. `tools/mz2-body.py` makes `body.glb` from an mz2 checkout: a dress form cut at the neck.
+`figure.ecs` is the morphology of Rose from mz2, `design.ecs` holds what is saved and turns it into edges, `cloth.ecs` cuts and sews, `cords.ecs` lays strings and charms, `main.ecs` holds the window and the mouse. `tools/mz2-body.py` makes `body.glb` from an mz2 checkout: a dress form cut at the neck.
 
-- Works: orbit, picking, two pieces with six cuts, edges to drag, points to add and remove, hems, cords, bows, rings, beads, four patterns, colors, arms, toon, one saved design.
-- Verified by scripted input and screenshots: a dragged edge, an added point, a placed bow, save then reload. Cutting one piece again takes about 4 ms.
+- The figure: the sculpt field of mz2 for a dress form, 24 sliders and 5 figures, plus the length of the legs. `Natural` is Rose as mz2 opens her. Compared with the Rust code at 13,230 points over the five figures, the largest gap is 0.002 mm. The drawn details of the skin are left out.
+- The pieces come from settings with wide ranges. Top: coverage, neckline, gap, cup width, sides, lower edge, length, back. Bottom: waist, leg, front, back and the strip between the legs. Points moved by hand are offsets on top of them, and points can be added anywhere on an edge. The ends of a slider are only its usual range (see the rule for editors in `AGENTS.md`): cloth goes from the ankles to the cut of the neck, the strip between the legs down to 1 mm and less. Straps are a ribbon, a string, a chain, rings or beads, with their size, thickness, spacing, strands and color. Faces are split near the edges before the cut, so tips and hems are clean.
+- One final form: the figure bends the written form, then the arms come down, and only then cloth, hems and cords are laid on it. No bones afterwards: bending a finished hem and its cloth apart made them cross under the arms.
+- A cord is a line on the unrolled form between two places, edges, corners or charms, with bends. It is pulled short over the skin, smoothed, and its ends go to the closest place of the edge as worn or of the closing cord.
+- An opening is measured on the form as worn, so a circle is round there. The edges are cut once; when the figure changes only the places around the openings are measured and cut again (27 to 31 ms a frame with four of them on both sides, 12 to 15 without: `refine` still goes through the whole piece at each round). Its border follows the edges, or has its own width, material, color and ruffles. Where an opening reaches an edge, each keeps its part of the rim.
+- Works: ten ideas and a random one, two pieces or one, ready-made straps and sides, free cords, laces, charms, cut-outs, ruffles, stockings, sleeves, sides that differ, five patterns, dots to drag, undo and redo, a piece copied between designs, several designs that save themselves. A click on a thing shows its settings alone. A file that cannot be read is kept and another design opens.
+- Verified by scripted input and screenshots: each page, a dragged slider, a dragged dot, a bow, undo, an unreadable design, front, side and back.
+- A frame takes about 12 ms at `-O3` while a slider of the figure moves: the sculpt of 18,483 points with their normals, both pieces, hems, cords and drawing. The field runs on `f32x8`, two points at once.
 
 ## Next action
 
-Open items of the studio, by use: several designs and undo, one-piece suits, sides that differ, free cords. Then the rest of mz2: head, hair, body sliders, export.
+Open items of the studio, by use: words on the cloth (strings give no access to their characters), export. Then head and hair as shapes of one file (`"body.glb#Hair"`).
 
 ## Known limits
 
@@ -50,6 +57,7 @@ Open items of the studio, by use: several designs and undo, one-piece suits, sid
 - The index follows the order of `faces`. Faces scattered at random make every box large, and a ray then tests most of them.
 - Compiled `mesh` shapes and primitives do not answer `mesh_hit`: the runtime keeps no triangles for them.
 - A buffer of a returned value must be bound with `let` before it is read (`E306`).
-- Persistence does not support a component field that is a buffer.
-- One file is one shape with one skeleton. Pictures and animations of a `.glb` are left out.
-- `Outline` draws the mesh a second time and does not enter shadows. Its width does not follow the distance.
+- Persistence does not support a component field that is a buffer. Fields of a `save` group do.
+- A `.glb` has one skeleton. Its pictures and animations are left out.
+- `Outline` draws the mesh a second time and does not enter shadows.
+- Transparent entities are sorted by their centers, each in its own draws. They cast full shadows. With `Bloom` in the program they mix in linear light, without it in the space of the window.

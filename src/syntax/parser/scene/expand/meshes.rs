@@ -91,8 +91,7 @@ impl<T: TokenStream> Parser<'_, T> {
         expansion: &mut Expansion,
         mut evaluate: impl FnMut(&mut SceneConstants, &Source<'_>, &Ast<'_>) -> Result<R, NoConstant>,
     ) -> Option<R> {
-        let source =
-            Source::new(self.file, "", self.source).expect("source length already checked");
+        let source = self.linked;
         loop {
             match evaluate(&mut expansion.constants, &source, &self.ast) {
                 Ok(value) => return Some(value),

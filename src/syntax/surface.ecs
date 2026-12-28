@@ -12,9 +12,15 @@ struct SurfacePoint(position: Vec3 = Vec3 {}, local: Vec3 = Vec3 {}, normal: Vec
 // bends the light. `roughness` at one has no highlight. `sparkle` is the share
 // of tiny mirrors, `glow` the light the point gives by itself.
 // Above zero, `toon` lights in two tones, with a sharp edge at one. `shade` is the
-// share of the light that the dark tone keeps.
+// share of the light that the dark tone keeps. `limit`, from -1 to 1, moves the
+// edge of the shadow: above zero gives more light. `rim` is a light on the
+// silhouette, in the light tone only. `alpha` under one lets what is behind
+// show through a `MeshData`. Other meshes are cut under one half.
 struct Material(color: Color = Color {}, bump: f32 = 0, roughness: f32 = 1, metallic: f32 = 0,
-                sparkle: f32 = 0, glow: f32 = 0, toon: f32 = 0, shade: Color = Color {0, 0, 0})
+                sparkle: f32 = 0, glow: f32 = 0, toon: f32 = 0, shade: Color = Color {0, 0, 0},
+                limit: f32 = 0, rim: Color = Color {0, 0, 0}, alpha: f32 = 1)
+// A place of a `Texture`. `alpha` is one where the picture hides everything.
+struct Texel(color: Color = Color {255, 255, 255}, alpha: f32 = 1)
 
 // The GPU keeps colors linear and unrounded. These bodies answer for the CPU.
 inline const fn __linear(v: u8) -> f32 {
@@ -36,6 +42,12 @@ const fn __color_scale(a: Color, k: f32) -> Color {
 // Mixes and dims in linear light.
 inline const fn lerp(a: Color, b: Color, t: f32) -> Color { return __color_lerp(a, b, t); }
 inline const operator * (a: Color, k: f32) -> Color { return __color_scale(a, k); }
+
+const fn __engine_texel(texture: Texture, u: f32, v: f32, repeat: f32) -> Texel { return Texel {}; }
+// Reads a picture. `at` goes from the top left corner to {1, 1} and repeats. The
+// level of detail comes from `p.uv`: give `repeat` instead of scaling `at`.
+inline const fn sample(texture: Texture, at: Vec2, repeat: f32) -> Texel { return __engine_texel(texture, at.x, at.y, repeat); }
+inline const fn sample(texture: Texture, at: Vec2) -> Texel { return __engine_texel(texture, at.x, at.y, 1); }
 
 // The same point, with patterns that move and turn with the entity.
 inline const fn on_object(p: SurfacePoint) -> SurfacePoint {

@@ -2,6 +2,9 @@
 #if WATER || SURFACE
 #extension GL_GOOGLE_include_directive : require
 #endif
+#if SURFACE
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 #if WATER
 #include "engine_waves.glsl"
 #include "engine_fog.glsl"
@@ -113,6 +116,8 @@ layout(binding = 5, std140) uniform Output {
 #endif
 };
 #if SURFACE
+// 0 hides everything behind, 1 cuts holes, 2 lets it show through.
+layout(constant_id = 0) const uint SHEER = 0;
 #include "engine_material.glsl"
 #else
 #define shape normal
@@ -329,7 +334,10 @@ void main() {
         vec3 view = vec3(0), shine = vec3(0);
         if (material != 0) {
             view = normalize(eye_time.xyz - world_position);
+            // The inside of a cloth is lit as its outside.
+            if (SHEER == 2 && dot(normal, view) < 0) normal = -normal;
             normal = shade_material(normal);
+            if (SHEER == 1 && recs_alpha < 0.5 || SHEER == 2 && recs_alpha <= 0) discard;
         }
 #endif
         float diffuse = max(dot(normal, light_direction.xyz), 0);
@@ -349,12 +357,15 @@ void main() {
         // Two tones: the shadow maps darken like the side away from the light.
         if (recs_toon > 0) {
             float soft = max((1 - recs_toon) * 0.5, 0.01);
-            float tone = smoothstep(-soft, soft, dot(normal, light_direction.xyz) - 0.05);
+            float tone = smoothstep(-soft, soft, dot(normal, light_direction.xyz) - 0.05 + recs_limit);
 #if SHADOW
             if (tone > 0 && shadow_enabled.x + shadow_enabled.y > 0)
                 tone *= sun_visibility(shape, max(dot(shape, light_direction.xyz), 0.05));
 #endif
-            lighting = ambient(vec3(0, 0, 1)) + light_color.rgb * mix(recs_shade_color, vec3(1), tone);
+            float edge = 1 - clamp(dot(normal, view), 0, 1);
+            edge *= edge;
+            lighting = ambient(vec3(0, 0, 1))
+                + light_color.rgb * (mix(recs_shade_color, vec3(1), tone) + recs_rim * (edge * edge * tone));
         }
         if (recs_shiny) {
             shine = light_color.rgb * diffuse * highlight(normal, view, light_direction.xyz)
@@ -443,6 +454,10 @@ void main() {
                     color * 12.92, lessThanEqual(color, vec3(0.0031308)));
     }
 #endif
+#if SURFACE
+    pixel = vec4(clamp(color, vec3(0), vec3(1)), SHEER == 2 ? recs_alpha : 1);
+#else
     pixel = vec4(clamp(color, vec3(0), vec3(1)), 1);
+#endif
 }
 #endif

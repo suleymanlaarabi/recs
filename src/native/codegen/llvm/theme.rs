@@ -97,7 +97,7 @@ impl Gen<'_> {
                 "control_height compact_height icon_size border_width focus_width focus_offset panel_radius control_radius panel_padding control_padding gap overlay_shadow"
             }
             "recipes" => {
-                "panel button input checkbox toggle slider badge progress separator modal menu tooltip divider row"
+                "panel button input checkbox toggle slider badge progress separator modal menu tooltip divider row swatch"
             }
             "button" | "badge" => "[0] [1] [2] [3]",
             "panel" => "base hover focus_visible pressed disabled checked invalid",

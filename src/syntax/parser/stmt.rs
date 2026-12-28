@@ -365,7 +365,37 @@ impl<T: TokenStream> Parser<'_, T> {
             |ast| &mut ast.terms,
             Self::query_term,
         )?;
+        let mut source = None;
         let query = if self.eat(Kind::In) {
+            let from = self.header_expr(false)?;
+            if self.eat(Kind::DotDot) {
+                let end = self.header_expr(false)?;
+                let body = self.block()?;
+                let &[
+                    QueryTerm {
+                        binding: None,
+                        borrow: None,
+                        filter: Filter::Required,
+                        selector: Selector::Name(index),
+                        ..
+                    },
+                ] = self.ast.terms(terms)
+                else {
+                    let span = self.ast.expression(from).span;
+                    self.diagnostics.push(
+                        Diagnostic::new("E207", span, "a loop over a range has one index")
+                            .help("write for i in start..end"),
+                    );
+                    return Err(Failed);
+                };
+                return Ok(Stmt::Range {
+                    index,
+                    start: from,
+                    end,
+                    body,
+                });
+            }
+            source = Some(from);
             for term in self.ast.terms(terms) {
                 if (term.binding.is_some() && term.borrow.is_some())
                     || term.filter != Filter::Required
@@ -380,12 +410,20 @@ impl<T: TokenStream> Parser<'_, T> {
                     break;
                 }
             }
-            Some(self.name()?)
+            match self.ast.expression(from).kind {
+                Expr::Name(name) => Some(name),
+                _ => None,
+            }
         } else {
             None
         };
         let body = self.block()?;
-        Ok(Stmt::For { terms, query, body })
+        Ok(Stmt::For {
+            terms,
+            query,
+            source,
+            body,
+        })
     }
 
     #[cold]

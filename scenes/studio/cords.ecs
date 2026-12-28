@@ -1,0 +1,501 @@
+use "./cloth.ecs";
+
+// Cords and pins: lines over the skin and what they are made of, the small parts
+// around them, and the places that both hold to.
+
+// A thread from one length of the track to another.
+fn thread(m: &mut MeshData, track: &mut Track, from: f32, end: f32, up: f32, radius: f32) {
+    if end <= from || radius <= 0 { return; }
+    let count = max(((end - from) / 0.006) as u32, 1) + 1;
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..count + 1 {
+        let spot = spot_at(&mut track, lerp(from, end, i as f32 / count as f32));
+        path.push(TubeStop {off(&spot, 0, 0, up), radius, radius});
+    }
+    mesh_tube(&mut m, &path, false);
+}
+// A closed loop of wire, `tilt` around the line.
+fn loop_of(m: &mut MeshData, spot: &Spot, long: f32, wide: f32, wire: f32, up: f32, tilt: f32) {
+    let across = spot.side * cos(tilt) + spot.up * sin(tilt);
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..16 {
+        let turn = i as f32 * 6.2831853 / 16;
+        mut at = off(&spot, cos(turn) * long, 0, up);
+        at.position += across * (sin(turn) * wide);
+        at.normal = cross(spot.along, across);
+        path.push(TubeStop {at, wire, wire});
+    }
+    mesh_tube(&mut m, &path, true);
+}
+const MOST_PIECES: f32 = 1500; // of one strap, for the memory
+fn lay(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, size: f32, closed: bool) {
+    if line.kind == LineKind.Ribbon { mesh_tube(&mut m, &path, closed); return; }
+    mut track = Track {};
+    track.path.append(&path);
+    if closed { track.path.push(copy(path[0])); }
+    let far = measure(&mut track);
+    let wire = max(line.thick / 2000, 0);
+    let half = size / 2;
+    if line.kind == LineKind.String {
+        // Two yarns around each other.
+        // Whole half turns: the yarns of a closed line meet.
+        let halves = max(floor(far * 2 / max(size * 3.5 * max(line.spacing, 0.05), far / MOST_PIECES) + 0.5), 1);
+        let turn = halves * 3.1415927 / far;
+        let count = max((far * turn * 1.3) as u32, 8);
+        for yarn in 0..2 {
+            mut twist: Buffer<TubeStop> = [];
+            for i in 0..count + 1 {
+                let s = far * i as f32 / count as f32;
+                let spot = spot_at(&mut track, s);
+                let a = s * turn + yarn as f32 * 3.1415927;
+                twist.push(TubeStop {off(&spot, 0, cos(a) * half * 0.45, half + sin(a) * half * 0.45), half * 0.6, half * 0.6});
+            }
+            mesh_tube(&mut m, &twist, false);
+        }
+        return;
+    }
+    // Links go through each other, rings and beads touch.
+    let long = if line.kind == LineKind.Chain { half * 1.6 } else { half };
+    let touch = if line.kind == LineKind.Chain { max(long - wire, long * 0.3) * 2 } else { size };
+    // As many as fit, spread from one end to the other.
+    let count = max((far / max(touch * max(line.spacing, 0.05), far / MOST_PIECES) + 0.5) as u32, 1);
+    let pitch = far / count as f32;
+    let start = pitch * 0.5;
+    if line.kind == LineKind.Beads { thread(&mut m, &mut track, 0, far, half, wire); }
+    else if line.kind == LineKind.Rings {
+        // The thread goes from ring to ring.
+        thread(&mut m, &mut track, 0, start - half, wire, wire * 0.8);
+        for i in 0..count {
+            let from = start + i as f32 * pitch + half;
+            thread(&mut m, &mut track, from, min(from + pitch - size, far), wire, wire * 0.8);
+        }
+    }
+    for i in 0..count {
+        let spot = spot_at(&mut track, start + i as f32 * pitch);
+        if line.kind == LineKind.Chain { loop_of(&mut m, &spot, long, half, wire, half * 0.75 + wire, if i % 2 == 0 { 0.7853982 } else { -0.7853982 }); }
+        else if line.kind == LineKind.Rings { loop_of(&mut m, &spot, half, half, wire, wire, 0); }
+        else {
+            mut ball: Buffer<TubeStop> = [];
+            for k in 0..9 {
+                let a = k as f32 * 3.1415927 / 8;
+                let radius = sin(a) * half + 0.00003;
+                ball.push(TubeStop {off(&spot, -cos(a) * half, 0, half), radius, radius});
+            }
+            mesh_tube(&mut m, &ball, false);
+        }
+    }
+}
+// The strands of a line, side by side.
+fn lay_strands(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, size: f32, closed: bool) {
+    let strands = max((line.strands + 0.5) as u32, 1);
+    let last = path.count - 1;
+    for n in 0..strands {
+        mut one: Buffer<TubeStop> = [];
+        one.append(&path);
+        let aside = (n as f32 - strands as f32 * 0.5 + 0.5) * line.apart / 1000;
+        if aside != 0 {
+            for i in 0..one.count {
+                let next = path[if i < last { i + 1 } else if closed { 0 } else { last }].at.position;
+                let prior = path[if i > 0 { i - 1 } else if closed { last } else { 0 }].at.position;
+                one[i].at.position = path[i].at.position + normalize(cross(path[i].at.normal, next - prior)) * aside;
+            }
+        }
+        lay(&mut m, &one, &line, size, closed);
+    }
+}
+// A ring of a charm: `x` to the right, `y` up and `z` out of the skin.
+fn ring(from: &MeshPoint, x: f32, y: f32, z: f32, thick: f32) -> TubeStop {
+    let right = normalize(cross(Vec3 {0, 1, 0}, from.normal));
+    mut at = copy(from);
+    at.position = from.position + right * x + cross(from.normal, right) * y + from.normal * (z + 0.004);
+    return TubeStop {at, thick, thick};
+}
+fn bead(m: &mut MeshData, from: &MeshPoint, size: f32) {
+    mut path: Buffer<TubeStop> = [];
+    for i in 0..9 {
+        let turn = i as f32 * 3.1415927 / 8;
+        path.push(ring(&from, -cos(turn) * size, 0, size * 0.5, sin(turn) * size + 0.00005));
+    }
+    mesh_tube(&mut m, &path, false);
+}
+
+// Where a corner of the cloth is, on one side.
+fn corner_place(n: u32, side: f32) -> Vec2 {
+    let c = n as Corner;
+    if c == Corner.CupTop || c == Corner.TopBack {
+        let upper = edge_line(TOP_UPPER, side);
+        let last = copy(upper.points[upper.points.count - 1]);
+        if c == Corner.TopBack {
+            if last.x > 179 { return Vec2 {150, curve_at(&upper, 150) - 4}; }
+            // On the cord that closes an open top.
+            let lower = edge_line(TOP_LOWER, side);
+            return Vec2 {150, lower.points[lower.points.count - 1].y + 5};
+        }
+        mut high = copy(upper.points[0]);
+        for p in upper.points { if p.y > high.y && p.x < 55 { high = copy(p); } }
+        return Vec2 {high.x, high.y - 4};
+    }
+    if c == Corner.CupSide || c == Corner.CupFront {
+        let lower = edge_line(TOP_LOWER, side);
+        let p = copy(lower.points[if c == Corner.CupFront { 0 } else { lower.points.count - 1 }]);
+        return Vec2 {if c == Corner.CupFront { p.x + 1 } else { min(p.x, 180) - 1 }, p.y + 3};
+    }
+    // The bottom ends where its two edges meet.
+    let upper = edge_line(BOTTOM_UPPER, side);
+    let lower = edge_line(BOTTOM_LOWER, side);
+    let front = c == Corner.FrontSide;
+    mut angle: f32 = if front { 0 } else { 180 };
+    let step: f32 = if front { 0.5 } else { -0.5 };
+    while (angle - 90) * step < 0 && curve_at(&upper, angle + step) - curve_at(&lower, angle + step) > 3 { angle += step; }
+    return Vec2 {angle, (curve_at(&upper, angle) + curve_at(&lower, angle)) / 2 + if abs(angle - 90) < 1 { (curve_at(&upper, angle) - curve_at(&lower, angle)) / 2 - 4 } else { 0 }};
+}
+fn edge_line(edge: u32, side: f32) -> Curve {
+    if edge == TOP_UPPER { return copy(if side < 0 { top_piece.right_upper } else { top_piece.upper }); }
+    if edge == TOP_LOWER { return copy(if side < 0 { top_piece.right_lower } else { top_piece.lower }); }
+    if edge == BOTTOM_UPPER { return copy(if side < 0 { bottom_piece.right_upper } else { bottom_piece.upper }); }
+    return copy(if side < 0 { bottom_piece.right_lower } else { bottom_piece.lower });
+}
+// Where something holds, or its mirror image when `side` is negative.
+fn place_of(j: &Join, side: f32) -> Vec2 {
+    let there = if j.at.x < 0 { -side } else { side };
+    if j.hold == Hold.Pin {
+        let i = pin_at(j.index);
+        if i == NOWHERE { return Vec2 {}; }
+        let at = copy(Design.pins[i].at);
+        return place_of(&at, there);
+    }
+    if j.hold == Hold.Corner { let p = corner_place(j.index, there); return Vec2 {p.x * there, p.y}; }
+    if j.hold == Hold.Edge {
+        let line = edge_line(j.index, there);
+        return Vec2 {j.at.x * side, curve_at(&line, abs(j.at.x)) + if j.index % 2 == 0 { -3 } else { 3 }};
+    }
+    return Vec2 {j.at.x * side, j.at.y};
+}
+
+// A line on the unrolled skin. `held` points stay where they are.
+struct Flat(points: Buffer<Vec2>, held: Buffer<bool>)
+const DEGREE: f32 = 2.2; // mm, about
+fn apart(a: Vec2, b: Vec2) -> f32 { return max(length(Vec2 {(b.x - a.x) * DEGREE, b.y - a.y}), 0.01); }
+// The next place, the short way round.
+fn go(ways: &mut Buffer<Vec2>, to: Vec2) {
+    mut at = copy(to);
+    if ways.count > 0 { let last = ways[ways.count - 1].x; at.x -= floor((at.x - last) / 360 + 0.5) * 360; }
+    ways.push(at);
+}
+fn ways_of(cord: &Cord, side: f32) -> Flat {
+    mut way = Flat {};
+    go(&mut way.points, place_of(&cord.start, side));
+    for b in Design.bends { if b.cord == cord.id { go(&mut way.points, Vec2 {b.at.x * side, b.at.y}); } }
+    go(&mut way.points, place_of(&cord.end, side));
+    return way;
+}
+fn in_middle(p: Vec2) -> bool { return abs(p.x) < 0.5 || abs(abs(p.x) - 180) < 0.5; }
+// A smooth line through every place, or straight from one to the next.
+fn flatten(ways: &Buffer<Vec2>, straight: bool) -> Flat {
+    mut out = Flat {};
+    let last = ways.count - 1;
+    for i in 0..last {
+        let a = copy(ways[i]);
+        let b = copy(ways[i + 1]);
+        let run = apart(copy(a), copy(b));
+        mut from = (b - a) * (1 / run);
+        mut to = copy(from);
+        if !straight && i > 0 {
+            let prior = apart(copy(ways[i - 1]), copy(a));
+            from = ((a - ways[i - 1]) * (run / prior) + (b - a) * (prior / run)) * (1 / (run + prior));
+        }
+        if !straight && i + 1 < last {
+            let next = apart(copy(b), copy(ways[i + 2]));
+            to = ((b - a) * (next / run) + (ways[i + 2] - b) * (run / next)) * (1 / (run + next));
+        }
+        let steps = clamp(run / 8, 3, 60) as u32;
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            out.points.push(a * (2 * t3 - 3 * t2 + 1) + b * (3 * t2 - 2 * t3) + (from * (t3 - 2 * t2 + t) + to * (t3 - t2)) * run);
+            out.held.push(k == 0);
+        }
+    }
+    out.points.push(copy(ways[last]));
+    out.held.push(true);
+    return out;
+}
+
+// What a click can find: a place of a cord or of a pin, and how thick it is there.
+struct Seen(id: u32, at: Vec3, reach: f32)
+mut cords_seen: Buffer<Seen> = [];
+mut pins_seen: Buffer<Seen> = [];
+mut bands: Buffer<MeshPoint> = []; // the cords that close the top: straps hold to them too
+
+fn on_form(p: Vec2) -> SkinPlace { return skin_at(p.x, max(p.y, FORM_LOW * 1000 + 1)); }
+// A line along the skin, tight: it jumps over hollows, but never enters the skin.
+fn draw_line(m: &mut MeshData, flat: &Flat, cord: &Cord, color: Color, start: &Join, end: &Join) {
+    if cord.size <= 0 { return; }
+    let width = cord.size / 2000;
+    mut path: Buffer<TubeStop> = [];
+    mut floor: Buffer<MeshPoint> = [];
+    mut held: Buffer<bool> = [];
+    for i, p in flat.points {
+        let spot = on_form(copy(p));
+        if !spot.found { continue; }
+        mut at = copy(spot.at);
+        at.position += at.normal * OFF_SKIN;
+        at.color = copy(color);
+        floor.push(copy(at));
+        path.push(TubeStop {at, width, cord.line.thick / 2000});
+        held.push(flat.held[i]);
+    }
+    if path.count < 3 { return; }
+    let last = path.count - 1;
+    // A wide band turns slowly, whatever the skin does under it.
+    for round in 0..min((width * 1500) as u32, 40) {
+        for i in 1..last { path[i].at.normal = normalize(path[i - 1].at.normal + path[i].at.normal + path[i + 1].at.normal); }
+        path[0].at.normal = copy(path[1].at.normal);
+        path[last].at.normal = copy(path[last - 1].at.normal);
+    }
+    // Both ends go to the cloth or the cord that they hold to.
+    reach(&mut path, &mut floor, &start, false);
+    reach(&mut path, &mut floor, &end, true);
+    // As short as it can be between the places that hold it.
+    for round in 0..80 {
+        for i in 1..last {
+            let middle = (path[i - 1].at.position + path[i + 1].at.position) * 0.5;
+            let over = dot(middle - floor[i].position, floor[i].normal);
+            path[i].at.position = if held[i] { floor[i].position + floor[i].normal * max(over, 0) }
+                else { middle + floor[i].normal * max(-over, 0) };
+        }
+    }
+    // Then it turns without a corner, off the skin.
+    for round in 0..90 {
+        for i in 1..last {
+            let middle = (path[i - 1].at.position + path[i + 1].at.position) * 0.5;
+            let to = lerp(path[i].at.position, middle, 0.5);
+            path[i].at.position = to + floor[i].normal * max(dot(floor[i].position - to, floor[i].normal), 0);
+        }
+    }
+    stop_at(&mut path, &start, false);
+    stop_at(&mut path, &end, true);
+    if path.count < 3 { return; }
+    if cord.role == Role.Closing { for ring in path { bands.push(copy(ring.at)); } }
+    for ring in path { cords_seen.push(Seen {cord.id, copy(ring.at.position), width}); }
+    lay_strands(&mut m, &path, &cord.line, width * 2, false);
+}
+// Brings an end to the closest place of what it holds to. The rest follows, less and less.
+fn reach(path: &mut Buffer<TubeStop>, floor: &mut Buffer<MeshPoint>, j: &Join, end: bool) {
+    if j.hold != Hold.Edge && j.hold != Hold.Corner { return; }
+    let last = path.count - 1;
+    let tip = copy(path[if end { last } else { 0 }].at.position);
+    let low = if j.hold == Hold.Edge { j.index >= BOTTOM_UPPER } else { j.index >= Corner.FrontSide as u32 };
+    mut best: f32 = 0.08;
+    mut to = copy(tip);
+    if low && !Design.one_piece { for p in bottom_rim { nearer(&p, &tip, &mut best, &mut to); } }
+    else {
+        for p in top_rim { nearer(&p, &tip, &mut best, &mut to); }
+        for p in bands { nearer(&p, &tip, &mut best, &mut to); }
+    }
+    let by = to - tip;
+    let far = length(by);
+    if far == 0 { return; }
+    let long = max(far * 5, 0.03);
+    mut gone: f32 = 0;
+    for n in 0..path.count {
+        let i = if end { last - n } else { n };
+        if n > 0 { gone += distance(copy(floor[i].position), copy(floor[if end { i + 1 } else { i - 1 }].position)); }
+        let t = clamp(1 - gone / long, 0, 1);
+        if t == 0 { break; }
+        let share = t * t * (3 - 2 * t);
+        path[i].at.position = path[i].at.position + by * share;
+        floor[i].position = floor[i].position + by * share;
+    }
+}
+fn nearer(p: &MeshPoint, tip: &Vec3, best: &mut f32, to: &mut Vec3) {
+    let far = distance(copy(p.position), copy(tip));
+    if far < best { best = far; to = copy(p.position); }
+}
+// A line ends on the wire of a ring, not in its hole.
+fn stop_at(path: &mut Buffer<TubeStop>, j: &Join, end: bool) {
+    if j.hold != Hold.Pin || path.count < 3 { return; }
+    let i = pin_at(j.index);
+    if i == NOWHERE || Design.pins[i].kind != PinKind.Ring { return; }
+    let radius = Design.pins[i].size / 2000;
+    let hub = copy(path[if end { path.count - 1 } else { 0 }].at.position);
+    while path.count > 2 {
+        let tip = if end { path.count - 1 } else { 0 };
+        let next = if end { path.count - 2 } else { 1 };
+        let near = distance(copy(path[next].at.position), copy(hub));
+        if near < radius { path.remove(tip); continue; }
+        let from = distance(copy(path[tip].at.position), copy(hub));
+        path[tip].at.position = lerp(path[tip].at.position, path[next].at.position, clamp((radius - from) / max(near - from, 0.00001), 0, 1));
+        break;
+    }
+}
+const MOST_LACES: f32 = 400;
+fn draw_cord(m: &mut MeshData, cord: &Cord) {
+    let color = cord_color(&cord);
+    let ways = ways_of(&cord, 1);
+    let left = flatten(&ways.points, false);
+    if !cord.both { draw_line(&mut m, &left, &cord, copy(color), &cord.start, &cord.end); return; }
+    let ways_right = ways_of(&cord, -1);
+    if cord.laces >= 1 {
+        let right = flatten(&ways_right.points, false);
+        let turns = min(floor(cord.laces + 0.5), MOST_LACES) as u32;
+        for first in 0..2 {
+            mut zigzag: Buffer<Vec2> = [];
+            for k in 0..turns + 1 {
+                let t = k as f32 / turns as f32;
+                go(&mut zigzag, if (k + first) % 2 == 0 { way_along(&left, t) } else { way_along(&right, t) });
+            }
+            let flat = flatten(&zigzag, true);
+            let free = Join {};
+            draw_line(&mut m, &flat, &cord, copy(color), &free, &free);
+        }
+        return;
+    }
+    // Both halves are one line when they meet in the middle.
+    let last = ways.points.count - 1;
+    if cord.end.hold != Hold.Pin && in_middle(copy(ways.points[last])) || cord.start.hold != Hold.Pin && in_middle(copy(ways.points[0])) {
+        let by_end = cord.end.hold != Hold.Pin && in_middle(copy(ways.points[last]));
+        mut whole: Buffer<Vec2> = [];
+        for i in 0..last + 1 { go(&mut whole, copy(ways.points[if by_end { i } else { last - i }])); }
+        for i in 0..last { go(&mut whole, copy(ways_right.points[if by_end { last - 1 - i } else { i + 1 }])); }
+        mut flat = flatten(&whole, false);
+        // Between two edges nothing holds the middle.
+        let middle = copy(if by_end { cord.end } else { cord.start });
+        if middle.hold != Hold.Place { for i, p in flat.points { if in_middle(copy(p)) { flat.held[i] = false; } } }
+        let tip = copy(if by_end { cord.start } else { cord.end });
+        draw_line(&mut m, &flat, &cord, copy(color), &tip, &tip);
+        return;
+    }
+    draw_line(&mut m, &left, &cord, copy(color), &cord.start, &cord.end);
+    let right = flatten(&ways_right.points, false);
+    draw_line(&mut m, &right, &cord, copy(color), &cord.start, &cord.end);
+}
+fn way_along(flat: &Flat, t: f32) -> Vec2 {
+    let at = t * (flat.points.count - 1) as f32;
+    let i = min(at as u32, flat.points.count - 2);
+    return lerp(flat.points[i], flat.points[i + 1], at - i as f32);
+}
+// Without a color of its own, a part takes that of the piece it belongs to.
+fn trim_at(role: Role, height: f32) -> Color {
+    let low = role == Role.Sides || role == Role.Free && height < (UNDERBUST + HIPS) / 2;
+    return copy(if low && !Design.one_piece { Design.bottom_look.trim } else { Design.top_look.trim });
+}
+fn cord_color(cord: &Cord) -> Color {
+    if cord.line.own_color { return copy(cord.line.color); }
+    let from = place_of(&cord.start, 1);
+    return trim_at(cord.role, from.y);
+}
+fn pin_color(pin: &Pin) -> Color {
+    if pin.own_color { return copy(pin.color); }
+    let at = place_of(&pin.at, 1);
+    return trim_at(pin.role, at.y);
+}
+
+// The outline of a flat pin, one wide on each side of its middle.
+fn outline(kind: PinKind, turn: f32) -> Vec2 {
+    if kind == PinKind.Heart {
+        let s = sin(turn);
+        return Vec2 {s * s * s, (13 * cos(turn) - 5 * cos(2 * turn) - 2 * cos(3 * turn) - cos(4 * turn)) / 16};
+    }
+    // The tips of a star, and the hollows between them, are on the way.
+    let part = fract(turn / 6.2831853 * 5);
+    let r = if kind == PinKind.Star { lerp(1, 0.42, 1 - abs(1 - 2 * part)) } else if kind == PinKind.Flower { 0.75 + 0.25 * cos(5 * turn) } else { 1 };
+    return Vec2 {sin(turn) * r, cos(turn) * r};
+}
+const PLATE_SIDES: u32 = 40;
+const PLATE_ROWS: u32 = 4;
+// A flat part that follows the skin, however wide it is.
+fn plate(m: &mut MeshData, pin: &Pin, at: Vec2, color: Color) {
+    let half = pin.size / 2;
+    let middle = on_form(copy(at));
+    if !middle.found { return; }
+    let around = max(sqrt(middle.at.position.x * middle.at.position.x + (middle.at.position.z - AXIS) * (middle.at.position.z - AXIS)), 0.02) * 1000 / 57.29578;
+    let high = 0.0045 + min(pin.size, 60) * 0.00003;
+    let first = m.points.count;
+    for row in 0..PLATE_ROWS + 1 {
+        for k in 0..PLATE_SIDES {
+            let t = min(row, PLATE_ROWS - 1) as f32 / (PLATE_ROWS - 1) as f32;
+            let p = outline(pin.kind, k as f32 * 6.2831853 / PLATE_SIDES as f32) * (half * t);
+            let spot = on_form(Vec2 {at.x + p.x / around, at.y + p.y});
+            mut here = if spot.found { copy(spot.at) } else { copy(middle.at) };
+            // The last row goes down to the cloth.
+            here.position += here.normal * if row == PLATE_ROWS { 0 } else { high };
+            m.points.push(copy(here.position));
+            m.colors.push(copy(color));
+            m.uvs.push(copy(here.uv));
+        }
+    }
+    for row in 0..PLATE_ROWS {
+        for k in 0..PLATE_SIDES {
+            let a = first + row * PLATE_SIDES + k;
+            let b = first + row * PLATE_SIDES + (k + 1) % PLATE_SIDES;
+            if row > 0 { m.faces.push([a, b, b + PLATE_SIDES]); }
+            m.faces.push([a, b + PLATE_SIDES, a + PLATE_SIDES]);
+        }
+    }
+}
+fn draw_pin(m: &mut MeshData, pin: &Pin, side: f32) {
+    let at = place_of(&pin.at, side);
+    mut from = on_form(copy(at));
+    if !from.found || pin.size <= 0 { return; }
+    let color = pin_color(&pin);
+    from.at.color = copy(color);
+    pins_seen.push(Seen {pin.id, copy(from.at.position), pin.size / 2000});
+    let half = pin.size / 2000;
+    if pin.kind == PinKind.Bead { bead(&mut m, &from.at, half); return; }
+    if pin.kind == PinKind.Ring {
+        let wire = half * 0.17;
+        mut path: Buffer<TubeStop> = [];
+        for i in 0..24 {
+            let turn = i as f32 * 6.2831853 / 24;
+            path.push(ring(&from.at, cos(turn) * half, sin(turn) * half, 0, wire));
+        }
+        mesh_tube(&mut m, &path, true);
+        return;
+    }
+    if pin.kind != PinKind.Bow {
+        plate(&mut m, &pin, copy(at), copy(color));
+        if pin.kind == PinKind.Flower { from.at.color = #f2c14e; bead(&mut m, &from.at, half * 0.25); }
+        if pin.kind == PinKind.Button {
+            mut rim: Buffer<TubeStop> = [];
+            for i in 0..24 { let turn = i as f32 * 6.2831853 / 24; rim.push(ring(&from.at, cos(turn) * half * 0.9, sin(turn) * half * 0.9, 0.001, half * 0.12)); }
+            mesh_tube(&mut m, &rim, true);
+        }
+        return;
+    }
+    // A bow is 25 mm on each side.
+    let k = half / 0.025;
+    let cord = 0.0021 * k;
+    for part in 0..2 {
+        let way: f32 = if part == 0 { k } else { -k };
+        mut ear: Buffer<TubeStop> = [];
+        for i in 0..20 {
+            let turn = i as f32 * 6.2831853 / 20;
+            ear.push(ring(&from.at, way * 0.0125 * (1 - cos(turn)), k * (0.0085 * sin(turn) + 0.004 * (1 - cos(turn))), 0.002, cord));
+        }
+        mesh_tube(&mut m, &ear, true);
+        mut tail: Buffer<TubeStop> = [];
+        for i in 0..9 {
+            let t = i as f32 / 8;
+            tail.push(ring(&from.at, way * (0.004 * t + 0.012 * t * t), -0.042 * t * k, 0.001, if i == 8 { 0.0004 } else { cord }));
+        }
+        mesh_tube(&mut m, &tail, false);
+    }
+    bead(&mut m, &from.at, 0.0048 * k);
+}
+
+system Cords when changed (cord_edits, Design.top_look, Design.bottom_look, top_piece.cuts, bottom_piece.cuts, fits) after DrapeTop after DrapeBottom {
+    if let &mut m = trims[MeshData] {
+        m = MeshData {};
+        cords_seen.clear();
+        pins_seen.clear();
+        bands.clear();
+        for cord in Design.cords { if cord.role == Role.Closing { draw_cord(&mut m, &cord); } }
+        for cord in Design.cords { if cord.role != Role.Closing { draw_cord(&mut m, &cord); } }
+        for pin in Design.pins {
+            draw_pin(&mut m, &pin, 1);
+            if pin.both && !in_middle(place_of(&pin.at, 1)) { draw_pin(&mut m, &pin, -1); }
+        }
+    }
+}

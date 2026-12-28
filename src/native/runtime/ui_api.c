@@ -95,7 +95,7 @@ typedef struct {
 } ui_recipe;
 typedef struct {
     ui_recipe panel, button[4], input, checkbox, toggle, slider, badge[4], progress, separator;
-    ui_recipe modal, menu, tooltip, divider, row;
+    ui_recipe modal, menu, tooltip, divider, row, swatch;
 } ui_recipes;
 typedef struct {
     ui_palette palette;
@@ -229,6 +229,6 @@ ENG_API void ui_finish(bool);
 ENG_API ui_layout ui_result(uint64_t);
 ENG_API bool ui_poll(void);
 // The program object builds and reads these with the same layouts.
-_Static_assert(sizeof(ui_style) == 688 && sizeof(ui_theme) == 6176 && sizeof(ui_action) == 104
+_Static_assert(sizeof(ui_style) == 688 && sizeof(ui_theme) == 6472 && sizeof(ui_action) == 104
                && sizeof(ui_layout) == 48 && sizeof(ui_row_task) == 32 && sizeof(ui_step) == 24
                && sizeof(ui_widget_request) == 32, "UI boundary layout");

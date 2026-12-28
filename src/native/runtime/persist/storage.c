@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 enum { SETTINGS, PROFILE, SAVE };
-enum { CREATED = 1, LOADED, COMPLETED, CLOSED, UNSAVED, INVALID, IO_ERROR, EXISTS, MISSING };
+enum { CREATED = 1, LOADED, COMPLETED, CLOSED, UNSAVED, INVALID, IO_ERROR, EXISTS, MISSING, RESTORED = 12, COPIED };
 enum { LIMIT = 16 * 1024 * 1024, PATH_SIZE = 4096 };
 typedef struct {
     const char *data;
@@ -57,6 +57,8 @@ typedef struct {
     bool *saving;
     float *progress;
     bool *ready, *profile_dirty, *settings_dirty;
+    uint32_t *step;
+    unsigned *undo_count, *redo_count;
 } API;
 
 static API api;
@@ -126,6 +128,7 @@ static Bytes view(Field *f)
     }
     return (Bytes){f->address, f->stride};
 }
+static const char *transfer(const char *type, const uint8_t *src, uint8_t *dst);
 static void install(Field *f, Bytes b)
 {
     if (!f->address)
@@ -137,6 +140,9 @@ static void install(Field *f, Bytes b)
         *buf = (Buffer){n ? copy_bytes(b).data : NULL, n, n};
     } else if (*f->type == 's')
         string_set(f->address, b.data, b.size);
+    else if (*f->type == '{')
+        // Leave the text and the buffers in the record: they are other fields.
+        transfer(f->type, b.data, f->address);
     else
         memcpy(f->address, b.data, b.size);
 }
@@ -180,6 +186,7 @@ void recs_persist_field(unsigned index, unsigned scope, const char *key, void *a
     scopes |= 1u << scope;
 }
 static void protect(unsigned index, size_t offset, size_t length);
+static void touch_step(unsigned index);
 void recs_persist_mark(unsigned index, void *address, size_t length)
 {
     if (index == UINT32_MAX) {
@@ -205,6 +212,7 @@ void recs_persist_mark(unsigned index, void *address, size_t length)
         if (offset >= size)
             return;
     }
+    touch_step(index);
     if (length) {
         changed_pages(index, offset, length);
         protect(index, offset, length);
@@ -372,13 +380,15 @@ static bool publish(const char *path, Bytes bytes)
 #include "binary.c"
 #include "worker.c"
 #include "catalog.c"
+#include "steps.c"
 
 static void catalog_path(char *path) { snprintf(path, PATH_SIZE, "%s/current", root); }
 void recs_persist_start(uint32_t *op, String *arg, String *current, bool *active, bool *modified,
                         uint64_t *interval, uint32_t *result, String *player, uint32_t *profile_op,
                         String *profile_arg, uint32_t *profile_result, uint32_t *settings_op,
                         bool *editing, unsigned *save_count, unsigned *profile_count, bool *saving,
-                        float *progress, bool *ready, bool *profile_dirty, bool *settings_dirty)
+                        float *progress, bool *ready, bool *profile_dirty, bool *settings_dirty,
+                        uint32_t *step, unsigned *undo_count, unsigned *redo_count)
 {
     by_key = alloc(count * sizeof(Field *));
     for (unsigned i = 0; i < count; i++)
@@ -389,7 +399,9 @@ void recs_persist_start(uint32_t *op, String *arg, String *current, bool *active
                 modified,   interval,    result,         player,
                 profile_op, profile_arg, profile_result, settings_op,
                 editing,    save_count,  profile_count,  saving,
-                progress,   ready,       profile_dirty,  settings_dirty};
+                progress,   ready,       profile_dirty,  settings_dirty,
+                step,       undo_count,  redo_count};
+    forget_steps();
     char path[PATH_SIZE];
     snprintf(path, sizeof path, "%s/.lock", root);
     if (writable && parents(path))
@@ -434,6 +446,7 @@ static void close_slot(void)
     string_set(api.slot, "", 0);
     *api.active = false;
     dirty[SAVE] = false;
+    forget_steps();
 }
 static unsigned change_profile(unsigned op)
 {
@@ -491,7 +504,7 @@ static unsigned change_slot(unsigned op)
     }
     if (running && job.scope == SAVE)
         finish();
-    if (op != 5 && op != 6 && dirty[SAVE] && *api.active) {
+    if (op != 5 && op != 6 && op != 7 && dirty[SAVE] && *api.active) {
         *api.result = UNSAVED;
         return 0;
     }
@@ -522,6 +535,17 @@ static unsigned change_slot(unsigned op)
         }
         return 0;
     }
+    if (op == 7) {
+        *api.result = !*api.active ? MISSING : !access(path, F_OK) || !strcmp(slot, id) ? EXISTS : COPIED;
+        if (*api.result != COPIED)
+            return 0;
+        // The pages written so far belong to the file of the other slot.
+        forget_scope(SAVE);
+        dirty[SAVE] = true;
+        strcpy(slot, id);
+        string_set(api.slot, id, strlen(id));
+        return 0;
+    }
     if (op == 1) {
         if (!access(path, F_OK)) {
             *api.result = EXISTS;
@@ -542,6 +566,7 @@ static unsigned change_slot(unsigned op)
     string_set(api.slot, id, strlen(id));
     *api.active = true;
     due[SAVE] = now() + *api.interval;
+    forget_steps();
     return 4;
 }
 
@@ -549,7 +574,15 @@ unsigned recs_persist_tick(unsigned shutdown)
 {
     if (running && atomic_load(&finished))
         finish();
-    unsigned changed = atomic_exchange(&changes, 0), restored = 0;
+    unsigned restored = 0;
+    if (*api.step) {
+        if (change_step(*api.step)) {
+            *api.result = RESTORED;
+            restored = 1u << SAVE;
+        }
+        *api.step = 0;
+    }
+    unsigned changed = atomic_exchange(&changes, 0);
     uint64_t t = now();
     for (unsigned s = 0; s < 3; s++)
         if (changed & (1u << s)) {
@@ -604,6 +637,8 @@ unsigned recs_persist_tick(unsigned shutdown)
     *api.progress = *api.saving ? capture_progress() : *api.active ? 1.0f : 0.0f;
     *api.profile_dirty = dirty[PROFILE] || (running && job.scope == PROFILE);
     *api.settings_dirty = dirty[SETTINGS] || (running && job.scope == SETTINGS);
+    *api.undo_count = step_at;
+    *api.redo_count = step_count - step_at;
     *api.dirty = dirty[SAVE] || (running && job.scope == SAVE);
     if (!shutdown && writable && !running) {
         for (unsigned s = SETTINGS; s <= PROFILE; s++)
@@ -628,6 +663,7 @@ unsigned recs_persist_tick(unsigned shutdown)
         for (unsigned i = 0; i < count; i++)
             forget(images + i);
         free(images);
+        close_steps();
         catalog_drop();
         free(by_key);
         free(world);

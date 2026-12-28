@@ -37,13 +37,16 @@ struct eng_window {
     eng_input input;
     eng_size size;
     uint8_t keys[SDL_SCANCODE_COUNT];
-    uint8_t buttons[8];
+    uint8_t buttons[8], scene_buttons[8]; // the second: presses that no control took
 };
 
 // The panel of `recs run --inspect` is open: it frees a captured pointer and
 // keeps the keys typed in a field. The game hears nothing when the panel has the pointer.
 static bool eng_inspecting, eng_input_muted;
 static bool eng_types(const eng_window *window);
+#if ENG_UI
+static bool ui_takes(const eng_window *window, float x, float y);
+#endif
 
 // The renderer's side. It follows the packets and never reads the one above.
 typedef struct {
@@ -625,6 +628,17 @@ static void eng_update_button(uint8_t *state, bool down)
         *state = (*state & 2) | 4;
 }
 
+// Whether no control of the interface is under a point of the window.
+static bool eng_in_scene(const eng_window *window, float x, float y)
+{
+#if ENG_UI
+    return window->relative_mouse || !ui_takes(window, x * window->ui_input_scale, y * window->ui_input_scale);
+#else
+    (void)window, (void)x, (void)y;
+    return true;
+#endif
+}
+
 ENG_API void eng_poll(void)
 {
     eng_any_close = false;
@@ -637,6 +651,7 @@ ENG_API void eng_poll(void)
         if (ENG_INPUT & 4) {
         window->input.dx = 0;
         window->input.dy = 0;
+        window->input.wheel = 0;
         }
         if (ENG_INPUT & 1) {
         for (size_t key = 0; key < sizeof(window->keys); ++key)
@@ -644,7 +659,7 @@ ENG_API void eng_poll(void)
         }
         if (ENG_INPUT & 2) {
         for (size_t button = 0; button < sizeof(window->buttons); ++button)
-            window->buttons[button] &= 1;
+            window->buttons[button] &= 1, window->scene_buttons[button] &= 1;
         }
     }
 #if ENG_UI
@@ -701,7 +716,7 @@ ENG_API void eng_poll(void)
             }
             if (ENG_INPUT & 2) {
             for (size_t button = 0; button < sizeof(window->buttons); ++button)
-                eng_update_button(&window->buttons[button], false);
+                eng_update_button(&window->buttons[button], false), eng_update_button(&window->scene_buttons[button], false);
             }
             break;
         case SDL_EVENT_KEY_DOWN:
@@ -713,8 +728,18 @@ ENG_API void eng_poll(void)
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             window = eng_find_native(event.button.windowID);
-            if (window && event.button.button < sizeof(window->buttons))
-                eng_update_button(&window->buttons[event.button.button], event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+            if (window && event.button.button < sizeof(window->buttons)) {
+                const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+                eng_update_button(&window->buttons[event.button.button], down);
+                // A press that begins in the scene stays there until its release.
+                if (!down || eng_in_scene(window, event.button.x, event.button.y))
+                    eng_update_button(&window->scene_buttons[event.button.button], down);
+            }
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            window = eng_find_native(event.wheel.windowID);
+            if (window && eng_in_scene(window, event.wheel.mouse_x, event.wheel.mouse_y))
+                window->input.wheel += event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
             break;
         case SDL_EVENT_MOUSE_MOTION:
             window = eng_find_native(event.motion.windowID);
@@ -756,8 +781,11 @@ ENG_API bool eng_button(const eng_window *window, uint16_t code, uint8_t flag, b
     if (code & 0x8000) code &= 0x7fff;
     else if (eng_input_muted || (eng_inspecting && !mouse && eng_types(window))) return false;
     if (ENG_INPUT & 2) {
-    if (mouse)
-        return code < sizeof(window->buttons) && (window->buttons[code] & flag);
+    if (mouse) {
+        const uint8_t *buttons = code & 0x4000 ? window->scene_buttons : window->buttons;
+        code &= 0x3fff;
+        return code < sizeof(window->buttons) && (buttons[code] & flag);
+    }
     }
     if (ENG_INPUT & 1) {
     if (!mouse)
@@ -773,7 +801,7 @@ ENG_API eng_input eng_get_input(uint64_t id)
     const eng_window *window = eng_find_window(id);
     if (window) {
         eng_input input = window->input;
-        if (eng_input_muted || (eng_inspecting && window->relative_mouse)) input.dx = input.dy = 0;
+        if (eng_input_muted || (eng_inspecting && window->relative_mouse)) input.dx = input.dy = input.wheel = 0;
         return input;
     }
     }
@@ -2227,7 +2255,9 @@ enum { ENG_DEPTH_PASS = 8, ENG_DOWNSAMPLE, ENG_BLUR, ENG_COMPOSITE, ENG_BEAM, EN
 enum { ENG_QUADS = 28, ENG_PANEL, ENG_PANEL_GLOW, ENG_AVATARS = 32, ENG_AVATAR_CUT = 40, ENG_AVATAR_DEPTH = 48, ENG_AVATAR_INK, ENG_AVATAR_INK_GLOW,
        ENG_CONTACT_DEPTH, ENG_CONTACT_LIGHT, ENG_CONTACT_SMOOTH, ENG_CONTACT_APPLY,
        // The forward, depth and cache pipelines again, for boxes.
-       ENG_BOXES, ENG_PIPELINES = ENG_BOXES + ENG_OCCLUDERS + 1 };
+       ENG_BOXES,
+       // The forward pipelines again, for surfaces that let light through.
+       ENG_SHEER = ENG_BOXES + ENG_OCCLUDERS + 1, ENG_PIPELINES = ENG_SHEER + ENG_DEPTH_PASS };
 // Boxes per instance and indices per box. See engine.vert.
 enum { ENG_BOX_RUN = 64, ENG_BOX_INDICES = 18 };
 #define ENG_SCENE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
@@ -2255,6 +2285,11 @@ static VkShaderModule eng_shader(eng_shader_code code)
 
 static bool eng_reachable(unsigned pipeline, bool offscreen)
 {
+    const bool sheer = pipeline >= ENG_SHEER;
+    if (sheer) {
+        if (!eng_scene.surfaces_sheer || !eng_scene.dynamic) return false;
+        pipeline -= ENG_SHEER;
+    }
     const bool box = pipeline >= ENG_BOXES;
     if (box) {
         pipeline -= ENG_BOXES;
@@ -2306,8 +2341,8 @@ static bool eng_takes_rate(unsigned pipeline)
 
 static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
 {
-    const bool box = pipeline_index >= ENG_BOXES;
-    const unsigned features = box ? pipeline_index - ENG_BOXES : pipeline_index;
+    const bool sheer = pipeline_index >= ENG_SHEER, box = !sheer && pipeline_index >= ENG_BOXES;
+    const unsigned features = sheer ? pipeline_index - ENG_SHEER : box ? pipeline_index - ENG_BOXES : pipeline_index;
     eng_shader_code vertex_code, fragment_code = {0};
     switch (features) {
 #if ENG_UI
@@ -2422,6 +2457,8 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const bool contact = features >= ENG_CONTACT_DEPTH && features <= ENG_CONTACT_APPLY;
     const bool avatar = features >= ENG_AVATARS && !contact, shadow = features == ENG_DEPTH_PASS || features == ENG_AVATAR_DEPTH;
     const VkBool32 cut = features >= ENG_AVATAR_CUT && features < ENG_AVATAR_DEPTH;
+    // The first constant of the fragment shader.
+    const uint32_t variant = avatar ? cut : sheer ? 2 : eng_scene.surfaces_sheer;
     const bool depth_only = shadow || features == ENG_OCCLUDERS;
     const bool cache = features == ENG_CACHE, relight = features >= ENG_RELIGHT && features < ENG_QUADS;
     const bool post = features > ENG_DEPTH_PASS && !cache && !depth_only && !avatar;
@@ -2437,8 +2474,8 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
          .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
-         .pSpecializationInfo = avatar && features < ENG_AVATAR_DEPTH ? &(VkSpecializationInfo){
-            1, &(VkSpecializationMapEntry){0, 0, sizeof(cut)}, sizeof(cut), &cut} : NULL}
+         .pSpecializationInfo = (avatar && features < ENG_AVATAR_DEPTH) || (eng_scene.surface_count && features < ENG_DEPTH_PASS) ? &(VkSpecializationInfo){
+            1, &(VkSpecializationMapEntry){0, 0, sizeof(variant)}, sizeof(variant), &variant} : NULL}
     };
     const VkVertexInputBindingDescription buffer = {0, avatar ? 28 : 16, VK_VERTEX_INPUT_RATE_VERTEX};
     // A depth pass reads only what precedes the normal.
@@ -2465,9 +2502,9 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
         | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     const VkPipelineColorBlendAttachmentState blend = {
-        .blendEnable = features == ENG_BEAM || ribbon || fog || quads || features == ENG_CONTACT_APPLY,
-        .srcColorBlendFactor = contact ? VK_BLEND_FACTOR_ZERO : ribbon || fog ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = contact ? VK_BLEND_FACTOR_SRC_COLOR : ribbon || fog || quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .blendEnable = sheer || features == ENG_BEAM || ribbon || fog || quads || features == ENG_CONTACT_APPLY,
+        .srcColorBlendFactor = contact ? VK_BLEND_FACTOR_ZERO : ribbon || fog || sheer ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = contact ? VK_BLEND_FACTOR_SRC_COLOR : ribbon || fog || quads || sheer ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .srcAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO,
         .dstAlphaBlendFactor = quads ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
         .colorWriteMask = all
@@ -2476,6 +2513,8 @@ static VkPipeline eng_create_pipeline(unsigned pipeline_index, bool offscreen)
     const bool quiet = features < ENG_DEPTH_PASS && offscreen;
     VkPipelineColorBlendAttachmentState second = blend;
     if (quiet) second.colorWriteMask = 0;
+    // A glow has no alpha: it adds to the one behind.
+    if (sheer) second.srcColorBlendFactor = second.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     const uint32_t targets = depth_only ? 0 : glow || quiet ? 2 : 1;
     const VkPipelineRenderingCreateInfo rendering = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
@@ -2611,6 +2650,76 @@ static void eng_bind_pipeline(unsigned features, bool offscreen, bool cull)
 #undef ENG_JOIN
 #undef ENG_JOIN_INNER
 #undef ENG_CODE
+
+// The pictures of surfaces, with every smaller level.
+static gpu_image **eng_images;
+typedef struct { const uint32_t *from; uint32_t *to; uint32_t width, height; const float *linear; } eng_halving;
+static void eng_halve(uint32_t first, uint32_t last, void *context)
+{
+    const eng_halving *h = context;
+    const uint32_t wide = SDL_max(h->width / 2, 1);
+    for (uint32_t y = first; y < last; ++y)
+        for (uint32_t x = 0; x < wide; ++x) {
+            float sum[4] = {0};
+            for (unsigned i = 0; i < 4; ++i) {
+                const uint32_t px = SDL_min(2 * x + (i & 1), h->width - 1), py = SDL_min(2 * y + (i >> 1), h->height - 1);
+                const uint32_t pixel = h->from[py * h->width + px];
+                for (unsigned k = 0; k < 3; ++k) sum[k] += h->linear[pixel >> 8 * k & 255];
+                sum[3] += pixel >> 24;
+            }
+            uint32_t pixel = (uint32_t)(sum[3] / 4 + 0.5f) << 24;
+            for (unsigned k = 0; k < 3; ++k) {
+                const float v = sum[k] / 4, a = sqrtf(v), b = sqrtf(a);
+                // As `__coded` in surface.ecs.
+                pixel |= (uint32_t)(SDL_clamp(0.585122381f * a + 0.783140355f * b - 0.368262736f * sqrtf(b), 0, 1) * 255 + 0.5f) << 8 * k;
+            }
+            h->to[y * wide + x] = pixel;
+        }
+}
+
+static void eng_upload_textures(void)
+{
+    float linear[256];
+    for (unsigned i = 0; i < 256; ++i) linear[i] = eng_linear((uint8_t)i);
+    eng_images = calloc(eng_scene.texture_count, sizeof(*eng_images));
+    if (!eng_images) eng_error("cannot allocate engine storage");
+    for (uint32_t t = 0; t < eng_scene.texture_count; ++t) {
+        const uint32_t *row = eng_scene.textures + 3 * t, width = row[0], height = row[1];
+        const uint32_t levels = 32 - (uint32_t)__builtin_clz(SDL_max(width, height));
+        uint32_t pixels = 0;
+        for (uint32_t i = 0; i < levels; ++i) pixels += SDL_max(width >> i, 1) * SDL_max(height >> i, 1);
+        // Device memory that the CPU writes is slow to read back.
+        uint32_t *all = malloc(pixels * sizeof(*all)), *at = all;
+        if (!all) eng_error("cannot allocate engine storage");
+        memcpy(all, eng_scene.textures + row[2], (size_t)width * height * 4);
+        gpu_slice staging = gpu_new_slice(pixels * 4, GPU_MAPPED);
+        VkBufferImageCopy regions[16];
+        for (uint32_t i = 0; i < levels; ++i) {
+            const uint32_t w = SDL_max(width >> i, 1), h = SDL_max(height >> i, 1);
+            regions[i] = (VkBufferImageCopy){.bufferOffset = staging.offset + (VkDeviceSize)(at - all) * 4,
+                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1}, .imageExtent = {w, h, 1}};
+            uint32_t *next = at + (size_t)w * h;
+            if (i + 1 < levels)
+                recs_parallel_range(eng_halve, 0, SDL_max(h / 2, 1), 32, &(eng_halving){at, next, w, h, linear});
+            at = next;
+        }
+        memcpy(staging.data, all, (size_t)pixels * 4);
+        free(all);
+        gpu_image *image = eng_images[t] = gpu_new_mipmaps(VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_USAGE_TRANSFER_DST_BIT, width, height, levels);
+        gpu_transition(image, GPU_COPY_TARGET, true);
+        gpu_flush_barriers();
+        vkCmdCopyBufferToImage(gpu.commands, staging.buffer, image->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions);
+        gpu_transition(image, GPU_SAMPLED, false);
+        gpu_retire(&staging);
+        gpu_write_texture(t, image);
+    }
+}
+
+static void eng_bind_textures(void)
+{
+    if (!eng_images) eng_upload_textures();
+    vkCmdBindDescriptorSets(gpu.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu.graphics_layout, 1, 1, &gpu.textures, 0, NULL);
+}
 
 // Geometry and shared templates are written once.
 static void eng_upload_static(void)
@@ -3371,7 +3480,7 @@ static void eng_cull_view(eng_view *view, eng_visibility *out)
     view->stale = false;
 }
 
-typedef struct { uint32_t first_leaf, leaf_count, first_visible, boxes; uint64_t layers; uint32_t side; } eng_draw_constants;
+typedef struct { uint32_t first_leaf, leaf_count, first_visible, boxes; uint64_t layers; uint32_t side; float least; } eng_draw_constants;
 
 // Without mirrored instances, one draw culls the back of the triangles. With
 // them, a second draw culls the front: the vertex shader keeps the instances of
@@ -3739,6 +3848,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         }
         eng_draw_avatars(&visibility->avatars, ENG_AVATARS + features, view->rect.layers);
         eng_draw_panels(view,false);
+        eng_draw_sheer(features);
         gpu_end_pass();
         GPU_MARK(opaque);
         if (ENG_EFFECTS) {
@@ -3800,6 +3910,9 @@ static void eng_release_device(void)
     gpu_retire(&eng_clocks_gpu);
     eng_release_avatars();
     eng_release_dynamics();
+    for (uint32_t i = 0; eng_images && i < eng_scene.texture_count; ++i) gpu_retire_image(&eng_images[i]);
+    free(eng_images);
+    eng_images = NULL;
     gpu_release_mirror(&eng_item_mirror);
     gpu_release_mirror(&eng_material_mirror);
     gpu_release_mirror(&eng_anchor_mirror);
@@ -3881,6 +3994,7 @@ static void eng_render_frame(void)
         return;
     if (!eng_vertices_gpu.buffer)
         eng_upload_static();
+    if (eng_scene.texture_count) eng_bind_textures();
     if (eng_scene.model_count) eng_begin_avatars();
     if (eng_scene.dynamic) eng_begin_dynamics();
     if (ENG_ANCHORS) {

@@ -118,10 +118,10 @@ impl Gen<'_> {
                     out,
                     base,
                     op,
-                    argument,
+                    arguments,
                     ..
                 } => {
-                    self.buffer_op(*out, *base, *op, *argument, step.span);
+                    self.buffer_op(*out, *base, *op, *arguments, step.span);
                 }
                 Op::Array(out, range) => {
                     let out = self.output_slot(*out);
@@ -242,6 +242,14 @@ impl Gen<'_> {
         let target = self.address(place);
         let pointer = self.addr(target);
         self.put(out, pointer);
+        // The callee can change the length: whole tables are dirty.
+        let ty = self.module.places[place.0].ty;
+        if self.module.references[out.0] == Storage::Exclusive
+            && matches!(ty, Type::Buffer(_) | Type::Record(_))
+            && self.module.layouts.get(ty).owned
+        {
+            self.persist_table(place, u64::MAX);
+        }
         let mode = if self.module.references[out.0] == Storage::Exclusive {
             AccessMode::Write
         } else {
@@ -418,6 +426,9 @@ impl Gen<'_> {
         if let Address::Global(id) = self.module.places[base.0].address
             && self.module.buffers.proves_index(id, index)
         {
+            return;
+        }
+        if self.module.buffers.within.contains(&index.0) {
             return;
         }
         if self.module.buffers.partition_entries.contains(&index.0) {

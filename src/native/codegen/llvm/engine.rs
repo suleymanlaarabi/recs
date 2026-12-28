@@ -78,6 +78,7 @@ impl Gen<'_> {
                 ("y", F32),
                 ("dx", F32),
                 ("dy", F32),
+                ("wheel", F32),
             ],
         );
         self.struct_ty(
@@ -182,14 +183,17 @@ impl Gen<'_> {
                 ("materials", PVOID),
                 ("shaders", PVOID),
                 ("shader_words", PVOID),
+                ("textures", PVOID),
                 ("surface_count", U32),
                 ("material_stride", U32),
                 ("material_count", U32),
+                ("texture_count", U32),
                 ("surfaces_animated", BOOL),
+                ("surfaces_sheer", BOOL),
             ],
         );
         // engine_api.c asserts the same layouts.
-        assert_eq!(self.size_of(program), 264, "eng_program layout");
+        assert_eq!(self.size_of(program), 280, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 40, "eng_mesh_run layout");
         self.ui_types();
@@ -396,6 +400,7 @@ impl Gen<'_> {
                 ("tooltip", recipe),
                 ("divider", recipe),
                 ("row", recipe),
+                ("swatch", recipe),
             ],
         );
         let theme = self.struct_ty(
@@ -558,7 +563,7 @@ impl Gen<'_> {
         // ui_api.c asserts the same layouts.
         for (ty, size, name) in [
             (style, 688, "ui_style"),
-            (theme, 6176, "ui_theme"),
+            (theme, 6472, "ui_theme"),
             (action, 104, "ui_action"),
             (layout, 48, "ui_layout"),
             (task, 32, "ui_row_task"),
@@ -668,7 +673,7 @@ impl Gen<'_> {
                 vec![U64, pose, color, U64, bloom, BOOL, U64],
             ),
             ("eng_pose_mesh", VOID, vec![U64, PVOID]),
-            ("eng_outline_mesh", VOID, vec![U64, color, F32]),
+            ("eng_outline_mesh", VOID, vec![U64, color, F32, F32]),
             ("eng_animate", VOID, vec![U64, U32, F32, F32, F32, BOOL]),
             ("eng_reuse_meshes", BOOL, vec![prun]),
             (
@@ -836,6 +841,9 @@ impl Gen<'_> {
                 self.table_global(name, U32, &bytes, true);
             }
         }
+        if !engine.surfaces.is_empty() {
+            self.textures();
+        }
         let address = |g: &Self, name: &str| {
             if g.has_global(name) {
                 V {
@@ -894,6 +902,12 @@ impl Gen<'_> {
             ("surface_count", self.u32(engine.surfaces.len() as u64)),
             ("material_stride", self.u32(surfaces.stride.into())),
             ("surfaces_animated", self.bool(surfaces.animated)),
+            (
+                "surfaces_sheer",
+                self.bool(engine.surfaces.iter().any(|surface| surface.sheer)),
+            ),
+            ("textures", address(self, super::engine_calls::TEXTURES)),
+            ("texture_count", self.u32(self.module.textures.len() as u64)),
         ];
         if !cells.sets.is_empty() {
             fields.push(("leaf_count", self.u32(leaves as u64)));
@@ -1165,28 +1179,21 @@ impl Gen<'_> {
     /// changes. Values outside of the world have no renderer.
     fn mesh_tables(&self, place: PlaceId) -> Option<(PlaceId, u32)> {
         use crate::native::low::Address;
-        let engine = self.module.engine.filter(|_| self.module.engine_dynamic)?;
-        let data = engine.mesh_data?;
-        let mut root = place;
-        let mut table = None;
-        let local = loop {
-            match self.module.places[root.0].address {
-                Address::Field(parent, field) => {
-                    table = Some(field);
-                    root = parent;
+        let data = self.module.engine?.mesh_data?;
+        let mut at = place;
+        let (root, field) = loop {
+            match self.module.places[at.0].address {
+                Address::Field(parent, field)
+                    if self.module.places[parent.0].ty == Type::Record(data) =>
+                {
+                    break (parent, field);
                 }
-                Address::Index(parent, _) => root = parent,
-                Address::Local(local) => break local,
-                Address::Global(_) => return None,
+                Address::Field(parent, _) | Address::Index(parent, _) => at = parent,
+                // A whole value brings its own bits.
+                Address::Local(_) | Address::Global(_) => return None,
             }
         };
-        if self.module.storage[local.index()] == Storage::Value
-            || self.module.local_types[local.index()] != Type::Record(data)
-        {
-            return None;
-        }
-        // A whole value brings its own bits.
-        let table = table?.index() as u32 - self.module.records[data.index()].start;
+        let table = field.index() as u32 - self.module.records[data.index()].start;
         // One bit for the renderer, one for the index of `mesh_query.c`.
         (table < 9).then_some((root, 0x10001 << table))
     }

@@ -16,7 +16,8 @@ typedef struct { eng_color color; float intensity; } eng_bloom;
 enum { ENG_LOCAL_LIGHTS = 1, ENG_SHADOWS = 2, ENG_BLOOM = 4, ENG_VISIBLE = 128, ENG_FOGGED = 256, ENG_CONTACTS = 512 };
 typedef struct { float fov, near, far; } eng_lens;
 typedef struct { float x, y, width, height; int32_t order; uint64_t layers; } eng_viewport;
-typedef struct { bool focused; float x, y, dx, dy; } eng_input;
+// `wheel` counts what no control of the interface took.
+typedef struct { bool focused; float x, y, dx, dy, wheel; } eng_input;
 typedef struct { uint32_t width, height, pixel_width, pixel_height; } eng_size;
 typedef struct eng_window eng_window;
 typedef struct { uint32_t slot; eng_vec position, scale; } eng_box_edit;
@@ -162,12 +163,14 @@ typedef struct {
     const uint32_t *materials;
     // Start and size of each shader: lighting, then box, then stage.
     const uint32_t *shaders, *shader_words;
-    uint32_t surface_count, material_stride, material_count;
-    bool surfaces_animated;
+    // A width, a height and where the pixels start for each picture, then the pixels.
+    const uint32_t *textures;
+    uint32_t surface_count, material_stride, material_count, texture_count;
+    bool surfaces_animated, surfaces_sheer;
 } eng_program;
 
 // The program object builds these tables with the same layouts.
-_Static_assert(sizeof(eng_program) == 264 && offsetof(eng_program, stop) == 144
+_Static_assert(sizeof(eng_program) == 280 && offsetof(eng_program, stop) == 144
                && offsetof(eng_program, ui) == 160, "program layout");
 _Static_assert(sizeof(eng_set) == 280 && offsetof(eng_set, columns) == 64
                && offsetof(eng_set, pose) == 232 && offsetof(eng_set, light_layers) == 272, "set layout");
@@ -211,7 +214,7 @@ typedef struct eng_mesh_bend eng_mesh_bend;
 ENG_API void eng_add_dynamic(uint64_t, eng_pose, eng_color, uint64_t layers, eng_bloom, bool casts, eng_mesh_data *);
 ENG_API void eng_add_instance(uint64_t, eng_pose, eng_color, uint64_t layers, eng_bloom, bool casts, uint64_t shape);
 ENG_API void eng_pose_mesh(uint64_t, const eng_mesh_bend *);
-ENG_API void eng_outline_mesh(uint64_t, eng_color, float width);
+ENG_API void eng_outline_mesh(uint64_t, eng_color, float width, float pixels);
 ENG_API void eng_animate(uint64_t, uint32_t clip, float speed, float offset, float fade, bool loop);
 typedef struct {
     uint32_t first, count;

@@ -1,299 +1,1064 @@
 use ui;
-use "./cloth.ecs";
+use orbit;
+use "./cords.ecs";
 
 // A studio for swimwear on a dress form.
-//   Drag a dot: move an edge. Right click near an edge: add a dot. Right click a
-//   dot: remove it. Drag elsewhere: turn. Wheel: closer. Middle drag: up and down.
+//   Click a piece, a cord or a charm: its settings. Pull a dot: its shape. Drag: turn.
+//   Wheel: closer. Middle drag: slide. Right click: remove. Escape: let go.
+//   Ctrl+Z: undo. Ctrl+Y: redo. The design saves itself.
 
-enum Tool { Edges, Bow, Ring, Bead }
-
-mut piece: u32 = BOTTOM;
-mut tool = Tool.Edges;
+enum Page { Ideas, Body, Top, Bottom, Add }
+const PAGES: u32 = 5;
+const PAGE_NAMES: [string; PAGES] = ["Ideas", "Body", "Top", "Bottom", "Add"];
+mut page = Page.Ideas;
+// What was clicked last hides the page, until it is let go.
+enum Pick { None, Cord, Pin, Hole }
+mut pick = Pick.None;
+mut chosen: u32 = 0;
+mut more = false;         // the rare settings
+mut by_hand = false;      // every point of the edges
+// What the next click on the form puts there.
+enum Tool { None, Cord, Pin, Hole }
+mut tool = Tool.None;
+mut tool_kind: u32 = 0;
 mut status = "";
-mut yaw: f32 = 0.45;
-mut pitch: f32 = 0.06;
-mut away: f32 = 2.7;
-mut look_y: f32 = 0.98;
-mut over_scene = false;
-mut turning = false;
-mut dragged: u32 = NOBODY;
 
 const PALETTE: [Color; 12] = [#1d1d24, #f7f3ec, #c8324a, #e8743b, #f2c14e, #3f8f5f, #2f7f8f, #27467f, #7a4f9e, #e79ab5, #a9d3df, #8a5a3c];
+const COLOR_NAMES: [string; 12] = ["Black", "Ivory", "Red", "Orange", "Yellow", "Green", "Teal", "Navy", "Purple", "Pink", "Sky", "Brown"];
+const PATTERN_NAMES: [string; 5] = ["Plain", "Stripes", "Dots", "Checks", "Leaves"];
+const VIEW_NAMES: [string; 3] = ["Front", "Side", "Back"];
 
-const fn paper(c: Color) -> UiPaint { return UiPaint {c.r, c.g, c.b, 255}; }
-
-prefab Choice : Button { density: Compact grow: 1 basis: 0 size: 13 }
-prefab Swatch(const index: u32, const trim: bool) : Button {
-    accessible_name: "Color"
-    label: ""
-    width: 34 height: 24 padding: 0 radius: 6
-    background: PALETTE[index]
-    on Activate { choose(index, trim); }
+fn see(yes: bool) -> UiVisibility { return if yes { UiVisibility.Visible } else { UiVisibility.Collapsed }; }
+fn in_percent(v: f32) -> string { return "{floor(v * 100 + 0.5) as i32}%"; }
+fn in_words(v: f32, low: string, middle: string, high: string) -> string {
+    let word = if v < 0.34 { low } else if v < 0.67 { middle } else { high };
+    return "{word} {floor(v * 100 + 0.5) as i32}%";
 }
-prefab Caption : Text { size: 12 tone: Muted }
+
+prefab Choice : Button { density: Compact grow: 1 basis: 0 size: 14 padding: 0 }
+prefab Caption : Text { size: 14 }
+prefab Toggle : Switch { size: 14 padding: {8, 48, 8, 0} }
+prefab Setting : SliderField { min: -0.6 max: 1.6 step: 0.02 }
+prefab More : Toggle { label: "More settings" checked: bind more on ToggleRequested(e) { more = e.checked; } }
+// A choice that shows what it does.
+prefab Card : Button {
+    label: "" width: 70 height: 86 padding: 3
+    Column {
+        width: 62 gap: 2 align: Center hit: None
+        picture : Image { width: 62 height: 60 hit: None }
+        name : Text { size: 12 hit: None max_lines: 1 }
+    }
+    expose picture.source as source
+    expose name.value as title
+}
+prefab PageButton(const n: u32) : Choice { variant: Quiet label: PAGE_NAMES[n] selected: bind pick == Pick.None && page as u32 == n on Activate { let_go(); show(n as Page); } }
+prefab IdeaButton(const n: u32) : Button {
+    accessible_name: IDEA_LIST[n].name label: "" height: 52 grow: 1 basis: 0 min_width: 130 padding: {0, 12} gap: 10 direction: Row justify: Start align: Center
+    Node { width: 26 height: 26 radius: 13 background: IDEA_LIST[n].color border: {3, IDEA_LIST[n].trim} hit: None }
+    Text { value: IDEA_LIST[n].name size: 15 hit: None }
+    on Activate { wear_idea(n); }
+}
+prefab FigureButton(const n: u32) : Choice {
+    label: FIGURE_NAMES[n] basis: 90 selected: bind is_figure(n)
+    on Activate { Design.figure = FIGURE_VALUES[n]; }
+}
+prefab TraitSlider(const n: u32) : SliderField {
+    label: TRAIT_NAMES[n] text: bind "{Design.figure[n]}" value: bind Design.figure[n] min: -100 max: 100 step: 1
+    on SliderRequested(e) { Design.figure[n] = e.value; }
+}
+prefab TopCard(const n: u32) : Card { source: "pictures/top-{n}.png" title: TOP_NAMES[n] accessible_name: TOP_NAMES[n] selected: bind top_kind() == n on Activate { wear_top(n); } }
+prefab BottomCard(const n: u32) : Card { source: "pictures/bottom-{n}.png" title: BOTTOM_NAMES[n] accessible_name: BOTTOM_NAMES[n] selected: bind bottom_kind() == n on Activate { wear_bottom(n); } }
+prefab StrapCard(const n: u32) : Card { source: "pictures/strap-{n}.png" title: STRAP_SET_NAMES[n] accessible_name: STRAP_SET_NAMES[n] on Activate { wear_straps(n); } }
+prefab SideCard(const n: u32) : Card { source: "pictures/side-{n}.png" title: SIDE_SET_NAMES[n] accessible_name: SIDE_SET_NAMES[n] on Activate { wear_sides(n); } }
+const LINE_NAMES: [string; 5] = ["Ribbon", "String", "Chain", "Rings", "Beads"];
+prefab LineButton(const n: u32) : Choice {
+    label: LINE_NAMES[n] basis: 90 selected: bind cord_now.line.kind as u32 == n
+    on Activate { let kind = n as LineKind; cord_now.line.kind = kind; cord_now.line.spacing = 1; cord_now.line.thick = LINE_THICK[n]; cord_now.size = LINE_SIZE[n]; put(); }
+}
+const PIN_NAMES: [string; 7] = ["Ring", "Bow", "Bead", "Heart", "Star", "Flower", "Button"];
+prefab PinTool(const n: u32) : Choice { label: PIN_NAMES[n] basis: 90 selected: bind tool == Tool.Pin && tool_kind == n on Activate { take(Tool.Pin, n); } }
+prefab PinButton(const n: u32) : Choice { label: PIN_NAMES[n] basis: 90 selected: bind pin_now.kind as u32 == n on Activate { pin_now.size = PIN_SIZE[n]; pin_now.kind = n as PinKind; put(); } }
+const HOLE_NAMES: [string; 5] = ["Circle", "Drop", "Diamond", "Heart", "Slit"];
+prefab HoleTool(const n: u32) : Choice { label: HOLE_NAMES[n] basis: 90 selected: bind tool == Tool.Hole && tool_kind == n on Activate { take(Tool.Hole, n); } }
+prefab HoleButton(const n: u32) : Choice { label: HOLE_NAMES[n] basis: 90 selected: bind hole_now.shape as u32 == n on Activate { hole_now.shape = n as HoleShape; put(); } }
+prefab BorderButton(const n: u32) : Choice {
+    label: LINE_NAMES[n] basis: 90 selected: bind border_own && border_now.size > 0 && border_now.line.kind as u32 == n
+    on Activate { let kind = n as LineKind; border_now.line.kind = kind; border_now.line.spacing = 1; border_now.line.thick = LINE_THICK[n]; border_now.size = LINE_SIZE[n]; put_border(); }
+}
+prefab ViewButton(const n: u32) : Choice { label: VIEW_NAMES[n] on Activate { turn_to(n); } }
+prefab PatternButton(const n: u32) : Choice { label: PATTERN_NAMES[n] basis: 90 selected: bind look.pattern as u32 == n on Activate { mut l = copy(look); l.pattern = n as Pattern; dye(l); } }
+const CHANNELS: [string; 3] = ["Red", "Green", "Blue"];
+fn channel(c: Color, n: u32) -> f32 { return (if n == 0 { c.r } else if n == 1 { c.g } else { c.b }) as f32; }
+// Every color that can be chosen.
+enum Part { Fabric, Trim, Picked, Stockings, Sleeves }
+fn color_of(part: Part) -> Color {
+    return copy(if part == Part.Fabric { look.color } else if part == Part.Trim { look.trim }
+        else if part == Part.Stockings { Design.stockings.look.color } else if part == Part.Sleeves { Design.sleeves.look.color }
+        else if pick == Pick.Pin { pin_now.color } else if pick == Pick.Hole { border_now.line.color } else { cord_now.line.color });
+}
+fn own_color() -> bool { return if pick == Pick.Pin { pin_now.own_color } else if pick == Pick.Hole { border_now.line.own_color } else { cord_now.line.own_color }; }
+fn edge_color() {
+    if pick == Pick.Hole { border_now.line.own_color = false; if border_own { put_border(); } return; }
+    if pick == Pick.Pin { pin_now.own_color = false; } else { cord_now.line.own_color = false; }
+    put();
+}
+fn set_color(part: Part, c: Color) {
+    if part == Part.Stockings { Design.stockings.look.color = copy(c); }
+    else if part == Part.Sleeves { Design.sleeves.look.color = copy(c); }
+    else if part == Part.Picked {
+        if pick == Pick.Pin { pin_now.color = copy(c); pin_now.own_color = true; }
+        else if pick == Pick.Hole { border_now.line.color = copy(c); border_now.line.own_color = true; put_border(); return; }
+        else { cord_now.line.color = copy(c); cord_now.line.own_color = true; }
+        put();
+    } else {
+        mut l = copy(look);
+        if part == Part.Trim { l.trim = copy(c); } else { l.color = copy(c); }
+        dye(l);
+    }
+}
+prefab Dye(const n: u32, const part: Part) : Swatch {
+    accessible_name: COLOR_NAMES[n] background: PALETTE[n] width: 38 selected: bind color_of(part) == PALETTE[n] && (part != Part.Picked || own_color())
+    on Activate { set_color(part, PALETTE[n]); }
+}
+prefab Dyes(const part: Part) : Row { gap: 8 wrap: Wrap for n in 0..12 { Dye(n: n, part: part) {} } }
+prefab Mix(const n: u32, const part: Part) : SliderField {
+    label: CHANNELS[n] text: bind "{channel(color_of(part), n)}" value: bind channel(color_of(part), n) min: 0 max: 255 step: 1
+    on SliderRequested(e) {
+        mut c = color_of(part);
+        let v = clamp(e.value, 0, 255) as u8;
+        if n == 0 { c.r = v; } else if n == 1 { c.g = v; } else { c.b = v; }
+        set_color(part, c);
+    }
+}
 
 window : Window {
     title: "Swim studio" size: {1280, 800} clear: #d9d3cc
-    camera : Camera3d { fov_y_degrees: 26 position: {0, 1, 3} look_at: {0, 1, 0} }
+    camera : Camera3d {
+        fov_y_degrees: 26
+        // The panel leaves the form a little to the right of the middle.
+        Orbit: {target: {0, 0.63, 0}, yaw: 0.35, pitch: 0.05, distance: 3.4, near: 0.2, far: 12, low: -1.5, high: 1.5, aside: 0.09}
+    }
 
     screen : Root {
         theme: UiLight
         background: #00000000
-        canvas : Node { position: Absolute left: 0 top: 0 right: 0 bottom: 0 hit: SelfOnly }
         Panel {
-            position: Absolute left: 16 top: 16 width: 300 padding: 14 gap: 6
-            Heading { value: "Swim studio" level: Section }
-            Row { gap: 6
-                Choice { label: "Top" variant: bind chosen(piece == TOP) on Activate { piece = TOP; } }
-                Choice { label: "Bottom" variant: bind chosen(piece == BOTTOM) on Activate { piece = BOTTOM; } }
-            }
-            Row { gap: 6
-                Switch { label: "Worn" grow: 1 basis: 0 checked: bind current.shown on ToggleRequested(e) { show(e.checked); } }
-                Switch { label: "Cords" grow: 1 basis: 0 checked: bind current.cords on ToggleRequested(e) { tie(e.checked); } }
-            }
-            Caption { value: "Start from a cut" }
-            Row { gap: 6 visibility: bind if piece == TOP { UiVisibility.Visible } else { UiVisibility.Collapsed }
-                Choice { label: "Halter" on Activate { cut_halter(); } }
-                Choice { label: "Bandeau" on Activate { cut_bandeau(); } }
-                Choice { label: "Tank" on Activate { cut_tank(); } }
-            }
-            Row { gap: 6 visibility: bind if piece == BOTTOM { UiVisibility.Visible } else { UiVisibility.Collapsed }
-                Choice { label: "Brief" on Activate { cut_brief(); } }
-                Choice { label: "High" on Activate { cut_high_waist(); } }
-                Choice { label: "Shorts" on Activate { cut_shorts(); } }
-            }
-            Caption { value: "Fabric" }
-            Row { gap: 6 wrap: Wrap for i in 0..12 { Swatch(index: i, trim: false) {} } }
-            Caption { value: "Hem, cords and charms" }
-            Row { gap: 6 wrap: Wrap for i in 0..12 { Swatch(index: i, trim: true) {} } }
-            Caption { value: "Pattern" }
-            Row { gap: 6
-                Choice { label: "Plain" variant: bind chosen(current.pattern == Pattern.Plain) on Activate { print_on(Pattern.Plain); } }
-                Choice { label: "Lines" variant: bind chosen(current.pattern == Pattern.Stripes) on Activate { print_on(Pattern.Stripes); } }
-                Choice { label: "Dots" variant: bind chosen(current.pattern == Pattern.Dots) on Activate { print_on(Pattern.Dots); } }
-                Choice { label: "Grid" variant: bind chosen(current.pattern == Pattern.Checks) on Activate { print_on(Pattern.Checks); } }
-            }
-            Caption { value: bind "Hem {current.hem} mm" }
-            Slider { accessible_name: "Hem" value: bind current.hem min: 0 max: 6 step: 0.5 on SliderRequested(e) { hem(e.value); } }
-            Caption { value: "Click the form to place" }
-            Row { gap: 6
-                Choice { label: "Edge" variant: bind chosen(tool == Tool.Edges) on Activate { tool = Tool.Edges; } }
-                Choice { label: "Bow" variant: bind chosen(tool == Tool.Bow) on Activate { tool = Tool.Bow; } }
-                Choice { label: "Ring" variant: bind chosen(tool == Tool.Ring) on Activate { tool = Tool.Ring; } }
-                Choice { label: "Bead" variant: bind chosen(tool == Tool.Bead) on Activate { tool = Tool.Bead; } }
-            }
-            Row { gap: 10
-                Column { grow: 1 basis: 0 gap: 4
-                    Caption { value: "Toon" }
-                    Slider { accessible_name: "Toon" value: bind toon min: 0 max: 1 step: 0.05 on SliderRequested(e) { toon = e.value; } }
+            position: Absolute left: 16 top: 16 bottom: 16 width: 340 padding: 14 gap: 12
+            Row { gap: 2 for n in 0..PAGES { PageButton(n: n) {} } }
+            Separator {}
+            Scroll { grow: 1 shrink: 1 basis: 0 min_height: 0
+                Column { gap: 10 padding: {4, 8, 8, 4}
+
+                    Column { gap: 10 visibility: bind see(on_page(Page.Ideas))
+                        Heading { value: "Start from an idea" level: Section }
+                        Row { gap: 8 wrap: Wrap for n in 0..IDEAS { IdeaButton(n: n) {} } }
+                        Button { label: "Surprise me" variant: Primary on Activate { surprise(); } }
+                        Caption { value: "Then click anything on the form to change it." tone: Muted }
+                    }
+
+                    Column { gap: 8 visibility: bind see(on_page(Page.Body))
+                        Heading { value: "Figure" level: Section }
+                        Row { gap: 6 wrap: Wrap for n in 0..FIGURES { FigureButton(n: n) {} } }
+                        for n in 0..MAIN_TRAITS { TraitSlider(n: n) {} }
+                        More {}
+                        Column { gap: 8 visibility: bind see(more)
+                            for n in MAIN_TRAITS..TRAITS { TraitSlider(n: n) {} }
+                            SliderField { label: "Arms down" text: bind "{arms}°" value: bind arms min: 0 max: 70 step: 1 on SliderRequested(e) { arms = e.value; } }
+                        }
+                    }
+
+                    Column { gap: 8 visibility: bind see(on_page(Page.Top))
+                        Row { gap: 4 wrap: Wrap for n in 0..TOP_CUTS { TopCard(n: n) {} } }
+                        Caption { value: "Pull the dots on the form, or:" tone: Muted }
+                        Setting { label: "Coverage" text: bind in_words(Design.top.coverage, "Light", "Medium", "Full") value: bind Design.top.coverage on SliderRequested(e) { Design.top.coverage = e.value; } }
+                        Setting { label: "Neckline" text: bind in_words(Design.top.neckline, "Low", "Medium", "High") value: bind Design.top.neckline on SliderRequested(e) { Design.top.neckline = e.value; } }
+                        Caption { value: "Straps" }
+                        Row { gap: 4 wrap: Wrap for n in 0..STRAP_SETS { StrapCard(n: n) {} } }
+                        Caption { value: "Click a strap on the form to change it." tone: Muted }
+                    }
+                    Column { gap: 8 visibility: bind see(on_page(Page.Bottom))
+                        Row { gap: 4 wrap: Wrap for n in 0..BOTTOM_CUTS { BottomCard(n: n) {} } }
+                        Caption { value: "Pull the dots on the form, or:" tone: Muted }
+                        Setting { label: "Front width" min: -1 max: 2 text: bind in_words(Design.front, "Narrow", "Medium", "Wide") value: bind Design.front on SliderRequested(e) { Design.front = e.value; } }
+                        Setting { label: "Back width" min: -1 max: 2 text: bind in_words(Design.bottom.seat, "Narrow", "Medium", "Wide") value: bind Design.bottom.seat on SliderRequested(e) { Design.bottom.seat = e.value; } }
+                        SliderField { label: "Between the legs" text: bind "{Design.between} mm" value: bind Design.between min: 0 max: 80 step: 1 on SliderRequested(e) { Design.between = e.value; } }
+                        Column { gap: 8 visibility: bind see(!Design.one_piece)
+                            Caption { value: "Sides" }
+                            Row { gap: 4 wrap: Wrap for n in 0..SIDE_SETS { SideCard(n: n) {} } }
+                            Caption { value: "Click a string on the form to change it." tone: Muted }
+                        }
+                    }
+                    Column { gap: 8 visibility: bind see(on_piece())
+                        Caption { value: "Fabric" }
+                        Dyes(part: Part.Fabric) {}
+                        Caption { value: "Edges, strings and pattern" }
+                        Dyes(part: Part.Trim) {}
+                        Row { gap: 6 wrap: Wrap for n in 0..5 { PatternButton(n: n) {} } }
+                        More {}
+                    }
+                    Column { gap: 8 visibility: bind see(on_piece() && more)
+                        Heading { value: "Shape" level: Section }
+                        Row { gap: 6
+                            Choice { label: "Two pieces" selected: bind !Design.one_piece on Activate { set_whole(false); } }
+                            Choice { label: "One piece" selected: bind Design.one_piece on Activate { set_whole(true); } }
+                        }
+                        Column { gap: 8 visibility: bind see(page == Page.Top)
+                            SliderField { label: "Between the cups" visibility: bind see(!Design.one_piece && Design.top.cut == TopCut.Triangle) text: bind "{Design.gap}°" value: bind Design.gap min: 0 max: 32 step: 1 on SliderRequested(e) { Design.gap = e.value; } }
+                            SliderField { label: "Cup width" visibility: bind see(!Design.one_piece && Design.top.cut == TopCut.Triangle) text: bind "{Design.around}°" value: bind Design.around min: -40 max: 95 step: 1 on SliderRequested(e) { Design.around = e.value; } }
+                            SliderField { label: "Side height" text: bind "{Design.side} mm" value: bind Design.side min: -70 max: 70 step: 1 on SliderRequested(e) { Design.side = e.value; } }
+                            SliderField { label: "Lower edge, middle" visibility: bind see(!Design.one_piece) text: bind "{Design.arch} mm" value: bind Design.arch min: -80 max: 60 step: 1 on SliderRequested(e) { Design.arch = e.value; } }
+                            Setting { label: "Length" min: -0.6 max: 2.5 visibility: bind see(!Design.one_piece) text: bind in_words(Design.top.length, "Short", "Medium", "Waist") value: bind Design.top.length on SliderRequested(e) { Design.top.length = e.value; } }
+                            Setting { label: "Back" visibility: bind see(Design.one_piece || Design.top.cut != TopCut.Triangle) text: bind in_words(Design.top.back, "Open", "Medium", "High") value: bind Design.top.back on SliderRequested(e) { Design.top.back = e.value; } }
+                        }
+                        Column { gap: 8 visibility: bind see(page == Page.Bottom)
+                            Setting { label: "Waist height" min: -0.4 max: 1.5 visibility: bind see(!Design.one_piece) text: bind in_words(Design.bottom.waist, "Low", "Medium", "High") value: bind Design.bottom.waist on SliderRequested(e) { Design.bottom.waist = e.value; } }
+                            Setting { label: "Leg height" min: -2 max: 1.8 text: bind in_words(Design.bottom.leg, "Shorts", "Classic", "High") value: bind Design.bottom.leg on SliderRequested(e) { Design.bottom.leg = e.value; } }
+                            SliderField { label: "Corners higher by" visibility: bind see(Design.open_sides && !Design.one_piece) text: bind "{Design.dip} mm" value: bind Design.dip min: -20 max: 100 step: 1 on SliderRequested(e) { Design.dip = e.value; } }
+                            SliderField { label: "Side strip, at least" visibility: bind see(!Design.open_sides || Design.one_piece) text: bind "{Design.strip} mm" value: bind Design.strip min: 0 max: 60 step: 1 on SliderRequested(e) { Design.strip = e.value; } }
+                        }
+                        Heading { value: "Edges" level: Section }
+                        SliderField { label: "Edge width" text: bind "{look.hem} mm" value: bind look.hem min: 0 max: 15 step: 0.5 on SliderRequested(e) { mut l = copy(look); l.hem = e.value; dye(l); } }
+                        SliderField { label: "Ruffles" text: bind "{frill.x} mm" value: bind frill.x min: 0 max: 60 step: 1 on SliderRequested(e) { set_frill(Vec2 {e.value, frill.y}); } }
+                        SliderField { label: "Length of a wave" visibility: bind see(frill.x != 0) text: bind "{frill.y} mm" value: bind frill.y min: 4 max: 60 step: 1 on SliderRequested(e) { set_frill(Vec2 {frill.x, e.value}); } }
+                        Toggle { label: "Move every point by hand" checked: bind by_hand on ToggleRequested(e) { by_hand = e.checked; } }
+                        Column { gap: 8 visibility: bind see(by_hand)
+                            Caption { value: "Right click an edge to add a dot, or a dot to remove it." tone: Muted }
+                            Toggle { label: "Left and right the same" checked: bind Design.same_sides on ToggleRequested(e) { set_same_sides(e.checked); } }
+                            Button { label: "Reset the edges" density: Compact visibility: bind see(edges_moved) on Activate { settle(first_edge()); set_same_sides(true); } }
+                        }
+                        Heading { value: "Any color" level: Section }
+                        Toggle { label: "Same on both pieces" visibility: bind see(!Design.one_piece) checked: bind Design.matching on ToggleRequested(e) { Design.matching = e.checked; if e.checked { dye(copy(look)); } } }
+                        Caption { value: "Fabric" }
+                        for n in 0..3 { Mix(n: n, part: Part.Fabric) {} }
+                        Caption { value: "Edges, strings and pattern" }
+                        for n in 0..3 { Mix(n: n, part: Part.Trim) {} }
+                        Heading { value: "Another design" level: Section }
+                        Row { gap: 6
+                            Choice { label: "Copy this piece" on Activate { clip_piece(page == Page.Bottom); } }
+                            Choice { label: "Paste it" disabled: bind !can_paste() on Activate { paste_piece(page == Page.Bottom); } }
+                        }
+                    }
+
+                    Column { gap: 10 visibility: bind see(on_page(Page.Add))
+                        Heading { value: "Strings" level: Section }
+                        Button { label: bind if tool == Tool.Cord { "Now pull on the form" } else { "Draw a string" } variant: Primary on Activate { take(Tool.Cord, 0); } }
+                        Caption { value: "Press where it starts and let go where it ends. It holds to edges, corners and rings." tone: Muted wrap: Word }
+                        Heading { value: "Rings and charms" level: Section }
+                        Row { gap: 6 wrap: Wrap for n in 0..7 { PinTool(n: n) {} } }
+                        Heading { value: "Cut-outs" level: Section }
+                        Row { gap: 6 wrap: Wrap for n in 0..5 { HoleTool(n: n) {} } }
+                        Caption { value: "Choose one, then click the form." tone: Muted }
+                        Heading { value: "Legs and arms" level: Section }
+                        Toggle { label: "Stockings" checked: bind Design.stockings.worn on ToggleRequested(e) { Design.stockings.worn = e.checked; } }
+                        Column { gap: 8 visibility: bind see(Design.stockings.worn)
+                            SliderField { label: "Top" text: bind "{Design.stockings.from} mm" value: bind Design.stockings.from min: 80 max: 780 step: 5 on SliderRequested(e) { Design.stockings.from = e.value; } }
+                            SliderField { label: "Bottom" text: bind "{Design.stockings.until} mm" value: bind Design.stockings.until min: 0 max: 600 step: 5 on SliderRequested(e) { Design.stockings.until = e.value; } }
+                            Dyes(part: Part.Stockings) {}
+                        }
+                        Toggle { label: "Sleeves and gloves" checked: bind Design.sleeves.worn on ToggleRequested(e) { Design.sleeves.worn = e.checked; } }
+                        Column { gap: 8 visibility: bind see(Design.sleeves.worn)
+                            SliderField { label: "From the shoulder" text: bind "{Design.sleeves.from} mm" value: bind Design.sleeves.from min: 110 max: 700 step: 5 on SliderRequested(e) { Design.sleeves.from = e.value; } }
+                            SliderField { label: "To the hand" text: bind "{Design.sleeves.until} mm" value: bind Design.sleeves.until min: 130 max: 750 step: 5 on SliderRequested(e) { Design.sleeves.until = e.value; } }
+                            Dyes(part: Part.Sleeves) {}
+                        }
+                    }
+
+                    Column { gap: 8 visibility: bind see(pick == Pick.Cord)
+                        Row { align: Center Heading { value: "String" level: Section grow: 1 } Button { label: "Done" density: Compact on Activate { let_go(); } } }
+                        Row { gap: 6 wrap: Wrap for n in 0..5 { LineButton(n: n) {} } }
+                        SliderField { label: "Size" text: bind "{cord_now.size} mm" value: bind cord_now.size min: 0 max: 50 step: 0.5 on SliderRequested(e) { cord_now.size = e.value; put(); } }
+                        Caption { value: "Pull its dots on the form. Pull a small one to bend it." tone: Muted wrap: Word }
+                    }
+                    Column { gap: 8 visibility: bind see(pick == Pick.Pin)
+                        Row { align: Center Heading { value: "Charm" level: Section grow: 1 } Button { label: "Done" density: Compact on Activate { let_go(); } } }
+                        Row { gap: 6 wrap: Wrap for n in 0..7 { PinButton(n: n) {} } }
+                        SliderField { label: "Size" text: bind "{pin_now.size} mm" value: bind pin_now.size min: 0 max: 100 step: 1 on SliderRequested(e) { pin_now.size = e.value; put(); } }
+                        Caption { value: "Pull its dot on the form: its strings follow." tone: Muted wrap: Word }
+                    }
+                    Column { gap: 8 visibility: bind see(pick == Pick.Hole)
+                        Row { align: Center Heading { value: "Cut-out" level: Section grow: 1 } Button { label: "Done" density: Compact on Activate { let_go(); } } }
+                        Row { gap: 6 wrap: Wrap for n in 0..5 { HoleButton(n: n) {} } }
+                        SliderField { label: "Width" text: bind "{hole_now.size.x} mm" value: bind hole_now.size.x min: 5 max: 200 step: 1 on SliderRequested(e) { hole_now.size.x = e.value; put(); } }
+                        SliderField { label: "Height" text: bind "{hole_now.size.y} mm" value: bind hole_now.size.y min: 5 max: 200 step: 1 on SliderRequested(e) { hole_now.size.y = e.value; put(); } }
+                        SliderField { label: "Turn" text: bind "{hole_now.turn}°" value: bind hole_now.turn min: -180 max: 180 step: 1 on SliderRequested(e) { hole_now.turn = e.value; put(); } }
+                        Heading { value: "Border" level: Section }
+                        Row { gap: 6 wrap: Wrap
+                            Choice { label: "Like the edges" basis: 120 selected: bind !border_own on Activate { remove_border(chosen); read_picked(); } }
+                            Choice { label: "None" basis: 90 selected: bind border_own && border_now.size <= 0 && border_now.frill.x == 0 on Activate { border_now.size = 0; border_now.frill.x = 0; put_border(); } }
+                            for n in 0..5 { BorderButton(n: n) {} }
+                        }
+                        SliderField { label: "Border width" text: bind "{border_now.size} mm" value: bind border_now.size min: 0 max: 30 step: 0.5 on SliderRequested(e) { border_now.size = e.value; put_border(); } }
+                        SliderField { label: "Ruffles" text: bind "{border_now.frill.x} mm" value: bind border_now.frill.x min: -60 max: 60 step: 1 on SliderRequested(e) { border_now.frill.x = e.value; put_border(); } }
+                        Caption { value: "Below 0, ruffles lie on the cloth." tone: Muted visibility: bind see(border_now.frill.x != 0) }
+                        SliderField { label: "Length of a wave" visibility: bind see(border_now.frill.x != 0) text: bind "{border_now.frill.y} mm" value: bind border_now.frill.y min: 4 max: 60 step: 1 on SliderRequested(e) { border_now.frill.y = e.value; put_border(); } }
+                    }
+                    Column { gap: 8 visibility: bind see(pick != Pick.None)
+                        Caption { value: "Color" }
+                        Dyes(part: Part.Picked) {}
+                        Choice { label: "Same as the edges" basis: Auto selected: bind !own_color() on Activate { edge_color(); } }
+                    }
+                    Column { gap: 8 visibility: bind see(pick != Pick.None)
+                        Toggle { label: "On both sides" checked: bind on_both() on ToggleRequested(e) { cord_now.both = e.checked; pin_now.both = e.checked; hole_now.both = e.checked; put(); } }
+                        Button { label: "Same on all strings" density: Compact visibility: bind see(pick == Pick.Cord) on Activate { spread_style(); } }
+                        Button { label: "Same border on all cut-outs" density: Compact visibility: bind see(pick == Pick.Hole) on Activate { spread_border(); } }
+                        Button { label: "Remove" density: Compact variant: Danger on Activate { remove_picked(); } }
+                    }
+                    Column { gap: 8 visibility: bind see(pick != Pick.None)
+                        More {}
+                        Column { gap: 8 visibility: bind see(more && pick == Pick.Cord)
+                            SliderField { label: "Thickness" visibility: bind see(cord_now.line.kind != LineKind.String) text: bind "{cord_now.line.thick} mm" value: bind cord_now.line.thick min: 0 max: 10 step: 0.1 on SliderRequested(e) { cord_now.line.thick = e.value; put(); } }
+                            SliderField { label: "Spacing" visibility: bind see(cord_now.line.kind != LineKind.Ribbon) text: bind in_percent(cord_now.line.spacing) value: bind cord_now.line.spacing min: 0 max: 4 step: 0.05 on SliderRequested(e) { cord_now.line.spacing = e.value; put(); } }
+                            SliderField { label: "Strands" text: bind "{cord_now.line.strands}" value: bind cord_now.line.strands min: 1 max: 6 step: 1 on SliderRequested(e) { cord_now.line.strands = max(e.value, 1); put(); } }
+                            SliderField { label: "Between the strands" visibility: bind see(cord_now.line.strands > 1) text: bind "{cord_now.line.apart} mm" value: bind cord_now.line.apart min: 0 max: 40 step: 1 on SliderRequested(e) { cord_now.line.apart = e.value; put(); } }
+                            SliderField { label: "Lace to the other side" visibility: bind see(cord_now.both) text: bind "{cord_now.laces}" value: bind cord_now.laces min: 0 max: 16 step: 1 on SliderRequested(e) { cord_now.laces = e.value; put(); } }
+                        }
+                        Column { gap: 8 visibility: bind see(more && pick == Pick.Hole)
+                            SliderField { label: "Thickness" visibility: bind see(border_now.line.kind != LineKind.String) text: bind "{border_now.line.thick} mm" value: bind border_now.line.thick min: 0 max: 10 step: 0.1 on SliderRequested(e) { border_now.line.thick = e.value; put_border(); } }
+                            SliderField { label: "Spacing" visibility: bind see(border_now.line.kind != LineKind.Ribbon) text: bind in_percent(border_now.line.spacing) value: bind border_now.line.spacing min: 0 max: 4 step: 0.05 on SliderRequested(e) { border_now.line.spacing = e.value; put_border(); } }
+                            SliderField { label: "Strands" text: bind "{border_now.line.strands}" value: bind border_now.line.strands min: 1 max: 6 step: 1 on SliderRequested(e) { border_now.line.strands = max(e.value, 1); put_border(); } }
+                            SliderField { label: "Between the strands" visibility: bind see(border_now.line.strands > 1) text: bind "{border_now.line.apart} mm" value: bind border_now.line.apart min: 0 max: 40 step: 1 on SliderRequested(e) { border_now.line.apart = e.value; put_border(); } }
+                        }
+                        Column { gap: 8 visibility: bind see(more)
+                            Caption { value: "Any color" }
+                            for n in 0..3 { Mix(n: n, part: Part.Picked) {} }
+                        }
+                    }
                 }
-                Column { grow: 1 basis: 0 gap: 4
-                    Caption { value: "Arms" }
-                    Slider { accessible_name: "Arms" value: bind arms min: 0 max: 70 step: 1 on SliderRequested(e) { arms = e.value; } }
-                }
+            }
+        }
+        Panel {
+            position: Absolute right: 16 top: 16 width: 250 padding: 12 gap: 8
+            Row { gap: 6 align: Center
+                IconButton { icon: IconName.ChevronLeft accessible_name: "Previous design" density: Compact variant: Quiet width: 32 padding: 0 on Activate { step_design(save.count - 1); } }
+                Text { value: bind title size: 15 weight: 600 grow: 1 text_align: Center }
+                IconButton { icon: IconName.ChevronRight accessible_name: "Next design" density: Compact variant: Quiet width: 32 padding: 0 on Activate { step_design(1); } }
             }
             Row { gap: 6
-                Choice { label: "New" on Activate { new_design(); status = "New design"; } }
-                Choice { label: "Revert" on Activate { save.discard(); } }
-                Choice { label: "Save" variant: Primary on Activate { save.commit(); } }
+                Choice { label: "New" on Activate { open(free_name()); } }
+                Choice { label: "Duplicate" on Activate { save.copy(free_name()); } }
             }
-            Caption { value: bind status }
-        }
-    }
-}
-DirectionalLight { rotation: {-32deg, 28deg, 0} ambient: 0.42 intensity: 0.75 }
-
-derive current = piece_of(piece);
-fn chosen(yes: bool) -> UiButtonVariant { return if yes { UiButtonVariant.Primary } else { UiButtonVariant.Secondary }; }
-
-fn show(yes: bool) {
-    if piece == TOP { Design.top.shown = yes; } else { Design.bottom.shown = yes; }
-    trims_stale = true;
-}
-fn choose(index: u32, trim: bool) {
-    let c = PALETTE[index];
-    if trim { if piece == TOP { Design.top.trim = c; } else { Design.bottom.trim = c; } }
-    else { if piece == TOP { Design.top.color = c; } else { Design.bottom.color = c; } }
-    trims_stale = true;
-}
-fn print_on(pattern: Pattern) { if piece == TOP { Design.top.pattern = pattern; } else { Design.bottom.pattern = pattern; } }
-fn tie(yes: bool) {
-    if piece == TOP { Design.top.cords = yes; } else { Design.bottom.cords = yes; }
-    trims_stale = true;
-}
-fn hem(mm: f32) {
-    if piece == TOP { Design.top.hem = mm; } else { Design.bottom.hem = mm; }
-    trims_stale = true;
-}
-
-system Open in Startup {
-    if save.exists("design") { save.load("design"); } else { save.create("design"); }
-}
-on SaveCreated { new_design(); save.commit(); }
-on SaveLoaded { touch_all(); status = "Design loaded"; }
-on SaveCompleted { status = "Design saved"; }
-on SaveClosed { save.load("design"); }
-on SaveFailed(e) { status = copy(e.message); }
-
-// The interface sees the mouse first: what reaches `canvas` is for the scene.
-fn route_ui(record: &UiDispatch) -> UiResponse {
-    if record.stage == UiStage.Target {
-        if record.kind == UiInputKind.Down { over_scene = record.target == window.screen.canvas; }
-        if record.kind == UiInputKind.Wheel && record.target == window.screen.canvas {
-            away = clamp(away * (1 - record.delta.y * 0.0015), 0.7, 4.5);
-        }
-    }
-    return UiResponse {};
-}
-
-// The dots of the edited edges, once on each side.
-struct Dot(index: u32, side: f32)
-query Dots(id: entity, dot: Dot, place: Transform3d)
-prefab EdgeDot(index: u32, side: f32) : Sphere {
-    Dot: {index, side} NoShadowCast scale: 0.011 color: #ffffff
-}
-mut dots_for: u32 = NOBODY;
-mut dots_count: u32 = 0;
-system MakeDots {
-    let shown = if tool == Tool.Edges && current.shown { piece } else { NOBODY };
-    if dots_for != shown || dots_count != Design.points.count {
-        dots_for = shown;
-        dots_count = Design.points.count;
-        for id, dot, place in Dots { despawn id; }
-        mut i: u32 = 0;
-        while i < Design.points.count {
-            if Design.points[i].piece == shown {
-                spawn EdgeDot(index: i, side: 1) {};
-                if Design.points[i].angle > 0 && Design.points[i].angle < 180 { spawn EdgeDot(index: i, side: -1) {}; }
+            Row { gap: 6
+                Choice { label: "Undo" disabled: bind !can_undo on Activate { save.undo(); } }
+                Choice { label: "Redo" disabled: bind !can_redo on Activate { save.redo(); } }
             }
-            i += 1;
+            Text { value: bind status size: 13 tone: Muted visibility: bind see(status != "") }
+        }
+        Row {
+            position: Absolute left: 356 right: 0 bottom: 20 justify: Center hit: Children
+            Row { width: 240 gap: 6 for n in 0..3 { ViewButton(n: n) {} } }
         }
     }
 }
-system PlaceDots after MakeDots {
-    for id: entity, dot: Dot, &mut place: Transform3d, &mut color: Color {
-        if dot.index < Design.points.count {
-            let p = copy(Design.points[dot.index]);
-            // Between the legs no skin faces the axis: the dot waits above.
-            mut height = p.height;
-            mut found = skin_at(p.angle * dot.side, height);
-            while !found.found && height < CROTCH + 80 {
-                height += 4;
-                found = skin_at(p.angle * dot.side, height);
-            }
-            place.position = found.position + found.out * 0.005;
-            color = if dot.index == dragged { #ffb02e } else if p.edge == UPPER { #ffffff } else { #bfe6ff };
+sun : DirectionalLight { rotation: {-32deg, 28deg, 0} ambient: 0.42 intensity: 0.75 }
+// The light goes around with the eye: every side can be judged.
+system Light after OrbitCamera {
+    if let &o = window.camera[Orbit] { if let &mut t = sun[Transform3d] { t.rotation = rotation_euler(-32deg, o.yaw + 8deg, 0); } }
+}
+
+// The look of the piece on screen. In one piece, there is only that of the top.
+fn on_bottom() -> bool { return page == Page.Bottom && !Design.one_piece; }
+derive look = if on_bottom() { copy(Design.bottom_look) } else { copy(Design.top_look) };
+fn first_edge() -> u32 { return if page == Page.Bottom { BOTTOM_UPPER } else { TOP_UPPER }; }
+fn dye(l: Look) {
+    if Design.matching || !on_bottom() { Design.top_look = copy(l); }
+    if Design.matching || on_bottom() { Design.bottom_look = l; }
+}
+fn is_figure(n: u32) -> bool {
+    for i in 0..TRAITS { if Design.figure[i] != FIGURE_VALUES[n][i] { return false; } }
+    return true;
+}
+fn on_page(p: Page) -> bool { return pick == Pick.None && page == p; }
+fn on_piece() -> bool { return pick == Pick.None && (page == Page.Top || page == Page.Bottom); }
+derive frill = if on_bottom() { copy(Design.bottom_frill) } else { copy(Design.top_frill) };
+fn set_frill(f: Vec2) {
+    if Design.matching || !on_bottom() { Design.top_frill = copy(f); }
+    if Design.matching || on_bottom() { Design.bottom_frill = f; }
+}
+
+// What is picked, as the panel shows it: no binding can read a buffer.
+mut cord_now = Cord {id: 0, role: Role.Free, both: true, start: Join {}, end: Join {}};
+mut pin_now = Pin {id: 0, role: Role.Free, kind: PinKind.Ring, both: true, at: Join {}};
+mut hole_now = Hole {id: 0, shape: HoleShape.Circle, both: true, at: Vec2 {}};
+mut border_now = Border {hole: 0};
+mut border_own = false; // or that of the edges
+fn on_both() -> bool { return if pick == Pick.Cord { cord_now.both } else if pick == Pick.Pin { pin_now.both } else { hole_now.both }; }
+fn choose(what: Pick, id: u32) { pick = what; chosen = id; read_picked(); }
+fn let_go() { pick = Pick.None; tool = Tool.None; }
+fn read_picked() {
+    if pick == Pick.None { return; }
+    let i = if pick == Pick.Cord { cord_at(chosen) } else if pick == Pick.Pin { pin_at(chosen) } else { hole_at(chosen) };
+    if i == NOWHERE { pick = Pick.None; }
+    else if pick == Pick.Cord { cord_now = copy(Design.cords[i]); }
+    else if pick == Pick.Pin { pin_now = copy(Design.pins[i]); }
+    else {
+        hole_now = copy(Design.holes[i]);
+        let b = border_at(chosen);
+        border_own = b != NOWHERE;
+        if border_own { border_now = copy(Design.borders[b]); }
+        else {
+            let low = hole_now.at.y < (UNDERBUST + HIPS) / 2 && !Design.one_piece;
+            let edges = copy(if low { Design.bottom_look } else { Design.top_look });
+            border_now = Border {hole: chosen, size: edges.hem * 2, line: Line {thick: min(edges.hem * 2, 3.2)},
+                frill: copy(if low { Design.bottom_frill } else { Design.top_frill })};
         }
+    }
+}
+fn put_border() {
+    if pick != Pick.Hole || hole_at(chosen) == NOWHERE { return; }
+    border_now.hole = chosen;
+    border_own = true;
+    let i = border_at(chosen);
+    if i == NOWHERE { Design.borders.push(copy(border_now)); } else { Design.borders[i] = copy(border_now); }
+    border_edits += 1;
+}
+fn spread_border() {
+    Design.borders.clear();
+    if border_own { for h in Design.holes { mut b = copy(border_now); b.hole = h.id; Design.borders.push(b); } }
+    border_edits += 1;
+}
+fn put() {
+    let i = if pick == Pick.Cord { cord_at(chosen) } else if pick == Pick.Pin { pin_at(chosen) } else { hole_at(chosen) };
+    if pick == Pick.None || i == NOWHERE { return; }
+    if pick == Pick.Cord { Design.cords[i] = copy(cord_now); cord_edits += 1; }
+    else if pick == Pick.Pin { Design.pins[i] = copy(pin_now); cord_edits += 1; }
+    else { Design.holes[i] = copy(hole_now); hole_edits += 1; }
+}
+fn remove_picked() {
+    if pick == Pick.Cord { remove_cord(chosen); }
+    else if pick == Pick.Pin { remove_pin(chosen); }
+    else if pick == Pick.Hole { let i = hole_at(chosen); if i != NOWHERE { remove_border(chosen); Design.holes.remove(i); hole_edits += 1; } }
+    pick = Pick.None;
+}
+fn spread_style() {
+    for &mut c in Design.cords { c.size = cord_now.size; c.line = copy(cord_now.line); }
+    cord_edits += 1;
+}
+fn take(what: Tool, kind: u32) {
+    let same = tool == what && tool_kind == kind;
+    tool = if same { Tool.None } else { what };
+    tool_kind = kind;
+}
+
+// A piece on its way to another design.
+struct Clip(full: bool = false, top: Top = Top {}, bottom: Bottom = Bottom {}, look: Look = Look {}, frill: Vec2 = Vec2 {},
+            sizes: [f32; 5] = [0; 5], open: bool = false, same: bool = true, moved: [Vec2; 16] = [Vec2 {}; 16], moved_right: [Vec2; 16] = [Vec2 {}; 16],
+            added: Buffer<Added>, added_right: Buffer<Added>, cords: Buffer<Cord>, bends: Buffer<Bend>, pins: Buffer<Pin>)
+mut top_clip: Clip = Clip {};
+mut bottom_clip: Clip = Clip {};
+fn can_paste() -> bool { return if page == Page.Bottom { bottom_clip.full } else { top_clip.full }; }
+fn of_piece(role: Role, bottom: bool) -> bool { return if bottom { role == Role.Sides } else { role == Role.Straps || role == Role.Closing }; }
+fn clip_piece(bottom: bool) {
+    if bottom { fill_clip(&mut bottom_clip, true); } else { fill_clip(&mut top_clip, false); }
+}
+fn fill_clip(c: &mut Clip, bottom: bool) {
+    c = Clip {};
+    c.full = true;
+    c.top = copy(Design.top);
+    c.bottom = copy(Design.bottom);
+    c.look = copy(if bottom { Design.bottom_look } else { Design.top_look });
+    c.frill = copy(if bottom { Design.bottom_frill } else { Design.top_frill });
+    c.sizes = if bottom { [Design.front, Design.between, Design.strip, Design.dip, 0] } else { [Design.gap, Design.around, Design.side, Design.arch, 0] };
+    c.open = Design.open_sides;
+    c.same = Design.same_sides;
+    let first = if bottom { BOTTOM_UPPER } else { TOP_UPPER };
+    for i in 0..DOTS * 2 { c.moved[i] = copy(Design.moved[first * DOTS + i]); c.moved_right[i] = copy(Design.moved_right[first * DOTS + i]); }
+    for a in Design.added { if a.edge / 2 == first / 2 { c.added.push(copy(a)); } }
+    for a in Design.added_right { if a.edge / 2 == first / 2 { c.added_right.push(copy(a)); } }
+    for cord in Design.cords {
+        if !of_piece(cord.role, bottom) { continue; }
+        c.cords.push(copy(cord));
+        for b in Design.bends { if b.cord == cord.id { c.bends.push(copy(b)); } }
+    }
+    for p in Design.pins { if of_piece(p.role, bottom) { c.pins.push(copy(p)); } }
+}
+fn paste_piece(bottom: bool) { if bottom { pour_clip(&bottom_clip, true); } else { pour_clip(&top_clip, false); } }
+fn pour_clip(c: &Clip, bottom: bool) {
+    if !c.full { return; }
+    let first = if bottom { BOTTOM_UPPER } else { TOP_UPPER };
+    settle(first);
+    if bottom {
+        take_off(Role.Sides);
+        Design.bottom = copy(c.bottom);
+        Design.front = c.sizes[0]; Design.between = c.sizes[1]; Design.strip = c.sizes[2]; Design.dip = c.sizes[3];
+        Design.open_sides = c.open;
+        Design.bottom_look = copy(c.look);
+        Design.bottom_frill = copy(c.frill);
+    } else {
+        take_off(Role.Straps);
+        take_off(Role.Closing);
+        Design.top = copy(c.top);
+        Design.gap = c.sizes[0]; Design.around = c.sizes[1]; Design.side = c.sizes[2]; Design.arch = c.sizes[3];
+        Design.top_look = copy(c.look);
+        Design.top_frill = copy(c.frill);
+    }
+    Design.matching = false;
+    if !c.same { set_same_sides(false); }
+    for i in 0..DOTS * 2 { Design.moved[first * DOTS + i] = copy(c.moved[i]); Design.moved_right[first * DOTS + i] = copy(if c.same { c.moved[i] } else { c.moved_right[i] }); }
+    for a in c.added { Design.added.push(copy(a)); if c.same && !Design.same_sides { Design.added_right.push(copy(a)); } }
+    if !c.same { for a in c.added_right { Design.added_right.push(copy(a)); } }
+    // Numbers that are free here, in the same order.
+    let shift = free_id();
+    for cord in c.cords {
+        mut n = copy(cord);
+        n.id += shift;
+        if n.start.hold == Hold.Pin { n.start.index += shift; }
+        if n.end.hold == Hold.Pin { n.end.index += shift; }
+        Design.cords.push(n);
+    }
+    for b in c.bends { Design.bends.push(Bend {b.cord + shift, copy(b.at)}); }
+    for p in c.pins { mut n = copy(p); n.id += shift; Design.pins.push(n); }
+    all_edited();
+}
+
+// Each page looks at what it changes.
+fn show(to: Page) {
+    if page == to { return; }
+    page = to;
+    let near = to == Page.Top || to == Page.Bottom;
+    tween(window.camera[Orbit].target, to: Vec3 {0, if to == Page.Top { 1.08 } else if to == Page.Bottom { 0.88 } else { 0.63 }, 0}, over: 350ms, ease: EaseInOut);
+    tween(window.camera[Orbit].distance, to: if near { 1.7 } else { 3.4 }, over: 350ms, ease: EaseInOut);
+}
+fn turn_to(view: u32) {
+    if let &o = window.camera[Orbit] {
+        // The short way round.
+        let to = view as f32 * 90deg;
+        let turns = floor((o.yaw - to) / 360deg + 0.5);
+        tween(window.camera[Orbit].yaw, to: to + turns * 360deg, over: 400ms, ease: EaseInOut);
+        tween(window.camera[Orbit].pitch, to: 0.05, over: 400ms, ease: EaseInOut);
     }
 }
 
-// The dot under the mouse and in sight.
-fn dot_under(mouse: Vec2, ray: Ray3d, wall: f32) -> u32 {
-    mut best: f32 = 15;
-    mut found = NOBODY;
-    for id, dot, place in Dots {
-        let seen = project_to_view(window, window.camera, copy(place.position));
-        let far = distance(copy(seen.position), copy(mouse));
-        if far < best && length(place.position - ray.origin) < wall + 0.03 { best = far; found = dot.index; }
+// Designs save themselves. The open one is written before another opens.
+mut wanted = "";
+mut tried: u32 = 0;
+fn open(id: string) {
+    wanted = id;
+    if save.dirty { save.commit(); } else { open_wanted(); }
+}
+fn open_wanted() {
+    if wanted == "" { return; }
+    if save.exists(copy(wanted)) { save.load(copy(wanted)); } else { save.create(copy(wanted)); }
+    wanted = "";
+}
+// The first one that can be read, or a new one.
+fn open_any() {
+    if tried < save.count { save.load(save.at(tried)); } else { save.create(free_name()); }
+    tried += 1;
+}
+fn free_name() -> string {
+    mut n: u32 = 1;
+    while save.exists("design-{n}") { n += 1; }
+    return "design-{n}";
+}
+fn place_of_design() -> u32 {
+    for i in 0..save.count { if save.at(i) == save.current { return i; } }
+    return 0;
+}
+// No binding can watch what `save` answers.
+mut edges_moved = false;
+mut can_undo = false;
+mut can_redo = false;
+mut title = "";
+system Watch after Steps {
+    read_picked();
+    edges_moved = is_moved(first_edge());
+    can_undo = save.undo_count > 0;
+    can_redo = save.redo_count > 0;
+    let now = "Design {place_of_design() + 1} of {max(save.count, 1)}";
+    if now != title { title = now; }
+}
+fn step_design(by: u32) { if save.count > 1 { open(save.at((place_of_design() + by) % save.count)); } }
+system Open in Startup { save.autosave(2s); open_any(); }
+on SaveCreated { fresh(false); wear_top(0); wear_bottom(0); let_go(); save.forget(); save.commit(); status = ""; }
+on SaveLoaded { bring_forward(); all_edited(); let_go(); status = ""; }
+on SaveRestored { all_edited(); }
+on SaveCompleted { open_wanted(); }
+on SaveClosed { open_wanted(); }
+on SaveCopied { save.commit(); }
+on SaveFailed(e) {
+    if !save.active && tried <= save.count { open_any(); }
+    else { status = "This design cannot be opened: {e.message}"; }
+}
+
+// One step for each gesture: what a drag changes stays together.
+system Steps {
+    if !mouse_down(window, MouseButton.Left) { save.mark(); }
+    if key_down(Key.LeftCtrl) && key_pressed(Key.Z) { save.undo(); }
+    if key_down(Key.LeftCtrl) && key_pressed(Key.Y) { save.redo(); }
+    if key_pressed(Key.Escape) { let_go(); }
+    if key_pressed(Key.Delete) && pick != Pick.None { remove_picked(); }
+}
+
+// What the hand pulls on the form.
+//   Edge: a point of an edge, `index` counts through the four edges.
+//   Added: a point that the hand added.   Grip: a setting, see `GRIPS`.
+//   Knot: the start, a bend or the end of the cord.   Between: a new bend.
+//   Charm and Hole: their middle.   Wide and High: the size of the opening.
+enum DotKind { Edge, Added, Grip, Knot, Between, Charm, Hole, Wide, High }
+struct Dot(kind: DotKind = DotKind.Grip, index: u32 = 0, side: f32 = 1)
+prefab EdgeDot(dot: Dot) : Sphere {
+    Dot: dot
+    Handle NoShadowCast
+    on HandleMoved(e) {
+        let hit = shape_hit(&torso, copy(e.ray));
+        if hit.hit { if let &mut dot = e.target[Dot] { drag(&mut dot, place_on_form(&hit)); } }
     }
-    return found;
+    on HandleRemoved(e) { if let dot = e.target[Dot] { undo_dot(&dot); } }
+    on HandleReleased(e) { cord_edits += 1; }
 }
-fn same_edge(a: u32, b: u32) -> bool {
-    return Design.points[a].piece == Design.points[b].piece && Design.points[a].edge == Design.points[b].edge;
+// The angle and the height of a place of the torso, before the figure bends it.
+// The left side is positive.
+fn place_on_form(hit: &MeshHit) -> Vec2 {
+    let at = mesh_at(&torso, &hit).uv;
+    let angle = at.x / TURN;
+    return Vec2 {if hit.position.x < 0 { -angle } else { angle }, at.y * 1000};
 }
-fn move_dot(i: u32, angle: f32, height: f32) {
-    mut low: f32 = 0;
-    mut high: f32 = 180;
-    if i > 0 { if same_edge(i, i - 1) { low = Design.points[i - 1].angle + 2; } }
-    if i + 1 < Design.points.count { if same_edge(i, i + 1) { high = Design.points[i + 1].angle - 2; } }
-    let was = Design.points[i].angle;
-    // The middle of the body stays the middle.
-    let to = if was <= 0 || was >= 180 { was } else { clamp(angle, max(low, 1), min(high, 179)) };
-    let tall = clamp(height, 700, 1262);
-    if to != was || tall != Design.points[i].height {
-        Design.points[i].angle = to;
-        Design.points[i].height = tall;
-        touch(Design.points[i].piece);
+
+// Settings that a dot on the form changes: a point of an edge, and which setting its
+// angle and its height follow.
+enum Slot { None, Waist, Leg, Front, Seat, Dip, Neckline, Gap, Coverage, Around, Side, Length, Back }
+struct Grip(edge: u32, point: u32, across: Slot = Slot.None, up: Slot = Slot.None)
+const BETWEEN: u32 = 4;
+const GRIPS: u32 = 10;
+fn grip(n: u32) -> Grip {
+    let open = Design.open_sides && !Design.one_piece;
+    let cups = Design.top.cut == TopCut.Triangle && !Design.one_piece;
+    let triangle = Design.top.cut == TopCut.Triangle;
+    if n == 0 { return Grip {BOTTOM_UPPER, 0, Slot.None, Slot.Waist}; }
+    if n == 1 { return if open { Grip {BOTTOM_LOWER, 1, Slot.None, Slot.Leg} } else { Grip {BOTTOM_LOWER, 3, Slot.None, Slot.Leg} }; }
+    if n == 2 { return if open { Grip {BOTTOM_UPPER, 1, Slot.Front, Slot.Dip} } else { Grip {BOTTOM_LOWER, 2, Slot.Front} }; }
+    if n == 3 { return if open { Grip {BOTTOM_UPPER, 2, Slot.Seat} } else { Grip {BOTTOM_LOWER, 4, Slot.None, Slot.Seat} }; }
+    if n == 5 { return Grip {TOP_UPPER, 0, if cups { Slot.Gap } else { Slot.None }, Slot.Neckline}; }
+    if n == 6 { return Grip {TOP_UPPER, if triangle { 2 } else { 1 }, Slot.None, Slot.Coverage}; }
+    if n == 7 { return if cups { Grip {TOP_UPPER, 4, Slot.Around, Slot.Side} } else { Grip {TOP_UPPER, if triangle { 4 } else { 2 }, Slot.None, Slot.Side} }; }
+    if n == 8 { return Grip {TOP_LOWER, 1, Slot.None, Slot.Length}; }
+    return Grip {TOP_UPPER, if triangle { 5 } else if Design.top.cut == TopCut.Bandeau { 3 } else { 4 }, Slot.None, Slot.Back};
+}
+fn grip_shown(n: u32) -> bool {
+    let whole = Design.one_piece;
+    if page == Page.Bottom { return n <= BETWEEN && !(whole && n == 0); }
+    if n <= BETWEEN || whole && n == 8 { return false; }
+    return n < 9 || whole || Design.top.cut != TopCut.Triangle;
+}
+fn slot(s: Slot) -> f32 {
+    return match s {
+        Slot.Waist => Design.bottom.waist, Slot.Leg => Design.bottom.leg, Slot.Front => Design.front, Slot.Seat => Design.bottom.seat,
+        Slot.Dip => Design.dip, Slot.Neckline => Design.top.neckline, Slot.Gap => Design.gap, Slot.Coverage => Design.top.coverage,
+        Slot.Around => Design.around, Slot.Side => Design.side, Slot.Length => Design.top.length, Slot.Back => Design.top.back, _ => 0
+    };
+}
+fn set_slot(s: Slot, v: f32) {
+    if s == Slot.Waist { Design.bottom.waist = v; } else if s == Slot.Leg { Design.bottom.leg = v; }
+    else if s == Slot.Front { Design.front = v; } else if s == Slot.Seat { Design.bottom.seat = v; }
+    else if s == Slot.Dip { Design.dip = v; } else if s == Slot.Neckline { Design.top.neckline = v; }
+    else if s == Slot.Gap { Design.gap = max(v, 0); } else if s == Slot.Coverage { Design.top.coverage = v; }
+    else if s == Slot.Around { Design.around = v; } else if s == Slot.Side { Design.side = v; }
+    else if s == Slot.Length { Design.top.length = v; } else if s == Slot.Back { Design.top.back = v; }
+}
+// Changes a setting until its point of the edge is where the hand is.
+fn solve(s: Slot, g: &Grip, across: bool, wanted: f32) {
+    if s == Slot.None { return; }
+    let unit: f32 = if s == Slot.Dip || s == Slot.Gap || s == Slot.Around || s == Slot.Side { 1 } else { 0.02 };
+    for round in 0..4 {
+        let from = slot(s);
+        let here = measure_point(&g, across);
+        // Away from where the hand goes, a setting can have no effect.
+        set_slot(s, from + unit);
+        mut rate = (measure_point(&g, across) - here) / unit;
+        if abs(rate) < 0.01 { set_slot(s, from - unit); rate = (here - measure_point(&g, across)) / unit; }
+        set_slot(s, from);
+        if abs(rate) < 0.01 { return; }
+        set_slot(s, from + clamp((wanted - here) / rate, -30 * unit, 30 * unit));
     }
 }
-fn add_dot(angle: f32, height: f32) {
-    let upper = edge_span(piece, UPPER);
-    let lower = edge_span(piece, LOWER);
-    let to_upper = abs(edge_height(&upper, angle) - height);
-    let to_lower = abs(edge_height(&lower, angle) - height);
-    let span = if to_upper < to_lower { copy(upper) } else { copy(lower) };
-    if min(to_upper, to_lower) > 30 || span.count == 0 { return; }
-    let last = span.first + span.count - 1;
-    if angle <= Design.points[span.first].angle + 2 || angle >= Design.points[last].angle - 2 { return; }
-    mut i = span.first;
-    while Design.points[i].angle < angle { i += 1; }
-    insert_point(i, EdgePoint {piece, if to_upper < to_lower { UPPER } else { LOWER }, angle, height});
-    touch(piece);
+fn measure_point(g: &Grip, across: bool) -> f32 {
+    let c = plain_edge(g.edge);
+    let p = copy(c.points[g.point]);
+    return if across { p.x } else { p.y };
 }
-fn remove_dot(i: u32) {
-    let span = edge_span(Design.points[i].piece, Design.points[i].edge);
-    if span.count <= 2 { return; }
-    if i == span.first || i == span.first + span.count - 1 { return; }
-    drop_point(i);
-    touch(piece);
-}
-fn remove_charm(angle: f32, height: f32) -> bool {
-    mut i: u32 = 0;
-    while i < Design.charms.count {
-        if abs(Design.charms[i].angle - angle) < 8 && abs(Design.charms[i].height - height) < 16 {
-            let last = Design.charms.count - 1;
-            Design.charms[i] = copy(Design.charms[last]);
-            Design.charms.truncate(last);
-            trims_stale = true;
-            return true;
+
+// Where a cord or a charm holds when the hand lets it go here: a pin, a corner or an
+// edge when one is near, or the skin.
+fn hold_near(at: Vec2, cord: bool) -> Join {
+    let side: f32 = if at.x < 0 { -1 } else { 1 };
+    mut best: f32 = 14;
+    mut out = place(at.x, at.y);
+    if cord {
+        for p in Design.pins {
+            for mirror in 0..2 {
+                let there: f32 = if mirror == 0 { 1 } else { -1 };
+                if there < 0 && !p.both { continue; }
+                let far = way_apart(place_of(&p.at, there), copy(at));
+                if far < best + p.size / 2 { best = far; out = Join {Hold.Pin, p.id, Vec2 {there, 0}}; }
+            }
         }
-        i += 1;
+        if out.hold == Hold.Pin { return out; }
+    }
+    for n in 0..CORNERS {
+        if Design.one_piece && n != Corner.CupTop as u32 && n != Corner.TopBack as u32 { continue; }
+        let j = Join {Hold.Corner, n, Vec2 {side, 0}};
+        let far = way_apart(place_of(&j, 1), copy(at));
+        if far < best { best = far; out = j; }
+    }
+    if out.hold == Hold.Corner { return out; }
+    best = 7;
+    for edge in 0..4 {
+        if Design.one_piece && edge != TOP_UPPER && edge != BOTTOM_LOWER { continue; }
+        let j = Join {Hold.Edge, edge, Vec2 {at.x, 0}};
+        if !on_edge(edge, abs(at.x), side) { continue; }
+        let far = way_apart(place_of(&j, 1), copy(at));
+        if far < best { best = far; out = j; }
+    }
+    return out;
+}
+fn way_apart(a: Vec2, b: Vec2) -> f32 {
+    let turn = a.x - b.x;
+    return length(Vec2 {(turn - floor(turn / 360 + 0.5) * 360) * DEGREE, a.y - b.y});
+}
+// Whether there is cloth at this angle.
+fn on_edge(edge: u32, angle: f32, side: f32) -> bool {
+    let upper = edge_line(edge / 2 * 2, side);
+    let lower = edge_line(edge / 2 * 2 + 1, side);
+    return angle >= upper.points[0].x && angle <= upper.points[upper.points.count - 1].x && curve_at(&upper, angle) > curve_at(&lower, angle);
+}
+fn in_piece(at: Vec2, first: u32) -> bool {
+    let side: f32 = if at.x < 0 { -1 } else { 1 };
+    let upper = edge_line(first, side);
+    let lower = edge_line(first + 1, side);
+    return on_edge(first, abs(at.x), side) && at.y < curve_at(&upper, abs(at.x)) + 2 && at.y > curve_at(&lower, abs(at.x)) - 2;
+}
+
+// The knots of the picked cord, in their order: its start, its bends and its end.
+fn bend_slot(n: u32) -> u32 {
+    mut left = n;
+    for i in 0..Design.bends.count { if Design.bends[i].cord == chosen { if left == 1 { return i; } left -= 1; } }
+    return NOWHERE;
+}
+fn bend_count() -> u32 {
+    mut n: u32 = 0;
+    for b in Design.bends { if b.cord == chosen { n += 1; } }
+    return n;
+}
+fn drag(dot: &mut Dot, hit: Vec2) {
+    // On its own side, as if it were the left one.
+    let to = Vec2 {hit.x * dot.side, hit.y};
+    let k = dot.kind;
+    if k == DotKind.Edge {
+        let edge = plain_edge(dot.index / DOTS);
+        let from = copy(edge.points[dot.index % DOTS]);
+        // The middle of the body stays the middle.
+        let x: f32 = if from.x <= 0 || from.x >= 180 { 0 } else { clamp(to.x, 1, 179) - from.x };
+        let by = Vec2 {x, to.y - from.y};
+        if on_right(dot.side) { Design.moved_right[dot.index] = by; } else { Design.moved[dot.index] = by; }
+        return;
+    }
+    if k == DotKind.Added {
+        let at = Vec2 {clamp(to.x, 1, 179), to.y};
+        if on_right(dot.side) { if dot.index < Design.added_right.count { Design.added_right[dot.index].at = at; } }
+        else if dot.index < Design.added.count { Design.added[dot.index].at = at; }
+        added_edits += 1;
+        return;
+    }
+    if k == DotKind.Grip {
+        if dot.index == BETWEEN { let skin = form_at(to.x, to.y); if skin.found { Design.between = max(skin.at.position.x, 0) * 2000; } return; }
+        let g = grip(dot.index);
+        let by = move_of(g.edge * DOTS + g.point, dot.side);
+        solve(g.across, &g, true, max(to.x, 0) - by.x);
+        solve(g.up, &g, false, to.y - by.y);
+        return;
+    }
+    if k == DotKind.Between {
+        // The dot becomes the bend that it makes.
+        mut slot = Design.bends.count;
+        if dot.index < bend_count() { slot = bend_slot(dot.index + 1); }
+        Design.bends.insert(slot, Bend {chosen, copy(to)});
+        dot = Dot {DotKind.Knot, dot.index + 1, dot.side};
+        cord_edits += 1;
+        return;
+    }
+    if k == DotKind.Knot {
+        let i = cord_at(chosen);
+        if i == NOWHERE { return; }
+        let last = bend_count() + 1;
+        if dot.index == 0 { Design.cords[i].start = hold_near(to, true); }
+        else if dot.index == last { Design.cords[i].end = hold_near(to, true); }
+        else { let b = bend_slot(dot.index); Design.bends[b].at = to; }
+        cord_edits += 1;
+        return;
+    }
+    if k == DotKind.Charm { let i = pin_at(chosen); if i != NOWHERE { Design.pins[i].at = hold_near(to, false); cord_edits += 1; } return; }
+    let i = hole_at(chosen);
+    if i == NOWHERE { return; }
+    if k == DotKind.Hole { Design.holes[i].at = to; }
+    else {
+        let h = copy(Design.holes[i]);
+        let o = opening_at(chosen);
+        if o == NOWHERE { return; }
+        let from = from_middle(&openings[o], on_form(copy(to)).at.position);
+        let far = from.x * 1000;
+        let up = from.y * 1000;
+        let c = cos(h.turn / 57.29578);
+        let s = sin(h.turn / 57.29578);
+        if k == DotKind.Wide { Design.holes[i].size.x = floor(max(abs(far * c - up * s) * 2, 1) * 10 + 0.5) / 10; }
+        else { Design.holes[i].size.y = floor(max(abs(far * s + up * c) * 2, 1) * 10 + 0.5) / 10; }
+    }
+    hole_edits += 1;
+}
+fn opening_at(hole: u32) -> u32 {
+    for i in 0..openings.count { if openings[i].hole.id == hole { return i; } }
+    return NOWHERE;
+}
+// Millimetres of skin for a degree, at a place of the form.
+fn around_at(at: Vec2) -> f32 {
+    let p = form_at(at.x, at.y).at.position;
+    return max(sqrt(p.x * p.x + (p.z - AXIS) * (p.z - AXIS)) * 1000 / 57.29578, 0.3);
+}
+// A right click removes what the hand added, and puts the rest back.
+fn undo_dot(dot: &Dot) {
+    if dot.kind == DotKind.Edge { if on_right(dot.side) { Design.moved_right[dot.index] = Vec2 {}; } else { Design.moved[dot.index] = Vec2 {}; } }
+    else if dot.kind == DotKind.Added {
+        if on_right(dot.side) { if dot.index < Design.added_right.count { Design.added_right.remove(dot.index); } }
+        else if dot.index < Design.added.count { Design.added.remove(dot.index); }
+        added_edits += 1;
+    }
+    else if dot.kind == DotKind.Knot && dot.index > 0 && dot.index <= bend_count() { Design.bends.remove(bend_slot(dot.index)); cord_edits += 1; }
+    else if dot.kind != DotKind.Grip && dot.kind != DotKind.Between { remove_picked(); }
+}
+// Where a dot is, for its own side.
+fn spot_of(dot: &Dot) -> Vec2 {
+    let k = dot.kind;
+    if k == DotKind.Edge { let edge = moved_edge(dot.index / DOTS, dot.side); let p = copy(edge.points[dot.index % DOTS]); return Vec2 {p.x * dot.side, p.y}; }
+    if k == DotKind.Added { let p = copy(if on_right(dot.side) { Design.added_right[dot.index].at } else { Design.added[dot.index].at }); return Vec2 {p.x * dot.side, p.y}; }
+    if k == DotKind.Grip {
+        if dot.index == BETWEEN {
+            let height = CROTCH + 14;
+            let half = max(Design.between / 2000, 0.0001);
+            mut angle = atan2(half, 0.06) * 57.29578;
+            for round in 0..4 { let p = form_at(angle, height); if p.found { angle = min(angle * half / max(p.at.position.x, 0.0001), 90); } }
+            return Vec2 {angle * dot.side, height};
+        }
+        let g = grip(dot.index);
+        let edge = moved_edge(g.edge, dot.side);
+        let p = copy(edge.points[g.point]);
+        return Vec2 {p.x * dot.side, p.y};
+    }
+    if k == DotKind.Charm { return place_of(&pin_now.at, dot.side); }
+    if k == DotKind.Knot || k == DotKind.Between {
+        let ways = ways_of(&cord_now, dot.side);
+        if k == DotKind.Knot { return copy(ways.points[min(dot.index, ways.points.count - 1)]); }
+        let flat = flatten(&ways.points, false);
+        // Half way from one held point to the next.
+        mut prior: u32 = 0;
+        mut n: u32 = 0;
+        for i, held in flat.held {
+            if !held { continue; }
+            if n == dot.index + 1 { return copy(flat.points[(prior + i) / 2]); }
+            prior = i;
+            n += 1;
+        }
+        return copy(flat.points[prior]);
+    }
+    let h = copy(hole_now);
+    let half = Vec2 {if k == DotKind.Wide { h.size.x / 2 } else { 0 }, if k == DotKind.High { h.size.y / 2 } else { 0 }};
+    let c = cos(h.turn / 57.29578);
+    let s = sin(h.turn / 57.29578);
+    return Vec2 {(h.at.x + (half.x * c + half.y * s) / around_at(copy(h.at))) * dot.side, h.at.y + half.y * c - half.x * s};
+}
+fn dot_place(dot: &Dot) -> Vec3 {
+    let n = if dot.kind == DotKind.Wide || dot.kind == DotKind.High { opening_at(chosen) } else { NOWHERE };
+    if n != NOWHERE {
+        // On the outline, seen from in front of the opening.
+        let o = openings[n];
+        let half = Vec2 {if dot.kind == DotKind.Wide { hole_now.size.x / 2000 } else { 0 }, if dot.kind == DotKind.High { hole_now.size.y / 2000 } else { 0 }};
+        let c = cos(hole_now.turn / 57.29578);
+        let s = sin(hole_now.turn / 57.29578);
+        let turn = (half.x * c + half.y * s) / o.round;
+        let up = half.y * c - half.x * s;
+        let ahead = o.right * sin(turn) + o.out_of * cos(turn);
+        let from = o.middle - o.out_of * o.round + o.up * up + ahead * (o.round + 0.2);
+        let hit = shape_hit(&torso, Ray3d {copy(from), -ahead, false});
+        if hit.hit {
+            let at = hit.position + hit.normal * 0.005;
+            return Vec3 {at.x * dot.side, at.y, at.z};
+        }
+    }
+    let p = spot_of(&dot);
+    if dot.kind == DotKind.Between || dot.kind == DotKind.Knot && dot.index > 0 && dot.index <= bend_count() {
+        // On the line as it is drawn, which is tighter.
+        let skin = on_form(copy(p));
+        let near = copy(skin.at.position);
+        mut best: f32 = 1000;
+        mut at = copy(near);
+        for s in cords_seen { if s.id == chosen && distance(copy(s.at), copy(near)) < best { best = distance(copy(s.at), copy(near)); at = copy(s.at); } }
+        return at;
+    }
+    // Between the legs no skin faces the axis: the dot waits above.
+    mut height = p.y;
+    mut found = on_form(Vec2 {p.x, height});
+    while !found.found && height < CROTCH + 80 {
+        height += 4;
+        found = on_form(Vec2 {p.x, height});
+    }
+    return found.at.position + found.at.normal * 0.005;
+}
+fn dot_color(dot: &Dot) -> Color {
+    return if dot.kind == DotKind.Between { #ffd9c4 } else if dot.kind == DotKind.Edge && dot.index / DOTS % 2 == 1 { #2f6df0 } else { #ff7a3d };
+}
+fn dot_size(dot: &Dot) -> f32 { return if dot.kind == DotKind.Between { 0.008 } else { 0.013 }; }
+
+fn show_dot(spots: &mut Buffer<Dot>, kind: DotKind, index: u32, both: bool) {
+    spots.push(Dot {kind, index, 1});
+    if both { spots.push(Dot {kind, index, -1}); }
+}
+system Dots when changed (page, pick, chosen, tool, by_hand, cord_edits, hole_edits, Design.same_sides, top_piece.cuts, bottom_piece.cuts, fits) after Cords after Watch {
+    mut spots: Buffer<Dot> = [];
+    if tool != Tool.None {}
+    else if pick == Pick.Cord {
+        let last = bend_count() + 1;
+        for i in 0..last + 1 {
+            show_dot(&mut spots, DotKind.Knot, i, cord_now.both);
+            if i < last { show_dot(&mut spots, DotKind.Between, i, cord_now.both); }
+        }
+    } else if pick == Pick.Pin { show_dot(&mut spots, DotKind.Charm, 0, pin_now.both && !in_middle(place_of(&pin_now.at, 1))); }
+    else if pick == Pick.Hole { show_dot(&mut spots, DotKind.Hole, 0, hole_now.both); show_dot(&mut spots, DotKind.Wide, 0, hole_now.both); show_dot(&mut spots, DotKind.High, 0, hole_now.both); }
+    else if page == Page.Top || page == Page.Bottom {
+        if !by_hand {
+            for n in 0..GRIPS {
+                if !grip_shown(n) { continue; }
+                let one = Dot {DotKind.Grip, n, 1};
+                let p = spot_of(&one);
+                show_dot(&mut spots, DotKind.Grip, n, !in_middle(p));
+            }
+        } else {
+            for half in 0..2 {
+                let edge = first_edge() + half;
+                // In one piece, each page has the edge that it changes.
+                if Design.one_piece && edge != TOP_UPPER && edge != BOTTOM_LOWER { continue; }
+                let c = plain_edge(edge);
+                for i, p in c.points {
+                    // Between the legs, the strip holds the edge.
+                    if edge == BOTTOM_LOWER && (p.x <= 0 || p.x >= 180) { continue; }
+                    show_dot(&mut spots, DotKind.Edge, edge * DOTS + i, p.x > 0 && p.x < 180);
+                }
+                for i, one in Design.added { if one.edge == edge { show_dot(&mut spots, DotKind.Added, i, Design.same_sides); } }
+                if !Design.same_sides { for i, one in Design.added_right { if one.edge == edge { spots.push(Dot {DotKind.Added, i, -1}); } } }
+            }
+        }
+    }
+    // The dot in the hand keeps its part. The others share the rest.
+    for id: entity, dot: Dot, h: Handle {
+        if !h.held { continue; }
+        for i in 0..spots.count { if spots[i] == dot { spots.swap_remove(i); break; } }
+    }
+    for id: entity, &mut dot: Dot, h: Handle, &mut at: Transform3d, &mut color: Color {
+        if !h.held {
+            if spots.count == 0 { despawn id; continue; }
+            dot = copy(spots[spots.count - 1]);
+            spots.truncate(spots.count - 1);
+        }
+        at.position = dot_place(&dot);
+        at.scale = Vec3 {1, 1, 1} * dot_size(&dot);
+        color = dot_color(&dot);
+    }
+    for s in spots { spawn EdgeDot(dot: copy(s)) { position: dot_place(&s) scale: dot_size(&s) color: dot_color(&s) }; }
+}
+
+// On the edge of this page that is closest, when one is near.
+fn add_dot(at: Vec2) {
+    let side: f32 = if at.x < 0 { -1 } else { 1 };
+    mut best: f32 = 30;
+    mut edge: u32 = DOTS;
+    for half in 0..2 {
+        let n = first_edge() + half;
+        if Design.one_piece && n != TOP_UPPER && n != BOTTOM_LOWER { continue; }
+        let c = edge_of(n, side);
+        let far = abs(curve_at(&c, abs(at.x)) - at.y);
+        if far < best { best = far; edge = n; }
+    }
+    if edge == DOTS { return; }
+    let one = Added {edge, Vec2 {clamp(abs(at.x), 1, 179), at.y}};
+    if on_right(side) { Design.added_right.push(one); } else { Design.added.push(one); }
+    added_edits += 1;
+}
+// What a ray meets first among the cords and the pins, when nothing hides it.
+fn nearest_seen(list: &Buffer<Seen>, ray: &Ray3d, wall: f32) -> u32 {
+    mut best: f32 = 1000;
+    mut id = NOWHERE;
+    for s in list {
+        let along = dot(s.at - ray.origin, ray.direction);
+        if along > wall + 0.02 { continue; }
+        let far = distance(copy(s.at), ray.origin + ray.direction * along) - max(s.reach, 0.003);
+        if far < 0.004 && far < best { best = far; id = s.id; }
+    }
+    return id;
+}
+// Finds a cord, a charm or an opening, and picks it.
+fn pick_at(ray: &Ray3d, wall: f32, found: bool, at: Vec2) -> bool {
+    let p = nearest_seen(&pins_seen, &ray, wall);
+    if p != NOWHERE { choose(Pick.Pin, p); return true; }
+    let c = nearest_seen(&cords_seen, &ray, wall);
+    if c != NOWHERE { choose(Pick.Cord, c); return true; }
+    if !found { return false; }
+    let skin = on_form(at).at.position;
+    for o in openings {
+        if outside(&o, 1, copy(skin)) < 0 || o.hole.both && outside(&o, -1, copy(skin)) < 0 { choose(Pick.Hole, o.hole.id); return true; }
     }
     return false;
 }
 
-system Hand after MakeDots before Sew {
+// Clicks on the form, away from the dots. A drag turns the form instead, or draws.
+mut pressed_at: Vec2 = Vec2 {};
+mut pressing = false;
+mut drawing = false;
+system Hand after UseHandles before OrbitCamera {
     let input = window_input(window);
     let mouse = Vec2 {input.x, input.y};
-    let left = mouse_pressed(window, MouseButton.Left) && over_scene;
-    let right = mouse_pressed(window, MouseButton.Right) && over_scene;
-    if left || right || dragged != NOBODY {
+    let pressed = scene_pressed(window, MouseButton.Left);
+    if pressed { pressing = !handle_held; pressed_at = copy(mouse); }
+    let up = !mouse_down(window, MouseButton.Left);
+    let clicked = pressing && up && distance(copy(mouse), copy(pressed_at)) < 5;
+    if up { pressing = false; }
+    let right = scene_pressed(window, MouseButton.Right) && !handle_near;
+    let starts = pressed && tool == Tool.Cord;
+    if clicked || right || starts || drawing {
         let ray = view_ray(window, window.camera, copy(mouse));
-        let hit = mesh_hit(shell, copy(ray));
-        let angle = atan2(hit.position.x, hit.position.z - AXIS) * 57.29578;
-        let height = hit.position.y * 1000;
-        if left {
-            if tool == Tool.Edges { dragged = dot_under(copy(mouse), copy(ray), if hit.hit { hit.distance } else { 99 }); }
-            else if hit.hit {
-                let kind = if tool == Tool.Bow { CharmKind.Bow } else if tool == Tool.Ring { CharmKind.Ring } else { CharmKind.Bead };
-                Design.charms.push(Charm {kind, if abs(angle) < 4 { 0 } else { angle }, height, copy(current.trim)});
-                trims_stale = true;
+        let hit = shape_hit(&torso, copy(ray));
+        mut at = Vec2 {};
+        if hit.hit { at = place_on_form(&hit); if abs(at.x) < 3 { at.x = 0; } else if abs(at.x) > 177 { at.x = 180; } }
+        let wall = if hit.hit { hit.distance } else { 1000 };
+        if starts && hit.hit {
+            let from = hold_near(copy(at), true);
+            let id = tie(Role.Free, copy(from), from, 4);
+            choose(Pick.Cord, id);
+            drawing = true;
+        } else if drawing {
+            let i = cord_at(chosen);
+            if hit.hit && i != NOWHERE { Design.cords[i].end = hold_near(copy(at), true); cord_edits += 1; }
+            if up {
+                drawing = false;
+                tool = Tool.None;
+                if distance(copy(mouse), copy(pressed_at)) < 5 { remove_picked(); }
             }
-            turning = dragged == NOBODY && (tool == Tool.Edges || !hit.hit);
-        }
-        if right && hit.hit {
-            if !remove_charm(angle, height) && tool == Tool.Edges {
-                let under = dot_under(copy(mouse), copy(ray), hit.distance);
-                if under != NOBODY { remove_dot(under); } else { add_dot(abs(angle), height); }
+        } else if right {
+            if pick_at(&ray, wall, hit.hit, copy(at)) { remove_picked(); }
+            else if hit.hit && by_hand && on_piece() { add_dot(copy(at)); }
+        } else if clicked && tool == Tool.Pin {
+            if hit.hit { let kind = tool_kind as PinKind; choose(Pick.Pin, pin(Role.Free, kind, hold_near(copy(at), false), PIN_SIZE[tool_kind])); tool = Tool.None; }
+        } else if clicked && tool == Tool.Hole {
+            if hit.hit {
+                let id = free_id();
+                Design.holes.push(Hole {id: id, shape: tool_kind as HoleShape, both: true, at: copy(at)});
+                hole_edits += 1;
+                choose(Pick.Hole, id);
+                tool = Tool.None;
+            }
+        } else if clicked && tool == Tool.None && !pick_at(&ray, wall, hit.hit, copy(at)) {
+            pick = Pick.None;
+            if hit.hit {
+                if in_piece(copy(at), TOP_UPPER) { show(if Design.one_piece && at.y < WAIST { Page.Bottom } else { Page.Top }); }
+                else if !Design.one_piece && in_piece(copy(at), BOTTOM_UPPER) { show(Page.Bottom); }
             }
         }
-        if dragged != NOBODY && !left && hit.hit && (input.dx != 0 || input.dy != 0) { move_dot(dragged, abs(angle), height); }
     }
-    if !mouse_down(window, MouseButton.Left) { dragged = NOBODY; turning = false; }
-}
-system Orbit after Hand {
-    let input = window_input(window);
-    if turning {
-        yaw -= input.dx * 0.007;
-        pitch = clamp(pitch + input.dy * 0.005, -0.15, 1.2);
-    }
-    if mouse_down(window, MouseButton.Middle) { look_y = clamp(look_y + input.dy * away * 0.0006, 0.2, 1.35); }
-    if let &mut t = window.camera[Transform3d] {
-        let flat = cos(pitch) * away;
-        // The panel covers the left of the window: the form stands to the right of the middle.
-        let aside = away * 0.09;
-        let target = Vec3 {-cos(yaw) * aside, look_y, sin(yaw) * aside};
-        t.position = target + Vec3 {sin(yaw) * flat, sin(pitch) * away, cos(yaw) * flat};
-        t.rotation = look_at(copy(t.position), target, Vec3 {0, 1, 0});
-    }
+    if let &mut o = window.camera[Orbit] { o.locked = handle_held || drawing || starts; }
 }

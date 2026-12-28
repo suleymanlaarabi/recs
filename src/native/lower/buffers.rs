@@ -49,7 +49,26 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
     let partitions = flow.parallel_bounds(m, &mut facts);
     flow.partition_entries(m, &mut facts, &partitions);
     flow.branches(hir, m, &mut facts);
+    flow.loop_indices(m, &mut facts);
     facts
+}
+
+/// A buffer in a local or in a field: its root and the fields to it.
+type Path = (Result<LocalId, DeclId>, Vec<crate::ir::FieldId>);
+
+fn path(m: &Module<'_>, mut p: PlaceId) -> Option<Path> {
+    let mut fields = Vec::new();
+    loop {
+        match m.places[p.0].address {
+            Address::Field(base, field) => {
+                fields.push(field);
+                p = base;
+            }
+            Address::Local(id) => return Some((Ok(id), fields)),
+            Address::Global(id) => return Some((Err(id), fields)),
+            Address::Index(..) => return None,
+        }
+    }
 }
 
 /// The rows and destination buffers of each partitioned loop index.
@@ -69,6 +88,12 @@ struct Flow {
     /// Local read by a temp.
     reads: HashMap<usize, LocalId>,
     counts: HashMap<usize, Bound>,
+    /// Buffers that are not plain globals, for `Bound::Path`.
+    paths: Vec<Path>,
+    /// Temps of steps that replace a value holding buffers.
+    replaced: BTreeSet<usize>,
+    /// Temps proven within one of `paths`.
+    within: HashMap<usize, usize>,
     limits: HashMap<LocalId, Bound>,
     /// Temps of steps that can shorten a buffer.
     invalidations: BTreeSet<usize>,
@@ -127,18 +152,18 @@ impl Flow {
                         }
                     }
                 }
+                Op::Store(place, value) if m.layouts.get(m.places[place.0].ty).owned => {
+                    self.replaced.insert(value.0);
+                }
                 Op::QueryIndex(out, q, ..) => {
                     self.lookups.insert(out.0, q);
                 }
                 // Include nested expression steps. A saved end is usable only
                 // in a function that cannot shorten the buffer.
-                Op::Buffer {
-                    out,
-                    op: BufferOp::Truncate | BufferOp::Clear,
-                    ..
+                Op::Buffer { out, op, .. } if op.shrinks() => {
+                    self.invalidations.insert(out.0);
                 }
-                | Op::Observe(out, _)
-                | Op::Derived(out, ..) => {
+                Op::Observe(out, _) | Op::Derived(out, ..) => {
                     self.invalidations.insert(out.0);
                 }
                 Op::Call(out, callee, ..)
@@ -194,6 +219,9 @@ impl Flow {
                                 .get(&id)
                                 .map_or(Bound::Buffer(id), |&q| Bound::Query(q)),
                         );
+                    } else if let Some(path) = path(m, base) {
+                        self.counts.insert(out.0, Bound::Path(self.paths.len()));
+                        self.paths.push(path);
                     }
                 }
                 _ => {}
@@ -378,7 +406,7 @@ impl Flow {
                 Some(Bound::Query(q)) => {
                     facts.valid.insert(temp, *q);
                 }
-                None => {}
+                Some(Bound::Path(_)) | None => {}
             }
         }
         partitions
@@ -414,7 +442,7 @@ impl Flow {
         }
     }
 
-    fn branches(&self, hir: &crate::ir::Hir, m: &Module<'_>, facts: &mut BufferFacts) {
+    fn branches(&mut self, hir: &crate::ir::Hir, m: &Module<'_>, facts: &mut BufferFacts) {
         let mut pred = vec![Vec::new(); m.blocks.len()];
         for (i, block) in m.blocks.iter().enumerate() {
             for next in block.exit.targets().into_iter().flatten() {
@@ -422,6 +450,8 @@ impl Flow {
             }
         }
         let mut stable = vec![false; m.blocks.len()];
+        // No step replaces a record with its buffers either.
+        let mut whole = stable.clone();
         for function in m.functions.iter().flatten() {
             pred[function.entry.0].push(usize::MAX);
             if self
@@ -431,6 +461,9 @@ impl Flow {
                 .is_none()
             {
                 stable[function.blocks.clone()].fill(true);
+            }
+            if self.replaced.range(function.temps.clone()).next().is_none() {
+                whole[function.blocks.clone()].fill(true);
             }
         }
         for (header, block) in m.blocks.iter().enumerate() {
@@ -442,14 +475,12 @@ impl Flow {
                     Op::BufferSubscript(_, i) => {
                         facts.stable_shape.insert(i.0);
                     }
-                    Op::ShortCircuit { .. }
-                    | Op::Call(..)
-                    | Op::Observe(..)
-                    | Op::Derived(..)
-                    | Op::Buffer {
-                        op: BufferOp::Truncate | BufferOp::Clear,
-                        ..
-                    } if !stable[header] => break,
+                    Op::ShortCircuit { .. } | Op::Call(..) | Op::Observe(..) | Op::Derived(..)
+                        if !stable[header] =>
+                    {
+                        break;
+                    }
+                    Op::Buffer { op, .. } if op.shrinks() && !stable[header] => break,
                     _ => {}
                 }
             }
@@ -473,10 +504,65 @@ impl Flow {
             {
                 facts.reserved.insert(push.0);
             }
-            if !matches!(bound, Bound::Query(_)) && !stable[header] {
+            if !matches!(bound, Bound::Query(_)) && !stable[header]
+                || matches!(bound, Bound::Path(_)) && !whole[header]
+            {
                 continue;
             }
-            self.prove_from(m, facts, &pred, yes, id, bound);
+            let mut within = std::mem::take(&mut self.within);
+            self.prove_from(m, facts, &mut within, &pred, yes, id, bound);
+            self.within = within;
+        }
+    }
+
+    /// The index of a `for` loop is a copy of its cursor. What the guard proves
+    /// for the cursor holds for the copy.
+    fn loop_indices(&self, m: &Module<'_>, facts: &mut BufferFacts) {
+        #[derive(Clone, Copy)]
+        enum Proof {
+            Global(DeclId),
+            Path(usize),
+        }
+        let mut copies: HashMap<LocalId, Proof> = HashMap::new();
+        for step in &m.steps {
+            if let Op::Bind(id, value) = step.op
+                && m.stable_locals[id.index()]
+                && !self.borrowed.contains(&id)
+            {
+                let proof = if let Some(&source) = facts.in_range.get(&value.0) {
+                    Some(Proof::Global(source))
+                } else if let Some(&path) = self.within.get(&value.0) {
+                    Some(Proof::Path(path))
+                } else {
+                    self.reads
+                        .get(&value.0)
+                        .and_then(|from| copies.get(from))
+                        .copied()
+                };
+                if let Some(proof) = proof {
+                    copies.insert(id, proof);
+                }
+            }
+        }
+        let mut within = self.within.clone();
+        for (&temp, local) in &self.reads {
+            match copies.get(local) {
+                Some(&Proof::Global(source)) => {
+                    facts.in_range.insert(temp, source);
+                }
+                Some(&Proof::Path(path)) => {
+                    within.insert(temp, path);
+                }
+                None => {}
+            }
+        }
+        for step in &m.steps {
+            if let Op::BufferSubscript(base, index) = step.op
+                && let Some(&proven) = within.get(&index.0)
+                && path(m, base).as_ref() == Some(&self.paths[proven])
+            {
+                facts.within.insert(index.0);
+            }
         }
     }
 
@@ -485,11 +571,16 @@ impl Flow {
         &self,
         m: &Module<'_>,
         facts: &mut BufferFacts,
+        within: &mut HashMap<usize, usize>,
         pred: &[Vec<usize>],
         yes: BlockId,
         id: LocalId,
         bound: Bound,
     ) {
+        let root = match bound {
+            Bound::Path(path) => self.paths[path].0.ok(),
+            _ => None,
+        };
         // At a join every predecessor must carry the same proof.
         let mut incoming = HashMap::new();
         let mut pending = vec![yes];
@@ -502,7 +593,7 @@ impl Flow {
             let block = &m.blocks[next.0];
             let mut unchanged = true;
             for step in &m.steps[block.code.clone()] {
-                if writes(m, &step.op, id) {
+                if writes(m, &step.op, id) || root.is_some_and(|root| writes(m, &step.op, root)) {
                     unchanged = false;
                     break;
                 }
@@ -515,6 +606,9 @@ impl Flow {
                         }
                         Bound::Buffer(src) | Bound::Range(src) => {
                             facts.in_range.insert(out.0, src);
+                        }
+                        Bound::Path(path) => {
+                            within.insert(out.0, path);
                         }
                     }
                 }
@@ -531,6 +625,7 @@ enum Bound {
     Range(DeclId),
     Query(usize),
     Buffer(DeclId),
+    Path(usize),
 }
 
 fn writes(m: &Module<'_>, op: &Op, id: LocalId) -> bool {
@@ -677,7 +772,7 @@ fn reserved_push(
                 Op::Buffer {
                     op: BufferOp::Reserve,
                     base,
-                    argument: Some(v),
+                    arguments: [Some(v), _],
                     ..
                 } if global(m, base) == Some(dst) && Some(v) == length => reserve = true,
                 Op::Buffer {

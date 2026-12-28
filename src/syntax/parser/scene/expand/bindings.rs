@@ -520,10 +520,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     }
                 }
                 Decl::Global {
-                    name,
-                    mutable,
-                    ty,
-                    ..
+                    name, mutable, ty, ..
                 } => {
                     known.insert(
                         name.symbol,
@@ -741,6 +738,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Stmt::For {
                     terms,
                     query: None,
+                    source: None,
                     body,
                 },
             ));
@@ -840,6 +838,7 @@ impl<T: TokenStream> Parser<'_, T> {
             Stmt::For {
                 terms,
                 query: None,
+                source: None,
                 body,
             },
         );

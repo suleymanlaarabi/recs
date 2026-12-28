@@ -17,7 +17,8 @@ impl Gen<'_> {
             VOID,
             &[U32, U32, PCHAR, PVOID, PCHAR, U64, U32, F64, F64],
         );
-        self.runtime("recs_persist_start", VOID, &[PVOID; 20]);
+        self.runtime("recs_persist_start", VOID, &[PVOID; 23]);
+        self.runtime("recs_persist_steps", VOID, &[]);
         self.runtime("recs_persist_tick", U32, &[U32]);
         self.runtime("recs_persist_mark", VOID, &[U32, PVOID, U64]);
         if self.module.persist_relocates() {
@@ -66,14 +67,19 @@ impl Gen<'_> {
         );
         for (i, f) in p.fields.iter().enumerate() {
             let index = f.id.index();
-            let ty = m.globals[index].as_ref().unwrap().ty;
+            let mut place = self.g(&format!("g{index}"));
+            let mut ty = m.globals[index].as_ref().unwrap().ty;
+            for field in &f.path {
+                place = self.member(place, &format!("m{}", field.index()));
+                ty = m.field_types[field.index()];
+            }
             let (element, buffer) = match ty {
                 Type::Buffer(id) => (m.layouts.arrays[id.index()].element, 1),
                 _ => (ty, 0),
             };
             let name = self.cstr(&f.storage_key);
             let format = self.cstr(&m.persist_types[i]);
-            let addr = self.addr(self.g(&format!("g{index}")));
+            let addr = self.addr(place);
             let (lo, hi) = f.range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
             self.call(
                 "recs_persist_field",
@@ -134,12 +140,18 @@ impl Gen<'_> {
             "profile_ready",
             "profile_dirty",
             "settings_dirty",
+            "save_step",
+            "save_undo_count",
+            "save_redo_count",
         ]
         .map(|key| {
             let index = p.api[&format!("__{key}")].index();
             let addr = self.addr(self.g(&format!("g{index}")));
             self.cast(addr, PVOID)
         });
+        if p.steps {
+            self.call("recs_persist_steps", &[]);
+        }
         self.call("recs_persist_start", &args);
     }
 
@@ -233,8 +245,15 @@ impl Gen<'_> {
     pub(super) fn persist_before_store(&mut self, place: usize, address: L) {
         if let Some(ids) = self.module.host.persist_writes.get(&place) {
             let addr = self.addr(address);
+            // A record with text or buffers holds several stored fields.
+            let split = self.module.layouts.get(self.module.places[place].ty).owned
+                && matches!(self.module.places[place].ty, Type::Record(_));
             for &i in ids {
-                self.persist_mark(i, addr, self.size_of(address.t));
+                if split && i != usize::MAX {
+                    self.persist_mark(i, self.null(PVOID), u64::MAX);
+                } else {
+                    self.persist_mark(i, addr, self.size_of(address.t));
+                }
             }
         }
     }

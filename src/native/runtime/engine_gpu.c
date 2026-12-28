@@ -41,7 +41,8 @@ static void *eng_reserve(void *array, size_t *capacity, size_t required, size_t 
     X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue) \
     X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) \
-    X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) \
+    X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
+    X(vkCmdBindDescriptorSets) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) \
     X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateShaderModule) X(vkDestroyShaderModule) \
     X(vkCreateGraphicsPipelines) X(vkCreateComputePipelines) X(vkDestroyPipeline) \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
@@ -109,8 +110,11 @@ static struct {
     VkPhysicalDeviceMemoryProperties memory;
     VkFormat surface_format, glow_format, depth_format;
     bool rates; // One color can cover several pixels.
-    VkSampler nearest, linear, mipmapped, compare;
-    VkDescriptorSetLayout graphics_set, compute_set;
+    VkSampler nearest, linear, mipmapped, compare, repeated;
+    VkDescriptorSetLayout graphics_set, compute_set, texture_set;
+    // The pictures of surfaces, written once.
+    VkDescriptorPool texture_pool;
+    VkDescriptorSet textures;
     VkPipelineLayout graphics_layout, compute_layout;
 
     // Frame `frame` is being recorded. The timeline holds the last finished one.
@@ -782,20 +786,19 @@ static VkSemaphore gpu_semaphore(bool timeline)
     return semaphore;
 }
 
-static VkSampler gpu_sampler(VkFilter filter, bool compare, float levels)
+static VkSampler gpu_sampler(VkFilter filter, bool compare, float levels, VkSamplerAddressMode edge)
 {
     VkSampler sampler;
     gpu_check(vkCreateSampler(gpu.device, &(VkSamplerCreateInfo){
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .minFilter = filter, .magFilter = filter,
-        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeU = edge, .addressModeV = edge, .addressModeW = edge,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .maxLod = levels, .compareEnable = compare, .compareOp = VK_COMPARE_OP_LESS_OR_EQUAL}, NULL, &sampler),
         "cannot create a GPU sampler");
     return sampler;
 }
 
 static VkPipelineLayout gpu_layout(VkDescriptorSetLayout *set, const VkDescriptorSetLayoutBinding *bindings,
-                                   uint32_t count, VkShaderStageFlags constants)
+                                   uint32_t count, VkShaderStageFlags constants, VkDescriptorSetLayout more)
 {
     VkPipelineLayout layout;
     gpu_check(vkCreateDescriptorSetLayout(gpu.device, &(VkDescriptorSetLayoutCreateInfo){
@@ -803,10 +806,34 @@ static VkPipelineLayout gpu_layout(VkDescriptorSetLayout *set, const VkDescripto
         .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
         .bindingCount = count, .pBindings = bindings}, NULL, set), "cannot create a descriptor layout");
     gpu_check(vkCreatePipelineLayout(gpu.device, &(VkPipelineLayoutCreateInfo){
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = set,
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = more ? 2 : 1, .pSetLayouts = (VkDescriptorSetLayout[]){*set, more},
         .pushConstantRangeCount = 1, .pPushConstantRanges = &(VkPushConstantRange){constants, 0, GPU_PUSH_BYTES}},
         NULL, &layout), "cannot create a pipeline layout");
     return layout;
+}
+
+static void gpu_open_textures(void)
+{
+    const uint32_t count = eng_scene.texture_count;
+    gpu_check(vkCreateDescriptorSetLayout(gpu.device, &(VkDescriptorSetLayoutCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1,
+        .pBindings = &(VkDescriptorSetLayoutBinding){0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count,
+            VK_SHADER_STAGE_FRAGMENT_BIT, NULL}}, NULL, &gpu.texture_set), "cannot create a descriptor layout");
+    gpu_check(vkCreateDescriptorPool(gpu.device, &(VkDescriptorPoolCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1,
+        .pPoolSizes = &(VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count}}, NULL, &gpu.texture_pool),
+        "cannot create a descriptor pool");
+    gpu_check(vkAllocateDescriptorSets(gpu.device, &(VkDescriptorSetAllocateInfo){
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = gpu.texture_pool,
+        .descriptorSetCount = 1, .pSetLayouts = &gpu.texture_set}, &gpu.textures), "cannot allocate descriptors");
+}
+
+static void gpu_write_texture(uint32_t index, const gpu_image *image)
+{
+    vkUpdateDescriptorSets(gpu.device, 1, &(VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = gpu.textures, .dstArrayElement = index,
+        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &(VkDescriptorImageInfo){gpu.repeated, image->view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL}}, 0, NULL);
 }
 
 static bool gpu_has_rates(VkPhysicalDevice device)
@@ -836,11 +863,15 @@ static unsigned gpu_rate(VkPhysicalDevice device, uint32_t *family)
     vkGetPhysicalDeviceProperties(device, &properties);
     if (properties.apiVersion < VK_API_VERSION_1_3)
         return 0;
-    VkPhysicalDeviceVulkan11Features features11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceVulkan12Features features12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan11Features features11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &features12};
     VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11};
     vkGetPhysicalDeviceFeatures2(device, &features);
     if (!features.features.depthClamp || !features.features.independentBlend || !features.features.multiDrawIndirect
         || !features.features.drawIndirectFirstInstance || !features11.shaderDrawParameters)
+        return 0;
+    // The surfaces of a program choose among its pictures.
+    if (eng_scene.surface_count && (!features12.runtimeDescriptorArray || !features12.shaderSampledImageArrayNonUniformIndexing))
         return 0;
     uint32_t count = 0;
     vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
@@ -922,7 +953,9 @@ static void gpu_open(void)
     };
     VkPhysicalDeviceVulkan12Features features12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features11,
-        .timelineSemaphore = true
+        .timelineSemaphore = true,
+        .runtimeDescriptorArray = eng_scene.surface_count != 0,
+        .shaderSampledImageArrayNonUniformIndexing = eng_scene.surface_count != 0
     };
     gpu_check(vkCreateDevice(gpu.physical, &(VkDeviceCreateInfo){
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &features12, .queueCreateInfoCount = 1,
@@ -951,10 +984,12 @@ static void gpu_open(void)
             .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1}, &gpu.frames[i].commands),
             "cannot allocate a GPU command buffer");
     }
-    gpu.nearest = gpu_sampler(VK_FILTER_NEAREST, false, 0);
-    gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false, 0);
-    gpu.mipmapped = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE);
-    gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true, 0);
+    gpu.nearest = gpu_sampler(VK_FILTER_NEAREST, false, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    gpu.mipmapped = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    if (eng_scene.texture_count)
+        gpu.repeated = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE, VK_SAMPLER_ADDRESS_MODE_REPEAT);
+    gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     // Reversed depth clears to zero. Intel drivers clear to zero quickly only
     // when the image also has a stencil plane. Nothing else uses that plane.
     VkFormatProperties stencil;
@@ -972,12 +1007,13 @@ static void gpu_open(void)
     for (unsigned i = 0; i < GPU_BINDINGS; ++i)
         bindings[i] = (VkDescriptorSetLayoutBinding){i, gpu_binding_type(i), 1,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-    gpu.graphics_layout = gpu_layout(&gpu.graphics_set, bindings, GPU_BINDINGS, VK_SHADER_STAGE_VERTEX_BIT);
+    if (eng_scene.texture_count) gpu_open_textures();
+    gpu.graphics_layout = gpu_layout(&gpu.graphics_set, bindings, GPU_BINDINGS, VK_SHADER_STAGE_VERTEX_BIT, gpu.texture_set);
     for (unsigned i = 0; i <= GPU_COMPUTE_BUFFERS; ++i)
         bindings[i] = (VkDescriptorSetLayoutBinding){i, i < GPU_COMPUTE_BUFFERS
             ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
             VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-    gpu.compute_layout = gpu_layout(&gpu.compute_set, bindings, GPU_COMPUTE_BUFFERS + 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    gpu.compute_layout = gpu_layout(&gpu.compute_set, bindings, GPU_COMPUTE_BUFFERS + 1, VK_SHADER_STAGE_COMPUTE_BIT, VK_NULL_HANDLE);
 }
 
 // Release swapchains and retire every other resource first.
@@ -1006,6 +1042,9 @@ static void gpu_close(void)
     vkDestroySampler(gpu.device, gpu.linear, NULL);
     vkDestroySampler(gpu.device, gpu.mipmapped, NULL);
     vkDestroySampler(gpu.device, gpu.compare, NULL);
+    vkDestroySampler(gpu.device, gpu.repeated, NULL);
+    vkDestroyDescriptorPool(gpu.device, gpu.texture_pool, NULL);
+    vkDestroyDescriptorSetLayout(gpu.device, gpu.texture_set, NULL);
     vkDestroyPipelineLayout(gpu.device, gpu.graphics_layout, NULL);
     vkDestroyPipelineLayout(gpu.device, gpu.compute_layout, NULL);
     vkDestroyDescriptorSetLayout(gpu.device, gpu.graphics_set, NULL);

@@ -858,13 +858,23 @@ fn meshes_complete_parts_and_their_properties() {
     assert!(own.iter().any(|label| label == "bevel:"), "{own:?}");
     let keyword = labels("use engine;\nme§");
     assert!(keyword.iter().any(|label| label == "mesh"), "{keyword:?}");
-    let source = "use engine;\nsurface Moss(tint: Color = #808080) { return Material {color: tint}; }\n";
+    let source =
+        "use engine;\nsurface Moss(tint: Color = #808080) { return Material {color: tint}; }\n";
     let keyword = labels("use engine;\nsur§");
-    assert!(keyword.iter().any(|label| label == "surface"), "{keyword:?}");
+    assert!(
+        keyword.iter().any(|label| label == "surface"),
+        "{keyword:?}"
+    );
     let component = labels(&format!("{source}Cube {{ Mo§ }}"));
-    assert!(component.iter().any(|label| label.starts_with("Moss")), "{component:?}");
+    assert!(
+        component.iter().any(|label| label.starts_with("Moss")),
+        "{component:?}"
+    );
     let part = labels(&format!("{source}mesh Rock {{ Cube {{ Mo§ }} }}"));
-    assert!(part.iter().any(|label| label.starts_with("Moss")), "{part:?}");
+    assert!(
+        part.iter().any(|label| label.starts_with("Moss")),
+        "{part:?}"
+    );
     let inside = labels("use engine;\nsurface Moss() { let near = p.po§; return Material {}; }");
     assert!(inside.iter().any(|label| label == "position"), "{inside:?}");
 }
@@ -876,4 +886,18 @@ fn mesh_warnings_are_not_errors() {
     assert_eq!(reported.len(), 1);
     assert_eq!(reported[0].code, "W209");
     assert!(reported[0].message.contains("flickers"));
+}
+
+#[test]
+fn loops_declare_their_index_and_element() {
+    let source = "struct P(x: f32)\nmut list: Buffer<P> = [];\nsystem s {\n    for i in 0..4 { println(\"{i}\"); }\n    for k, item in list { println(\"{k} {item.x}\"); }\n}\n";
+    assert!(diagnostics::compile(source).is_empty());
+    let labels: Vec<String> = source_completions(
+        "struct P(x: f32)\nmut list: Buffer<P> = [];\nsystem s { for item in list { let a = item.§; } }",
+        true,
+    )
+    .into_iter()
+    .map(|item| item.label)
+    .collect();
+    assert!(labels.iter().any(|label| label == "x"), "{labels:?}");
 }

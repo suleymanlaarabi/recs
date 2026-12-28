@@ -235,9 +235,10 @@ impl Sequence {
                     ]);
                 }
             }
-            Operation::Buffer { argument, .. } => {
+            Operation::Buffer { arguments, .. } => {
                 self.pending.push(Visit::Emit(Event::Buffer(id)));
-                self.pending.extend(argument.map(Child));
+                self.pending
+                    .extend(arguments.iter().rev().flatten().copied().map(Child));
             }
             Operation::QueryIndex { entity, .. } => {
                 self.pending

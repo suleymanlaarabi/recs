@@ -703,6 +703,18 @@ impl Gen<'_> {
                     }
                 }
             }
+            // A new table is a change, even with the same content.
+            Type::Buffer(_) => {
+                let [a, b] = [left, right].map(|place| {
+                    let base = self.member(place, "base");
+                    let base = self.load(base);
+                    let count = self.member(place, "count");
+                    (base, self.load(count))
+                });
+                let same = self.eq(a.0, b.0);
+                let count = self.eq(a.1, b.1);
+                self.band(same, count)
+            }
             _ => self.equal_places(ty, left, right),
         }
     }

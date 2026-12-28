@@ -477,3 +477,62 @@ on ProfileChanged { println(save.count); }
         "other\n17\n0\n"
     );
 }
+
+/// Records of a save hold buffers and text. A step gives back exactly what was there.
+#[test]
+fn undo_restores_nested_buffers() {
+    let game = Game::new();
+    let code = r#"
+struct Dot(x: f32, y: f32)
+struct Line(dots: Buffer<Dot>, closed: bool = false)
+struct Piece(name: string = "none", size: u32 = 1, upper: Line = Line {}, lower: Line = Line {})
+save G { top: Piece = Piece {}, bottom: Piece = Piece {}, n: u32 = 0, }
+mut tick: u32 = 0;
+mut restored: u32 = 0;
+fn put(c: &mut Line, x: f32) { c.dots.push(Dot {x, x}); }
+fn show() {
+    print("{G.top.name} {G.top.size} [");
+    for d in G.top.upper.dots { print("{d.x} "); } print("] [");
+    for d in G.bottom.lower.dots { print("{d.x} "); }
+    println("] {G.n} {save.undo_count} {save.redo_count}");
+}
+system Play {
+    tick += 1;
+    if tick == 1 { if save.exists("a") { save.load("a"); } else { save.create("a"); } }
+    if tick == 3 { show(); }
+    if FIRST {
+        if tick == 3 { put(&mut G.top.upper, 1); G.top.name = "one"; save.mark(); }
+        // A mark without a change adds nothing.
+        if tick == 4 { save.mark(); put(&mut G.top.upper, 2); G.top.size = 5; put(&mut G.bottom.lower, 7); save.mark(); }
+        if tick == 5 { G.top.upper.dots.insert(0, Dot {9, 9}); G.top.upper.dots[1].x = 4; G.n = 3; save.mark(); }
+        if tick == 6 || tick == 7 || tick == 8 { show(); save.undo(); }
+        if tick == 9 || tick == 10 { show(); save.redo(); }
+        if tick == 11 { show(); G.n = 8; save.mark(); }
+        if tick == 12 { show(); save.commit(); }
+        if tick == 4000 { save.copy("b"); }
+        if tick == 4001 { G.top.name = "in b"; save.commit(); }
+        if tick == 7990 { println("{save.count} {save.current} {restored}"); }
+    }
+}
+on SaveRestored { restored += 1; }
+on SaveCopied { println("copied"); }
+on SaveFailed(e) { println("failed {e.message}"); }
+"#;
+    let first = game.ticks(&code.replace("FIRST", "true"), "8000");
+    assert_eq!(
+        first,
+        "none 1 [] [] 0 0 0
+one 5 [9 4 2 ] [7 ] 3 3 0
+one 5 [1 2 ] [7 ] 0 2 1
+one 1 [1 ] [] 0 1 2
+none 1 [] [] 0 0 3
+one 1 [1 ] [] 0 1 2
+one 5 [1 2 ] [7 ] 0 2 1
+one 5 [1 2 ] [7 ] 8 3 0
+copied
+2 b 5
+"
+    );
+    let second = game.ticks(&code.replace("FIRST", "false"), "10");
+    assert_eq!(second, "one 5 [1 2 ] [7 ] 8 0 0\n");
+}

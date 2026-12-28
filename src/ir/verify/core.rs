@@ -431,6 +431,9 @@ impl Verify<'_, '_> {
             (Constant::Int(value), Type::MeshFile) => {
                 usize::try_from(*value).is_ok_and(|index| index < self.hir.mesh_files.len())
             }
+            (Constant::Int(value), Type::Texture) => {
+                usize::try_from(*value).is_ok_and(|index| index < self.hir.textures.len())
+            }
             (Constant::Int(value), Type::Enum(_)) => self
                 .hir
                 .integer_range(ty)

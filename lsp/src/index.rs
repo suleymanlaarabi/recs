@@ -12,8 +12,10 @@ use std::path::Path;
 use recs::ir::{Hir, Type};
 use recs::source::{Diagnostic, FileId, Program, Source};
 use recs::syntax::ast::*;
-use recs::syntax::{Scene, SceneAlias, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties};
 use recs::syntax::{MESH_PARTS, PART_PROPERTIES};
+use recs::syntax::{
+    Scene, SceneAlias, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties,
+};
 
 use crate::model::{self, *};
 
@@ -384,6 +386,16 @@ impl<'a, 's> Walk<'a, 's> {
             self.scope.push(id);
         }
         id
+    }
+
+    /// Whether a lone name after `in` is a variable and not a query.
+    fn names_elements(&self, name: Name) -> bool {
+        let text = self.name_text(name);
+        self.find_local(text).is_some()
+            || self
+                .ix
+                .lookup(text)
+                .is_some_and(|id| matches!(self.ix.def(id).kind, DefKind::Const | DefKind::Mut))
     }
 
     fn find_local(&self, text: &str) -> Option<LocalId> {
@@ -1400,8 +1412,14 @@ impl<'a, 's> Walk<'a, 's> {
             };
             let text = self.name_text(key).to_owned();
             let known = listed.clone();
-            if let Some(surface) = self.ix.lookup(&text).filter(|id| self.ix.surfaces.contains(id)) {
-                self.global(key, Want::Component, |_| Role::PartProperty { properties: Vec::new() });
+            if let Some(surface) = self
+                .ix
+                .lookup(&text)
+                .filter(|id| self.ix.surfaces.contains(id))
+            {
+                self.global(key, Want::Component, |_| Role::PartProperty {
+                    properties: Vec::new(),
+                });
                 if let Some(value) = entry.value {
                     self.expr_record(value, Ctx::value(Type::Error), Some(surface));
                 }
@@ -1428,11 +1446,7 @@ impl<'a, 's> Walk<'a, 's> {
                 let angles = text == "rotation"
                     && matches!(self.ast.expression(value).kind,
                         Expr::Record { ty: None, fields } if self.ast.values(fields).len() == 3);
-                self.expr_record(
-                    value,
-                    Ctx::value(Type::Error),
-                    record.filter(|_| !angles),
-                );
+                self.expr_record(value, Ctx::value(Type::Error), record.filter(|_| !angles));
                 self.surface = false;
             }
             listed.push(text);
@@ -1680,7 +1694,8 @@ impl<'a, 's> Walk<'a, 's> {
                     None => Some(Target::Def(component)),
                 };
             }
-            if let Some(alias) = (scene.exposed.iter()).find(|alias| self.name_text(alias.name) == key)
+            if let Some(alias) =
+                (scene.exposed.iter()).find(|alias| self.name_text(alias.name) == key)
             {
                 return self.exposed_property(scene, alias);
             }
@@ -1933,7 +1948,68 @@ impl<'a, 's> Walk<'a, 's> {
                     self.block(arm.body);
                 }
             }
-            Stmt::For { terms, query, body } => {
+            Stmt::Range {
+                index,
+                start,
+                end,
+                body,
+            } => {
+                let u32_ty = Type::Int {
+                    signed: false,
+                    bits: 32,
+                };
+                self.header_expr(start, u32_ty, true);
+                self.header_expr(end, u32_ty, true);
+                let mark = self.scope.len();
+                let scope = sp(self.ast.block(body).span);
+                self.declare_local(index, LocalKind::Let, scope, u32_ty);
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+                self.scope.truncate(mark);
+            }
+            Stmt::For {
+                terms,
+                query,
+                source: Some(source),
+                body,
+            } if query.is_none_or(|name| self.names_elements(name)) => {
+                self.header_expr(source, Type::Error, true);
+                let element = match self.type_of(source) {
+                    Type::Buffer(id) | Type::Array(id) => self
+                        .ix
+                        .arrays
+                        .get(id.index())
+                        .map_or(Type::Error, |array| array.element),
+                    _ => Type::Error,
+                };
+                let mark = self.scope.len();
+                let scope = sp(self.ast.block(body).span);
+                let terms = self.ast.terms(terms).to_vec();
+                for (at, term) in terms.iter().enumerate() {
+                    if let Selector::Name(name) = term.selector {
+                        self.note(name, |_| Role::NewName);
+                        let ty = if at + 1 < terms.len() {
+                            Type::Int {
+                                signed: false,
+                                bits: 32,
+                            }
+                        } else {
+                            element
+                        };
+                        let local = self.declare_local(name, LocalKind::Binding, scope, ty);
+                        // The checker keeps the index of the element here.
+                        self.ix.locals[local as usize].ty = ty;
+                    }
+                }
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+                self.scope.truncate(mark);
+            }
+            Stmt::For {
+                terms, query, body, ..
+            } => {
                 let mark = self.scope.len();
                 let scope = sp(self.ast.block(body).span);
                 match query {

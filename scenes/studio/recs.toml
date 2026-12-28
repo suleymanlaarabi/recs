@@ -1,2 +1,7 @@
 [game]
 id = "recs.studio"
+
+[dependencies]
+curve = "../libs/curve/curve.ecs"
+orbit = "../libs/orbit/orbit.ecs"
+handles = "../libs/handles/handles.ecs"

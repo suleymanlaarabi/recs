@@ -112,7 +112,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "`in Phase` places a system or handler in a phase. In a loop, `for a, b in Query` iterates a named query."
         }
         "for" => {
-            "`for a, b in Query { ... }` iterates a named query; `for pos: Position, !Frozen { ... }` declares a local query.\n\nIn a header, `system S for (view: View) { ... }` runs the body once per eligible row."
+            "`for a, b in Query { ... }` iterates a named query; `for pos: Position, !Frozen { ... }` declares a local query.\n\n`for i in start..end { ... }` counts with a `u32`. `for v in items`, `for &mut v in items` and `for i, v in items` go through a buffer or an array.\n\nIn a header, `system S for (view: View) { ... }` runs the body once per eligible row."
         }
         "every" => {
             "`every D` runs a system or phase periodically on the simulation timeline. `D` is a positive constant duration such as `16ms`."
@@ -356,10 +356,28 @@ pub fn engine(name: &str) -> Option<&'static str> {
             "Bends what one entity draws, on the GPU. `bones` hold where each bone is from its parent, or nothing for the rest pose. `sliders` scale the `moves` of the shape."
         }
         "MeshFile" => {
-            "A `.glb` model embedded by the compiler, written as a path relative to this source. `load_mesh(&mut data, file)` copies it into a `MeshData`, `mesh_bone(file, name)` finds a bone."
+            "A `.glb` model embedded by the compiler, written as a path relative to this source. `load_mesh(&mut data, file)` copies it into a `MeshData`, `mesh_bone(file, name)` finds a bone. `\"body.glb#Hair\"` keeps one shape of the file."
         }
         "Outline" => {
-            "A line around what one entity draws from a `MeshData`. `width` is in units of the world."
+            "A line around what one entity draws from a `MeshData`. `width` is in units of the world. From afar the line keeps at least `pixels`."
+        }
+        "Texture" => {
+            "A PNG or JPEG picture embedded by the compiler, written as a path relative to this source. `sample(texture, p.uv)` reads it in a `surface`."
+        }
+        "Texel" => {
+            "A place of a `Texture`: its `color`, and an `alpha` of one where the picture hides everything."
+        }
+        "MeshPoint" => {
+            "Everything one point of a `MeshData` carries. `mesh_at(&data, &hit)` gives the one under a ray, `mesh_point(&data, i)` one of the table."
+        }
+        "MeshFloor" => {
+            "What `mesh_relax` keeps a point above: `height` over the plane at `position`."
+        }
+        "TubeStop" => {
+            "A ring of a tube for `mesh_tube`. `width` lies across the normal of `at`, `thick` along it."
+        }
+        "MeshRims" => {
+            "The open edges of a shape, from `mesh_rims(&data)`: loop `i` ends before `ends[i]` in `points`."
         }
         "MeshBone" => {
             "A joint of a skeleton in `MeshData.bones`. `rest` is its place in the shape as written, from its parent, which comes earlier in the table."

@@ -602,7 +602,7 @@ enum {
     UI_LOOK_TEXT, UI_LOOK_HEADING, UI_LOOK_PANEL, UI_LOOK_BUTTON, UI_LOOK_INPUT,
     UI_LOOK_TOGGLE, UI_LOOK_SLIDER, UI_LOOK_BADGE, UI_LOOK_PROGRESS,
     UI_LOOK_SEPARATOR, UI_LOOK_ICON, UI_LOOK_PANEL_ACTIONS, UI_LOOK_FIELD,
-    UI_LOOK_FIELD_LABEL, UI_LOOK_FIELD_DESCRIPTION, UI_LOOK_FIELD_ERROR, UI_LOOK_ICON_BUTTON, UI_LOOK_SWITCH
+    UI_LOOK_FIELD_LABEL, UI_LOOK_FIELD_DESCRIPTION, UI_LOOK_FIELD_ERROR, UI_LOOK_ICON_BUTTON, UI_LOOK_SWITCH, UI_LOOK_SWATCH
 };
 
 ENG_API void ui_set_theme(uint64_t id, bool builtin, const void *palette,
@@ -658,6 +658,7 @@ static const ui_recipe *ui_get_recipe(const ui_theme *theme, const ui_style *sty
     case UI_LOOK_INPUT: return &styles->input;
     case UI_LOOK_TOGGLE: return &styles->checkbox;
     case UI_LOOK_SWITCH: return &styles->toggle;
+    case UI_LOOK_SWATCH: return &styles->swatch;
     case UI_LOOK_SLIDER: return &styles->slider;
     case UI_LOOK_BADGE: return &styles->badge[look.status < 4 ? look.status : 0];
     case UI_LOOK_PROGRESS: return &styles->progress;
@@ -894,7 +895,9 @@ static bool ui_prepare(ui_node *n, ui_inherited inherited, bool retheme)
     for (unsigned i = 0; i < 4; i++) {
         if (!active[i])
             continue;
-        if (states[i])
+        // What is chosen keeps its color under the mouse.
+        bool chosen = s->control.checked && recipe && (recipe->checked.mask & 1) && (i == 0 || i == 2);
+        if (states[i] && !chosen)
             ui_paint_override(n, *states[i]);
         ui_paint_override(n, s->states[i]);
     }

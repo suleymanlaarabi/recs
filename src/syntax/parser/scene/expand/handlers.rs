@@ -32,7 +32,10 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let owner = if let Some(bindings) = bindings {
             let span = scene.name.span;
-            let existing = expansion.handler_components.get(&span).copied();
+            // Every scene of the engine has the same span: its body tells
+            // one template from another.
+            let key = scene.handlers[0].body;
+            let existing = expansion.handler_components.get(&key).copied();
             let (component, fields) = existing.unwrap_or_else(|| {
                 let name = self.fresh(span);
                 // Replace the routing tag with a record, keeping a single
@@ -63,7 +66,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     Decl::Struct { name, fields }
                 };
                 self.ast.declarations.push(Node { span, kind });
-                expansion.handler_components.insert(span, (name, fields));
+                expansion.handler_components.insert(key, (name, fields));
                 (name, fields)
             });
             let value = if self.ast.fields(fields).is_empty() {

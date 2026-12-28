@@ -512,6 +512,7 @@ fn lower_bodies<'a, 'p>(
             },
             animation_clips: &hir.animation_clips,
             mesh_files: &hir.mesh_files,
+            textures: &hir.textures,
             constant_fields: &hir.constant_fields,
             variant_names: &hir.variant_names,
             enum_variants: hir
@@ -1356,11 +1357,11 @@ impl Lower<'_, '_> {
                 | Operation::QueryIndex { entity: a, .. }
                 | Operation::Print { input: a, .. } => roots.push(*a),
                 Operation::Index { base, index: i, .. } => roots.extend([*base, *i]),
-                Operation::Buffer { base, argument, .. } => {
+                Operation::Buffer {
+                    base, arguments, ..
+                } => {
                     roots.push(*base);
-                    if let Some(arg) = argument {
-                        roots.push(*arg);
-                    }
+                    roots.extend(arguments.iter().flatten());
                 }
                 Operation::Access(base, key) => {
                     roots.push(*base);
@@ -1640,13 +1641,17 @@ impl Lower<'_, '_> {
                 let index = self.index(id, None, false, code);
                 Op::TakeIndex(out, base, index)
             }
-            Operation::Buffer { base, op, argument } => {
-                let argument = argument.map(|arg| self.value(arg, code));
+            Operation::Buffer {
+                base,
+                op,
+                arguments,
+            } => {
+                let arguments = arguments.map(|arg| arg.map(|arg| self.value(arg, code)));
                 Op::Buffer {
                     out,
                     base: self.place(*base, false, code),
                     op: *op,
-                    argument,
+                    arguments,
                     site: id,
                 }
             }

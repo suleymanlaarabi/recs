@@ -27,7 +27,7 @@ struct Expansion {
     prefabs: HashMap<Symbol, Rc<Scene>>,
     paths: HashMap<(Symbol, Symbol), Name>,
     handlers: Vec<(SceneHandler, HandlerOwner)>,
-    handler_components: HashMap<Span, (Name, List<Field>)>,
+    handler_components: HashMap<BlockId, (Name, List<Field>)>,
     parent: Option<Name>,
     active: Vec<Symbol>,
     count: usize,
@@ -182,7 +182,8 @@ impl<T: TokenStream> Parser<'_, T> {
             return scenes;
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
-        self.scenes.exposes = scenes.exposes;
+        // The prefabs of the engine come from their own parser.
+        self.scenes.exposes = scenes.roots.iter().any(|(_, scene)| !scene.exposed.is_empty());
         self.scenes.meshes = std::mem::take(&mut scenes.meshes);
         self.scenes.extents = std::mem::take(&mut scenes.extents);
         self.separate_bindings();

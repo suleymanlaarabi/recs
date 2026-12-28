@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Scripted input, state dumps and screenshots of `recs run --ticks`.
+mod png;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -502,4 +503,50 @@ fn the_inspector_needs_a_window() {
     let result = run(&fixture, &["--inspect", "--ticks", "1"]);
     let errors = String::from_utf8_lossy(&result.stderr);
     assert!(!result.status.success() && errors.contains("needs a Window"), "{errors}");
+}
+
+#[test]
+fn slider_fields_and_choices_answer() {
+    let fixture = fixture("fields");
+    let game = r#"
+use ui;
+mut level: f32 = 0;
+mut answers: u32 = 0;
+mut pick: u32 = 0;
+mut color: u32 = 0;
+prefab Pick(const n: u32) : Button { label: "Pick" width: 60 selected: bind pick == n on Activate { pick = n; } }
+prefab Dye(const n: u32) : Swatch { accessible_name: "Color" background: [#ff0000, #0000ff][n] selected: bind color == n on Activate { color = n; } }
+prefab Amount : SliderField { min: 0 max: 1 step: 0.25 }
+app : Window {
+    size: {320, 200}
+    Root {
+        theme: UiLight
+        Amount { label: "Amount" text: bind "{level}" value: bind level on SliderRequested(e) { level = e.value; answers += 1; } }
+        Row { position: Absolute top: 60 left: 0 for n in 0..2 { Pick(n: n) {} } }
+        Row { position: Absolute top: 120 left: 0 for n in 0..2 { Dye(n: n) {} } }
+    }
+}
+"#;
+    fs::write(fixture.0.join("game.ecs"), game).unwrap();
+    // The track to its end, then twice the button that goes past it.
+    let script = "5:MouseLeft@305,46 8:MouseLeft@308,16 11:MouseLeft@308,16 14:MouseLeft@90,80 17:MouseLeft@42,134 20:Move@5,190";
+    let result = run(
+        &fixture,
+        &[
+            "--ticks", "30", "--input", script, "--state", "level,answers,pick,color",
+            "--screenshot", "fields.png",
+        ],
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    // The press and the release each ask, as for a plain slider.
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "level = 1.5\nanswers = 4\npick = 1\ncolor = 1\n"
+    );
+    // The chosen button takes the accent of the theme, the other one does not.
+    let pixels = png::pixels(&fs::read(fixture.0.join("fields.png")).unwrap());
+    let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 3..][..3];
+    assert_eq!(at(66, 80), [0x19, 0x64, 0x4f]);
+    assert_eq!(at(6, 80), [0xe5, 0xeb, 0xf0]);
 }

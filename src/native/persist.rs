@@ -15,6 +15,10 @@ fn describe(m: &Hir, layouts: &Layouts, ty: Type) -> String {
             let mut out = String::from("{");
             for n in m.declarations[id.index()].fields.clone() {
                 let i = n as usize;
+                // Stored on their own, see `Plan::split`.
+                if matches!(m.fields[i].ty, Type::String | Type::Buffer(_)) {
+                    continue;
+                }
                 out.push_str(&format!(
                     "{}:{}:{};",
                     m.persist.member_names[&i],
@@ -43,7 +47,7 @@ pub(super) fn descriptors(hir: &Hir, layouts: &Layouts) -> Vec<String> {
     hir.persist
         .fields
         .iter()
-        .map(|f| hir.declarations[f.id.index()].result.unwrap())
+        .map(|f| hir.persist.ty(hir, f))
         .chain(
             hir.persist
                 .world
@@ -63,7 +67,7 @@ pub fn persistence_schema(hir: &Hir) -> Result<Value, String> {
     let types = descriptors(hir, &layouts);
     let mut fields = std::collections::BTreeMap::new();
     for (f, ty) in p.fields.iter().zip(&types) {
-        let buffer = matches!(hir.declarations[f.id.index()].result, Some(Type::Buffer(_)));
+        let buffer = matches!(p.ty(hir, f), Type::Buffer(_));
         fields.insert(&f.storage_key,json!({"name":f.key,"scope":(["settings","profile","save"][f.scope as usize]),"type":ty,"buffer":buffer,"range":f.range}));
     }
     for (f, ty) in p.world.iter().zip(&types[p.fields.len()..]) {
