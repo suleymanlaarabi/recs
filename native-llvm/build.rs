@@ -3,6 +3,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=llvm.cpp");
+    println!("cargo:rerun-if-changed=twins.h");
     println!("cargo:rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     let config = env::var_os("LLVM_SYS_231_PREFIX")
         .map(|root| PathBuf::from(root).join("bin/llvm-config"))

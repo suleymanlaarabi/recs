@@ -46,6 +46,7 @@ pub(super) fn emit(
         features: super::super::features::Features::plan(module),
         mesh_runs: Default::default(),
         fixed_parent: None,
+        change_windows: Default::default(),
         max_catch_up: catch_up,
         services: Services::default(),
         profile,

@@ -424,6 +424,7 @@ struct Gen<'a> {
     pub mesh_runs: super::bindings::MeshRuns,
     pub fixed_parent: Option<usize>,
     pub max_catch_up: u32,
+    change_windows: std::cell::OnceCell<changes::ChangeWindows>,
     pub services: program::Services,
     pub profile: Option<profile::Plan<'a>>,
     pub profile_function: bool,

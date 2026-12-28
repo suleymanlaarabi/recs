@@ -3,7 +3,7 @@ use super::curve::{self, Knot};
 use super::polygon;
 use super::vector::*;
 use super::{Fault, Part, Section, Shape};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Default)]
@@ -78,7 +78,10 @@ fn fault<T>(element: impl Into<Option<usize>>, message: impl Into<String>) -> Re
 /// identical.
 pub(super) fn weld(points: &[V3], tolerance: f64) -> Vec<u32> {
     let cell = tolerance.max(f64::MIN_POSITIVE) * 4.;
-    let mut cells: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(points.len());
+    // The first and last point of each cell. `next` chains the others in order.
+    let mut cells: HashMap<[i64; 3], (u32, u32)> =
+        HashMap::with_capacity_and_hasher(points.len(), Default::default());
+    let mut next = vec![u32::MAX; points.len()];
     let mut out: Vec<u32> = Vec::with_capacity(points.len());
     for (i, &p) in points.iter().enumerate() {
         let low = p.map(|v| ((v - tolerance) / cell).floor() as i64);
@@ -87,21 +90,27 @@ pub(super) fn weld(points: &[V3], tolerance: f64) -> Vec<u32> {
         'search: for x in low[0]..=high[0] {
             for y in low[1]..=high[1] {
                 for z in low[2]..=high[2] {
-                    for &j in cells.get(&[x, y, z]).into_iter().flatten() {
-                        if length(sub(points[j as usize], p)) <= tolerance {
-                            found = Some(j);
+                    let mut at = cells.get(&[x, y, z]).map_or(u32::MAX, |c| c.0);
+                    while at != u32::MAX {
+                        if length(sub(points[at as usize], p)) <= tolerance {
+                            found = Some(at);
                             break 'search;
                         }
+                        at = next[at as usize];
                     }
                 }
             }
         }
         out.push(found.unwrap_or_else(|| {
+            let i = i as u32;
             cells
                 .entry(p.map(|v| (v / cell).floor() as i64))
-                .or_default()
-                .push(i as u32);
-            i as u32
+                .and_modify(|c| {
+                    next[c.1 as usize] = i;
+                    c.1 = i;
+                })
+                .or_insert((i, i));
+            i
         }));
     }
     out
@@ -109,7 +118,7 @@ pub(super) fn weld(points: &[V3], tolerance: f64) -> Vec<u32> {
 
 /// Whether every edge has exactly one neighbor on its other side.
 pub(super) fn watertight(triangles: impl Iterator<Item = [u32; 3]>) -> bool {
-    let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), i32> = HashMap::default();
     for t in triangles {
         if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
             continue;
@@ -876,7 +885,7 @@ fn polygons(
     if rings.is_empty() {
         return fault(None, "the shape has no face");
     }
-    let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), usize> = HashMap::default();
     let mut triangles: Vec<([u32; 3], usize)> = Vec::new();
     let mut planes = Vec::new();
     for (number, (start, ring)) in rings.iter().enumerate() {

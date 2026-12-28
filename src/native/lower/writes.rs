@@ -21,6 +21,8 @@ pub(super) struct Writes<'a, 'm> {
     component: DeclId,
     /// Predecessors of each flow node, built for the first point lookup.
     predecessors: Option<Vec<Vec<FlowId>>>,
+    /// The entries of the bodies.
+    roots: Option<HashSet<FlowId>>,
     /// The initial value of each local.
     bindings: Vec<Option<ValueId>>,
 }
@@ -38,6 +40,7 @@ impl<'a, 'm> Writes<'a, 'm> {
             module,
             component,
             predecessors: None,
+            roots: None,
             bindings: super::bindings(ecs.hir),
         };
         let mut writes = Vec::new();
@@ -283,13 +286,16 @@ impl<'a, 'm> Writes<'a, 'm> {
             }
             out
         });
+        let roots = self
+            .roots
+            .get_or_insert_with(|| hir.declarations.iter().filter_map(|d| d.root).collect());
         let mut seen = HashSet::from([present]);
         let mut pending = vec![present];
         while let Some(at) = pending.pop() {
             if predecessors[at.index()].is_empty() || binds(hir, at, entity) {
                 return false;
             }
-            if hir.declarations.iter().any(|d| d.root == Some(at)) {
+            if roots.contains(&at) {
                 return false;
             }
             for &from in &predecessors[at.index()] {

@@ -8,6 +8,14 @@ use crate::source::Span;
 use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The versioned components and relations filtered by each query, and the
+/// windows that read each of them.
+#[derive(Default)]
+pub(super) struct ChangeWindows {
+    resources: BTreeMap<usize, BTreeSet<usize>>,
+    readers: BTreeMap<usize, Vec<(usize, usize)>>,
+}
+
 impl Gen<'_> {
     pub(super) fn has_changes(&self) -> bool {
         self.module
@@ -29,26 +37,13 @@ impl Gen<'_> {
         self.module.host.addressed_versions.contains(&resource)
     }
 
-    /// The windows that read a versioned component or relation, each with its
-    /// own bit per row: the work, then the query.
-    pub(super) fn change_readers(&self, resource: usize) -> Vec<(usize, usize)> {
-        let mut readers = Vec::new();
-        for (work, plan) in self.module.host.works.iter().enumerate() {
-            for &query in &plan.change_queries {
-                if self.changed_resources(query).contains(&resource) {
-                    readers.push((work, query));
-                }
-            }
-        }
-        readers
-    }
-
-    /// The versioned components and relations filtered by a query.
-    fn changed_resources(&self, query: usize) -> BTreeSet<usize> {
-        let module = self.module;
-        let mut resources = BTreeSet::new();
-        for (scan, plan) in module.scans.iter().zip(&module.host.scans) {
-            if scan.query.index() == query {
+    /// Emission asks for these windows at every write, so they are found once.
+    fn change_windows(&self) -> &ChangeWindows {
+        self.change_windows.get_or_init(|| {
+            let module = self.module;
+            let mut windows = ChangeWindows::default();
+            for (scan, plan) in module.scans.iter().zip(&module.host.scans) {
+                let resources = windows.resources.entry(scan.query.index()).or_default();
                 resources.extend(&plan.changed);
                 resources.extend(
                     scan.pairs
@@ -57,8 +52,29 @@ impl Gen<'_> {
                         .map(|term| term.relation.index()),
                 );
             }
-        }
-        resources
+            for (work, plan) in module.host.works.iter().enumerate() {
+                for &query in &plan.change_queries {
+                    for &resource in windows.resources.get(&query).into_iter().flatten() {
+                        let readers = windows.readers.entry(resource).or_default();
+                        readers.push((work, query));
+                    }
+                }
+            }
+            windows
+        })
+    }
+
+    /// The windows that read a versioned component or relation, each with its
+    /// own bit per row: the work, then the query.
+    pub(super) fn change_readers(&self, resource: usize) -> &[(usize, usize)] {
+        let readers = self.change_windows().readers.get(&resource);
+        readers.map_or(&[], Vec::as_slice)
+    }
+
+    /// The versioned components and relations filtered by a query.
+    fn changed_resources(&self, query: usize) -> BTreeSet<usize> {
+        let resources = self.change_windows().resources.get(&query);
+        resources.cloned().unwrap_or_default()
     }
 
     /// The first entry of a resource in `recs_change_heads`.

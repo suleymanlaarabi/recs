@@ -229,7 +229,7 @@ fn check(name: &str, mesh: &Mesh, closed: bool, turned: usize) {
         mesh.triangles()
     );
     if closed {
-        let mut ids = HashMap::new();
+        let mut ids = HashMap::default();
         let mut id = |i: u16| {
             let next = ids.len() as u32;
             *ids.entry(pack_position(at(i).position)).or_insert(next)
@@ -289,12 +289,13 @@ fn round_shapes_stay_within_the_error_of_their_level() {
             };
             // A small ball on a large one gets fewer sides.
             let parts = [ball(size, 0.), ball(size * 0.2, size)];
-            let whole = extent(&parts).unwrap();
+            let whole = extent(&parts, 1).unwrap();
             let soup = assemble(
                 &parts,
                 whole,
                 whole * tolerance(level),
                 whole * tolerance(level),
+                1,
             )
             .unwrap();
             for (t, p) in &soup.triangles {
@@ -475,8 +476,8 @@ fn detail_gives_way_before_the_limit() {
     let parts: Vec<_> = (0..8).map(ball).collect();
     let tree = fine(&parts).unwrap();
     assert!(tree.mesh.triangles() <= TRIANGLES[0]);
-    let radius = extent(&parts).unwrap();
-    let finest = assemble(&parts, radius, radius * tolerance(0), radius * tolerance(0)).unwrap();
+    let radius = extent(&parts, 1).unwrap();
+    let finest = assemble(&parts, radius, radius * tolerance(0), radius * tolerance(0), 1).unwrap();
     assert!(finest.triangles.len() > TRIANGLES[0]);
 }
 

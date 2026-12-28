@@ -563,6 +563,9 @@ impl Gen<'_> {
             .filter(|b| b.reactive)
             .map(|b| b.writer.index())
             .collect();
+        for work in &bindings {
+            self.mark_binding(&format!("f{work}"));
+        }
         if !bindings.is_empty() {
             self.global("recs_bindings_dirty", BOOL, Some(self.u8(1).v));
             self.func("recs_observe_bindings", VOID, &[], 0);

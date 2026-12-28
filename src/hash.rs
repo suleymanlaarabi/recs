@@ -1,8 +1,9 @@
-//! Hash tables of the front end. Their keys are identifiers and indices from
+//! Hash tables of the front end and of the meshes. Their keys are identifiers and indices from
 //! the program being compiled, so a fast hash replaces the keyed default.
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fast>>;
+pub type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Fast>>;
 
 #[derive(Default)]
 pub struct Fast(u64);

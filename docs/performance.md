@@ -33,16 +33,21 @@ A graphics program runs at the pace of its slowest part: simulation, render thre
 
 `recs run` compiles at `-O1` and links the runtime as machine code, prepared when the compiler is built. The functions listed in `HOT` (`native-runtime/build.rs`) stay bitcode and are optimized with the constants of the scene, because they run for every entity of every frame. Add a function there when its count of instructions per tick rises against `-O3`. At `-O3` the whole runtime is optimized with the program.
 
-Measured on 2026-12-28 on mains power, `recs build -O1`, median of three runs:
+Below `-O3`, `native-llvm/twins.h` also joins functions that differ only by constants before LLVM optimizes them: the reactions of UI bindings and the helpers generated per component or projection. The constants become parameters. Systems, parallel loops and row loops keep their own code.
+
+Measured on 2026-12-28, `recs build -O1`, median of three runs, against `fc7fe66`:
 
 | Scene | Before | After |
 | --- | --- | --- |
-| `studio` | 2.89 s | 1.77 s |
-| `pyramid` | 1.50 s | 0.88 s |
-| `port-soleil` | 2.19 s | 1.66 s |
-| `night-train` | 3.88 s | 3.68 s |
+| `studio` | 3.25 s | 1.46 s |
+| `pizza` | 5.93 s | 1.44 s |
+| `port-soleil` | 1.90 s | 1.09 s |
+| `pyramid` | 1.08 s | 0.66 s |
+| `night-train` | 3.44 s | 2.56 s |
 
-`night-train` spends about 30 s of CPU in `geometry::coarse_all`, before LLVM. Row reactions with the same row size and number of targets share their hash table code.
+Most of `night-train` is mesh construction (`src/geometry/`), spread over the cores per part. In `port-soleil`, about two thirds of the time is the front end and code generation on one core, before the parallel LLVM step.
+
+Rejected after measurement: importing fewer functions between partitions (up to 5 % more instructions per tick), skipping optimization of code that runs once (no gain), and link-time optimization of the compiler (slower).
 
 ## ECS operations
 

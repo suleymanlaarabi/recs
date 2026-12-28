@@ -799,6 +799,24 @@ impl Gen<'_> {
         }
     }
 
+    /// Let the backend share the code of functions that differ by constants.
+    pub fn mark_binding(&self, name: &str) {
+        let attribute = "recs-binding";
+        unsafe {
+            LLVMAddAttributeAtIndex(
+                self.ir.functions[name].v,
+                llvm_sys::LLVMAttributeFunctionIndex,
+                LLVMCreateStringAttribute(
+                    self.o.context,
+                    attribute.as_ptr().cast(),
+                    attribute.len() as u32,
+                    std::ptr::null(),
+                    0,
+                ),
+            );
+        }
+    }
+
     /// A runtime function from the archive.
     pub fn runtime(&mut self, name: &str, ret: Ty, params: &[Ty]) -> Value {
         let f = self.func(name, ret, params, attr::EXTERN);

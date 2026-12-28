@@ -3,6 +3,7 @@
 // except the hot functions of the engine. Unused code is dropped once, then partitions that follow
 // the call graph are optimized and emitted on separate threads. Each function
 // goes through the optimizer once, together with the bodies it can inline.
+#include <llvm/ADT/MapVector.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
@@ -11,6 +12,8 @@
 #include <llvm/IR/LLVMRemarkStreamer.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
+#include <llvm/IR/StructuralHash.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Object/Archive.h>
@@ -30,6 +33,8 @@
 using namespace llvm;
 
 namespace {
+
+#include "twins.h"
 
 // Instructions per partition. A fixed size keeps the output independent of the
 // number of cores.
@@ -450,6 +455,8 @@ extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, siz
             check(builder.parsePassPipeline(manager, level == 3 ? "globaldce,globalopt,cgscc(function-attrs),globaldce"
                                                                 : "globaldce"));
         });
+        // A delivered program keeps its specialized copies.
+        if (level < 3) twins::merge(module);
         const Plan plan = divide(module, level);
         SmallVector<char, 0> bitcode;
         raw_svector_ostream stream(bitcode);

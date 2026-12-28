@@ -2,6 +2,7 @@
 //! This module knows neither the language nor the backend.
 mod build;
 mod curve;
+mod parallel;
 mod polygon;
 #[cfg(feature = "native")]
 mod primitives;
@@ -15,8 +16,9 @@ pub(crate) use build::Grid;
 pub(crate) use primitives::{glyphs, primitive};
 pub(crate) use vector::{Matrix, V2, V3};
 
+use crate::hash::{HashMap, HashSet};
 use build::{Raw, weld};
-use std::collections::HashMap;
+use parallel::{cores, spread};
 use vector::*;
 
 /// Sides of a full circle at each level of detail. The runtime's `ENG_LODS`
@@ -289,9 +291,9 @@ fn sphere(points: impl IntoIterator<Item = V3> + Clone) -> (V3, f64) {
 }
 
 /// The bounding radius of all parts, from a coarse version of each.
-fn extent(parts: &[Part]) -> Result<f64, Failure> {
-    let mut all = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
+fn extent(parts: &[Part], workers: usize) -> Result<f64, Failure> {
+    let outlines = spread(parts.len(), workers, |i| {
+        let part = &parts[i];
         let columns: V3 =
             std::array::from_fn(|j| length(std::array::from_fn(|i| part.matrix.0[i][j])));
         let fail = |message: &str| {
@@ -329,8 +331,13 @@ fn extent(parts: &[Part]) -> Result<f64, Failure> {
             return Err(fail("this part has no triangle"));
         }
         let (low, high) = bounds(raw.points.iter().map(|&p| part.matrix.point(p)));
-        all.extend([low, high]);
-        all.extend(raw.points.iter().map(|&p| part.matrix.point(p)));
+        let mut outline = vec![low, high];
+        outline.extend(raw.points.iter().map(|&p| part.matrix.point(p)));
+        Ok(outline)
+    });
+    let mut all = Vec::new();
+    for outline in outlines {
+        all.append(&mut outline?);
     }
     if all.is_empty() {
         return Err(Failure::Empty);
@@ -372,7 +379,13 @@ impl Shape {
 
 /// Build every part within `error`, in the units of the mesh, except those
 /// smaller than `visible`.
-fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Soup, Failure> {
+fn assemble(
+    parts: &[Part],
+    radius: f64,
+    error: f64,
+    visible: f64,
+    workers: usize,
+) -> Result<Soup, Failure> {
     let mut soup = Soup {
         points: Vec::new(),
         corners: Vec::new(),
@@ -380,7 +393,8 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
     };
     let mut built: Vec<(usize, Raw, (V3, V3))> = Vec::new();
     let mut sizes = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
+    let raws = spread(parts.len(), workers, |i| {
+        let part = &parts[i];
         let mut raw = build::build(part, error).map_err(|fault| Failure::Part(i, fault))?;
         for p in &mut raw.points {
             *p = part.matrix.point(*p);
@@ -393,7 +407,11 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
         }
         let (_, size) = sphere(raw.points.iter().copied());
         let limits = bounds(raw.points.iter().copied());
-        built.push((i, raw, limits));
+        Ok(((i, raw, limits), size))
+    });
+    for raw in raws {
+        let (raw, size) = raw?;
+        built.push(raw);
         sizes.push(size);
     }
     // Drop what is too small to see, unless nothing would remain.
@@ -405,21 +423,33 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
             }
         }
     }
-    let hulls = hulls(&built, radius);
-    for (at, (part, raw, _)) in built.iter().enumerate() {
+    let hulls = hulls(&built, radius, workers);
+    let visible = spread(built.len(), workers, |at| {
+        let (_, raw, limits) = &built[at];
+        // Only the hulls that reach this part can hide its triangles.
+        let near: Vec<_> = hulls
+            .iter()
+            .filter(|hull| {
+                hull.owner != at
+                    && (0..3).all(|i| limits.1[i] > hull.low[i] && limits.0[i] < hull.high[i])
+            })
+            .collect();
         let buried = |t: &[u32; 3]| {
             let points = t.map(|i| raw.points[i as usize]);
-            hulls.iter().any(|hull| {
-                hull.owner != at
-                    && points.iter().all(|p| {
-                        (0..3).all(|i| p[i] > hull.low[i] && p[i] < hull.high[i])
-                            && hull
-                                .planes
-                                .iter()
-                                .all(|(n, d)| dot(*n, *p) < d - radius * 1e-5)
-                    })
+            near.iter().any(|hull| {
+                points.iter().all(|p| {
+                    (0..3).all(|i| p[i] > hull.low[i] && p[i] < hull.high[i])
+                        && hull
+                            .planes
+                            .iter()
+                            .all(|(n, d)| dot(*n, *p) < d - radius * 1e-5)
+                })
             })
         };
+        let kept = raw.triangles.iter().copied().filter(|t| !buried(t));
+        kept.collect::<Vec<_>>()
+    });
+    for ((part, raw, _), visible) in built.iter().zip(visible) {
         let start = soup.corners.len() as u32;
         let color = parts[*part].color;
         let graded = (!raw.colors.is_empty()).then_some(*part as u32);
@@ -434,9 +464,8 @@ fn assemble(parts: &[Part], radius: f64, error: f64, visible: f64) -> Result<Sou
             soup.points.push(p);
         }
         soup.triangles.extend(
-            raw.triangles
-                .iter()
-                .filter(|t| !buried(t))
+            visible
+                .into_iter()
                 .map(|t| (t.map(|i| i + start), *part as u32)),
         );
     }
@@ -456,51 +485,51 @@ struct Hull {
     planes: Vec<(V3, f64)>,
 }
 
-fn hulls(built: &[(usize, Raw, (V3, V3))], radius: f64) -> Vec<Hull> {
+fn hulls(built: &[(usize, Raw, (V3, V3))], radius: f64, workers: usize) -> Vec<Hull> {
     let touches = |a: &(V3, V3), b: &(V3, V3)| (0..3).all(|i| a.0[i] < b.1[i] && b.0[i] < a.1[i]);
-    built
-        .iter()
-        .enumerate()
-        .filter(|(at, (_, raw, limits))| {
-            raw.closed
-                && !raw.triangles.is_empty()
-                && built
-                    .iter()
-                    .enumerate()
-                    .any(|(other, (_, _, l))| other != *at && touches(l, limits))
-        })
-        .filter_map(|(owner, (_, raw, (low, high)))| {
-            let mut planes: Vec<(V3, f64)> = Vec::new();
-            for t in &raw.triangles {
-                let [a, b, c] = t.map(|i| raw.points[i as usize]);
-                let n = cross(sub(b, a), sub(c, a));
-                if length(n) <= radius * radius * 1e-14 {
-                    continue;
-                }
-                let n = unit(n);
-                let d = dot(n, a);
-                if !planes
-                    .iter()
-                    .any(|(m, e)| dot(*m, n) > 1. - 1e-10 && (d - e).abs() < radius * 1e-7)
-                {
-                    planes.push((n, d));
-                }
-                // Large curved parts would cost more than they hide.
-                if planes.len() > 512 {
-                    return None;
-                }
-            }
-            raw.points
+    let hulls = spread(built.len(), workers, |owner| {
+        let (_, raw, limits) = &built[owner];
+        let (low, high) = limits;
+        if !raw.closed
+            || raw.triangles.is_empty()
+            || !built
                 .iter()
-                .all(|p| planes.iter().all(|(n, d)| dot(*n, *p) <= d + radius * 1e-7))
-                .then_some(Hull {
-                    owner,
-                    low: *low,
-                    high: *high,
-                    planes,
-                })
-        })
-        .collect()
+                .enumerate()
+                .any(|(other, (_, _, l))| other != owner && touches(l, limits))
+        {
+            return None;
+        }
+        let mut planes: Vec<(V3, f64)> = Vec::new();
+        for t in &raw.triangles {
+            let [a, b, c] = t.map(|i| raw.points[i as usize]);
+            let n = cross(sub(b, a), sub(c, a));
+            if length(n) <= radius * radius * 1e-14 {
+                continue;
+            }
+            let n = unit(n);
+            let d = dot(n, a);
+            if !planes
+                .iter()
+                .any(|(m, e)| dot(*m, n) > 1. - 1e-10 && (d - e).abs() < radius * 1e-7)
+            {
+                planes.push((n, d));
+            }
+            // Large curved parts would cost more than they hide.
+            if planes.len() > 512 {
+                return None;
+            }
+        }
+        raw.points
+            .iter()
+            .all(|p| planes.iter().all(|(n, d)| dot(*n, *p) <= d + radius * 1e-7))
+            .then_some(Hull {
+                owner,
+                low: *low,
+                high: *high,
+                planes,
+            })
+    });
+    hulls.into_iter().flatten().collect()
 }
 
 impl Soup {
@@ -528,7 +557,7 @@ impl Soup {
             }
         }
         let key = |p: V3| p.map(|v| (v / size).floor() as i64);
-        let mut cells: HashMap<[i64; 3], (V3, f64)> = HashMap::new();
+        let mut cells: HashMap<[i64; 3], (V3, f64)> = HashMap::default();
         let live = |used: &[bool]| (0..used.len()).filter(|&i| used[i]).collect::<Vec<_>>();
         let live = live(&used);
         for &i in &live {
@@ -537,7 +566,7 @@ impl Soup {
             cell.1 += 1.;
         }
         // The vertex nearest to the middle stands for its cell.
-        let mut best: HashMap<[i64; 3], (f64, u32)> = HashMap::new();
+        let mut best: HashMap<[i64; 3], (f64, u32)> = HashMap::default();
         for &i in &live {
             let k = key(self.points[i]);
             let (sum, count) = cells[&k];
@@ -553,7 +582,7 @@ impl Soup {
             }
         }
         self.clean(radius);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::default();
         let corners = &self.corners;
         self.triangles.retain(|(t, _)| {
             let mut ids = t.map(|i| corners[i as usize].point);
@@ -568,7 +597,7 @@ impl Soup {
                 .unwrap();
             (axis, n[axis] < 0.)
         };
-        let mut sums: HashMap<_, (V3, V3, f64)> = HashMap::new();
+        let mut sums: HashMap<_, (V3, V3, f64)> = HashMap::default();
         let mut live = vec![false; self.corners.len()];
         for (t, _) in &self.triangles {
             for &i in t {
@@ -618,7 +647,7 @@ impl Soup {
             }
         }
         type Key = (u64, [i16; 2], Option<[u8; 3]>, u8);
-        let mut ids: HashMap<Key, u32> = HashMap::new();
+        let mut ids: HashMap<Key, u32> = HashMap::default();
         let mut vertices = Vec::new();
         let mut indices: Vec<[u32; 3]> = Vec::with_capacity(self.triangles.len());
         for (t, _) in &self.triangles {
@@ -728,13 +757,19 @@ fn order(vertices: Vec<Vertex>, triangles: &[[u32; 3]]) -> Mesh {
 
 /// Build the finest level and measure the mesh.
 pub(crate) fn fine(parts: &[Part]) -> Result<Fine, Failure> {
-    let radius = extent(parts)?;
+    let radius = extent(parts, cores())?;
     // Curves get the most segments that fit the limit, down to twice the error
     // of the next level. More than that is up to the author.
     let mut error = tolerance(0);
     let last = 2. * tolerance(1);
     let soup = loop {
-        let soup = assemble(parts, radius, radius * error, radius * tolerance(0))?;
+        let soup = assemble(
+            parts,
+            radius,
+            radius * error,
+            radius * tolerance(0),
+            cores(),
+        )?;
         if soup.triangles.len() <= TRIANGLES[0] || error >= last {
             break soup;
         }
@@ -781,7 +816,7 @@ fn reduce(parts: &[Part], radius: f64, level: usize) -> Option<Soup> {
     let visible = radius * tolerance(level);
     for step in 0..3 {
         let error = visible * std::f64::consts::SQRT_2.powi(step);
-        let mut soup = assemble(parts, radius, error, visible).ok()?;
+        let mut soup = assemble(parts, radius, error, visible, 1).ok()?;
         if soup.triangles.len() > TRIANGLES[level] {
             soup.cluster(radius, error);
         }
@@ -802,7 +837,7 @@ fn reduce(parts: &[Part], radius: f64, level: usize) -> Option<Soup> {
 /// The coarser levels. An absent level repeats the finer one.
 #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
 pub(crate) fn coarse(parts: &[Part], fine: &Mesh) -> [Option<Mesh>; LEVELS.len() - 1] {
-    let Ok(radius) = extent(parts) else {
+    let Ok(radius) = extent(parts, 1) else {
         unreachable!("the finest level was built");
     };
     let mut previous = fine.triangles();
@@ -836,43 +871,16 @@ pub(crate) struct Custom {
 #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
 pub(crate) fn coarse_all(meshes: &[std::rc::Rc<Custom>]) -> Vec<[Option<Mesh>; LEVELS.len() - 1]> {
     let meshes: Vec<&Custom> = meshes.iter().map(|m| &**m).collect();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(meshes.len());
-    if threads < 2 {
-        return meshes
-            .iter()
-            .map(|m| coarse(&m.parts, &m.fine.mesh))
-            .collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut out: Vec<(usize, _)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(m) = meshes.get(i) else { break done };
-                        done.push((i, coarse(&m.parts, &m.fine.mesh)));
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("mesh levels build"))
-            .collect()
-    });
-    out.sort_unstable_by_key(|(i, _)| *i);
-    out.into_iter().map(|(_, levels)| levels).collect()
+    spread(meshes.len(), cores(), |i| {
+        coarse(&meshes[i].parts, &meshes[i].fine.mesh)
+    })
 }
 
 /// Find visible faces of two parts that share a plane and show different
 /// colors: which one wins would change from pixel to pixel.
 fn overlaps(parts: &[Part], soup: &Soup, radius: f64) -> Vec<Overlap> {
     type Flat = (usize, [V2; 3], V3, f64);
-    let mut planes: HashMap<([i32; 3], i64), Vec<Flat>> = HashMap::new();
+    let mut planes: HashMap<([i32; 3], i64), Vec<Flat>> = HashMap::default();
     for (t, part) in &soup.triangles {
         let [a, b, c] = t.map(|i| soup.points[soup.corners[i as usize].point as usize]);
         let n = unit(cross(sub(b, a), sub(c, a)));
