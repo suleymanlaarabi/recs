@@ -5,17 +5,12 @@ use "./hands.ecs";
 
 fn see(yes: bool) -> UiVisibility { return if yes { UiVisibility.Visible } else { UiVisibility.Collapsed }; }
 fn in_percent(v: f32) -> string { return "{floor(v * 100 + 0.5) as i32}%"; }
-fn in_words(v: f32, low: string, middle: string, high: string) -> string {
-    let word = if v < 0.34 { low } else if v < 0.67 { middle } else { high };
-    return "{word} {in_percent(v)}";
-}
 
-prefab Choice : Button { density: Compact grow: 1 basis: 0 size: 14 padding: 0 }
+prefab Choice : Button { density: Compact grow: 1 basis: 0 size: 14 }
 prefab Kind : Choice { basis: 90 }
 prefab Kinds : Row { gap: 6 wrap: Wrap }
 prefab Caption : Text { size: 14 }
-prefab Hint : Caption { tone: Muted wrap: Word }
-prefab Section : Heading { level: Section }
+prefab Section : Heading { level: Section size: 15 }
 prefab Group : Column { gap: 8 }
 prefab Toggle : Switch { size: 14 padding: {8, 48, 8, 0} }
 prefab Setting : SliderField { min: -0.6 max: 1.6 step: 0.02 }
@@ -31,7 +26,7 @@ prefab Card : Button {
     expose picture.source as source
     expose name.value as title
 }
-prefab PageButton(const n: u32) : Choice { variant: Quiet label: PAGE_NAMES[n] selected: bind pick == Pick.None && page as u32 == n on Activate { let_go(); show(n as Page); } }
+prefab PageButton(const n: u32) : Choice { basis: Auto padding: {0, 8} variant: Quiet label: PAGE_NAMES[n] selected: bind pick == Pick.None && page as u32 == n on Activate { let_go(); show(n as Page); } }
 prefab IdeaButton(const n: u32) : Button {
     accessible_name: IDEA_LIST[n].name label: "" height: 52 grow: 1 basis: 0 min_width: 130 padding: {0, 12} gap: 10 direction: Row justify: Start align: Center
     Node { width: 26 height: 26 radius: 13 background: IDEA_LIST[n].color border: {3, IDEA_LIST[n].trim} hit: None }
