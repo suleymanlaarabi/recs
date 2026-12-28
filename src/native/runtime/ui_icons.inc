@@ -846,3 +846,22 @@
         cairo_move_to(cr, 15, 7);
         cairo_line_to(cr, 20, 12);
         cairo_line_to(cr, 15, 17);
+/* icon Shirt */
+        cairo_move_to(cr, 20.38, 3.46);
+        cairo_line_to(cr, 16, 2);
+        cairo_curve_to(cr, 16, 4.19434, 14.1943, 6, 12, 6);
+        cairo_curve_to(cr, 9.80566, 6, 8, 4.19434, 8, 2);
+        cairo_line_to(cr, 3.62, 3.46);
+        cairo_curve_to(cr, 2.68889, 3.77021, 2.11682, 4.72224, 2.28, 5.69);
+        cairo_line_to(cr, 2.86, 9.16);
+        cairo_curve_to(cr, 2.93832, 9.6432, 3.3605, 10.0014, 3.85, 10);
+        cairo_line_to(cr, 6, 10);
+        cairo_line_to(cr, 6, 20);
+        cairo_curve_to(cr, 6, 21.1, 6.9, 22, 8, 22);
+        cairo_line_to(cr, 16, 22);
+        cairo_curve_to(cr, 17.0972, 22, 18, 21.0972, 18, 20);
+        cairo_line_to(cr, 18, 10);
+        cairo_line_to(cr, 20.15, 10);
+        cairo_curve_to(cr, 20.6395, 10.0014, 21.0617, 9.6432, 21.14, 9.16);
+        cairo_line_to(cr, 21.72, 5.69);
+        cairo_curve_to(cr, 21.8832, 4.72224, 21.3111, 3.77021, 20.38, 3.46);

@@ -401,6 +401,7 @@ impl Gen<'_> {
                 ("divider", recipe),
                 ("row", recipe),
                 ("swatch", recipe),
+                ("tabs", variants),
             ],
         );
         let theme = self.struct_ty(
@@ -435,6 +436,8 @@ impl Gen<'_> {
                 ("min_first", F32),
                 ("min_second", F32),
                 ("axis", U8),
+                ("variant", U8),
+                ("fitted", BOOL),
             ],
         );
         let request = self.struct_ty(
@@ -563,7 +566,7 @@ impl Gen<'_> {
         // ui_api.c asserts the same layouts.
         for (ty, size, name) in [
             (style, 688, "ui_style"),
-            (theme, 6472, "ui_theme"),
+            (theme, 7672, "ui_theme"),
             (action, 104, "ui_action"),
             (layout, 48, "ui_layout"),
             (task, 32, "ui_row_task"),

@@ -1,5 +1,5 @@
 //! Map the built-in theme to the engine ABI. Validate one instance of each
-//! nested type. The C arrays for button and badge variants correspond to
+//! nested type. The C arrays for button, badge and tabs variants correspond to
 //! named RECS records with four consecutive recipes.
 use super::Gen;
 use super::cg::*;
@@ -97,9 +97,9 @@ impl Gen<'_> {
                 "control_height compact_height icon_size border_width focus_width focus_offset panel_radius control_radius panel_padding control_padding gap overlay_shadow"
             }
             "recipes" => {
-                "panel button input checkbox toggle slider badge progress separator modal menu tooltip divider row swatch"
+                "panel button input checkbox toggle slider badge progress separator modal menu tooltip divider row swatch tabs"
             }
-            "button" | "badge" => "[0] [1] [2] [3]",
+            "button" | "badge" | "tabs" => "[0] [1] [2] [3]",
             "panel" => "base hover focus_visible pressed disabled checked invalid",
             "base" => "background color border shadow radius padding gap height font",
             "font" => "size weight line_height",

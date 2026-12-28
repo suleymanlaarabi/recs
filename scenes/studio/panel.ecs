@@ -26,7 +26,6 @@ prefab Card : Button {
     expose picture.source as source
     expose name.value as title
 }
-prefab PageButton(const n: u32) : Choice { basis: Auto padding: {0, 8} variant: Quiet label: PAGE_NAMES[n] selected: bind pick == Pick.None && page as u32 == n on Activate { let_go(); show(n as Page); } }
 prefab IdeaButton(const n: u32) : Button {
     accessible_name: IDEA_LIST[n].name label: "" height: 52 grow: 1 basis: 0 min_width: 130 padding: {0, 12} gap: 10 direction: Row justify: Start align: Center
     Node { width: 26 height: 26 radius: 13 background: IDEA_LIST[n].color border: {3, IDEA_LIST[n].trim} hit: None }

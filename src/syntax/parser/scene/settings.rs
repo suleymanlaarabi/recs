@@ -4,11 +4,12 @@ use super::*;
 
 /// Each control with the property that shows its value, its request and the
 /// field that holds the new value.
-const CONTROLS: [(&str, &str, &str, &str); 6] = [
+const CONTROLS: [(&str, &str, &str, &str); 7] = [
     ("Switch", "checked", "ToggleRequested", "checked"),
     ("Checkbox", "checked", "ToggleRequested", "checked"),
     ("TextInput", "value", "EditRequested", "value"),
     ("Select", "selected", "OptionRequested", "key"),
+    ("Tabs", "selected", "TabRequested", "index"),
     ("SliderField", "value", "SliderRequested", "value"),
     ("Slider", "value", "SliderRequested", "value"),
 ];
@@ -402,7 +403,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let shown = match kind {
             "Switch" | "Checkbox" => "bool",
             "TextInput" => "string",
-            "Select" => "u32",
+            "Select" | "Tabs" => "u32",
             _ => "f32",
         };
         let numeric = [
@@ -412,7 +413,7 @@ impl<T: TokenStream> Parser<'_, T> {
         .any(|name| self.is(ty.name, name));
         let fits = match shown {
             "f32" => numeric,
-            "u32" => variants.is_some(),
+            "u32" => variants.is_some() || (kind == "Tabs" && self.is(ty.name, "u32")),
             _ => self.is(ty.name, shown),
         };
         if !fits {

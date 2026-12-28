@@ -776,7 +776,7 @@ impl Gen<'_> {
                 }
                 "__engine_ui_widget" => {
                     let mut items = vec![Init::V(call.scalar(g, 1, 0)), Init::V(string(g, 8, 1))];
-                    items.extend((2..9).map(|i| Init::V(call.scalar(g, 1, i))));
+                    items.extend((2..11).map(|i| Init::V(call.scalar(g, 1, i))));
                     let ty = g.named("ui_widget");
                     let v = g.literal(ty, &items);
                     set(g, "widget", v);

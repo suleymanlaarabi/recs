@@ -286,13 +286,23 @@ static void ui_icon(ui_view *v, ui_node *n, float x, float y, uint32_t clip)
 {
     ui_layout b = n->box;
     float width = b.cw * v->scale, height = b.ch * v->scale;
-    float size = roundf(fminf(ui_icon_size(&n->style) * v->scale, fminf(width, height)));
+    bool leading = ui_leading_icon(n);
+    float size = roundf(fminf(ui_icon_size(&n->style) * v->scale, leading ? height : fminf(width, height)));
     if (size < 1)
         return;
     // Keep masks within a standard atlas page, even for oversized UI nodes.
     unsigned pixels = (unsigned)fminf(size, 1022);
     ui_region *r = ui_icon_region(v, n->style.icon, pixels);
-    ui_sprite(v, r, roundf(x + (width - size) / 2), roundf(y + (height - size) / 2), size, size,
+    float at = (width - size) / 2;
+    if (leading) {
+        // Against the text, wherever it is aligned.
+        float text = b.ew * v->scale, gap = UI_LEADING_GAP * v->scale;
+        bool rtl = n->font.direction == 2;
+        unsigned align = n->style.align;
+        float left = align == 2 ? (width - text) / 2 : (align == 1) != rtl ? width - text : 0;
+        at = rtl ? left + text + gap : left - gap - size;
+    }
+    ui_sprite(v, r, roundf(x + at), roundf(y + (height - size) / 2), size, size,
               n->color, clip);
 }
 static ui_region *ui_glyph(ui_view *v, PangoFont *font, uint32_t glyph)
@@ -513,6 +523,18 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
         uint32_t idx = ui_emit(v, q, 0, visible);
         if (s->appearance.overflow || s->image)
             clip = idx;
+    }
+    if (UI_WIDGETS && s->widget.kind == UI_WIDGET_TABS) {
+        const ui_recipe_base *band = ui_tabs_band(n);
+        ui_quad quad = {.rect = {roundf(x + b.cx * k), roundf(y + b.cy * k), roundf(n->tab_width * k),
+                                 roundf(n->tab_height * k)}, .clip = clip};
+        for (int i = 0; i < 4; i++) {
+            quad.radius[i] = band->radius * k;
+            quad.border[i] = band->border.width.v[i] * k;
+        }
+        ui_rgba(quad.fill, band->background);
+        ui_rgba(quad.stroke, band->border.color);
+        ui_emit(v, quad, 0, true);
     }
     if (s->control.role == 5 && w > 0 && h > 0 && s->control.max > 0) {
         float width = w * fminf(1, fmaxf(0, s->control.value / s->control.max));

@@ -551,6 +551,58 @@ app : Window {
     assert_eq!(at(6, 80), [0xe5, 0xeb, 0xf0]);
 }
 
+#[test]
+fn tabs_show_one_page_and_never_cut_a_label() {
+    let fixture = fixture("tabs");
+    let game = r#"
+use ui;
+enum Page { First, Second, Third }
+mut page: Page = Page.First;
+mut row: u32 = 0;
+mut asked: u32 = 0;
+prefab Fill(const color: Color) : Node { height: 20 background: color }
+app : Window {
+    size: {320, 240}
+    Root {
+        theme: UiLight
+        Tabs(bind: page) {
+            fitted: true
+            Tab { label: "First" icon: Shirt Fill(color: #ff0000) {} }
+            Tab { label: "Second" Fill(color: #00ff00) {} }
+            Tab { label: "Third" Fill(color: #0000ff) {} }
+            on TabRequested { asked += 1; }
+        }
+        // Too narrow for its tabs: the last one goes to a second line.
+        Tabs(bind: row) {
+            variant: Segmented width: 170 position: Absolute top: 100 left: 0
+            Tab { label: "First" }
+            Tab { label: "Second" }
+            Tab { label: "Third" }
+        }
+    }
+}
+"#;
+    fs::write(fixture.0.join("game.ecs"), game).unwrap();
+    // The last tab reaches the right side. Then the keyboard goes back one tab.
+    let script = "5:MouseLeft@315,20 10:Left 15:Enter 20:MouseLeft@30,154 25:Move@310,230";
+    let result = run(
+        &fixture,
+        &["--ticks", "30", "--input", script, "--state", "page,row,asked", "--screenshot", "tabs.png"],
+    );
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    assert_eq!(String::from_utf8(result.stdout).unwrap(), "page = Second\nrow = 2\nasked = 2\n");
+    let pixels = png::pixels(&fs::read(fixture.0.join("tabs.png")).unwrap());
+    let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 3..][..3];
+    // The page of the chosen tab, its accent, and the line under the others.
+    assert_eq!(at(160, 58), [0, 0xff, 0]);
+    assert_eq!(at(160, 39), [0x19, 0x64, 0x4f]);
+    assert_eq!(at(315, 39), [0x67, 0x77, 0x86]);
+    // The track, then the chosen tab on its second line.
+    assert_eq!(at(120, 154), [0xe5, 0xeb, 0xf0]);
+    assert_eq!(at(8, 154), [0xff, 0xff, 0xff]);
+}
+
 /// `bind:` writes any place a program can write: a field, an element, a record
 /// of an array or the component of an entity that can change or go away.
 #[test]

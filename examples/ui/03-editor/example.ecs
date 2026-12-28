@@ -138,10 +138,8 @@ app : Window {
                             value: "Choose a row in the table." tone: Muted
                             visibility: bind if empty { UiVisibility.Visible } else { UiVisibility.Collapsed }
                         }
-                        Tabs {
+                        Tabs(bind: tab) {
                             visibility: bind if empty { UiVisibility.Collapsed } else { UiVisibility.Visible }
-                            selected: bind tab
-                            on TabRequested(action) { tab = action.index; }
                             Tab {
                                 label: "Details"
                                 Text { value: bind stock_text tone: Muted }

@@ -192,19 +192,23 @@ static void ui_widget_prepare(ui_node *node)
             s->control.name = select->authored.control.name;
         break;
     }
-    case UI_WIDGET_TABS:
-        node->changed |= node->previous.widget.index != w.index;
+    case UI_WIDGET_TABS: {
+        bool restyled = node->previous.widget.variant != w.variant;
+        node->changed |= node->previous.widget.index != w.index || node->previous.widget.fitted != w.fitted || restyled;
+        node->widget_cascade |= restyled;
         for (unsigned i = 0; i < node->count; i++) {
             ui_node *tab = ui_child(node, i);
             if (tab->authored.widget.kind != UI_WIDGET_TAB)
                 eng_error("Tabs children must be Tab controls");
             tab->widget_index = i;
+            tab->widget_cascade |= restyled;
             if (tab->widget_selected != (i == w.index)) {
                 ui_widget_select(tab, i == w.index);
                 tab->widget_cascade = tab->changed = true;
             }
         }
         break;
+    }
     case UI_WIDGET_TAB: {
         ui_node *header = ui_widget_child(node, UI_WIDGET_TAB_TRIGGER);
         ui_node *content = ui_widget_child(node, UI_WIDGET_TAB_CONTENT);
@@ -350,39 +354,76 @@ static ui_extent ui_split_flow(ui_node *node, float width, float height, bool pl
     return (ui_extent){{limit[0], limit[1]}, 0};
 }
 
+static const ui_recipe_base *ui_tabs_band(const ui_node *tabs)
+{
+    return &ui_tabs_recipes(tabs->style.theme ? tabs->theme : tabs->inherited.theme, tabs)->base;
+}
+
+static ui_extent ui_tab_label(ui_node *tab, float width, float height)
+{
+    ui_node *trigger = ui_widget_child(tab, UI_WIDGET_TAB_TRIGGER);
+    return trigger ? ui_measure(trigger, width, height, -1) : (ui_extent){0};
+}
+
 static ui_extent ui_tabs_flow(ui_node *node, float width, float height, bool place)
 {
-    float gap = node->style.flex.gap[1];
-    float headers_width = 0, headers_height = 0, panel_width = 0, panel_height = 0;
-    for (unsigned i = 0; i < node->count; i++) {
-        ui_node *tab = ui_child(node, i);
-        ui_node *trigger = ui_widget_child(tab, UI_WIDGET_TAB_TRIGGER);
-        ui_node *panel = ui_widget_child(tab, UI_WIDGET_TAB_CONTENT);
-        if (!trigger || !panel)
-            continue;
-        ui_extent label = ui_measure(trigger, width, height, -1);
-        if (tab->tab_start != headers_width || tab->tab_width != label.v[0])
-            tab->dirty = true;
-        tab->tab_start = headers_width;
-        tab->tab_width = label.v[0];
-        headers_width += label.v[0] + gap;
-        headers_height = fmaxf(headers_height, label.v[1]);
-        if (tab->widget_selected) {
-            ui_extent content = ui_measure(panel, width, height, width);
-            panel_width = fmaxf(panel_width, content.v[0]);
-            panel_height = fmaxf(panel_height, content.v[1]);
+    const ui_recipe_base *band = ui_tabs_band(node);
+    ui_edges pad = band->padding;
+    float gap = ui_nn(band->gap), top = pad.v[0], widest = 0;
+    float room = width < 0 ? -1 : fmaxf(0, width - ui_sum(0, pad));
+    ui_extent page = {0};
+    for (unsigned i = 0; i < node->count;) {
+        // The tabs of one line.
+        unsigned end = i;
+        float used = 0, tall = 0;
+        for (; end < node->count; end++) {
+            ui_extent label = ui_tab_label(ui_child(node, end), width, height);
+            float next = used + (end > i ? gap : 0) + label.v[0];
+            if (end > i && room >= 0 && next > room + .01f)
+                break;
+            used = next;
+            tall = fmaxf(tall, label.v[1]);
         }
-    }
-    if (place) {
-        uint32_t clip = node->style.appearance.overflow ? (uint32_t)(node - ui_nodes) + 1 : node->box.clip;
-        for (unsigned i = 0; i < node->count; i++) {
+        float start = pad.v[3];
+        float extra = node->style.widget.fitted ? fmaxf(0, room - used) / (end - i) : 0;
+        top += i ? gap : 0;
+        for (; i < end; i++) {
             ui_node *tab = ui_child(node, i);
-            tab->dirty |= tab->tab_height != headers_height;
-            tab->tab_height = headers_height;
-            ui_place(tab, node->box.cx, node->box.cy, width, height, clip);
+            if (place) {
+                float slot[] = {start, top, ui_tab_label(tab, width, height).v[0] + extra, tall};
+                tab->dirty |= tab->tab_start != slot[0] || tab->tab_top != slot[1] ||
+                              tab->tab_width != slot[2] || tab->tab_height != slot[3];
+                tab->tab_start = slot[0];
+                tab->tab_top = slot[1];
+                tab->tab_width = slot[2];
+                tab->tab_height = slot[3];
+                start += slot[2] + gap;
+            }
+            ui_node *content = tab->widget_selected ? ui_widget_child(tab, UI_WIDGET_TAB_CONTENT) : NULL;
+            if (content)
+                page = ui_measure(content, width, height, width);
         }
+        top += tall;
+        widest = fmaxf(widest, used);
     }
-    return (ui_extent){{fmaxf(panel_width, fmaxf(0, headers_width - gap)), headers_height + node->style.flex.gap[0] + panel_height}, 0};
+    top += pad.v[2];
+    widest += ui_sum(0, pad);
+    if (place) {
+        // A line goes under the whole page, a track holds its tabs only.
+        float across = node->style.widget.fitted || !node->style.widget.variant ? width : fminf(widest, width);
+        if (node->tab_width != across || node->tab_height != top) {
+            node->tab_width = across;
+            node->tab_height = top;
+            for (unsigned i = 0; i < node->count; i++)
+                ui_child(node, i)->dirty = true;
+            ui_queue_paint(node);
+        }
+        uint32_t clip = node->style.appearance.overflow ? (uint32_t)(node - ui_nodes) + 1 : node->box.clip;
+        for (unsigned i = 0; i < node->count; i++)
+            ui_place(ui_child(node, i), node->box.cx, node->box.cy, width, height, clip);
+    }
+    return (ui_extent){{fmaxf(page.v[0], widest),
+                        top + (page.v[1] > 0 ? node->style.flex.gap[0] + page.v[1] : 0)}, 0};
 }
 
 static bool ui_widget_flow(ui_node *node, float width, float height, bool place, ui_extent *extent)
@@ -402,10 +443,10 @@ static bool ui_widget_flow(ui_node *node, float width, float height, bool place,
         if (!trigger || !panel)
             return false;
         if (place) {
-            ui_place(trigger, node->tab_start, 0, node->tab_width, node->tab_height, node->box.clip);
+            ui_place(trigger, node->tab_start, node->tab_top, node->tab_width, node->tab_height, node->box.clip);
             if (node->widget_selected) {
                 ui_node *tabs = ui_parent(node);
-                float top = node->tab_height + tabs->style.flex.gap[0];
+                float top = tabs->tab_height + tabs->style.flex.gap[0];
                 ui_place(panel, 0, top, width, fmaxf(0, height - top), node->box.clip);
             } else
                 ui_clear_layout(panel);

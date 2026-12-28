@@ -47,7 +47,8 @@ typedef struct {
     ui_theme *theme;
     char *strings[9];
     size_t lengths[9];
-    float split, tab_start, tab_width, tab_height;
+    // A tab in the band of its Tabs. On the Tabs, the size of the band.
+    float split, tab_start, tab_top, tab_width, tab_height;
     uint64_t selected_option;
     uint32_t widget_index, option_count;
     bool widget_hidden, widget_selected, widget_open, widget_initialized, widget_cascade;
@@ -149,6 +150,12 @@ static float ui_icon_size(const ui_style *s)
 {
     return s->has_icon ? ui_nn(s->icon_size) : 0;
 }
+// An icon before the text of the same node takes its place in the padding.
+static bool ui_leading_icon(const ui_node *n)
+{
+    return UI_ICON && UI_TEXT && n->style.icon && n->lengths[0] && ui_text_content(n);
+}
+enum { UI_LEADING_GAP = 6 };
 static float ui_clean(float x)
 {
     return isfinite(x) ? x : 0;
@@ -629,6 +636,7 @@ ENG_API void ui_set_theme(uint64_t id, bool builtin, const void *palette,
     memcpy(&theme->recipes, recipes, sizeof(theme->recipes));
 }
 
+static ui_node *ui_widget_ancestor(ui_node *, unsigned);
 enum {
     UI_WIDGET_NONE, UI_WIDGET_MODAL, UI_WIDGET_MODAL_TITLE, UI_WIDGET_TOOLTIP, UI_WIDGET_MENU,
     UI_WIDGET_MENU_ITEM, UI_WIDGET_SELECT, UI_WIDGET_SELECT_TRIGGER, UI_WIDGET_SELECT_POPUP,
@@ -636,8 +644,13 @@ enum {
     UI_WIDGET_SPLIT, UI_WIDGET_SPLIT_HANDLE, UI_WIDGET_TREE, UI_WIDGET_TREE_ITEM,
     UI_WIDGET_TREE_TRIGGER, UI_WIDGET_TREE_CONTENT, UI_WIDGET_TABLE, UI_WIDGET_TABLE_ROW
 };
-static const ui_recipe *ui_get_recipe(const ui_theme *theme, const ui_style *style)
+static const ui_recipe *ui_tabs_recipes(const ui_theme *theme, const ui_node *tabs)
 {
+    return theme->recipes.tabs + (tabs && tabs->authored.widget.variant ? 2 : 0);
+}
+static const ui_recipe *ui_get_recipe(const ui_theme *theme, ui_node *n)
+{
+    const ui_style *style = &n->style;
     const ui_recipes *styles = &theme->recipes;
     if (UI_WIDGETS) {
     switch (style->widget.kind) {
@@ -647,6 +660,7 @@ static const ui_recipe *ui_get_recipe(const ui_theme *theme, const ui_style *sty
     case UI_WIDGET_TOOLTIP: return &styles->tooltip;
     case UI_WIDGET_SPLIT_HANDLE: return &styles->divider;
     case UI_WIDGET_TABLE_ROW: return &styles->row;
+    case UI_WIDGET_TAB_TRIGGER: return ui_tabs_recipes(theme, ui_widget_ancestor(n, UI_WIDGET_TABS)) + 1;
     default: break;
     }
     }
@@ -810,7 +824,7 @@ static bool ui_prepare(ui_node *n, ui_inherited inherited, bool retheme)
     if (UI_WIDGETS) {
     ui_widget_prepare(n);
     }
-    const ui_recipe *recipe = ui_get_recipe(theme, s);
+    const ui_recipe *recipe = ui_get_recipe(theme, n);
     if (s->has_color) {
         inherited.has_explicit_color = true;
         inherited.explicit_color = s->fg;
@@ -896,12 +910,17 @@ static bool ui_prepare(ui_node *n, ui_inherited inherited, bool retheme)
         if (!active[i])
             continue;
         // What is chosen keeps its color under the mouse.
-        bool chosen = s->control.checked && recipe && (recipe->checked.mask & 1) && (i == 0 || i == 2);
+        bool chosen = (s->control.checked || (UI_WIDGETS && n->widget_selected)) && recipe && (recipe->checked.mask & 1) && (i == 0 || i == 2);
         if (states[i] && !chosen)
             ui_paint_override(n, *states[i]);
         ui_paint_override(n, s->states[i]);
     }
     n->color = s->has_color ? s->fg : inherited.color;
+    if (ui_leading_icon(n)) {
+        if (!(s->font.size > 0))
+            s->icon_size = font.size + 2;
+        s->space.padding.v[font.direction == 2 ? 1 : 3] += ui_icon_size(s) + UI_LEADING_GAP;
+    }
     for (int i = 0; i < 4; i++) {
         s->space.margin.v[i] = ui_clean(s->space.margin.v[i]);
         s->space.padding.v[i] = ui_nn(s->space.padding.v[i]);
