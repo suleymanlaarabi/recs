@@ -1,39 +1,25 @@
-//! The app without a window: events go in, shapes come out. With
-//! `FORGE_SHOTS=folder`, each step also leaves a picture.
+//! The app without a window: clicks and keys go in, elements come out. With
+//! `FORGE_SHOTS=folder`, each step also leaves a picture, drawn by the graphics card.
 mod common;
 use Step::*;
 use common::*;
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
-use forge::app::{App, Lang};
+use forge::app::{App, Assets, Lang};
 use forge::model::{Failure, Model};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext, MouseButton, Pixels, PlatformInput, Point, point, px};
 use serde_json::json;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 struct Screen {
-    ctx: egui::Context,
-    app: App,
-    events: Vec<Event>,
-    dropped: Vec<egui::DroppedFile>,
-    texts: Vec<(String, Rect)>,
-    shapes: Vec<egui::epaint::ClippedShape>,
-    images: HashMap<egui::TextureId, egui::ColorImage>,
-    start: Instant,
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    app: Entity<App>,
 }
 
-fn texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
-    match shape {
-        Shape::Text(text) => {
-            let rect = text.visual_bounding_rect();
-            if clip.intersects(rect) {
-                out.push((text.galley.text().to_owned(), rect.intersect(clip)));
-            }
-        }
-        Shape::Vec(list) => list.iter().for_each(|shape| texts(shape, clip, out)),
-        _ => {}
-    }
+fn shots() -> Option<PathBuf> {
+    std::env::var_os("FORGE_SHOTS").map(PathBuf::from)
 }
 
 impl Screen {
@@ -44,125 +30,108 @@ impl Screen {
             let actor = actor.clone();
             Box::new(move || Ok(Box::new(Actor(actor.clone())) as Box<dyn Model>)) as forge::session::Connect
         });
-        let ctx = egui::Context::default();
-        let app = App::new(&ctx, lang, state.to_owned(), source);
-        let screen = Self { ctx, app, events: vec![], dropped: vec![], texts: vec![], shapes: vec![], images: HashMap::new(), start: Instant::now() };
-        (screen, script)
+        let text = gpui_kit::platform::current_platform(true).text_system();
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(Assets), || match shots() {
+            Some(_) => gpui_kit::platform::current_headless_renderer(),
+            None => Ok(None),
+        });
+        cx.allow_parking();
+        let opened: Arc<Mutex<Option<(AnyWindowHandle, Entity<App>)>>> = Arc::default();
+        let place = opened.clone();
+        let state = state.to_owned();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            forge::app::init(cx);
+            let window = forge::app::window(None, lang, state, source, cx);
+            cx.spawn(async move |_| *place.lock().unwrap() = Some(window.await.unwrap())).detach();
+        });
+        cx.run_until_parked();
+        let (window, app) = opened.lock().unwrap().take().unwrap();
+        cx.simulate_window_scale_factor_change(window, 2.0);
+        (Self { cx, window, app }, script)
+    }
+
+    fn open(&mut self, game: &Path) {
+        let app = self.app.clone();
+        self.cx.update(|cx| app.update(cx, |app, cx| app.open(game, cx)));
     }
 
     fn frame(&mut self) {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
-            time: Some(self.start.elapsed().as_secs_f64()),
-            events: std::mem::take(&mut self.events),
-            dropped_files: std::mem::take(&mut self.dropped),
-            ..Default::default()
-        };
-        let output = self.ctx.clone().run(input, |ctx| self.app.show(ctx));
-        self.texts.clear();
-        for clipped in &output.shapes {
-            texts(&clipped.shape, clipped.clip_rect, &mut self.texts);
-        }
-        for (id, delta) in &output.textures_delta.set {
-            let egui::ImageData::Color(image) = &delta.image;
-            match delta.pos {
-                None => drop(self.images.insert(*id, (**image).clone())),
-                Some([x, y]) => {
-                    let whole = self.images.get_mut(id).unwrap();
-                    for row in 0..image.size[1] {
-                        let at = (y + row) * whole.size[0] + x;
-                        whole.pixels[at..at + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..][..image.size[0]]);
-                    }
-                }
-            }
-        }
-        self.shapes = output.shapes;
+        self.cx.advance_clock(Duration::from_millis(20));
+        self.cx.run_until_parked();
+        self.with(|window, cx| window.render_frame(cx));
     }
 
-    fn all(&self) -> String {
-        self.texts.iter().map(|(text, _)| format!("{text}\n")).collect()
+    fn with<R>(&mut self, work: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> R) -> R {
+        self.cx.update_window(self.window, |_, window, cx| work(window, cx)).unwrap()
     }
 
-    fn see(&mut self, text: &str) -> Pos2 {
-        let end = Instant::now() + Duration::from_secs(20);
-        loop {
-            self.frame();
-            let found = self.texts.iter().rev().find(|(shown, _)| shown == text).or_else(|| self.texts.iter().rev().find(|(shown, _)| shown.contains(text)));
-            if let Some((_, rect)) = found {
-                return rect.center();
-            }
-            assert!(Instant::now() < end, "`{text}` is not on the screen:\n{}", self.all());
+    /// The names of what is on the screen, with their centers.
+    fn all(&mut self) -> Vec<(String, Point<Pixels>)> {
+        self.with(|window, _| {
+            let named = |element: &gpui_kit::test::ElementSnapshot| element.label().map(|label| (label.to_owned(), element.bounds().center()));
+            window.elements().iter().filter(|element| element.visible()).filter_map(named).collect()
+        })
+    }
+
+    fn find(&mut self, text: &str) -> Option<Point<Pixels>> {
+        self.frame();
+        let all = self.all();
+        all.iter().rev().find(|(shown, _)| shown == text).or_else(|| all.iter().rev().find(|(shown, _)| shown.contains(text))).map(|(_, at)| *at)
+    }
+
+    fn wait(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(self) {
+            assert!(Instant::now() < end, "{what}:\n{:#?}", self.all());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn see(&mut self, text: &str) {
+        self.wait(&format!("`{text}` is not on the screen"), |screen| screen.find(text).is_some());
     }
 
     fn click(&mut self, text: &str) {
         self.see(text);
         // Let the layout rest before the pointer goes there.
-        let pos = self.see(text);
-        self.events.push(Event::PointerMoved(pos));
+        let at = self.find(text).unwrap();
+        self.with(|window, cx| {
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
         self.frame();
-        for pressed in [true, false] {
-            self.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+
+    fn key(&mut self, key: &str) {
+        self.with(|window, cx| window.press(key, cx));
+        self.frame();
+    }
+
+    fn write(&mut self, text: &str) {
+        self.with(|window, cx| window.input(text, cx));
+        self.frame();
+    }
+
+    fn drop(&mut self, files: &[&Path]) {
+        let paths = ExternalPaths(files.iter().map(|path| path.to_path_buf()).collect());
+        let position = point(px(700.0), px(300.0));
+        self.with(|window, cx| {
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+            window.render_frame(cx);
+            window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        });
+    }
+
+    fn shot(&mut self, name: &str) {
+        let Some(folder) = shots() else { return };
+        // Images and entrances take a few frames.
+        for _ in 0..30 {
             self.frame();
+            std::thread::sleep(Duration::from_millis(10));
         }
-        self.frame();
-    }
-
-    fn key(&mut self, modifiers: Modifiers, key: Key) {
-        for pressed in [true, false] {
-            self.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
-            self.frame();
-        }
-    }
-
-    fn write(&mut self, hint: &str, text: &str) {
-        self.click(hint);
-        self.events.push(Event::Text(text.into()));
-        self.frame();
-    }
-
-    /// Draw the triangles of the last frame without a graphics card.
-    fn shot(&self, name: &str) {
-        let Some(folder) = std::env::var_os("FORGE_SHOTS") else { return };
-        let (w, h) = (1200usize, 800usize);
-        let mut pixels = vec![[0f32; 3]; w * h];
-        for part in self.ctx.tessellate(self.shapes.clone(), 1.0) {
-            let egui::epaint::Primitive::Mesh(mesh) = part.primitive else { continue };
-            let Some(image) = self.images.get(&mesh.texture_id) else { continue };
-            for triangle in mesh.indices.chunks_exact(3) {
-                let v = [0, 1, 2].map(|i| mesh.vertices[triangle[i] as usize]);
-                let cross = |a: Pos2, b: Pos2, p: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-                let area = cross(v[0].pos, v[1].pos, v[2].pos);
-                if area == 0.0 {
-                    continue;
-                }
-                let bounds = Rect::from_points(&v.map(|v| v.pos)).intersect(part.clip_rect);
-                for y in bounds.top().max(0.0) as usize..(bounds.bottom().ceil().max(0.0) as usize).min(h) {
-                    for x in bounds.left().max(0.0) as usize..(bounds.right().ceil().max(0.0) as usize).min(w) {
-                        let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
-                        let k = [cross(v[1].pos, v[2].pos, p) / area, cross(v[2].pos, v[0].pos, p) / area, cross(v[0].pos, v[1].pos, p) / area];
-                        if !part.clip_rect.contains(p) || k.iter().any(|k| *k < 0.0) {
-                            continue;
-                        }
-                        let mix = |f: &dyn Fn(usize) -> f32| k[0] * f(0) + k[1] * f(1) + k[2] * f(2);
-                        let u = (mix(&|i| v[i].uv.x) * image.size[0] as f32).clamp(0.0, image.size[0] as f32 - 1.0) as usize;
-                        let t = (mix(&|i| v[i].uv.y) * image.size[1] as f32).clamp(0.0, image.size[1] as f32 - 1.0) as usize;
-                        let texel = image.pixels[t * image.size[0] + u].to_array();
-                        let color = |c: usize| mix(&|i| v[i].color.to_array()[c] as f32) * texel[c] as f32 / 65025.0;
-                        let alpha = color(3);
-                        for c in 0..3 {
-                            pixels[y * w + x][c] = pixels[y * w + x][c] * (1.0 - alpha) + color(c);
-                        }
-                    }
-                }
-            }
-        }
-        let bytes: Vec<u8> = pixels.iter().flatten().map(|c| (c * 255.0).clamp(0.0, 255.0) as u8).collect();
-        let file = std::fs::File::create(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
-        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.write_header().unwrap().write_image_data(&bytes).unwrap();
+        self.cx.capture_screenshot(self.window).unwrap().save(folder.join(format!("{name}.png"))).unwrap();
     }
 }
 
@@ -187,54 +156,52 @@ fn a_user_builds_plays_and_tunes_a_game() {
         Fail(Failure::PlanLimit),
     ];
     let (mut screen, script) = Screen::new(&home, Lang::Fr, steps);
-    screen.see("Nouveau jeu");
-    screen.see("Se connecter avec ChatGPT");
-    screen.shot("home");
-    screen.app.open(&game);
-    screen.write("Une fonction, une correction", "des pièces rouges");
-    screen.key(Modifiers::NONE, Key::Enter);
+    screen.see("Se connecter");
+    screen.see("Vue de dessus");
+    screen.shot("home-empty");
+    screen.open(&game);
+    screen.see("Demande");
+    screen.shot("game-empty");
+    screen.write("des pièces rouges");
+    screen.key("enter");
     screen.see("Stop");
     screen.see("Les pièces rouges valent trois points.");
     screen.see("Envoyer");
     screen.shot("accepted");
     screen.click("Voir le code");
-    screen.see("+ private struct Worth");
+    screen.see("Cacher le code");
     screen.shot("code");
     screen.click("Cacher le code");
 
-    // Play, point at the player, and send the object with a request.
-    screen.key(Modifiers::NONE, Key::F5);
+    // Play, hold, step, and point at an object.
+    screen.key("f5");
     screen.see("Pause");
-    screen.key(Modifiers::NONE, Key::F6);
-    screen.see("Un pas");
-    screen.key(Modifiers::NONE, Key::F6);
-    screen.click("Désigner");
-    screen.see("Clique dans le jeu");
-    screen.key(Modifiers::NONE, Key::F8);
-    screen.see("⌖ Désigner");
+    screen.key("f6");
+    screen.see("Continuer");
+    screen.shot("playing");
+    screen.key("f6");
+    screen.see("Pause");
+    screen.key("f8");
+    screen.key("f8");
 
     // A constant goes to the source, over the end of its slider.
-    screen.key(Modifiers::COMMAND, Key::Num2);
+    screen.key("ctrl-2");
     screen.see("REACH");
     screen.shot("tuning");
-    screen.click("0.8");
-    screen.key(Modifiers::COMMAND, Key::A);
-    screen.events.push(Event::Text("7.25".into()));
-    screen.frame();
-    screen.key(Modifiers::NONE, Key::Enter);
-    let end = Instant::now() + Duration::from_secs(10);
-    while !std::fs::read_to_string(game.join("coins.ecs")).unwrap().contains("REACH: f32 = 7.25") {
-        assert!(Instant::now() < end, "{}", screen.all());
+    screen.with(|window, cx| window.click("coins.REACH.0", cx));
+    screen.key("ctrl-a");
+    screen.write("7.25");
+    screen.key("enter");
+    let source = game.join("coins.ecs");
+    let has = |text: &str| std::fs::read_to_string(&source).unwrap().contains(text);
+    screen.wait("the constant is not written", |screen| {
         screen.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        has("REACH: f32 = 7.25")
+    });
     // The running game starts again with the value.
-    while screen.all().contains("Pause") {
-        assert!(Instant::now() < end, "{}", screen.all());
-        screen.frame();
-    }
+    screen.wait("the game did not start again", |screen| screen.find("Pause").is_none());
     screen.click("Fermer le jeu");
-    screen.see("▶ Jouer");
+    screen.see("Jouer");
 
     // A dropped file, then a wrong one.
     let (good_file, bad_file) = (home.join("My Coin.png"), home.join("x.mp3"));
@@ -242,37 +209,41 @@ fn a_user_builds_plays_and_tunes_a_game() {
     encoder.set_color(png::ColorType::Rgb);
     encoder.write_header().unwrap().write_image_data(&[1, 2, 3]).unwrap();
     std::fs::write(&bad_file, "x").unwrap();
-    screen.dropped = [good_file, bad_file].map(|path| egui::DroppedFile { path: Some(path), ..Default::default() }).into();
+    screen.drop(&[&good_file, &bad_file]);
     screen.see("Importé : assets/my_coin.png");
     screen.see("RECS reads sounds in WAV");
-    screen.key(Modifiers::COMMAND, Key::Num4);
+    screen.key("ctrl-4");
     screen.see("image, 1x1");
+    screen.shot("assets");
 
     // The plan limit pauses the next request, undo returns.
-    screen.write("Une fonction, une correction", "encore");
+    screen.click("Demande");
+    screen.write("encore");
     screen.click("Envoyer");
-    screen.see("En pause : la limite de ton abonnement");
+    screen.see("la limite de ton abonnement");
     screen.shot("paused");
-    screen.click("Abandonner ce travail");
-    screen.key(Modifiers::COMMAND, Key::Num3);
-    screen.see("Modifié à la main");
+    screen.click("Abandonner");
+    screen.key("ctrl-3");
+    screen.see("REACH 7.25");
     screen.shot("history");
-    screen.key(Modifiers::COMMAND | Modifiers::ALT, Key::Z);
+    screen.see("Envoyer");
+    screen.key("ctrl-alt-z");
     screen.see("Le jeu est revenu à");
+    screen.see("Envoyer");
     // The imported file is undone first, then the constant.
-    screen.key(Modifiers::COMMAND | Modifiers::ALT, Key::Z);
-    let end = Instant::now() + Duration::from_secs(10);
-    while std::fs::read_to_string(game.join("coins.ecs")).unwrap().contains("7.25") {
-        assert!(Instant::now() < end, "{}", screen.all());
+    screen.key("ctrl-alt-z");
+    screen.wait("the constant did not return", |screen| {
         screen.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        !has("7.25")
+    });
     assert!(script.lock().unwrap().is_empty());
 
     // The conversation is still there after a restart.
     drop(screen);
     let (mut screen, _) = Screen::new(&home, Lang::En, vec![]);
     let name = game.file_name().unwrap().to_string_lossy().into_owned();
+    screen.see(&name);
+    screen.shot("home");
     screen.click(&name);
     screen.see("Les pièces rouges valent trois points.");
     screen.see("Send");
@@ -293,18 +264,45 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
         long["tasks"].as_array_mut().unwrap().push(task);
     }
     let (mut screen, _) = Screen::new(&home, Lang::En, vec![Say(long), Fail(Failure::Cancelled)]);
-    screen.app.open(&game);
+    screen.open(&game);
     screen.see("Send");
-    screen.click("▶ Play");
-    screen.see("The game stopped:");
+    screen.click("Play");
     screen.see("coins.ecs");
     screen.shot("crash");
     screen.click("Fix");
     screen.see("Fix this error of the running game:");
     screen.see("How many points?");
+    screen.shot("question");
     screen.click("Answer");
     screen.see("Third task");
     screen.shot("plan");
     screen.click("Start");
-    screen.see("Paused: stopped");
+    screen.see("stopped");
+}
+
+/// The time of a frame with a long conversation. Run it with `--ignored`.
+#[test]
+#[ignore = "a measurement"]
+fn a_frame_is_short() {
+    let home = folder("speed");
+    let game = game("speed");
+    let (mut screen, _) = Screen::new(&home, Lang::En, vec![]);
+    let time = |screen: &mut Screen, name: &str| {
+        for _ in 0..20 {
+            screen.frame();
+        }
+        let mut times: Vec<_> = (0..200).map(|_| {
+            let start = Instant::now();
+            screen.with(|window, cx| window.render_frame(cx));
+            start.elapsed()
+        }).collect();
+        times.sort();
+        println!("{name}: median {:?}, slowest of 100 {:?}", times[100], times[198]);
+    };
+    time(&mut screen, "home");
+    screen.open(&game);
+    screen.see("Send");
+    time(&mut screen, "tasks");
+    screen.key("ctrl-2");
+    time(&mut screen, "tuning");
 }

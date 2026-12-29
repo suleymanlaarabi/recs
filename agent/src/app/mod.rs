@@ -1,28 +1,35 @@
 //! The desktop app. It draws and sends commands: the compiler, the model, the
 //! disk and the game work in other threads.
-mod browser;
+mod chat;
 mod home;
 mod project;
+mod side;
+mod theme;
 
 use crate::auth::{Auth, AuthError, Endpoints, open_browser, state_folder};
 use crate::draft::History;
-use crate::export::Target;
 use crate::model::{Client, Failure, Model};
 use crate::session::{Connect, Session};
 use crate::tuning::{self, Tuning};
 use crate::world::World;
-use browser::{Browser, Purpose};
-use eframe::egui::{self, Color32, ColorImage, Key, KeyboardShortcut, Modifiers, RichText};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex, window_corner_radii};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, ClipboardItem, Context, Decorations, Entity, ExternalPaths, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
+    Task, Window, WindowBounds, WindowButton, WindowButtonLayout, WindowDecorations, WindowOptions, actions, div, px, size,
+};
 use project::Project;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use theme::IconName;
 
-pub const GOOD: Color32 = Color32::from_rgb(0x4a, 0xc2, 0x7a);
-pub const BAD: Color32 = Color32::from_rgb(0xe8, 0x5d, 0x5d);
-pub const ACCENT: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x3c);
+pub use theme::Assets;
 
 /// The language of the interface. Both texts stand side by side in the code.
 #[derive(Clone, Copy, PartialEq)]
@@ -57,34 +64,37 @@ impl Lang {
     }
 }
 
-const fn keys(modifiers: Modifiers, key: Key) -> KeyboardShortcut {
-    KeyboardShortcut::new(modifiers, key)
-}
+actions!(forge, [
+    Play, Hold, Step, Pick, Stop, Undo, Redo, Approve, Resume, Fix, Import, Export, Open, Games, ShowTasks, ShowTuning, ShowHistory, ShowAssets
+]);
 
-pub const PLAY: KeyboardShortcut = keys(Modifiers::NONE, Key::F5);
-pub const PAUSE: KeyboardShortcut = keys(Modifiers::NONE, Key::F6);
-pub const STEP: KeyboardShortcut = keys(Modifiers::NONE, Key::F7);
-pub const PICK: KeyboardShortcut = keys(Modifiers::NONE, Key::F8);
-pub const STOP: KeyboardShortcut = keys(Modifiers::NONE, Key::Escape);
-// Ctrl+Z stays with the text that the user writes.
-pub const UNDO: KeyboardShortcut = keys(Modifiers::COMMAND.plus(Modifiers::ALT), Key::Z);
-pub const REDO: KeyboardShortcut = keys(Modifiers::COMMAND.plus(Modifiers::ALT), Key::Y);
-pub const APPROVE: KeyboardShortcut = keys(Modifiers::COMMAND, Key::Enter);
-pub const RESUME: KeyboardShortcut = keys(Modifiers::COMMAND, Key::R);
-pub const FIX: KeyboardShortcut = keys(Modifiers::COMMAND, Key::F);
-pub const IMPORT: KeyboardShortcut = keys(Modifiers::COMMAND, Key::I);
-pub const EXPORT: KeyboardShortcut = keys(Modifiers::COMMAND, Key::E);
-pub const OPEN: KeyboardShortcut = keys(Modifiers::COMMAND, Key::O);
-pub const HOME: KeyboardShortcut = keys(Modifiers::COMMAND, Key::H);
-pub const TABS: [KeyboardShortcut; 4] =
-    [keys(Modifiers::COMMAND, Key::Num1), keys(Modifiers::COMMAND, Key::Num2), keys(Modifiers::COMMAND, Key::Num3), keys(Modifiers::COMMAND, Key::Num4)];
+/// Where the shortcuts work. The tooltips read them from here.
+pub const KEYS: Option<&str> = Some("Forge");
 
-/// A button with its shortcut in the tooltip. The shortcut works when the
-/// button is enabled.
-pub fn action(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>, shortcut: KeyboardShortcut) -> bool {
-    let on = on && ui.is_enabled();
-    let button = ui.add_enabled(on, egui::Button::new(text)).on_hover_text(ui.ctx().format_shortcut(&shortcut));
-    button.clicked() || on && ui.input_mut(|input| input.consume_shortcut(&shortcut))
+/// Call it once, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    theme::init(cx);
+    cx.bind_keys([
+        KeyBinding::new("f5", Play, KEYS),
+        KeyBinding::new("f6", Hold, KEYS),
+        KeyBinding::new("f7", Step, KEYS),
+        KeyBinding::new("f8", Pick, KEYS),
+        KeyBinding::new("escape", Stop, KEYS),
+        // Ctrl+Z stays with the text that the user writes.
+        KeyBinding::new("ctrl-alt-z", Undo, KEYS),
+        KeyBinding::new("ctrl-alt-y", Redo, KEYS),
+        KeyBinding::new("ctrl-enter", Approve, KEYS),
+        KeyBinding::new("ctrl-r", Resume, KEYS),
+        KeyBinding::new("ctrl-f", Fix, KEYS),
+        KeyBinding::new("ctrl-i", Import, KEYS),
+        KeyBinding::new("ctrl-e", Export, KEYS),
+        KeyBinding::new("ctrl-o", Open, KEYS),
+        KeyBinding::new("ctrl-h", Games, KEYS),
+        KeyBinding::new("ctrl-1", ShowTasks, KEYS),
+        KeyBinding::new("ctrl-2", ShowTuning, KEYS),
+        KeyBinding::new("ctrl-3", ShowHistory, KEYS),
+        KeyBinding::new("ctrl-4", ShowAssets, KEYS),
+    ]);
 }
 
 /// What the disk knows about a game.
@@ -111,10 +121,13 @@ pub enum Message {
     Shelf(Box<Shelf>),
     Tuned(Result<(), String>, Box<Shelf>),
     Imported(Vec<Result<String, String>>, Box<Shelf>),
-    /// Lines of the difference of a task, with their mark.
-    Code(usize, Vec<(char, String)>),
-    Picture(String, Option<ColorImage>),
+    /// What a task changed, as a patch.
+    Code(usize, String),
+    /// An image of the history, at a width.
+    Picture(String, u32, Option<Arc<Image>>),
     Exported(Result<PathBuf, String>),
+    /// The latest image of a recent game, and when it changed.
+    Cover(PathBuf, u64, Option<Arc<Image>>),
     Address(String),
     SignedIn(Result<(), AuthError>),
     SignedOut(Result<bool, AuthError>),
@@ -125,22 +138,29 @@ pub enum Message {
 pub struct Jobs {
     out: Sender<(u64, Message)>,
     queue: Sender<Box<dyn FnOnce() + Send>>,
-    pub ctx: egui::Context,
+    /// Holds one wake at most: many answers cost one frame.
+    bell: async_channel::Sender<()>,
     /// Answers for a game that was closed are dropped.
     pub serial: u64,
 }
 
 impl Jobs {
-    fn new(ctx: egui::Context) -> (Self, Receiver<(u64, Message)>) {
+    fn new() -> (Self, Receiver<(u64, Message)>, async_channel::Receiver<()>) {
         let (out, inbox) = channel();
         let (queue, jobs) = channel::<Box<dyn FnOnce() + Send>>();
+        let (bell, rings) = async_channel::bounded(1);
         std::thread::spawn(move || jobs.iter().for_each(|job| job()));
-        (Self { out, queue, ctx, serial: 0 }, inbox)
+        (Self { out, queue, bell, serial: 0 }, inbox, rings)
+    }
+
+    /// Something waits for the drawing thread.
+    pub fn wake(&self) {
+        let _ = self.bell.try_send(());
     }
 
     pub fn say(&self, message: Message) {
         let _ = self.out.send((self.serial, message));
-        self.ctx.request_repaint();
+        self.wake();
     }
 
     /// One after the other, in the order of the calls.
@@ -166,88 +186,139 @@ struct Login {
     address: String,
 }
 
+/// A game that the user opened before.
+struct Recent {
+    path: PathBuf,
+    name: String,
+    there: bool,
+    time: u64,
+    cover: Option<Arc<Image>>,
+}
+
+impl Recent {
+    fn new(path: PathBuf) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Self { there: path.join(crate::world::ENTRY).is_file(), path, name, time: 0, cover: None }
+    }
+}
+
 pub struct App {
     lang: Lang,
     state: PathBuf,
     source: Source,
     jobs: Jobs,
     inbox: Receiver<(u64, Message)>,
+    focus: FocusHandle,
     signed_in: bool,
     account: Option<String>,
     login: Option<Login>,
-    recent: Vec<PathBuf>,
+    recent: Vec<Recent>,
     home: home::Home,
-    browser: Option<Browser>,
-    opening: bool,
+    opening: Option<PathBuf>,
     /// The first request of a new game.
     first: Option<String>,
-    project: Option<Project>,
-    notice: Option<String>,
+    project: Option<Entity<Project>>,
+    _listen: Task<()>,
 }
 
 fn auth(state: &Path) -> Auth {
     Auth::new(state.to_owned(), Endpoints::default())
 }
 
-pub fn picture(png: &[u8]) -> Option<ColorImage> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().ok()?;
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut pixels).ok()?;
-    let size = [info.width as usize, info.height as usize];
-    pixels.truncate(info.buffer_size());
-    if info.color_type.samples() == 2 {
-        pixels = pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect();
-    }
-    Some(ColorImage::from_rgba_unmultiplied(size, &pixels))
+/// A PNG that the drawing thread decodes in the background. `width`: in
+/// pixels, so that a small view does not keep a large image.
+pub fn picture(png: &[u8], width: u32) -> Option<Arc<Image>> {
+    let png = crate::tools::run::shrink(png, width).ok()?;
+    Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+}
+
+/// Ask the desktop for files or a folder.
+pub fn choose<V: 'static>(
+    files: bool, window: &Window, cx: &mut Context<V>, then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
+) {
+    let answer = cx.prompt_for_paths(PathPromptOptions { files, directories: !files, multiple: files, prompt: None });
+    cx.spawn_in(window, async move |view, cx| {
+        let Ok(answer) = answer.await else { return };
+        let _ = view.update_in(cx, |view, window, cx| match answer {
+            Ok(Some(paths)) if !paths.is_empty() => then(view, paths, window, cx),
+            Ok(_) => {}
+            Err(why) => window.push_notification(Notification::error(why.to_string()), cx),
+        });
+    })
+    .detach();
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, lang: Lang, state: PathBuf, source: Source) -> Self {
-        ctx.set_theme(egui::Theme::Dark);
-        ctx.all_styles_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            style.spacing.button_padding = egui::vec2(10.0, 5.0);
-            for (_, font) in &mut style.text_styles {
-                font.size *= 1.1;
+    pub fn new(lang: Lang, state: PathBuf, source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (jobs, inbox, rings) = Jobs::new();
+        let listen = cx.spawn_in(window, async move |app, cx| {
+            while rings.recv().await.is_ok() {
+                if app.update_in(cx, |app: &mut Self, window, cx| app.receive(window, cx)).is_err() {
+                    return;
+                }
             }
-            style.visuals.selection.bg_fill = Color32::from_rgb(0x8a, 0x55, 0x12);
-            style.visuals.hyperlink_color = ACCENT;
         });
-        let (jobs, inbox) = Jobs::new(ctx.clone());
         let saved: Value = std::fs::read(state.join("app.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
-        let recent = saved["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+        let recent = saved["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|path| Recent::new(path.into())).collect();
         let auth = auth(&state);
-        Self {
-            lang, source, jobs, inbox, signed_in: auth.signed_in(), account: auth.account(), login: None, recent,
-            home: home::Home::default(), browser: None, opening: false, first: None, project: None, notice: None, state,
-        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let app = Self {
+            lang, source, jobs, inbox, focus, signed_in: auth.signed_in(), account: auth.account(), login: None, recent,
+            home: home::Home::new(lang, window, cx), opening: None, first: None, project: None, state, _listen: listen,
+        };
+        app.covers();
+        app
     }
 
-    pub fn open(&mut self, game: &Path) {
-        self.close();
-        self.opening = true;
+    /// Read the images of the recent games.
+    fn covers(&self) {
+        let games: Vec<_> = self.recent.iter().filter(|game| game.there).map(|game| game.path.clone()).collect();
+        self.jobs.thread(move |jobs| {
+            let mut last = None;
+            for game in games {
+                let history = History::open(&game);
+                let time = history.entries.last().map_or(0, |entry| entry.time);
+                let image = history.entries.iter().rev().find_map(|entry| history.image(entry.images.first()?).ok());
+                if let Some(message) = last.replace(Message::Cover(game, time, image.and_then(|png| picture(&png, 640)))) {
+                    jobs.say(message);
+                }
+            }
+            last.unwrap_or(Message::Cover(PathBuf::new(), 0, None))
+        });
+    }
+
+    fn fail(&self, why: impl Into<gpui_kit::SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::error(why).autohide(false), cx);
+    }
+
+    pub fn open(&mut self, game: &Path, cx: &mut Context<Self>) {
+        self.close(cx);
+        self.opening = Some(game.to_owned());
         let (game, connect) = (game.to_owned(), (self.source)());
         self.jobs.thread(move |jobs| {
-            let ctx = jobs.ctx.clone();
-            let opened = Session::open(&game, connect, false, move || ctx.request_repaint());
+            let bell = jobs.clone();
+            let opened = Session::open(&game, connect, false, move || bell.wake());
             let root = game.canonicalize().unwrap_or(game);
             Message::Opened(Box::new(opened.map(|session| {
                 let shelf = Shelf::read(&root);
                 (root, session, shelf)
             })))
         });
+        cx.notify();
     }
 
     /// The work of the agent stops and can resume later.
-    fn close(&mut self) {
+    fn close(&mut self, cx: &mut Context<Self>) {
         self.jobs.serial += 1;
-        self.opening = false;
-        self.project = None;
+        self.opening = None;
+        if self.project.take().is_some() {
+            self.covers();
+        }
+        cx.notify();
     }
 
-    fn sign_in(&mut self) {
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
         let stop = Arc::new(AtomicBool::new(false));
         self.login = Some(Login { stop: stop.clone(), address: String::new() });
         let state = self.state.clone();
@@ -258,12 +329,13 @@ impl App {
             };
             Message::SignedIn(auth(&state).login(show, &stop))
         });
+        cx.notify();
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok((serial, message)) = self.inbox.try_recv() {
             match message {
-                // The account does not depend on the game.
+                // The account and the covers do not depend on the game.
                 Message::Address(url) => {
                     if let Some(login) = &mut self.login {
                         login.address = url;
@@ -272,51 +344,60 @@ impl App {
                 Message::SignedIn(result) => {
                     self.login = None;
                     match result {
-                        Ok(()) => self.notice = None,
-                        Err(AuthError::Cancelled) => {}
-                        Err(why) => self.notice = Some(self.lang.failure(&match why {
-                            AuthError::Network(why) => Failure::Network(why),
-                            why => Failure::Other(why.to_string()),
-                        })),
+                        Ok(()) | Err(AuthError::Cancelled) => {}
+                        Err(AuthError::Network(why)) => self.fail(self.lang.failure(&Failure::Network(why)), window, cx),
+                        Err(why) => self.fail(why.to_string(), window, cx),
                     }
                     self.account();
                 }
                 Message::SignedOut(result) => {
                     self.account();
-                    self.notice = match result {
-                        Ok(true) => None,
-                        Ok(false) => Some(self.lang.t(
+                    match result {
+                        Ok(true) => {}
+                        Ok(false) => self.fail(self.lang.t(
                             "Signed out here, but OpenAI did not confirm. You can disconnect RECS Forge in the settings of ChatGPT.",
                             "Déconnecté ici, mais OpenAI n'a pas confirmé. Tu peux déconnecter RECS Forge dans les réglages de ChatGPT.",
-                        ).into()),
-                        Err(why) => Some(why.to_string()),
-                    };
+                        ), window, cx),
+                        Err(why) => self.fail(why.to_string(), window, cx),
+                    }
+                }
+                Message::Cover(path, time, cover) => {
+                    if let Some(game) = self.recent.iter_mut().find(|game| game.path == path) {
+                        (game.time, game.cover) = (time, cover);
+                    }
                 }
                 _ if serial != self.jobs.serial => {}
                 Message::Opened(result) => {
-                    self.opening = false;
+                    self.opening = None;
                     match *result {
                         Ok((root, session, shelf)) => {
-                            self.remember(&root);
-                            let mut project = Project::new(root, session, shelf, self.jobs.clone(), self.lang);
-                            if let Some(first) = self.first.take() {
-                                project.request(first);
+                            self.remember(&root, window, cx);
+                            let (jobs, lang, first) = (self.jobs.clone(), self.lang, self.first.take());
+                            let project = cx.new(|cx| Project::new(root, session, shelf, jobs, lang, window, cx));
+                            // The title bar shows the state of the game.
+                            cx.observe(&project, |_, _, cx| cx.notify()).detach();
+                            if let Some(first) = first {
+                                project.update(cx, |project, cx| project.request(first, cx));
                             }
                             self.project = Some(project);
                         }
                         Err(why) => {
                             self.first = None;
-                            self.notice = Some(why);
+                            self.fail(why, window, cx);
                         }
                     }
                 }
                 message => {
-                    if let Some(project) = &mut self.project {
-                        project.receive(message);
+                    if let Some(project) = &self.project {
+                        project.update(cx, |project, cx| project.receive(message, window, cx));
                     }
                 }
             }
         }
+        if let Some(project) = &self.project {
+            project.update(cx, |project, cx| project.listen(window, cx));
+        }
+        cx.notify();
     }
 
     fn account(&mut self) {
@@ -325,130 +406,162 @@ impl App {
         self.account = auth.account();
     }
 
-    fn remember(&mut self, game: &Path) {
-        self.recent.retain(|path| path != game);
-        self.recent.insert(0, game.to_owned());
-        let list: Vec<_> = self.recent.iter().filter_map(|path| path.to_str()).collect();
+    fn remember(&mut self, game: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent.retain(|recent| recent.path != game);
+        self.recent.insert(0, Recent::new(game.to_owned()));
+        let list: Vec<_> = self.recent.iter().filter_map(|recent| recent.path.to_str()).collect();
         if let Err(e) = crate::draft::write(&self.state.join("app.json"), json!({"recent": list}).to_string().as_bytes()) {
-            self.notice = Some(e.to_string());
+            self.fail(e.to_string(), window, cx);
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) {
-        self.receive();
-        self.bar(ctx);
-        if let Some(text) = self.notice.clone() {
-            egui::TopBottomPanel::top("notice").show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("✖").clicked() {
-                        self.notice = None;
-                    }
-                    ui.label(text);
-                });
-            });
-        }
-        let blocked = self.browser.is_some();
-        match &mut self.project {
-            Some(project) => {
-                let asked = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
-                if !asked.is_empty() {
-                    project.import(asked);
-                }
-                project.show(ctx, blocked);
-                if let Some(purpose) = project.browse.take() {
-                    self.browser = Some(Browser::new(purpose));
-                }
-            }
-            None => self.home(ctx),
-        }
-        self.browse(ctx);
+    fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        choose(false, window, cx, |app, paths, _, cx| app.open(&paths[0], cx));
     }
 
-    fn bar(&mut self, ctx: &egui::Context) {
+    fn bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
-        egui::TopBottomPanel::top("bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("RECS Forge").strong().color(ACCENT));
-                if self.project.is_some() && action(ui, true, lang.t("Games", "Jeux"), HOME) {
-                    self.close();
-                }
-                if action(ui, true, lang.t("Open…", "Ouvrir…"), OPEN) {
-                    self.browser = Some(Browser::new(Purpose::Open));
-                }
-                if let Some(project) = &self.project {
-                    ui.label(RichText::new(project.name()).strong()).on_hover_text(project.root.display().to_string());
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(login) = &self.login {
-                        if ui.button(lang.t("Cancel", "Annuler")).clicked() {
-                            login.stop.store(true, Ordering::Relaxed);
-                        }
-                        if !login.address.is_empty() && ui.button(lang.t("Copy the address", "Copier l'adresse")).clicked() {
-                            ui.ctx().copy_text(login.address.clone());
-                        }
-                        ui.label(lang.t("Finish in your browser", "Termine dans ton navigateur"));
-                        ui.spinner();
-                    } else if self.signed_in {
-                        let name = self.account.clone().unwrap_or_else(|| "ChatGPT".into());
-                        ui.menu_button(name, |ui| {
-                            if ui.button(lang.t("Sign out", "Se déconnecter")).clicked() {
-                                let state = self.state.clone();
-                                self.jobs.thread(move |_| Message::SignedOut(auth(&state).logout()));
-                                ui.close();
-                            }
-                        });
-                    } else if ui.button(RichText::new(lang.t("Sign in with ChatGPT", "Se connecter avec ChatGPT")).strong()).clicked() {
-                        self.sign_in();
-                    }
-                });
-            });
-        });
+        let open = theme::tool("open", IconName::FolderOpen, "").tooltip_with_action(lang.t("Open a game", "Ouvrir un jeu"), &Open, KEYS);
+        let open = open.on_click(cx.listener(|app, _, window, cx| app.ask_open(window, cx)));
+        let (left, center, right) = match &self.project {
+            None => (h_flex(), None, h_flex().child(open)),
+            Some(project) => {
+                let games = theme::tool("games", IconName::House, "").tooltip_with_action(lang.t("Games", "Jeux"), &Games, KEYS);
+                let name = project.read(cx).name();
+                let left = h_flex().gap_2().child(games.on_click(cx.listener(|app, _, _, cx| app.close(cx))));
+                let left = left.child(theme::title(name, 14.0));
+                let (transport, export) = project.update(cx, |project, cx| (project.transport(cx), project.exporter(cx)));
+                (left, Some(transport), h_flex().child(export))
+            }
+        };
+        // The bar takes its height from here, and the frame of the window its color.
+        TitleBar::new().window_controls(false).h(px(theme::BAR)).pl_3().bg(cx.theme().title_bar).border_0().child(
+            h_flex().size_full().gap_3().pr_2()
+                .child(left.flex_1().min_w_0())
+                .children(center)
+                .child(right.flex_1().justify_end().gap_1().child(self.person(cx)).children(controls(self.lang, window, cx))),
+        )
     }
 
-    fn browse(&mut self, ctx: &egui::Context) {
-        let Some(browser) = &mut self.browser else { return };
-        let Some(choice) = browser.show(ctx, self.lang) else { return };
-        let purpose = browser.purpose;
-        self.browser = None;
-        let Some(path) = choice else { return };
-        match purpose {
-            Purpose::Open => self.open(&path),
-            Purpose::Place => self.home.place = path.display().to_string(),
-            Purpose::Import => {
-                if let Some(project) = &mut self.project {
-                    project.import(vec![path]);
-                }
-            }
-            Purpose::Linux | Purpose::Web => {
-                if let Some(project) = &mut self.project {
-                    project.export(path, if purpose == Purpose::Web { Target::Web } else { Target::Linux });
-                }
-            }
+    fn person(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        if let Some(login) = &self.login {
+            let (stop, address) = (login.stop.clone(), login.address.clone());
+            let row = h_flex().gap_1().child(gpui_kit::component::spinner::Spinner::new().small()).child(theme::muted(lang.t("In your browser", "Dans ton navigateur"), cx));
+            let copy = theme::tool("copy-address", IconName::Copy, lang.t("Copy the address", "Copier l'adresse")).small();
+            let row = row.when(!address.is_empty(), |row| row.child(copy.on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))));
+            let cancel = theme::tool("cancel-login", IconName::X, lang.t("Cancel", "Annuler")).small();
+            return row.child(cancel.on_click(move |_, _, _| stop.store(true, Ordering::Relaxed))).into_any_element();
         }
+        if !self.signed_in {
+            let button = Button::new("sign-in").small().icon(gpui_kit::component::Icon::new(IconName::LogIn)).label(lang.t("Sign in", "Se connecter"));
+            let button = button.tooltip(lang.t("With your ChatGPT account", "Avec ton compte ChatGPT"));
+            return button.on_click(cx.listener(|app, _, _, cx| app.sign_in(cx))).into_any_element();
+        }
+        let name = self.account.clone().unwrap_or_else(|| "ChatGPT".into());
+        let letter = name.chars().next().unwrap_or('C').to_uppercase().to_string();
+        let app = cx.weak_entity();
+        Button::new("account").ghost().accessibility_label(name.clone())
+            .child(h_flex().size(px(24.0)).justify_center().rounded_full().bg(cx.theme().accent).text_xs().child(letter))
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                let app = app.clone();
+                let leave = PopupMenuItem::new(lang.t("Sign out", "Se déconnecter")).icon(gpui_kit::component::Icon::new(IconName::LogOut));
+                menu.label(name.clone()).item(leave.on_click(move |_, _, cx| {
+                    let _ = app.update(cx, |app, _| {
+                        let state = app.state.clone();
+                        app.jobs.thread(move |_| Message::SignedOut(auth(&state).logout()));
+                    });
+                }))
+            })
+            .into_any_element()
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.show(ctx);
+impl Render for App {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Without a focus, no shortcut would reach the app.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        let corners = window_corner_radii(window, cx);
+        let body = match &self.project {
+            Some(project) => project.clone().into_any_element(),
+            None => self.home(window, cx).into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .key_context("Forge")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|app, _: &Open, window, cx| app.ask_open(window, cx)))
+            .on_action(cx.listener(|app, _: &Games, _, cx| if app.project.is_some() { app.close(cx) }))
+            .on_drop(cx.listener(|app, files: &ExternalPaths, _, cx| {
+                if let Some(project) = &app.project {
+                    project.update(cx, |project, _| project.import(files.paths().to_vec()));
+                }
+            }))
+            .bg(cx.theme().title_bar)
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .text_color(cx.theme().foreground)
+            .child(self.bar(window, cx))
+            .child(div().flex_1().min_h_0().w_full().child(body))
     }
+}
+
+/// The buttons of the window, those that the desktop wants. They look like the
+/// other icons of the bar.
+fn controls(lang: Lang, window: &Window, cx: &Context<App>) -> Option<AnyElement> {
+    let Decorations::Client { .. } = window.window_decorations() else { return None };
+    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let can = window.window_controls();
+    let buttons = layout.left.into_iter().chain(layout.right).flatten().filter_map(|button| match button {
+        WindowButton::Minimize => can.minimize.then(|| {
+            theme::tool("minimize", IconName::Minus, lang.t("Minimize", "Réduire")).small().on_click(|_, window, _| window.minimize_window())
+        }),
+        WindowButton::Maximize => can.maximize.then(|| {
+            let (icon, name) = if window.is_maximized() { (IconName::Minimize2, lang.t("Restore", "Restaurer")) } else { (IconName::Maximize2, lang.t("Maximize", "Agrandir")) };
+            theme::tool("maximize", icon, name).small().on_click(|_, window, _| window.zoom_window())
+        }),
+        WindowButton::Close => Some(theme::tool("close-window", IconName::X, lang.t("Close the window", "Fermer la fenêtre")).small().on_click(|_, window, _| window.remove_window())),
+    });
+    let rule = div().w(px(1.0)).h(px(16.0)).mx_1().bg(cx.theme().border);
+    Some(h_flex().flex_none().gap_1().child(rule).children(buttons).into_any_element())
+}
+
+/// Open the window. Tests open the same one without a screen.
+pub fn window(
+    game: Option<PathBuf>, lang: Lang, state: PathBuf, source: Source, cx: &mut gpui_kit::App,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<App>)>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1240.0), px(820.0)), cx)),
+        window_min_size: Some(size(px(860.0), px(560.0))),
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some("recs-forge".into()),
+        ..TitleBar::window_options()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("RECS Forge");
+        cx.new(|cx| {
+            let mut app = App::new(lang, state, source, window, cx);
+            if let Some(game) = game {
+                app.open(&game, cx);
+            }
+            app
+        })
+    })
 }
 
 pub fn run(game: Option<&Path>) -> Result<(), String> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("RECS Forge").with_app_id("recs-forge").with_inner_size([1200.0, 800.0]),
-        ..Default::default()
-    };
     let game = game.map(Path::to_owned);
-    eframe::run_native("RECS Forge", options, Box::new(move |cc| {
-        let source: Source = Box::new(|| {
-            Box::new(|| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default())?) as Box<dyn Model>))
-        });
-        let mut app = App::new(&cc.egui_ctx, Lang::system(), state_folder(), source);
-        if let Some(game) = &game {
-            app.open(game);
-        }
-        Ok(Box::new(app))
-    }))
-    .map_err(|e| format!("cannot open the window: {e}"))
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        let source: Source = Box::new(|| Box::new(|| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default())?) as Box<dyn Model>)));
+        window(game, Lang::system(), state_folder(), source, cx).detach_and_log_err(cx);
+        cx.activate(true);
+    });
+    Ok(())
 }

@@ -29,7 +29,7 @@ Every decision needed to build v1 is in this document. A result that contradicts
 | Model | `gpt-6.1-terra` | Chosen by the user. It is in the Codex catalog of the account |
 | Account | Sign in with ChatGPT, plan usage | No API key, no separate bill |
 | Agent loop | Ours, on the Responses API | `codex app-server` is experimental and adds its own tools and context |
-| Interface | `egui` with `eframe` | One Rust process, no web stack |
+| Interface | GPUI with [GPUI Kit](https://gpui-kit.com/docs/) | One Rust process, no web stack. Draws only when something changes |
 | Game view | The game keeps its own window, beside the app | Real frame rate, mouse capture and input |
 | Agents | One planner, one worker at a time | Tasks share modules and one plan allowance. Tests run in parallel, writers do not |
 | HTTP | Blocking client in a thread, server-sent events | No async runtime |
@@ -82,7 +82,8 @@ agent/                 crate `forge`: library and binary
   src/draft.rs         Draft, snapshots, conflicts
   src/sandbox.rs       bwrap, limits
   src/tools/           One file per tool
-  src/app/             egui: chat, tasks, tuning, history, assets
+  src/app/             GPUI: home, conversation, side panels, design system
+  fonts/               Fonts inside the binary, with their licenses
   cards/               Doc cards
   templates/           Starting games
   bench/               Requests and hidden scenarios
@@ -170,6 +171,15 @@ Under pressure, cards go first, then signatures from the engine, then the bodies
 ### Cards
 
 At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/rfc.md` and `scenes/libs/`. Each has a rule, one compiled example and its traps. A test compiles every example. The skill then points to the cards, so the text exists once.
+
+### Interface
+
+- `src/app/theme.json` holds every color, `src/app/theme.rs` the fonts, the spacing and the shared pieces. Screens take colors from the theme and use the components of GPUI Kit. A new color goes in the theme, never in a screen.
+- Palette: neutral graphite surfaces, a white main action, blue only for selection, focus and links. Green, red and yellow only mean done, failed and paused. Text in Instrument Sans, code in JetBrains Mono.
+- `previews/` holds the pictures of the templates, rendered by `recs run --screenshot`.
+- An action is an icon with its name and shortcut in a tooltip. Only the main action of a place has a text.
+- Files and folders are chosen in the dialog of the desktop.
+- `App` receives the messages of the other threads through one bell, so many answers cost one frame. The conversation and the history draw only their visible rows.
 
 ### Handoff
 

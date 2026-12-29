@@ -1,20 +1,48 @@
-//! The first screen: a new game, or a recent one.
-use super::browser::{Browser, Purpose, user_folder};
-use super::{ACCENT, App};
-use eframe::egui::{self, RichText};
+//! The first screen: a new game beside the recent ones.
+use super::theme::{self, IconName};
+use super::{App, Lang, Recent, choose};
+use crate::game::KINDS;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex, window_corner_radii};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Entity, Div, Image, ImageFormat, ObjectFit, Pixels, Role, Subscription, Window, div, img, px};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The width of the page.
+const PAGE: f32 = 1040.0;
 
 pub struct Home {
-    title: String,
+    name: Entity<InputState>,
+    wish: Entity<TextareaState>,
     template: usize,
-    pub place: String,
-    wish: String,
+    place: PathBuf,
+    /// What the templates look like, in the order of `KINDS`.
+    previews: [Option<Arc<Image>>; 3],
+    _name: Subscription,
 }
 
-impl Default for Home {
-    fn default() -> Self {
-        Self { title: String::new(), template: 0, place: user_folder().join("Games").display().to_string(), wish: String::new() }
+impl Home {
+    pub fn new(lang: Lang, window: &mut Window, cx: &mut Context<App>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(lang.t("Name", "Nom du jeu")));
+        let wish = cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder(lang.t("Your idea, in a sentence or not at all", "Ton idée, en une phrase ou pas du tout")));
+        let events = cx.subscribe_in(&name, window, |app, _, event, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => app.create(window, cx),
+            _ => {}
+        });
+        let preview = |png: &[u8]| Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())));
+        let previews = [preview(include_bytes!("../../previews/topview.png")), preview(include_bytes!("../../previews/firstperson.png")), None];
+        Self { previews, name, wish, template: 0, place: user_folder().join("Games"), _name: events }
     }
+}
+
+fn user_folder() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
 }
 
 /// The name of the folder of a game.
@@ -23,87 +51,139 @@ fn folder(title: &str) -> String {
     if words.is_empty() { "game".into() } else { words.join("-") }
 }
 
-impl App {
-    pub(super) fn home(&mut self, ctx: &egui::Context) {
-        let lang = self.lang;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.opening {
-                ui.centered_and_justified(|ui| ui.label(lang.t("Opening the game…", "Ouverture du jeu…")));
-                return;
-            }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.set_max_width(640.0);
-                    ui.add_space(24.0);
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        self.new_game(ui);
-                        ui.add_space(24.0);
-                        self.recent(ui);
-                    });
-                });
-            });
-        });
-    }
-
-    fn new_game(&mut self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        ui.heading(lang.t("New game", "Nouveau jeu"));
-        let home = &mut self.home;
-        ui.add(egui::TextEdit::singleline(&mut home.title).hint_text(lang.t("Name of the game", "Nom du jeu")).desired_width(f32::INFINITY));
-        let hint = lang.t("Describe the game you want (optional)", "Décris le jeu que tu veux (facultatif)");
-        ui.add(egui::TextEdit::multiline(&mut home.wish).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY));
-        ui.horizontal_wrapped(|ui| {
-            let names = [lang.t("Top view", "Vue de dessus"), lang.t("First person", "Première personne"), lang.t("Empty", "Vide")];
-            for (index, name) in names.into_iter().enumerate() {
-                ui.selectable_value(&mut home.template, index, name);
-            }
-        });
-        let path = PathBuf::from(&home.place).join(folder(&home.title));
-        ui.horizontal(|ui| {
-            if ui.button(lang.t("Folder…", "Dossier…")).clicked() {
-                self.browser = Some(Browser::new(Purpose::Place));
-            }
-            ui.label(RichText::new(path.display().to_string()).weak());
-        });
-        let ready = !home.title.trim().is_empty() && path.is_absolute();
-        if ui.add_enabled(ready, egui::Button::new(RichText::new(lang.t("Create", "Créer")).strong())).clicked() {
-            match crate::game::create(&path, crate::game::KINDS[home.template], home.title.trim()) {
-                Ok(()) => {
-                    let wish = std::mem::take(&mut home.wish);
-                    home.title.clear();
-                    self.first = Some(wish.trim().to_owned()).filter(|wish| !wish.is_empty());
-                    self.open(&path);
-                }
-                Err(why) => self.notice = Some(why),
-            }
-        }
-    }
-
-    fn recent(&mut self, ui: &mut egui::Ui) {
-        if self.recent.is_empty() {
-            return;
-        }
-        ui.heading(self.lang.t("Recent games", "Jeux récents"));
-        let mut open = None;
-        for game in &self.recent {
-            let there = game.join(crate::world::ENTRY).is_file();
-            let name = game.file_name().unwrap_or_default().to_string_lossy();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(there, egui::Button::new(RichText::new(name).color(ACCENT))).clicked() {
-                    open = Some(game.clone());
-                }
-                ui.label(RichText::new(shown(game)).weak());
-            });
-        }
-        if let Some(game) = open {
-            self.open(&game);
-        }
-    }
-}
-
 fn shown(path: &Path) -> String {
     match path.strip_prefix(user_folder()) {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+impl App {
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.home.name.read(cx).value().trim().to_owned();
+        if title.is_empty() || self.opening.is_some() {
+            return;
+        }
+        let path = self.home.place.join(folder(&title));
+        if let Err(why) = crate::game::create(&path, KINDS[self.home.template], &title) {
+            return self.fail(why, window, cx);
+        }
+        let wish = self.home.wish.read(cx).value().trim().to_owned();
+        self.home.name.update(cx, |name, cx| name.set_value("", window, cx));
+        self.home.wish.update(cx, |wish, cx| wish.set_value("", window, cx));
+        self.open(&path, cx);
+        self.first = Some(wish).filter(|wish| !wish.is_empty());
+    }
+
+    pub(super) fn home(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = window_corner_radii(window, cx);
+        let start = self.new_game(cx).into_any_element();
+        let games = (!self.recent.is_empty()).then(|| self.games(cx).into_any_element());
+        h_flex().id("home").size_full().items_start().justify_center().overflow_y_scroll().bg(cx.theme().background)
+            .rounded_bl(corners.bottom_left).rounded_br(corners.bottom_right).border_t_1().border_color(cx.theme().border)
+            .child(v_flex().w_full().max_w(px(PAGE)).px_8().py_10().gap_12().child(start).children(games))
+    }
+
+    fn new_game(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.lang;
+        let title = self.home.name.read(cx).value().trim().to_owned();
+        let path = self.home.place.join(folder(&title));
+        let ready = !title.is_empty() && self.opening.is_none();
+        let kinds = [
+            (lang.t("Top view", "Vue de dessus"), lang.t("An arena, coins, a score", "Une arène, des pièces, un score")),
+            (lang.t("First person", "1re personne"), lang.t("A room to explore, gems to find", "Une salle à explorer, des gemmes")),
+            (lang.t("Empty", "Vide"), lang.t("A window and a player", "Une fenêtre et un joueur")),
+        ];
+        let kinds = kinds.into_iter().enumerate().map(|(index, (name, what))| {
+            let on = self.home.template == index;
+            let view = match &self.home.previews[index] {
+                Some(image) => frame(cx).h(px(168.0)).child(img(image.clone()).size_full().rounded_t(inner(cx)).object_fit(ObjectFit::Cover)),
+                None => frame(cx).h(px(168.0)).child(Icon::new(IconName::SquareDashed).size(px(28.0)).text_color(cx.theme().muted_foreground)),
+            };
+            v_flex().id(("kind", index)).role(Role::RadioButton).aria_label(name).test_support().flex_1().min_w_0().overflow_hidden().cursor_pointer()
+                .rounded(cx.theme().radius_lg).border_1()
+                .map(|tile| match on {
+                    true => tile.border_color(cx.theme().ring).bg(cx.theme().muted),
+                    false => tile.border_color(cx.theme().border).hover(|tile| tile.bg(cx.theme().muted)),
+                })
+                .child(view)
+                .child(
+                    h_flex().p_3().gap_2()
+                        .child(v_flex().flex_1().min_w_0().child(theme::title(name, 14.0)).child(theme::muted(what, cx).truncate()))
+                        .when(on, |row| row.child(theme::icon(IconName::CircleCheck, cx.theme().ring))),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.home.template = index;
+                    cx.notify();
+                }))
+        });
+        let kinds: Vec<_> = kinds.collect();
+        let place = Button::new("place").ghost().small().icon(Icon::new(IconName::FolderOpen)).label(shown(&path)).tooltip(lang.t("Change the folder", "Changer de dossier"));
+        let place = place.on_click(cx.listener(|_, _, window, cx| choose(false, window, cx, |app: &mut App, paths, _, cx| {
+            app.home.place = paths.into_iter().next().unwrap_or_default();
+            cx.notify();
+        })));
+        let create = Button::new("create").primary().icon(Icon::new(IconName::Plus)).label(lang.t("Create", "Créer")).disabled(!ready);
+        let form = v_flex().w_full().rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().input).bg(cx.theme().muted)
+            .child(div().px_2().pt_2().child(Input::new(&self.home.name).id("name").appearance(false).h(px(44.0)).text_size(px(18.0)).line_height(px(28.0))))
+            .child(div().px_2().child(Textarea::new(&self.home.wish).aria_label(lang.t("Your idea", "Ton idée")).appearance(false)))
+            .child(
+                h_flex().p_2().gap_2().border_t_1().border_color(cx.theme().border)
+                    .child(h_flex().flex_1().min_w_0().overflow_hidden().child(place))
+                    .child(create.on_click(cx.listener(|app, _, window, cx| app.create(window, cx)))),
+            );
+        v_flex().w_full().gap_4().child(theme::title(lang.t("New game", "Nouveau jeu"), 22.0)).child(h_flex().items_start().gap_4().children(kinds)).child(form)
+    }
+
+    fn games(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards: Vec<_> = self.recent.iter().enumerate().map(|(index, game)| self.card(index, game, cx).into_any_element()).collect();
+        v_flex().w_full().gap_4().child(theme::title(self.lang.t("Your games", "Tes jeux"), 22.0)).child(h_flex().flex_wrap().items_start().gap_4().children(cards))
+    }
+
+    fn card(&self, index: usize, game: &Recent, cx: &mut Context<Self>) -> impl IntoElement {
+        let cover = match &game.cover {
+            Some(image) => frame(cx).h(px(132.0)).child(img(image.clone()).size_full().rounded_t(inner(cx)).object_fit(ObjectFit::Cover)),
+            None => frame(cx).h(px(132.0)).child(Icon::new(IconName::Gamepad2).size(px(28.0)).text_color(cx.theme().muted_foreground)),
+        };
+        let opening = self.opening.as_ref() == Some(&game.path);
+        let when = if game.there { ago(self.lang, game.time) } else { self.lang.t("missing", "introuvable").into() };
+        let path = shown(&game.path);
+        let target = game.path.clone();
+        v_flex().id(("game", index)).role(Role::Button).aria_label(game.name.clone()).test_support().w(px(232.0)).overflow_hidden()
+            .rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().border)
+            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .child(cover)
+            .child(
+                h_flex().p_3().gap_2().child(theme::title(game.name.clone(), 14.0).flex_1().min_w_0().truncate())
+                    .child(if opening { Spinner::new().small().into_any_element() } else { theme::muted(when, cx).text_xs().into_any_element() }),
+            )
+            .map(|card| match game.there {
+                false => card.opacity(0.4),
+                true => card.cursor_pointer().hover(|card| card.bg(cx.theme().muted)).on_click(cx.listener(move |app, _, _, cx| app.open(&target, cx))),
+            })
+    }
+}
+
+/// The radius inside the border of a card.
+fn inner(cx: &Context<App>) -> Pixels {
+    cx.theme().radius_lg - px(1.0)
+}
+
+/// The place of an image at the top of a card.
+fn frame(cx: &Context<App>) -> Div {
+    h_flex().w_full().justify_center().overflow_hidden().rounded_t(inner(cx)).bg(cx.theme().accent)
+}
+
+pub fn ago(lang: Lang, time: u64) -> String {
+    if time == 0 {
+        return String::new();
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
+    let (count, unit) = match now.saturating_sub(time) {
+        0..60 => return lang.t("just now", "à l'instant").into(),
+        s @ 60..3600 => (s / 60, "min"),
+        s @ 3600..86400 => (s / 3600, "h"),
+        s => (s / 86400, lang.t("d", "j")),
+    };
+    if lang == Lang::Fr { format!("il y a {count} {unit}") } else { format!("{count} {unit} ago") }
 }
