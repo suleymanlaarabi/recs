@@ -242,8 +242,8 @@ impl Project {
             let usage = (self.paused == Some(Failure::PlanLimit)).then(|| {
                 Button::new("usage").link().small().label(lang.t("My usage", "Ma consommation")).on_click(|_, _, cx| cx.open_url("https://chatgpt.com/settings/usage"))
             });
-            let row = h_flex().justify_end().gap_2().children(usage).child(forget).child(resume.on_click(cx.listener(|project, _, _, cx| project.resume(cx))));
-            out.push(card("paused", why.clone(), cx).child(theme::line(IconName::Pause, cx.theme().yellow, capital(&why))).child(row).into_any_element());
+            let row = h_flex().flex_none().gap_2().children(usage).child(forget).child(resume.on_click(cx.listener(|project, _, _, cx| project.resume(cx))));
+            out.push(card("paused", why.clone(), cx).child(h_flex().gap_4().child(theme::line(IconName::Pause, cx.theme().yellow, capital(&why)).flex_1().min_w_0()).child(row)).into_any_element());
         }
         out
     }

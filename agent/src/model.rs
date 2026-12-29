@@ -145,8 +145,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// Ask which model the account can use.
-    pub fn connect(auth: Auth, endpoints: Endpoints) -> Result<Self, Failure> {
+    /// Ask which model the account can use. A short network failure is tried again, as for any request.
+    pub fn connect(auth: Auth, endpoints: Endpoints, stop: &AtomicBool) -> Result<Self, Failure> {
         let mut out = Self {
             auth,
             endpoints,
@@ -157,7 +157,13 @@ impl Client {
             keyed: true,
             delays: [1, 4, 15, 60].map(Duration::from_secs).into(),
         };
-        let list = out.models()?;
+        let mut delays = out.delays.clone().into_iter();
+        let list = loop {
+            match out.models() {
+                Err(Failure::Network(why)) => rest(delays.next().ok_or(Failure::Network(why))?, stop)?,
+                other => break other?,
+            }
+        };
         out.model = [MODEL, SECOND]
             .into_iter()
             .find(|name| list.iter().any(|model| model == name))
@@ -321,6 +327,18 @@ impl Client {
     }
 }
 
+/// Wait before another try, unless the user stops.
+fn rest(delay: Duration, stop: &AtomicBool) -> Result<(), Failure> {
+    let end = Instant::now() + delay;
+    while Instant::now() < end {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Failure::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(20).min(delay));
+    }
+    Ok(())
+}
+
 /// Sort a failure by its code, then by its status. Status 0 is inside a stream.
 fn trouble(status: u16, body: &Value) -> Trouble {
     // An event `error` carries its fields itself.
@@ -385,13 +403,7 @@ impl Model for Client {
                 }
                 Err(Trouble::Retry(why)) => {
                     let Some(delay) = delays.next() else { return Err(Failure::Network(why)) };
-                    let end = Instant::now() + delay;
-                    while Instant::now() < end {
-                        if stop.load(Ordering::Relaxed) {
-                            return Err(Failure::Cancelled);
-                        }
-                        std::thread::sleep(Duration::from_millis(20).min(delay));
-                    }
+                    rest(delay, stop)?;
                 }
             }
         }

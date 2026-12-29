@@ -52,7 +52,7 @@ pub fn init(cx: &mut App) {
 
 /// A name or a title.
 pub fn title(text: impl Into<SharedString>, size: f32) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).text_size(px(size)).line_height(rems(size / 16.0 * 1.15)).child(text.into())
+    div().font_weight(FontWeight::SEMIBOLD).text_size(px(size)).line_height(rems(size / 16.0 * 1.3)).child(text.into())
 }
 
 pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {

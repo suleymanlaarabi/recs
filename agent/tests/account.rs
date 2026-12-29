@@ -99,7 +99,7 @@ fn client(name: &str, answers: Vec<(u16, String)>) -> (Client, Log) {
     all.extend(answers);
     let (api, log) = serve(all);
     let (accounts, _) = serve(vec![(200, json!({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}).to_string())]);
-    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api)).unwrap();
+    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api), &GO).unwrap();
     client.delays = vec![Duration::from_millis(1); 4];
     (client, log)
 }
@@ -160,8 +160,19 @@ fn each_failure_has_its_behavior() {
 fn another_model_replaces_a_missing_one() {
     let (api, _) = serve(vec![(200, json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "hide"},
         {"slug": "gpt-6.1-sol", "visibility": "list"}]}).to_string())]);
-    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api)).unwrap();
+    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api), &GO).unwrap();
     assert_eq!(client.name(), SECOND);
+}
+
+#[test]
+fn the_first_contact_survives_a_short_failure_and_can_stop() {
+    let (api, log) = serve(vec![(503, String::new()), models()]);
+    assert!(Client::connect(signed("first", "", &api, LATER), ends("", &api), &GO).is_ok());
+    assert_eq!(log.lock().unwrap().len(), 2);
+
+    let (api, _) = serve(vec![(503, String::new())]);
+    let stopped = Client::connect(signed("stopped", "", &api, LATER), ends("", &api), &AtomicBool::new(true));
+    assert_eq!(stopped.err(), Some(Failure::Cancelled));
 }
 
 #[test]

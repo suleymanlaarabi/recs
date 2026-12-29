@@ -18,7 +18,7 @@ fn auth() -> Auth {
 }
 
 fn connect() -> Connect {
-    Box::new(|| Ok(Box::new(Client::connect(auth(), Endpoints::default())?) as Box<dyn Model>))
+    Box::new(|stop| Ok(Box::new(Client::connect(auth(), Endpoints::default(), stop)?) as Box<dyn Model>))
 }
 
 fn main() -> ExitCode {
@@ -56,8 +56,9 @@ fn login() -> Result<(), String> {
         println!("Sign in with ChatGPT in your browser. If it does not open, use this address:\n{url}");
         open_browser(url);
     };
-    auth().login(show, &AtomicBool::new(false)).map_err(|e| e.to_string())?;
-    let client = Client::connect(auth(), Endpoints::default()).map_err(|e| e.to_string())?;
+    let stop = AtomicBool::new(false);
+    auth().login(show, &stop).map_err(|e| e.to_string())?;
+    let client = Client::connect(auth(), Endpoints::default(), &stop).map_err(|e| e.to_string())?;
     println!("Signed in. Forge works with {}.", client.name());
     Ok(())
 }

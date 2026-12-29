@@ -102,8 +102,8 @@ impl Event {
     }
 }
 
-/// Opens the model when the first request needs it.
-pub type Connect = Box<dyn FnMut() -> Result<Box<dyn Model>, Failure> + Send>;
+/// Opens the model when the first request needs it, until the flag asks to stop.
+pub type Connect = Box<dyn FnMut(&AtomicBool) -> Result<Box<dyn Model>, Failure> + Send>;
 
 pub struct Session {
     commands: Sender<Command>,
@@ -387,7 +387,7 @@ impl Desk {
     fn connect(&mut self) -> Result<Box<dyn Model>, Failure> {
         match self.model.take() {
             Some(model) => Ok(model),
-            None => (self.connect)(),
+            None => (self.connect)(&self.stop),
         }
     }
 

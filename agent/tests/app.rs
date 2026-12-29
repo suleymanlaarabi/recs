@@ -28,7 +28,7 @@ impl Screen {
         let actor = script.clone();
         let source = Box::new(move || {
             let actor = actor.clone();
-            Box::new(move || Ok(Box::new(Actor(actor.clone())) as Box<dyn Model>)) as forge::session::Connect
+            Box::new(move |_: &_| Ok(Box::new(Actor(actor.clone())) as Box<dyn Model>)) as forge::session::Connect
         });
         let text = gpui_kit::platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(Assets), || match shots() {

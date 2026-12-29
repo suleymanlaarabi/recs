@@ -49,17 +49,20 @@ impl Lang {
     }
 
     pub fn failure(self, failure: &Failure) -> String {
+        // The journal keeps the technical reason.
+        if let Failure::Network(_) = failure {
+            return self.t("OpenAI does not answer. Check your connection, then try again.", "OpenAI ne répond pas. Vérifie ta connexion, puis réessaie.").into();
+        }
         if self == Self::En {
             return failure.to_string();
         }
         match failure {
-            Failure::Network(why) => format!("OpenAI est injoignable : {why}"),
             Failure::PlanLimit => "la limite de ton abonnement ChatGPT est atteinte. Le travail reprendra où il s'est arrêté".into(),
             Failure::SignIn => "connecte-toi de nouveau avec ChatGPT".into(),
             Failure::NotEligible => "ce compte ChatGPT ne peut pas prêter son abonnement à une application : il faut une offre payante éligible, et un espace de travail peut l'interdire".into(),
             Failure::Cancelled => "arrêté".into(),
             Failure::TooLong => "la réponse du modèle était trop longue".into(),
-            Failure::Other(why) => why.clone(),
+            Failure::Network(why) | Failure::Other(why) => why.clone(),
         }
     }
 }
@@ -559,7 +562,7 @@ pub fn run(game: Option<&Path>) -> Result<(), String> {
         gpui_kit::init(cx);
         init(cx);
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
-        let source: Source = Box::new(|| Box::new(|| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default())?) as Box<dyn Model>)));
+        let source: Source = Box::new(|| Box::new(|stop| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default(), stop)?) as Box<dyn Model>)));
         window(game, Lang::system(), state_folder(), source, cx).detach_and_log_err(cx);
         cx.activate(true);
     });
