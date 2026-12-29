@@ -752,6 +752,7 @@ pub(crate) struct Surface {
     pub component: DeclId,
     pub shade: DeclId,
     /// Hands the values of one entity to the renderer.
+    #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
     pub paint: DeclId,
     /// Writes `Material.alpha`.
     pub sheer: bool,

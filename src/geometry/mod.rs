@@ -862,6 +862,7 @@ pub(crate) struct Custom {
     /// Its most expensive parts: name, place in the source and triangles.
     pub costs: Vec<(String, u32, usize)>,
     /// Constant steps spent on its parts.
+    #[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
     pub steps: u64,
     pub parts: Vec<Part>,
     pub fine: Fine,

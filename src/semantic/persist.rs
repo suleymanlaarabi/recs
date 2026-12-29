@@ -19,6 +19,7 @@ pub(crate) struct Plan {
     numbered: bool,
 }
 
+#[cfg(feature = "native")]
 impl Plan {
     /// The type of a stored field.
     pub fn ty(&self, hir: &Hir, field: &PersistField) -> Type {

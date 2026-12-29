@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 /// Four bytes for each pixel, from the top left corner.
+#[cfg_attr(not(feature = "native"), allow(dead_code, reason = "native output"))]
 pub(crate) struct Picture {
     pub width: u32,
     pub height: u32,
