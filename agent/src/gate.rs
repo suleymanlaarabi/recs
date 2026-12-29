@@ -7,6 +7,7 @@ use crate::plan::Task;
 use crate::rules;
 use crate::sandbox::{Folder, Run, Sandbox, TEST};
 use crate::tools::run;
+use crate::trace;
 use crate::worker::{changed, diagnostics, picture, scenarios};
 use crate::world::{ENTRY, World};
 use serde_json::{Value, json};
@@ -34,17 +35,31 @@ pub struct Gate<'a> {
     pub ask: &'a mut dyn FnMut(&str, &[u8]) -> bool,
 }
 
-/// Play several scenarios, as many at once as the computer bears. Gives the text of each failure.
+/// Play several scenarios. Gives the text of each failure.
 pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<Vec<(String, String)>, String> {
+    play_seen(sandbox, root, names, stop).map(|(failed, _)| failed)
+}
+
+/// Scenarios with their pictures and what each must show.
+type Seen = Vec<(String, Vec<(String, Vec<u8>)>)>;
+
+/// Play several scenarios, as many at once as the computer bears. Gives the
+/// text of each failure, and the pictures of the others.
+fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<(Vec<(String, String)>, Seen), String> {
     let next = AtomicUsize::new(0);
-    let failed = Mutex::new(Vec::new());
+    let (failed, seen) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    let trace = trace::current();
     let threads = sandbox.together().min(names.len());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
+                trace::follow(trace.clone());
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let text = match run::play(sandbox, root, name, &[], stop) {
-                        Ok(played) if played.passed() => continue,
+                        Ok(played) if played.passed() => {
+                            seen.lock().unwrap().push((name.clone(), played.images));
+                            continue;
+                        }
                         Ok(played) => played.text(),
                         Err(why) => why,
                     };
@@ -58,7 +73,9 @@ pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicB
     }
     let mut failed = failed.into_inner().unwrap();
     failed.sort();
-    Ok(failed)
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort();
+    Ok((failed, seen))
 }
 
 /// Time of the systems in a run of 10 s, per tick, in microseconds.
@@ -83,6 +100,15 @@ fn speed(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Result<f64, Strin
         .filter_map(|entry| entry["exclusive"]["total_ns"].as_f64())
         .sum();
     Ok(total / 625.0 / 1000.0)
+}
+
+/// One picture of the new state, for the history.
+fn photo(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Option<Vec<u8>> {
+    let folder = Folder::new().ok()?;
+    let entry = root.join(ENTRY);
+    let args = ["run", entry.to_str()?, "-O1", "--ticks", "60", "--tick-period", "16ms", "--screenshot", "/out/photo.png"];
+    sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop).ok()?;
+    run::shrink(&std::fs::read(folder.0.join("photo.png")).ok()?, 512).ok()
 }
 
 impl Gate<'_> {
@@ -113,24 +139,33 @@ impl Gate<'_> {
         if mine.is_empty() && behaves && !self.task.requirements.is_empty() {
             return no("no scenario proves the new behavior: add one to three with the op `test`".into());
         }
-        let failed = play_all(self.sandbox, &root, &mine, self.stop).map_err(Ok)?;
-        if let Some((name, text)) = failed.first() {
+        let earlier: Vec<_> = run::scenarios(&root).into_iter().filter(|name| !mine.contains(name)).collect();
+        let geometry = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| {
+            matches!(world.decls[id].item.kind, Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const)
+        });
+        let all: Vec<_> = mine.iter().chain(&earlier).cloned().collect();
+        let (sandbox, stop, current) = (self.sandbox, self.stop, trace::current());
+        // What can refuse the work runs together.
+        let (played, surfaces) = std::thread::scope(|scope| {
+            let surfaces = geometry.then(|| scope.spawn(|| {
+                trace::follow(current.clone());
+                run::surfaces(sandbox, &root, stop)
+            }));
+            (play_seen(sandbox, &root, &all, stop), surfaces.map(|thread| thread.join().unwrap()))
+        });
+        let (failed, seen) = played.map_err(Ok)?;
+        if let Some((name, text)) = failed.iter().find(|(name, _)| mine.contains(name)) {
             return no(format!("scenario `{name}` fails:\n{text}"));
         }
-        let earlier: Vec<_> = run::scenarios(&root).into_iter().filter(|name| !mine.contains(name)).collect();
-        let failed = play_all(self.sandbox, &root, &earlier, self.stop).map_err(Ok)?;
-        if let Some((name, text)) = failed.first() {
+        for (name, text) in &failed {
             // A scenario that the game already failed is not the fault of the task.
             let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
             if !old {
                 return no(format!("the change breaks the earlier scenario `{name}`. Repair the game, or dispute the scenario if the task asks for this change:\n{text}"));
             }
         }
-        let geometry = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| {
-            matches!(world.decls[id].item.kind, Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const)
-        });
-        if geometry {
-            let after = run::surfaces(self.sandbox, &root, self.stop).map_err(Ok)?;
+        if let Some(after) = surfaces {
+            let after = after.map_err(Ok)?;
             let count = |report: &Value| report["visible"].as_array().map_or(0, Vec::len);
             if count(&after) > 0 {
                 let before = run::surfaces(self.sandbox, &self.draft.game, self.stop).unwrap_or(Value::Null);
@@ -146,9 +181,8 @@ impl Gate<'_> {
             }
         }
         let mut images = Vec::new();
-        for name in &mine {
-            let played = run::play(self.sandbox, &root, name, &[], self.stop).map_err(Ok)?;
-            for (sentence, png) in played.images {
+        for (name, pictures) in seen.into_iter().filter(|(name, _)| mine.contains(name)) {
+            for (sentence, png) in pictures {
                 let (seen, why) = self.look(model, &sentence, &png).map_err(Err)?;
                 if !seen {
                     let refusals = self.images.entry(sentence.clone()).or_insert(0);
@@ -164,26 +198,27 @@ impl Gate<'_> {
             }
         }
         let mut warnings = Vec::new();
-        let now = speed(self.sandbox, &root, self.stop).map_err(Ok)?;
-        if let Ok(old) = speed(self.sandbox, &self.draft.game, self.stop) {
+        // Side by side, both games bear the same load.
+        let (now, old, photo) = std::thread::scope(|scope| {
+            let old = scope.spawn(|| {
+                trace::follow(current.clone());
+                speed(sandbox, &self.draft.game, stop)
+            });
+            let photo = images.is_empty().then(|| scope.spawn(|| {
+                trace::follow(current.clone());
+                photo(sandbox, &root, stop)
+            }));
+            (speed(sandbox, &root, stop), old.join().unwrap(), photo.and_then(|thread| thread.join().unwrap()))
+        });
+        images.extend(photo);
+        let now = now.map_err(Ok)?;
+        if let Ok(old) = old {
             // Small games change by a few microseconds without meaning.
             if now > old * 1.2 && now - old > 200.0 {
                 warnings.push(format!("the systems of the game take {:.1} ms per tick, it was {:.1} ms", now / 1000.0, old / 1000.0));
             }
         }
-        if images.is_empty() {
-            images.extend(self.photo());
-        }
         Ok((images, warnings))
-    }
-
-    /// One picture of the new state, for the history.
-    fn photo(&self) -> Option<Vec<u8>> {
-        let folder = Folder::new().ok()?;
-        let entry = self.draft.root.join(ENTRY);
-        let args = ["run", entry.to_str()?, "-O1", "--ticks", "60", "--tick-period", "16ms", "--screenshot", "/out/photo.png"];
-        self.sandbox.output(&Run { root: &self.draft.root, out: Some(&folder.0), window: None }, &args, TEST, self.stop).ok()?;
-        run::shrink(&std::fs::read(folder.0.join("photo.png")).ok()?, 512).ok()
     }
 
     /// A separate look, by a call that never saw the code.

@@ -1,0 +1,6 @@
+{
+  "template": "topview",
+  "request": "Combien de pièces faut-il ramasser pour gagner ?",
+  "work": false,
+  "tests": {}
+}

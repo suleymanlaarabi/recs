@@ -9,7 +9,6 @@ use gpui_kit::component::attachment::{self as piece, AttachmentContent, Attachme
 use gpui_kit::component::bubble::{Bubble, BubbleContent, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::diff::Diff;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::message::{Message, MessageAlignment, MessageContent};
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -41,6 +40,7 @@ impl Project {
             self.welcome(cx).into_any_element()
         } else {
             MessageScroller::new("talk", self.scroll.clone(), move |index, _, cx| project.update(cx, |project, cx| project.row(index, cx)))
+                .with_row_style(gpui_kit::StyleRefinement::default().pb(px(14.0)))
                 .with_bottom_fade(cx.theme().background)
                 .with_jump_button_label(self.lang.t("Latest", "Derniers messages"))
                 .size_full()
@@ -111,6 +111,7 @@ impl Project {
         // The words of the row, for a screen reader and the tests.
         let words = match self.items.get(index) {
             Some(Item::User(text, _) | Item::Reply(text) | Item::Note(text) | Item::Done { summary: text, .. }) => text.clone(),
+            Some(Item::Phase(phase)) => phase.title.clone(),
             Some(Item::Failed { fails, .. }) => fails.join(", "),
             None => String::new(),
         };
@@ -129,6 +130,7 @@ impl Project {
                 let bubble = Bubble::new().with_variant(BubbleVariant::Secondary).content(BubbleContent::new().child(text));
                 Message::new().alignment(MessageAlignment::End).content(MessageContent::new().bubble(bubble)).into_any_element()
             }
+            Item::Phase(phase) => self.steps(index, phase, cx),
             Item::Reply(text) => TextView::markdown(("reply", index), text.clone()).selectable(true).into_any_element(),
             Item::Note(text) => div().text_sm().text_color(muted).child(TextView::markdown(("note", index), text.clone()).selectable(true)).into_any_element(),
             Item::Failed { works, fails, proposals } => {
@@ -161,11 +163,7 @@ impl Project {
                 let undo = theme::tool(("undo", id), IconName::Undo2, lang.t("Undo", "Annuler")).small().disabled(self.busy);
                 let undo = undo.on_click(cx.listener(move |project, _, _, cx| project.send(Command::Before(id), cx)));
                 let code = code.small().selected(open).on_click(cx.listener(move |project, _, _, cx| project.show_code(id, cx)));
-                let diff = self.codes.get(&id).filter(|_| open).map(|state| {
-                    let rows: usize = state.read(cx).files().iter().map(|file| file.source_lines().count() + 3).sum();
-                    div().w_full().h(px((rows as f32 * 20.0).clamp(80.0, 460.0))).p_1().rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().border).overflow_hidden()
-                        .child(Diff::new(state).size_full())
-                });
+                let diff = self.codes.get(&id).filter(|_| open).map(|state| super::steps::code(state, cx));
                 v_flex().gap_3()
                     .when(count > 0, |out| out.child(h_flex().flex_wrap().gap_3().children(shots)))
                     .child(h_flex().items_start().gap_2()
@@ -255,11 +253,21 @@ impl Project {
 
     /// What the agent does now.
     fn progress(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.lang;
         let tokens = self.usage.input + self.usage.output;
-        h_flex().id("progress").role(Role::Status).aria_label(self.status.clone()).test_support().h(px(32.0)).px_1().gap_3()
-            .child(Spinner::new().small().color(cx.theme().blue))
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(self.status.clone()))
-            .when(tokens > 0, |row| row.child(theme::muted(format!("{}k", tokens.div_ceil(1000)), cx).text_xs()))
+        let retry = self.patience();
+        let status = match retry {
+            None => self.status.clone(),
+            Some(0) => lang.t("OpenAI does not answer, trying again…", "OpenAI ne répond pas, nouvel essai…").into(),
+            Some(left) => format!("{} {left} s", lang.t("OpenAI does not answer, next try in", "OpenAI ne répond pas, nouvel essai dans")),
+        };
+        let color = if retry.is_some() { cx.theme().yellow } else { cx.theme().blue };
+        let facts = self.since.as_ref().map(|(start, _)| super::steps::time(start.elapsed())).into_iter().chain((tokens > 0).then(|| format!("{}k tokens", tokens.div_ceil(1000))));
+        let facts = facts.collect::<Vec<_>>().join(" · ");
+        h_flex().id("progress").role(Role::Status).aria_label(status.clone()).test_support().h(px(32.0)).px_1().gap_3()
+            .child(Spinner::new().small().color(color))
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(status))
+            .child(theme::muted(facts, cx).flex_none().text_xs())
     }
 
     fn composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

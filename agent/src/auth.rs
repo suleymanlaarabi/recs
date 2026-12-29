@@ -70,8 +70,11 @@ pub struct Auth {
 pub fn http() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(20)))
-        .timeout_recv_response(Some(Duration::from_secs(180)))
+        // On a poor network another try is worth more than a long wait.
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        // Tools run between two answers: the connection waits for them.
+        .max_idle_age(Duration::from_secs(60))
         .user_agent("forge")
         .build()
         .new_agent()

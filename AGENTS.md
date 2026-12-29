@@ -25,6 +25,7 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 - Do only what was asked, then stop and report briefly.
 - Write in English. Update the RFC when the language contract changes.
 - One implementation per behavior: no toggles, experimental modes or compatibility paths.
+- Nothing here is in production. Never preserve legacy code, old formats, saves or existing projects: no migration, fallback or compatibility layer. Always dare a breaking change when it is justified, update every use of it in the repository, and reset the local data that no longer fits.
 - Editors (`scenes/studio` first) never limit or frustrate the user, who is the designer. No cap on a setting, a point, a color or a view because a value looks odd: the ends of a slider are only the usual range, and the user can always go past them, down to 1 mm or 0 as much as up. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
 - After any scene geometry change, run `recs surfaces <scene>/main.ecs` and fix every overlapping surface you introduced. Read `.agents/skills/recs-game-dev/SKILL.md` before writing `.ecs` scenes.

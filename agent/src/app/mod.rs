@@ -4,6 +4,7 @@ mod chat;
 mod home;
 mod project;
 mod side;
+mod steps;
 mod theme;
 
 use crate::auth::{Auth, AuthError, Endpoints, open_browser, state_folder};
@@ -484,7 +485,8 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Without a focus, no shortcut would reach the app.
         if window.focused(cx).is_none() {
-            window.focus(&self.focus, cx);
+            let focus = self.project.as_ref().map_or(&self.focus, |project| &project.read(cx).focus).clone();
+            window.focus(&focus, cx);
         }
         let corners = window_corner_radii(window, cx);
         let body = match &self.project {
@@ -562,7 +564,7 @@ pub fn run(game: Option<&Path>) -> Result<(), String> {
         gpui_kit::init(cx);
         init(cx);
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
-        let source: Source = Box::new(|| Box::new(|stop| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default(), stop)?) as Box<dyn Model>)));
+        let source: Source = Box::new(|| Box::new(|stop, ear| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default(), stop, ear)?) as Box<dyn Model>)));
         window(game, Lang::system(), state_folder(), source, cx).detach_and_log_err(cx);
         cx.activate(true);
     });

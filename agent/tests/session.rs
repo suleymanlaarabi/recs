@@ -15,7 +15,7 @@ use Step::*;
 fn open(game: &PathBuf, steps: Vec<Step>, alone: bool) -> (Session, Script) {
     let script: Script = Arc::new(Mutex::new(steps.into()));
     let actor = script.clone();
-    let session = Session::open(game, Box::new(move |_| Ok(Box::new(Actor(actor.clone())))), alone, || {}).unwrap();
+    let session = Session::open(game, Box::new(move |_, ear| Ok(Box::new(Actor(actor.clone(), ear)))), alone, || {}).unwrap();
     (session, script)
 }
 

@@ -1,10 +1,10 @@
 //! A model that follows a script, and the change that the scripts make.
 #![allow(dead_code)]
-use forge::model::{Answer, Failure, Model, Request, Usage};
+use forge::model::{Answer, Ear, Failure, Live, Model, Request, Usage};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub enum Step {
@@ -13,12 +13,16 @@ pub enum Step {
     /// The last message must contain this, then the next step runs.
     Expect(&'static str),
     Fail(Failure),
+    /// Heard before the answer.
+    Hear(Live),
+    /// Wait for the test.
+    Hold(Arc<AtomicBool>),
 }
 use Step::*;
 
 pub type Script = Arc<Mutex<VecDeque<Step>>>;
 
-pub struct Actor(pub Script);
+pub struct Actor(pub Script, pub Ear);
 
 impl Model for Actor {
     fn respond(&mut self, request: &Request, _: &AtomicBool) -> Result<Answer, Failure> {
@@ -32,6 +36,16 @@ impl Model for Actor {
                 Expect(text) => {
                     let last = request.input.last().unwrap().to_string();
                     assert!(last.contains(text), "expected {text} in:\n{}", last.replace("\\n", "\n"));
+                    continue;
+                }
+                Hear(live) => {
+                    (self.1)(live);
+                    continue;
+                }
+                Hold(gate) => {
+                    while !gate.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                     continue;
                 }
                 Fail(failure) => return Err(failure),

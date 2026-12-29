@@ -2,7 +2,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use forge::auth::{Auth, AuthError, Endpoints, session_file};
-use forge::model::{Client, Effort, Failure, Model, Request, SECOND};
+use forge::model::{Client, Effort, Failure, Live, Model, Request, SECOND};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -88,6 +88,10 @@ fn done() -> (u16, String) {
     ])
 }
 
+fn mute() -> forge::model::Ear {
+    std::sync::Arc::new(|_| {})
+}
+
 fn ask(client: &mut Client) -> Result<forge::model::Answer, Failure> {
     let tools = [json!({"name": "view", "description": "", "parameters": {}})];
     let input = [json!({"type": "message", "role": "user", "content": "x"})];
@@ -99,7 +103,7 @@ fn client(name: &str, answers: Vec<(u16, String)>) -> (Client, Log) {
     all.extend(answers);
     let (api, log) = serve(all);
     let (accounts, _) = serve(vec![(200, json!({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}).to_string())]);
-    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api), &GO).unwrap();
+    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api), &GO, mute()).unwrap();
     client.delays = vec![Duration::from_millis(1); 4];
     (client, log)
 }
@@ -157,21 +161,42 @@ fn each_failure_has_its_behavior() {
 }
 
 #[test]
+fn an_answer_is_heard_before_its_end() {
+    let part = |kind: &str, text: &str| json!({"type": format!("response.{kind}.delta"), "delta": text});
+    let mut events = stream(&[part("reasoning_summary_text", "why"), part("function_call_arguments", "{")]);
+    events.1 += &done().1;
+    let refused = (400, json!({"error": {"param": "reasoning.summary", "message": "m"}}).to_string());
+    let (api, log) = serve(vec![models(), (503, String::new()), events, refused, done()]);
+    let heard: Arc<Mutex<Vec<Live>>> = Arc::default();
+    let ear = heard.clone();
+    let ear: forge::model::Ear = Arc::new(move |live| ear.lock().unwrap().push(live));
+    let mut client = Client::connect(signed("heard", "", &api, LATER), ends("", &api), &GO, ear).unwrap();
+    let delay = Duration::from_millis(1);
+    client.delays = vec![delay];
+    ask(&mut client).unwrap();
+    assert_eq!(*heard.lock().unwrap(), [Live::Wait(delay), Live::Thought("why".into()), Live::Text("{".into())]);
+    // An account without summaries works too.
+    ask(&mut client).unwrap();
+    let bodies: Vec<Value> = log.lock().unwrap().iter().skip(3).map(|(_, body)| serde_json::from_str(body).unwrap()).collect();
+    assert_eq!((&bodies[0]["reasoning"]["summary"], &bodies[1]["reasoning"]), (&json!("auto"), &json!({"effort": "low"})));
+}
+
+#[test]
 fn another_model_replaces_a_missing_one() {
     let (api, _) = serve(vec![(200, json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "hide"},
         {"slug": "gpt-6.1-sol", "visibility": "list"}]}).to_string())]);
-    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api), &GO).unwrap();
+    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api), &GO, mute()).unwrap();
     assert_eq!(client.name(), SECOND);
 }
 
 #[test]
 fn the_first_contact_survives_a_short_failure_and_can_stop() {
     let (api, log) = serve(vec![(503, String::new()), models()]);
-    assert!(Client::connect(signed("first", "", &api, LATER), ends("", &api), &GO).is_ok());
+    assert!(Client::connect(signed("first", "", &api, LATER), ends("", &api), &GO, mute()).is_ok());
     assert_eq!(log.lock().unwrap().len(), 2);
 
     let (api, _) = serve(vec![(503, String::new())]);
-    let stopped = Client::connect(signed("stopped", "", &api, LATER), ends("", &api), &AtomicBool::new(true));
+    let stopped = Client::connect(signed("stopped", "", &api, LATER), ends("", &api), &AtomicBool::new(true), mute());
     assert_eq!(stopped.err(), Some(Failure::Cancelled));
 }
 

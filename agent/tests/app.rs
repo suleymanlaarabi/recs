@@ -4,11 +4,12 @@ mod common;
 use Step::*;
 use common::*;
 use forge::app::{App, Assets, Lang};
-use forge::model::{Failure, Model};
+use forge::model::{Failure, Live, Model};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, Entity, ExternalPaths, FileDropEvent, HeadlessAppContext, MouseButton, Pixels, PlatformInput, Point, point, px};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ impl Screen {
         let actor = script.clone();
         let source = Box::new(move || {
             let actor = actor.clone();
-            Box::new(move |_: &_| Ok(Box::new(Actor(actor.clone())) as Box<dyn Model>)) as forge::session::Connect
+            Box::new(move |_: &_, ear| Ok(Box::new(Actor(actor.clone(), ear)) as Box<dyn Model>)) as forge::session::Connect
         });
         let text = gpui_kit::platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(Assets), || match shots() {
@@ -148,9 +149,22 @@ fn a_user_builds_plays_and_tunes_a_game() {
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let home = folder("home");
     let game = game("app");
+    let gates: [Arc<AtomicBool>; 3] = Default::default();
+    let think = |text: &str| Hear(Live::Thought(text.into()));
     let steps = vec![
+        Hear(Live::Wait(Duration::from_secs(15))),
+        Hold(gates[0].clone()),
+        think("**Placing the red coins**\n\nThe score comes from `coins`. "),
+        think("A red coin can carry its own worth."),
+        Hold(gates[1].clone()),
         Say(good()),
+        Call("view", json!({"names": ["coins"]})),
+        edit("on Collected(e) as Score { score += missing; }"),
+        think("**Correcting the name**\n\nThe component does not exist yet, so I declare it first."),
         done(),
+        Call("play", json!({"scenario": "red_coin", "state": []})),
+        Hear(Live::Text("{\"operations\": \"a\\nb\\nc\"".into())),
+        Hold(gates[2].clone()),
         Call("finish", json!({"summary": "Les pièces rouges valent trois points."})),
         Say(good()),
         Fail(Failure::PlanLimit),
@@ -165,9 +179,28 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.write("des pièces rouges");
     screen.key("enter");
     screen.see("Stop");
+    // What the agent does is on the screen while it does it.
+    let open = |gate: usize| gates[gate].store(true, Ordering::Relaxed);
+    screen.see("OpenAI ne répond pas, nouvel essai dans");
+    screen.shot("waiting");
+    open(0);
+    screen.see("Je réfléchis Placing the red coins");
+    screen.shot("thinking");
+    open(1);
+    screen.see("J'écris le code 2 lignes");
+    screen.see("Lu coins");
+    screen.see("Joué red_coin");
+    screen.shot("working");
+    screen.click("Modifié coins, ne compile pas encore");
+    screen.shot("working-open");
+    open(2);
     screen.see("Les pièces rouges valent trois points.");
     screen.see("Envoyer");
+    assert!(screen.find("Joué red_coin").is_none(), "good work folds");
     screen.shot("accepted");
+    screen.click("Add red coins that give three points");
+    screen.see("Tout vérifié");
+    screen.click("Add red coins that give three points");
     screen.click("Voir le code");
     screen.see("Cacher le code");
     screen.shot("code");

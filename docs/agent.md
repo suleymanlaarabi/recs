@@ -179,6 +179,7 @@ At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/
 - `previews/` holds the pictures of the templates, rendered by `recs run --screenshot`.
 - An action is an icon with its name and shortcut in a tooltip. Only the main action of a place has a text.
 - Files and folders are chosen in the dialog of the desktop.
+- `src/app/steps.rs` shows the work while it happens: one phase for the plan and one for each task, with a row for each thought and each action, its result and its time. A click opens the code, the answer or the picture. Good work folds, failed work stays open. The thoughts are the reasoning summaries of the service (`summary: auto`), often only titles, and an account without them works too. `Event::Live` carries them and never goes in the journal.
 - `App` receives the messages of the other threads through one bell, so many answers cost one frame. The conversation and the history draw only their visible rows.
 
 ### Handoff

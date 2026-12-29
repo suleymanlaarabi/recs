@@ -63,7 +63,8 @@ pub fn tools() -> &'static [Value] {
             tool("map", "Interface of the game, or of one module", json!({"module": maybe("a module, or null for the game")})),
             tool("view", "Source of declarations and signatures of what they use. Also shows engine names", json!({"names": names("module.name, or an engine name")})),
             tool("uses", "Who reads, writes, emits, handles, spawns or orders a name", json!({"name": text("module.name, or an engine component")})),
-            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together", json!({"operations": operation})),
+            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also see the game, as the tool look does", json!({"operations": operation, "look": {
+                "type": ["object", "null"], "additionalProperties": false, "required": ["tick", "input"], "properties": {"tick": {"type": "integer"}, "input": {"type": "string"}}}})),
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
             tool("look", "See the game after a tick of 16 ms, played with an input", json!({"tick": {"type": "integer"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
@@ -149,6 +150,26 @@ pub enum End {
     Stop(Failure),
 }
 
+/// Why an action did not succeed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// The game does not compile, or breaks a rule of the architecture.
+    Build,
+    /// A scenario fails.
+    Test,
+    Refused,
+}
+
+/// What an action gave, for the interface.
+#[derive(Clone, Debug, Default)]
+pub struct Sight {
+    pub fault: Option<Fault>,
+    pub text: String,
+    pub image: Option<Vec<u8>>,
+    /// What it changed in the code.
+    pub patch: String,
+}
+
 /// Who decides that a task is done and that a scenario is wrong.
 pub trait Referee {
     fn finish(&mut self, model: &mut dyn Model, task: &Task) -> Verdict;
@@ -169,6 +190,8 @@ pub struct Attempt<'a> {
     pub disputed: &'a mut BTreeSet<String>,
     /// Called before each action, for the journal and the interface.
     pub show: &'a mut dyn FnMut(&str, &Value),
+    /// Called after each action.
+    pub shown: &'a mut dyn FnMut(Sight),
     /// Costs and answers, for the journal only.
     pub note: &'a mut dyn FnMut(Value),
 }
@@ -187,6 +210,8 @@ struct Loop {
     world: World,
     hash: String,
     refused: Vec<String>,
+    /// About the current action.
+    sight: Sight,
 }
 
 impl Attempt<'_> {
@@ -283,7 +308,7 @@ impl Attempt<'_> {
         let mut size = fixed + input.iter().map(|item| estimate(&item.to_string())).sum::<usize>();
         let mut state = Loop {
             calls: 0, still: 0, passing: BTreeMap::new(), best: 0, errors: world.errors.len(), repeated: (String::new(), 0),
-            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(),
+            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), sight: Sight::default(),
         };
         loop {
             if size >= TOTAL || state.calls >= CALLS {
@@ -320,9 +345,13 @@ impl Attempt<'_> {
                 let start = std::time::Instant::now();
                 let (text, mut image);
                 image = None;
+                state.sight = Sight::default();
                 let key = (call.name.clone(), arguments.to_string());
                 match (&call.arguments, state.seen.get(&key)) {
-                    (Err(why), _) => text = why.clone(),
+                    (Err(why), _) => {
+                        state.sight.fault = Some(Fault::Refused);
+                        text = why.clone();
+                    }
                     (_, Some(old)) => {
                         text = format!("You already did exactly this and nothing changed since. The answer was:\n{}", cut(old, 900));
                         state.still += 1;
@@ -332,7 +361,10 @@ impl Attempt<'_> {
                         match referee.finish(model, self.task) {
                             Verdict::Accepted { images, warnings } => return End::Done(summary, images, warnings),
                             Verdict::Stop(failure) => return End::Stop(failure),
-                            Verdict::Refused(why) => text = format!("not done yet: {why}"),
+                            Verdict::Refused(why) => {
+                                state.sight.fault = Some(Fault::Refused);
+                                text = format!("not done yet: {why}");
+                            }
                         }
                     }
                     _ if call.name == "dispute" => {
@@ -353,13 +385,17 @@ impl Attempt<'_> {
                             }
                         }
                     }
-                    _ => match self.call(&call.name, &arguments, &mut state) {
+                    _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(&call.name, &arguments, &mut state)) {
                         Ok((answer, picture)) => (text, image) = (answer, picture),
                         Err(why) if why == "stopped" => return End::Stop(Failure::Cancelled),
-                        Err(why) => text = why,
+                        Err(why) => {
+                            state.sight.fault.get_or_insert(Fault::Refused);
+                            text = why;
+                        }
                     },
                 }
                 (self.note)(json!({"answer": cut(&text, 1200), "seconds": start.elapsed().as_secs_f32()}));
+                (self.shown)(Sight { text: text.clone(), image: image.clone(), ..std::mem::take(&mut state.sight) });
                 if call.name != "edit" {
                     state.seen.insert(key, text.clone());
                 }
@@ -401,12 +437,14 @@ impl Attempt<'_> {
             "mesh" => run::mesh(self.sandbox, &self.draft.root, &word("name"), self.stop),
             "look" => {
                 if !world.errors.is_empty() {
+                    state.sight.fault = Some(Fault::Build);
                     return Err(format!("the game does not compile\n{}", diagnostics(world, 5)));
                 }
                 run::look(self.sandbox, &self.draft.root, arguments["tick"].as_u64().unwrap_or(60), &word("input"), self.stop)
             }
             "play" => {
                 if !world.errors.is_empty() {
+                    state.sight.fault = Some(Fault::Build);
                     return Err(format!("the game does not compile\n{}", diagnostics(world, 5)));
                 }
                 let scenario = word("scenario").trim_end_matches(".play").to_owned();
@@ -416,6 +454,7 @@ impl Attempt<'_> {
                     *best = played.passing().max(1);
                     state.still = 0;
                 }
+                state.sight.fault = (!played.passed()).then_some(Fault::Test);
                 Ok((played.text(), None))
             }
             "edit" => {
@@ -423,7 +462,14 @@ impl Attempt<'_> {
                 if let Err(why) = &result {
                     state.refused.push(cut(why.lines().next().unwrap_or(""), 160).to_owned());
                 }
-                result.map(|text| (text, None))
+                let mut text = result?;
+                let look = &arguments["look"];
+                if look.is_null() || !state.world.errors.is_empty() {
+                    return Ok((text, None));
+                }
+                let (seen, image) = run::look(self.sandbox, &self.draft.root, look["tick"].as_u64().unwrap_or(60), look["input"].as_str().unwrap_or(""), self.stop)?;
+                text += &seen;
+                Ok((text, image))
             }
             other => Err(format!("there is no tool `{other}`")),
         }
@@ -434,6 +480,7 @@ impl Attempt<'_> {
         let (tests, operations): (Vec<_>, Vec<_>) = operations.iter().cloned().partition(|operation| {
             operation["op"] == "test" || operation["op"] == "delete" && operation["address"].as_str().is_some_and(|name| name.starts_with("tests."))
         });
+        let before = self.draft.files().unwrap_or_default();
         let mut wrong = Vec::new();
         for test in &tests {
             if let Err(why) = self.test(test) {
@@ -461,6 +508,7 @@ impl Attempt<'_> {
         };
         let next: Vec<_> = change.files.iter().map(|(module, text)| (format!("{module}.ecs"), text.clone())).collect();
         write(&next)?;
+        state.sight.patch = crate::patch::patch(&before, &self.draft.files().unwrap_or_default());
         let world = World::load(&self.draft.root);
         let broken = if world.ok() { rules::fresh(&world, self.allowed) } else { Vec::new() };
         let mut out = String::new();
@@ -482,11 +530,15 @@ impl Attempt<'_> {
             }
             out += "the game compiles\n";
             if !broken.is_empty() {
+                state.sight.fault = Some(Fault::Build);
                 let list: Vec<_> = broken.iter().take(6).map(|found| &*found.text).collect();
                 out += &format!("but it breaks the architecture. The draft is kept, change only these declarations:\n{}\n", list.join("\n"));
             }
             let names = scenarios(self.draft);
             let failed = crate::gate::play_all(self.sandbox, &self.draft.root, &names, self.stop)?;
+            if !failed.is_empty() {
+                state.sight.fault.get_or_insert(Fault::Test);
+            }
             for (name, text) in &failed {
                 out += &format!("scenario `{name}` fails:\n{text}");
             }
@@ -503,6 +555,7 @@ impl Attempt<'_> {
             }
             let text = diagnostics(&world, 5);
             self.repeat(state, &text);
+            state.sight.fault = Some(Fault::Build);
             out += &format!("the draft is kept, send only the wrong declarations again:\n{text}");
         }
         state.errors = world.errors.len();

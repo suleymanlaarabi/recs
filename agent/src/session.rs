@@ -2,11 +2,12 @@
 //! the same commands and receive the same events.
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
-use crate::model::{Effort, Failure, Model, Usage};
+use crate::model::{Ear, Effort, Failure, Live, Model, Usage};
 use crate::plan::{Plan, Planner, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
-use crate::worker::{Attempt, End, Referee};
+use crate::trace;
+use crate::worker::{Attempt, End, Referee, Sight};
 use crate::world::World;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -65,6 +66,10 @@ pub enum Event {
     Task { index: usize, attempt: usize },
     /// A tool of the agent, with its subject.
     Tool { name: String, subject: String },
+    /// What the last tool gave.
+    Sight(Sight),
+    /// The model answers now. Never in the journal.
+    Live(Live),
     Usage(Usage),
     Accepted { id: usize, index: usize, summary: String, images: Vec<Vec<u8>>, warnings: Vec<String> },
     /// The task stopped for good. The draft stays.
@@ -89,6 +94,10 @@ impl Event {
             Self::Plan { plan, waiting } => json!({"event": "plan", "plan": plan.json(), "waiting": waiting}),
             Self::Task { index, attempt } => json!({"event": "task", "index": index, "attempt": attempt}),
             Self::Tool { name, subject } => json!({"event": "tool", "name": name, "subject": subject}),
+            Self::Sight(sight) => json!({"event": "sight", "ok": sight.fault.is_none(), "text": sight.text}),
+            Self::Live(Live::Thought(text)) => json!({"event": "thought", "text": text}),
+            Self::Live(Live::Text(text)) => json!({"event": "text", "text": text}),
+            Self::Live(Live::Wait(delay)) => json!({"event": "wait", "seconds": delay.as_secs()}),
             Self::Usage(usage) => json!({"event": "usage", "input": usage.input, "cached": usage.cached, "output": usage.output}),
             Self::Accepted { id, index, summary, warnings, .. } => json!({"event": "accepted", "id": id, "index": index, "summary": summary, "warnings": warnings}),
             Self::Failed { works, fails, proposals } => json!({"event": "failed", "works": works, "fails": fails, "proposals": proposals}),
@@ -102,8 +111,8 @@ impl Event {
     }
 }
 
-/// Opens the model when the first request needs it, until the flag asks to stop.
-pub type Connect = Box<dyn FnMut(&AtomicBool) -> Result<Box<dyn Model>, Failure> + Send>;
+/// Opens the model when the first request needs it, until the flag asks to stop. The ear hears its answers.
+pub type Connect = Box<dyn FnMut(&AtomicBool, Ear) -> Result<Box<dyn Model>, Failure> + Send>;
 
 pub struct Session {
     commands: Sender<Command>,
@@ -113,7 +122,7 @@ pub struct Session {
 
 impl Session {
     /// `alone`: nobody can answer, so defaults decide.
-    pub fn open(game: &Path, connect: Connect, alone: bool, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+    pub fn open(game: &Path, connect: Connect, alone: bool, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         let game = game.canonicalize().map_err(|e| format!("{}: {e}", game.display()))?;
         if !game.join(crate::world::ENTRY).is_file() {
             return Err(format!("{} has no main.ecs", game.display()));
@@ -127,7 +136,7 @@ impl Session {
         let stop = Arc::new(AtomicBool::new(false));
         let mut desk = Desk {
             game, connect, alone, sandbox, inbox, queue: VecDeque::new(), stop: stop.clone(), model: None,
-            out: Out { outbox, wake: Box::new(wake), journal: None, talk: VecDeque::new() }, usage: Usage::default(), skipped: BTreeSet::new(),
+            out: Out { outbox, wake: Arc::new(wake), journal: None, talk: VecDeque::new() }, usage: Usage::default(), skipped: BTreeSet::new(),
         };
         std::thread::spawn(move || desk.serve());
         Ok(Self { commands, events, stop })
@@ -145,7 +154,7 @@ impl Session {
 
 struct Out {
     outbox: Sender<Event>,
-    wake: Box<dyn Fn() + Send>,
+    wake: Arc<dyn Fn() + Send + Sync>,
     journal: Option<std::fs::File>,
     /// The latest exchanges, so that "do that" means something to the planner.
     talk: VecDeque<String>,
@@ -163,6 +172,15 @@ impl Out {
         self.write(&event.json());
         let _ = self.outbox.send(event);
         (self.wake)();
+    }
+
+    /// For who speaks to the interface only, from inside another call.
+    fn voice(&self) -> Arc<dyn Fn(Event) + Send + Sync> {
+        let (outbox, wake) = (self.outbox.clone(), self.wake.clone());
+        Arc::new(move |event| {
+            let _ = outbox.send(event);
+            wake();
+        })
     }
 
     /// The journal is on the disk before the action.
@@ -227,7 +245,7 @@ impl Referee for Judge<'_> {
         self.out.event(Event::Status("checking".into()));
         loop {
             let (out, inbox, queue, alone) = (&mut *self.out, self.inbox, &mut *self.queue, self.alone);
-            let verdict = Gate {
+            let mut gate = Gate {
                 sandbox: self.sandbox, draft: self.draft, task, allowed: self.allowed, stop: self.stop,
                 usage: &mut self.usage, images: &mut self.images,
                 ask: &mut |sentence, png| {
@@ -243,8 +261,8 @@ impl Referee for Judge<'_> {
                     }
                     false
                 },
-            }
-            .judge(model);
+            };
+            let verdict = trace::span("gate", || gate.judge(model));
             if !matches!(verdict, Verdict::Accepted { .. }) {
                 return verdict;
             }
@@ -301,6 +319,14 @@ impl Desk {
                 Command::Request(text, _) => json!({"request": text}),
                 other => json!({"command": format!("{other:?}")}),
             });
+            let traced = match &command {
+                Command::Request(text, _) => Some(text.clone()),
+                Command::Resume => self.saved().map(|work| format!("{}{}", trace::RESUMED, work.request)),
+                _ => None,
+            };
+            if let Some(request) = &traced {
+                trace::begin(&self.game, request);
+            }
             let result = match command {
                 Command::Request(text, attached) => self.request(&text, &attached),
                 Command::Resume => self.resume(),
@@ -309,6 +335,9 @@ impl Desk {
                 // Answers to a question that is over.
                 Command::Answers(_) | Command::Approve(_) | Command::Decide(_) | Command::Skip(_) => continue,
             };
+            if traced.is_some() {
+                trace::end(&result.as_ref().err().map_or("done".into(), Failure::to_string));
+            }
             match result {
                 Ok(()) => {}
                 Err(failure) => {
@@ -387,7 +416,11 @@ impl Desk {
     fn connect(&mut self) -> Result<Box<dyn Model>, Failure> {
         match self.model.take() {
             Some(model) => Ok(model),
-            None => (self.connect)(&self.stop),
+            None => {
+                let voice = self.out.voice();
+                let model = trace::span("connect", || (self.connect)(&self.stop, Arc::new(move |live| voice(Event::Live(live)))))?;
+                Ok(Box::new(trace::Recorded(model)))
+            }
         }
     }
 
@@ -585,7 +618,7 @@ impl Desk {
             let stop = self.stop.clone();
             // Both the tools and the gate speak to the interface.
             let journal = self.out.journal.as_ref().and_then(|file| file.try_clone().ok());
-            let outbox = self.out.outbox.clone();
+            let voice = self.out.voice();
             let mut judge = Judge {
                 sandbox: &self.sandbox, draft, allowed: &allowed, stop: &stop, usage: Usage::default(), images: HashMap::new(),
                 out: &mut self.out, inbox: &self.inbox, queue: &mut self.queue, alone: self.alone, conflict: None,
@@ -597,8 +630,9 @@ impl Desk {
                     if let Some(file) = &journal {
                         log(file, &json!({"tool": name, "arguments": arguments}));
                     }
-                    let _ = outbox.send(Event::Tool { name: name.into(), subject: subject(name, arguments) });
+                    voice(Event::Tool { name: name.into(), subject: subject(name, arguments) });
                 },
+                shown: &mut |sight| voice(Event::Sight(sight)),
                 note: &mut |line| {
                     if let Some(file) = &journal {
                         log(file, &line);
@@ -711,8 +745,18 @@ fn subject(name: &str, arguments: &Value) -> String {
         "finish" => word("summary"),
         "edit" => {
             let operations = arguments["operations"].as_array().into_iter().flatten();
-            let modules: BTreeSet<_> = operations.filter_map(|op| op["module"].as_str().or(op["address"].as_str()?.split('.').next())).collect();
-            modules.into_iter().collect::<Vec<_>>().join(", ")
+            let (mut modules, mut tests) = (BTreeSet::new(), BTreeSet::new());
+            for operation in operations {
+                let address = operation["address"].as_str().unwrap_or("");
+                if operation["op"] == "test" || address.starts_with("tests.") {
+                    tests.insert(address.trim_start_matches("tests."));
+                } else {
+                    modules.extend(operation["module"].as_str().or(address.split('.').next()));
+                }
+            }
+            // The scenario that comes with some code goes without saying.
+            let names = if modules.is_empty() { tests } else { modules };
+            names.into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join(", ")
         }
         _ => String::new(),
     }

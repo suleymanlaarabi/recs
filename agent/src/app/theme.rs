@@ -14,8 +14,8 @@ pub const RAIL: f32 = 52.0;
 pub const BAR: f32 = 48.0;
 
 gpui_kit::assets::icon_assets!(Extra, [
-    ArrowUp, Bug, Check, Circle, CircleCheck, CircleDashed, CircleX, CodeXml, Copy, Crosshair, Download, FolderOpen, Gamepad2, Globe, Grid2x2,
-    House, Image, ListChecks, LogIn, LogOut, Maximize2, Minimize2, Minus, Monitor, Music, Package, Pause, PersonStanding, Play, Plus, Redo2, RotateCcwClock, RotateCw,
+    ArrowUp, BookOpen, Brain, Bug, Check, ChevronDown, ChevronRight, Circle, CircleCheck, CircleDashed, CircleX, CodeXml, Copy, Crosshair, Download, Eye, FileText, FolderOpen, Gamepad2, Globe, Grid2x2,
+    House, Image, ListChecks, LogIn, LogOut, Maximize2, Minimize2, Minus, Monitor, Music, Package, Pause, Pencil, PersonStanding, Play, Plus, Redo2, RotateCcwClock, RotateCw, Scale, ShieldCheck,
     SlidersHorizontal, Sparkles, Square, SquareDashed, StepForward, TriangleAlert, Undo2, Wrench, X
 ]);
 

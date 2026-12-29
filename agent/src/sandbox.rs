@@ -118,7 +118,8 @@ impl Sandbox {
     pub fn output(&self, run: &Run, args: &[&str], limit: Duration, stop: &AtomicBool) -> Result<Output, String> {
         let mut command = self.command(run, args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        wait(command.spawn().map_err(|e| format!("cannot start the sandbox: {e}"))?, limit, stop)
+        let child = command.spawn().map_err(|e| format!("cannot start the sandbox: {e}"))?;
+        crate::trace::span(&format!("recs {}", args.first().unwrap_or(&"")), || wait(child, limit, stop))
     }
 }
 

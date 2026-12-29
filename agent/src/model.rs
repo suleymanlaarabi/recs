@@ -1,6 +1,7 @@
 //! One request to the Responses API with the plan of the user: its body, its
 //! stream and its failures.
 use crate::auth::{self, Auth, AuthError, Endpoints};
+use crate::trace;
 use serde_json::{Value, json};
 use std::io::BufRead as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,9 @@ pub const SECOND: &str = "gpt-6.1-sol";
 pub const USAGE_PAGE: &str = "https://chatgpt.com/settings/usage";
 /// The plan refuses `max_output_tokens`, so the stream is counted here.
 const ANSWER: usize = 8_000;
-const SILENCE: Duration = Duration::from_secs(300);
+const SILENCE: Duration = Duration::from_secs(120);
+/// Waits after a broken connection, which says nothing about the load of the service.
+const BLINKS: [u64; 7] = [200, 500, 1000, 2000, 4000, 8000, 15000];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effort {
@@ -35,6 +38,8 @@ pub struct Usage {
     pub input: u64,
     pub cached: u64,
     pub output: u64,
+    /// The part of the output that is thought.
+    pub reasoning: u64,
 }
 
 impl std::ops::AddAssign for Usage {
@@ -42,6 +47,7 @@ impl std::ops::AddAssign for Usage {
         self.input += other.input;
         self.cached += other.cached;
         self.output += other.output;
+        self.reasoning += other.reasoning;
     }
 }
 
@@ -118,6 +124,20 @@ impl From<AuthError> for Failure {
     }
 }
 
+/// What an answer shows before its end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Live {
+    /// The next words of the summary of its thoughts.
+    Thought(String),
+    /// The next characters of its text or of the arguments of a call.
+    Text(String),
+    /// The service does not answer. The next try comes after this delay.
+    Wait(Duration),
+}
+
+/// Who hears an answer while it arrives.
+pub type Ear = std::sync::Arc<dyn Fn(Live) + Send + Sync>;
+
 /// What answers the agent: the service, or a recorded session.
 pub trait Model: Send {
     fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure>;
@@ -125,11 +145,55 @@ pub trait Model: Send {
 }
 
 enum Trouble {
+    /// The service asks for patience.
     Retry(String),
+    /// The connection failed.
+    Broken(String),
     /// The server does not accept this token.
     Token,
     Unsupported(String),
     Stop(Failure),
+}
+
+/// When to try again, and how often.
+struct Patience {
+    service: std::vec::IntoIter<Duration>,
+    network: std::vec::IntoIter<Duration>,
+}
+
+impl Patience {
+    /// The wait before another try, or the end.
+    fn next(&mut self, trouble: &Trouble) -> Option<Duration> {
+        match trouble {
+            Trouble::Retry(_) => self.service.next(),
+            Trouble::Broken(_) => self.network.next(),
+            _ => None,
+        }
+    }
+}
+
+/// The times of one try, in seconds since its start.
+#[derive(Default)]
+struct Marks {
+    token: Option<f64>,
+    headers: Option<f64>,
+    first: Option<f64>,
+    silence: f64,
+}
+
+/// One line of the trace for one try on the network.
+fn tried(what: &str, start: Instant, marks: &Marks, trouble: Option<&Trouble>, wait: Option<Duration>) {
+    let why = trouble.map(|trouble| match trouble {
+        Trouble::Retry(why) => format!("service: {why}"),
+        Trouble::Broken(why) => format!("network: {why}"),
+        Trouble::Token => "the token was refused".into(),
+        Trouble::Unsupported(what) => format!("unsupported: {what}"),
+        Trouble::Stop(failure) => failure.to_string(),
+    });
+    trace::note(json!({
+        "try": what, "seconds": start.elapsed().as_secs_f64(), "token": marks.token, "headers": marks.headers, "first": marks.first,
+        "silence": marks.silence, "why": why, "wait": wait.map(|wait| wait.as_secs_f64()),
+    }));
 }
 
 pub struct Client {
@@ -139,14 +203,17 @@ pub struct Client {
     model: String,
     strict: bool,
     effort: bool,
+    /// The service tells its thoughts.
+    summary: bool,
     /// The service accepts a cache key.
     keyed: bool,
     pub delays: Vec<Duration>,
+    ear: Ear,
 }
 
 impl Client {
     /// Ask which model the account can use. A short network failure is tried again, as for any request.
-    pub fn connect(auth: Auth, endpoints: Endpoints, stop: &AtomicBool) -> Result<Self, Failure> {
+    pub fn connect(auth: Auth, endpoints: Endpoints, stop: &AtomicBool, ear: Ear) -> Result<Self, Failure> {
         let mut out = Self {
             auth,
             endpoints,
@@ -154,14 +221,21 @@ impl Client {
             model: MODEL.into(),
             strict: true,
             effort: true,
+            summary: true,
             keyed: true,
             delays: [1, 4, 15, 60].map(Duration::from_secs).into(),
+            ear,
         };
-        let mut delays = out.delays.clone().into_iter();
+        let mut patience = out.patience();
         let list = loop {
-            match out.models() {
-                Err(Failure::Network(why)) => rest(delays.next().ok_or(Failure::Network(why))?, stop)?,
-                other => break other?,
+            let start = Instant::now();
+            let result = out.models();
+            let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
+            tried("models", start, &Marks::default(), result.as_ref().err(), wait);
+            match (result, wait) {
+                (Ok(list), _) => break list,
+                (Err(_), Some(wait)) => out.rest(wait, stop)?,
+                (Err(trouble), None) => return Err(trouble.failure()),
             }
         };
         out.model = [MODEL, SECOND]
@@ -172,7 +246,24 @@ impl Client {
         Ok(out)
     }
 
-    fn models(&self) -> Result<Vec<String>, Failure> {
+    /// Wait before another try, unless the user stops.
+    fn rest(&self, delay: Duration, stop: &AtomicBool) -> Result<(), Failure> {
+        (self.ear)(Live::Wait(delay));
+        let end = Instant::now() + delay;
+        while Instant::now() < end {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Failure::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(20).min(delay));
+        }
+        Ok(())
+    }
+
+    fn patience(&self) -> Patience {
+        Patience { service: self.delays.clone().into_iter(), network: BLINKS.map(Duration::from_millis).to_vec().into_iter() }
+    }
+
+    fn models(&self) -> Result<Vec<String>, Trouble> {
         let mut refused: Option<String> = None;
         loop {
             let token = self.auth.token(refused.as_deref())?;
@@ -181,9 +272,9 @@ impl Client {
                 .get(format!("{}/models", self.endpoints.api))
                 .header("Authorization", format!("Bearer {token}"))
                 .call()
-                .map_err(|e| Failure::Network(e.to_string()))?;
+                .map_err(|e| Trouble::Broken(e.to_string()))?;
             let status = answer.status().as_u16();
-            let text = answer.body_mut().read_to_string().map_err(|e| Failure::Network(e.to_string()))?;
+            let text = answer.body_mut().read_to_string().map_err(|e| Trouble::Broken(e.to_string()))?;
             match status {
                 200 => {
                     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -195,14 +286,7 @@ impl Client {
                         .collect());
                 }
                 401 if refused.is_none() => refused = Some(token),
-                _ => {
-                    return Err(match trouble(status, &serde_json::from_str(&text).unwrap_or(Value::Null)) {
-                        Trouble::Retry(why) => Failure::Network(why),
-                        Trouble::Token => Failure::SignIn,
-                        Trouble::Unsupported(what) => Failure::Other(format!("the plan does not accept {what}")),
-                        Trouble::Stop(failure) => failure,
-                    });
-                }
+                _ => return Err(trouble(status, &serde_json::from_str(&text).unwrap_or(Value::Null))),
             }
         }
     }
@@ -238,6 +322,9 @@ impl Client {
                 Effort::Low => "low",
                 Effort::Medium => "medium",
             }});
+            if self.summary {
+                body["reasoning"]["summary"] = json!("auto");
+            }
         }
         if let Some((name, schema)) = request.schema {
             body["text"] = json!({"format": {
@@ -247,7 +334,8 @@ impl Client {
         body
     }
 
-    fn once(&self, body: &str, token: &str, stop: &AtomicBool) -> Result<Answer, Trouble> {
+    fn once(&self, body: &str, token: &str, stop: &AtomicBool, marks: &mut Marks) -> Result<Answer, Trouble> {
+        let begin = Instant::now();
         let (send, receive) = channel::<Result<Value, Trouble>>();
         let request = self
             .http
@@ -258,7 +346,7 @@ impl Client {
         let body = body.to_owned();
         // The thread ends with its stream, or at the first event nobody reads.
         std::thread::spawn(move || {
-            let broken = |e: String| Err(Trouble::Retry(e));
+            let broken = |e: String| Err(Trouble::Broken(e));
             let mut answer = match request.send(body) {
                 Ok(answer) => answer,
                 Err(e) => return drop(send.send(broken(e.to_string()))),
@@ -269,6 +357,7 @@ impl Client {
                 let body = serde_json::from_str(&text).unwrap_or(Value::Null);
                 return drop(send.send(Err(trouble(status, &body))));
             }
+            let _ = send.send(Ok(json!({"type": "headers"})));
             for line in std::io::BufReader::new(answer.into_body().into_reader()).lines() {
                 let event = match line {
                     Err(e) => broken(e.to_string()),
@@ -293,10 +382,16 @@ impl Client {
             let event = match receive.recv_timeout(Duration::from_millis(50)) {
                 Ok(event) => event?,
                 Err(RecvTimeoutError::Timeout) if last.elapsed() < SILENCE => continue,
-                Err(_) => return Err(Trouble::Retry("the answer stopped before its end".into())),
+                Err(_) => return Err(Trouble::Broken("the answer stopped before its end".into())),
             };
+            marks.silence = marks.silence.max(last.elapsed().as_secs_f64());
             last = Instant::now();
             let kind = event["type"].as_str().unwrap_or_default();
+            if kind == "headers" {
+                marks.headers = Some(begin.elapsed().as_secs_f64());
+            } else if kind.ends_with(".delta") {
+                marks.first.get_or_insert(begin.elapsed().as_secs_f64());
+            }
             match kind {
                 "response.output_item.done" => out.items.push(event["item"].clone()),
                 "response.completed" => {
@@ -309,13 +404,17 @@ impl Client {
                         input: usage["input_tokens"].as_u64().unwrap_or(0),
                         cached: usage["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
                         output: usage["output_tokens"].as_u64().unwrap_or(0),
+                        reasoning: usage["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
                     };
                     return Ok(out);
                 }
                 "response.incomplete" => return Err(Trouble::Stop(Failure::TooLong)),
                 "response.failed" => return Err(trouble(0, &event["response"])),
                 "error" => return Err(trouble(0, &event)),
+                "response.reasoning_summary_part.added" => (self.ear)(Live::Thought("\n\n".into())),
+                "response.reasoning_summary_text.delta" => (self.ear)(Live::Thought(event["delta"].as_str().unwrap_or_default().into())),
                 _ if kind.ends_with(".delta") => {
+                    (self.ear)(Live::Text(event["delta"].as_str().unwrap_or_default().into()));
                     length += event["delta"].as_str().map_or(0, str::len);
                     if length > ANSWER * 3 {
                         return Err(Trouble::Stop(Failure::TooLong));
@@ -325,18 +424,6 @@ impl Client {
             }
         }
     }
-}
-
-/// Wait before another try, unless the user stops.
-fn rest(delay: Duration, stop: &AtomicBool) -> Result<(), Failure> {
-    let end = Instant::now() + delay;
-    while Instant::now() < end {
-        if stop.load(Ordering::Relaxed) {
-            return Err(Failure::Cancelled);
-        }
-        std::thread::sleep(Duration::from_millis(20).min(delay));
-    }
-    Ok(())
 }
 
 /// Sort a failure by its code, then by its status. Status 0 is inside a stream.
@@ -357,6 +444,8 @@ fn trouble(status: u16, body: &Value) -> Trouble {
         _ => {}
     }
     match status {
+        // Some accounts must be verified before they read summaries.
+        400 if error["param"] == "reasoning.summary" || message.contains("reasoning summar") => Trouble::Unsupported("reasoning.summary".into()),
         400 if message.contains("prompt_cache_key") => Trouble::Unsupported("prompt_cache_key".into()),
         401 => Trouble::Token,
         429 | 500.. => Trouble::Retry(format!("{status} {message}")),
@@ -364,18 +453,37 @@ fn trouble(status: u16, body: &Value) -> Trouble {
     }
 }
 
+impl Trouble {
+    /// What the user reads when no try is left.
+    fn failure(self) -> Failure {
+        match self {
+            Self::Retry(why) | Self::Broken(why) => Failure::Network(why),
+            Self::Token => Failure::SignIn,
+            Self::Unsupported(what) => Failure::Other(format!("the plan does not accept `{what}`")),
+            Self::Stop(failure) => failure,
+        }
+    }
+}
+
+impl From<AuthError> for Trouble {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Network(why) => Self::Broken(why),
+            error => Self::Stop(error.into()),
+        }
+    }
+}
+
 impl Model for Client {
     fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure> {
-        let mut refused = None;
-        let mut delays = self.delays.clone().into_iter();
+        let mut refused: Option<String> = None;
+        let mut patience = self.patience();
         loop {
-            let token = match self.auth.token(refused.as_deref()) {
-                Ok(token) => Ok(token),
-                Err(AuthError::Network(why)) => Err(Trouble::Retry(why)),
-                Err(error) => return Err(error.into()),
-            };
+            let (start, mut marks) = (Instant::now(), Marks::default());
+            let token = self.auth.token(refused.as_deref()).map_err(Trouble::from);
             let result = token.and_then(|token| {
-                let result = self.once(&self.body(request).to_string(), &token, stop);
+                marks.token = Some(start.elapsed().as_secs_f64());
+                let result = self.once(&self.body(request).to_string(), &token, stop, &mut marks);
                 if matches!(result, Err(Trouble::Token)) {
                     // One renewal, then the user signs in.
                     if refused.is_some() {
@@ -385,25 +493,28 @@ impl Model for Client {
                 }
                 result
             });
+            let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
+            tried("answer", start, &marks, result.as_ref().err(), wait);
             match result {
                 Ok(answer) => return Ok(answer),
-                Err(Trouble::Stop(failure)) => return Err(failure),
                 Err(Trouble::Token) => {}
                 Err(Trouble::Unsupported(what)) => {
-                    // These two fields are the only ones the agent can do without.
+                    // The agent can do without these fields only.
                     if self.keyed && what.contains("prompt_cache_key") {
                         self.keyed = false;
+                    } else if self.summary && what.contains("summary") {
+                        self.summary = false;
                     } else if self.effort && what.contains("reasoning") {
                         self.effort = false;
                     } else if self.strict && (what.contains("strict") || what.contains("tools") || what.contains("text")) {
                         self.strict = false;
                     } else {
-                        return Err(Failure::Other(format!("the plan does not accept `{what}`")));
+                        return Err(Trouble::Unsupported(what).failure());
                     }
                 }
-                Err(Trouble::Retry(why)) => {
-                    let Some(delay) = delays.next() else { return Err(Failure::Network(why)) };
-                    rest(delay, stop)?;
+                Err(trouble) => {
+                    let Some(wait) = wait else { return Err(trouble.failure()) };
+                    self.rest(wait, stop)?;
                 }
             }
         }
