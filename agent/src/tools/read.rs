@@ -26,8 +26,11 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
                 ids.push(id);
                 context::source(world, id)
             }
-            // A module name shows its interface.
-            Err(_) if world.module(name).is_some() => context::map_module(world, name)?,
+            // A module name shows its code, or its interface when it is long.
+            Err(_) if world.module(name).is_some() => {
+                let source = world.module(name).map(|index| context::module_source(world, index)).unwrap_or_default();
+                if source.len() < 2_000 * BYTES { source } else { context::map_module(world, name)? }
+            }
             Err(why) => match api().signature(name) {
                 Some(signature) => format!("// engine\n{signature}\n"),
                 None => {

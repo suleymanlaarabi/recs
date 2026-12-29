@@ -15,6 +15,8 @@ pub struct Change {
     /// Addresses added or replaced.
     pub put: Vec<String>,
     pub deleted: Vec<String>,
+    /// What could not be done. The rest of the call is.
+    pub refused: Vec<String>,
 }
 
 /// Rewrite one text at a time, and find its declarations again.
@@ -78,21 +80,28 @@ pub fn apply(world: &World, operations: &[Value], new: &BTreeSet<String>) -> Res
     // Deletions first: a declaration can move to another module in one call.
     let kind = |operation: &Value| operation["op"].as_str().unwrap_or_default().to_owned();
     for operation in operations.iter().filter(|operation| kind(operation) == "delete") {
-        delete(&mut texts, field(operation, "address")?, &mut change)?;
+        if let Err(why) = field(operation, "address").and_then(|address| delete(&mut texts, address, &mut change)) {
+            change.refused.push(why);
+        }
     }
     for operation in operations {
-        match &*kind(operation) {
-            "delete" => {}
-            "put" => put(&mut texts, field(operation, "module")?, field(operation, "code")?, new, &mut change)?,
-            "replace_in" => replace_in(
-                &mut texts,
-                field(operation, "address")?,
-                field(operation, "old")?,
-                operation["new"].as_str().unwrap_or(""),
-                &mut change,
-            )?,
-            other => return Err(format!("unknown op `{other}`: use put, delete or replace_in")),
+        let result = match &*kind(operation) {
+            "delete" => Ok(()),
+            "put" => field(operation, "module").or_else(|why| {
+                // The address of a declaration names its module too.
+                operation["address"].as_str().and_then(|address| address.split('.').next()).filter(|name| !name.is_empty()).ok_or(why)
+            }).and_then(|module| put(&mut texts, module, field(operation, "code")?, new, &mut change)),
+            "replace_in" => field(operation, "address").and_then(|address| {
+                replace_in(&mut texts, address, field(operation, "old")?, operation["new"].as_str().unwrap_or(""), &mut change)
+            }),
+            other => Err(format!("unknown op `{other}`: use put, delete or replace_in")),
+        };
+        if let Err(why) = result {
+            change.refused.push(why);
         }
+    }
+    if change.put.is_empty() && change.deleted.is_empty() {
+        return Err(change.refused.join("\n"));
     }
     publish(&mut texts)?;
     imports(&mut texts)?;
@@ -146,6 +155,13 @@ fn locate(texts: &Texts, address: &str) -> Result<(String, Item), String> {
 }
 
 fn delete(texts: &mut Texts, address: &str, change: &mut Change) -> Result<(), String> {
+    // The name of a module means all of it.
+    if texts.modules().contains(address) && address != ENTRY.trim_end_matches(".ecs") {
+        let end = texts.text(address).unwrap_or("").len();
+        texts.splice(address, 0..end, "");
+        change.deleted.push(address.into());
+        return Ok(());
+    }
     let (module, item) = locate(texts, address)?;
     let text = texts.text(&module).unwrap_or("");
     let range = item.whole();
@@ -230,7 +246,10 @@ fn put(texts: &mut Texts, module: &str, code: &str, new: &BTreeSet<String>, chan
             let range = if commented { target.whole() } else { target.span.clone() };
             texts.splice(module, range, source);
         } else {
-            check_new(texts, module, item, code)?;
+            if let Err(why) = check_new(texts, module, item, code) {
+                change.refused.push(why);
+                continue;
+            }
             insert(texts, module, item, source, code, previous.as_deref())?;
         }
         previous = Some(item.name.clone());

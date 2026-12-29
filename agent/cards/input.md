@@ -19,4 +19,5 @@ system Shoot { if pressed(FIRE) || mouse_pressed(screen, MouseButton.Left) { sho
 - `held(a)`, `pressed(a)`, `released(a)` for an `Action`. Directly: `key_down(Key.A)`, `key_pressed`, `key_released`.
 - `Key`: `A`..`Z`, `Digit0`..`Digit9`, `Up Down Left Right Space Enter Escape Tab LeftShift LeftCtrl`.
 - `window_input(screen)` has `x y dx dy focused`, in logical pixels.
+- Another module than `main` cannot name `screen`: use `mouse_ground(0)`, `mouse_held()` and `mouse_clicked()` of `arcade`.
 - With a UI in front, use `scene_pressed(screen, MouseButton.Left)`: controls keep their own clicks.

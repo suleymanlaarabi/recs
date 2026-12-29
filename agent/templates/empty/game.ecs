@@ -1,5 +1,5 @@
 // State of a round, shared by every module
-use engine;
+use ui;
 
 state Game { Playing, Over }
 // An entity that lives for one round
@@ -10,7 +10,7 @@ fn restart() { transition Game.Playing; }
 fn finish() { transition Game.Over; }
 
 on enter Game.Playing as ClearRound {
-    for id: entity, RoundPiece { despawn id; }
+    for id: entity, RoundPiece { despawn_tree(id); }
 }
 system Quit { if key_pressed(Key.Escape) { stop; } }
 system Retry when Game.Over { if key_pressed(Key.Space) { restart(); } }

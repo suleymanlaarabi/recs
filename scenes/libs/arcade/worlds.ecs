@@ -1,0 +1,137 @@
+// Whole places: ground, border, decor, light, sky and weather of an arena
+use "./models.ecs";
+
+enum Theme { Meadow, Desert, Snow, Night, Space, Lava, Dungeon, Candy }
+struct ThemeLook(ground: Color, tile: Color, edge: Color, outside: Color, sky: Color, light: Color, power: f32, ambient: f32)
+const THEMES: [ThemeLook; Theme] = [
+    ThemeLook {#7cc86a, #72bd61, #8a5f3c, #5da552, #a8dcf0, #fff2d0, 1.0, 0.42},
+    ThemeLook {#ecc983, #e3bd74, #b5713f, #d9ac62, #f7dcae, #ffe6b8, 1.1, 0.42},
+    ThemeLook {#eaf3fa, #dce9f4, #7f9db8, #cfdfec, #bcd6ea, #eef6ff, 0.9, 0.48},
+    ThemeLook {#4f6fa3, #466596, #2e3f6b, #35507c, #1b2850, #c4d4ff, 0.95, 0.46},
+    ThemeLook {#4d5278, #454a6d, #7f88ff, #1a1d38, #0f1126, #dde2ff, 1.0, 0.44},
+    ThemeLook {#65504f, #5b4746, #33242a, #e8551f, #3a1a1e, #ffc8a0, 1.0, 0.44},
+    ThemeLook {#8d8795, #817b8a, #5a5566, #393644, #24222f, #ffe4c0, 0.95, 0.44},
+    ThemeLook {#ffc9de, #ffbcd5, #ff7fae, #a6e3e9, #ffe9f3, #fff4f8, 1.0, 0.45}
+];
+
+const fn scatter(n: u32) -> f32 { return rand01(hash(n * 7919 + 13) + 17); }
+
+private prefab Decor(const theme: Theme, const n: u32) : Spatial {
+    if theme == Theme.Meadow {
+        if n * 7 % 5 == 0 { PineModel { color: #4aa36c } } else if n * 7 % 5 < 3 { TreeModel {} } else if n * 7 % 5 == 3 { BushModel {} } else { RockModel { color: #a7adb8 } }
+    } else if theme == Theme.Desert {
+        if n * 7 % 5 < 2 { CactusModel {} } else { RockModel { color: #c98a55 } }
+    } else if theme == Theme.Snow {
+        if n * 7 % 5 == 0 { RockModel { color: #a9bccb } } else { PineModel { color: #e6f0f7 } }
+    } else if theme == Theme.Night {
+        if n * 7 % 6 == 0 { MushroomModel { color: #7ce0ff Bloom: {color: #7ce0ff, intensity: 0.5} } } else { PineModel { color: #2f5a63 } }
+    } else if theme == Theme.Space {
+        if n * 7 % 5 == 0 { CrystalModel { color: #8f7bff Bloom: {color: #8f7bff, intensity: 0.8} } } else { RockModel { color: #565b80 } }
+    } else if theme == Theme.Lava {
+        RockModel { color: #5a4247 }
+    } else if theme == Theme.Dungeon {
+        if n % 3 == 0 { BarrelModel {} } else if n % 3 == 1 { CrateModel {} } else { RockModel { color: #66616f } }
+    } else {
+        if n % 3 == 0 { LollipopModel { color: #ff6fa5 } } else if n % 3 == 1 { LollipopModel { color: #58c9d6 } } else { BushModel { color: #ffe08a } }
+    }
+}
+
+private mesh Floor(const half: Vec2, const theme: Theme) {
+    Cube { position: {0, -0.25, 0} scale: {half.x * 2, 0.5, half.y * 2} color: THEMES[theme].ground }
+    for x in 0..8 { for z in 0..8 {
+        if (x + z) % 2 == 0 {
+            Cube { position: {(x as f32 - 3.5) * half.x / 4, 0.002, (z as f32 - 3.5) * half.y / 4} scale: {half.x / 4 - 0.02, 0.012, half.y / 4 - 0.02} color: THEMES[theme].tile }
+        }
+    } }
+    // Small things that lie on the ground, without any contact.
+    for i in 0..26 {
+        Spatial { position: {(scatter(i + 500) * 2 - 1) * (half.x - 0.4), 0, (scatter(i + 600) * 2 - 1) * (half.y - 0.4)}
+            if theme == Theme.Meadow || theme == Theme.Candy {
+                for k in 0..3 { Cone { position: {k as f32 * 0.09 - 0.09, 0.09, (k % 2) as f32 * 0.07} scale: {0.05, 0.2 + (k % 2) as f32 * 0.08, 0.05} facets: 4 color: THEMES[theme].outside } }
+                if i % 3 == 0 { Sphere { position: {0.05, 0.16, 0.08} scale: 0.11 color: if i % 2 == 0 { #fff3f7 } else { #ffd166 } } }
+            } else {
+                Sphere { position: {0, 0.02, 0} scale: {0.26, 0.12, 0.2} facets: 5 smooth: 0 color: THEMES[theme].edge }
+                Sphere { position: {0.2, 0.01, 0.1} scale: {0.13, 0.08, 0.12} facets: 5 smooth: 0 color: THEMES[theme].edge }
+            }
+        }
+    }
+    for side in [-1, 1] {
+        Cube { position: {side * (half.x + 0.25), -0.02, 0} scale: {0.5, 0.76, half.y * 2 + 1} bevel: 0.06 color: THEMES[theme].edge }
+        Cube { position: {0, -0.03, side * (half.y + 0.25)} scale: {half.x * 2 + 0.02, 0.72, 0.48} bevel: 0.06 color: THEMES[theme].edge }
+    }
+}
+
+// The playing field is flat at y = 0, from -half to +half on X and Z.
+// It has its own sun and sky: add no `DirectionalLight`. The back is -Z.
+prefab World(const theme: Theme, const half: Vec2 = Vec2 {8, 6}) : Spatial {
+    Floor(half: half, theme: theme) {}
+    Cube { position: {0, -0.9, 0} scale: {half.x * 2 + 70, 0.6, half.y * 2 + 70} color: THEMES[theme].outside NoShadowCast }
+    for i in 0..44 {
+        Spatial {
+            // Around the field, thicker behind it than in front of the camera.
+            position: {
+                if i % 4 == 0 { half.x + 1.6 + scatter(i) * 5 } else if i % 4 == 1 { -half.x - 1.6 - scatter(i) * 5 } else { (scatter(i) * 2 - 1) * (half.x + 7) },
+                -0.6,
+                if i % 4 < 2 { (scatter(i + 100) * 2 - 1.2) * (half.y + 2) } else { -half.y - 1.8 - scatter(i + 100) * 7 }
+            }
+            rotation: rotation_y(scatter(i + 200) * 6)
+            scale: 0.9 + scatter(i + 300) * 0.9
+            Decor(theme: theme, n: i) {}
+        }
+    }
+    for side in [-1, 1] { for end in [-1, 1] {
+        if theme == Theme.Night || theme == Theme.Dungeon || theme == Theme.Space || theme == Theme.Lava {
+            LanternModel { position: {side * (half.x + 0.25), 0.36, end * (half.y + 0.25)}
+                glow : Sphere { position: {0, 1.02, 0} scale: 0.2 color: #ffd9a0 NoShadowCast Bloom: {color: #ffc070, intensity: 1.2}
+                    PointLight: {color: if theme == Theme.Space { #8fb0ff } else { #ffb866 }, range: 9, intensity: 1.4} }
+            }
+        }
+    } }
+    Air(theme: theme) {}
+}
+
+// Light, sky and weather of a theme. `World` and `Track` hold theirs.
+prefab Air(const theme: Theme) : Spatial {
+    sun : Spatial { DirectionalLight: {color: THEMES[theme].light, intensity: THEMES[theme].power, ambient: THEMES[theme].ambient, shadows: true} ContactShadow rotation: {-55deg, 35deg, 0} }
+    sky : Spatial { Fog: {color: THEMES[theme].sky, density: 0.014, height: 10} }
+    if theme == Theme.Snow { ParticleVolume { scale: {40, 18, 40} position: {0, 6, 0} count: 5000 velocity: {0.6, -1.5, 0} turbulence: 0.6 size: 0.05 } }
+    if theme == Theme.Night { ParticleVolume { scale: {30, 5, 24} position: {0, 2, 0} count: 160 turbulence: 0.6 size: 0.09 color: #d0ff60 glow: 1 } }
+    if theme == Theme.Lava { ParticleVolume { scale: {34, 8, 30} position: {0, 3, 0} count: 500 velocity: {0, 0.9, 0} turbulence: 0.5 size: 0.07 color: #ff8a30 glow: 1 } }
+    if theme == Theme.Space { ParticleVolume { scale: {60, 24, 60} position: {0, 0, 0} count: 900 size: 0.07 color: #dfe6ff glow: 1 } }
+}
+
+// A block of wall for a level seen from inside, standing on y = 0. Side by side
+// the blocks show their joints.
+mesh WallModel(const theme: Theme, const size: Vec3) {
+    Cube { position: {0, size.y / 2 - 0.05, 0} scale: {size.x - 0.08, size.y - 0.3, size.z - 0.08} color: THEMES[theme].tile }
+    Cube { position: {0, size.y - 0.1, 0} scale: {size.x, 0.2, size.z} color: THEMES[theme].edge }
+    Cube { position: {0, 0.15, 0} scale: {size.x - 0.02, 0.3, size.z - 0.02} color: THEMES[theme].edge }
+}
+
+// An endless road along Z for a runner or a race. The hero stays near z = 0 and
+// looks at -Z, `roll` brings the scenery towards the camera.
+private struct Passing(length: f32)
+prefab Track(const theme: Theme, const lanes: u32 = 3, const lane: f32 = 2) : Spatial {
+    Cube { position: {0, -0.25, -25} scale: {lanes as f32 * lane, 0.5, 90} color: THEMES[theme].ground }
+    Cube { position: {0, -0.75, -25} scale: {120, 0.6, 110} color: THEMES[theme].outside NoShadowCast }
+    for side in [-1, 1] { Cube { position: {side * (lanes as f32 * lane / 2 + 0.2), -0.1, -25} scale: {0.4, 0.6, 90} color: THEMES[theme].edge } }
+    for i in 0..20 {
+        for k in 1..lanes { Cube { Passing: {80} position: {(k as f32 - lanes as f32 / 2) * lane, 0.005, i as f32 * 4 - 68} scale: {0.12, 0.02, 1.8} color: #ffffff NoShadowCast } }
+    }
+    for i in 0..48 {
+        Spatial { Passing: {80}
+            position: {(if i % 2 == 0 { 1 } else { -1 }) * (lanes as f32 * lane / 2 + 2 + scatter(i) * 9), -0.45, i as f32 * 80 / 48 - 68}
+            rotation: rotation_y(scatter(i + 200) * 6)
+            scale: 0.9 + scatter(i + 300) * 0.9
+            Decor(theme: theme, n: i) {}
+        }
+    }
+    Air(theme: theme) {}
+}
+// Call it each tick with the distance run: `roll(speed * time.dt)`.
+fn roll(distance: f32) {
+    for &mut t: Transform3d, p: Passing {
+        t.position.z += distance;
+        if t.position.z > 12 { t.position.z -= p.length; }
+    }
+}

@@ -138,6 +138,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | --- | --- |
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
 | Named actions, several keys for one, rebinding | `use input;`: `const JUMP = Action {Key.Space, Key.Enter};`, `pressed(JUMP)`, `axis(ARROWS_OR_WASD)` |
+| Ready models, arenas, runner road, shake, sparks, sounds, HUD of a small game | `use arcade;` ([README](../../../scenes/libs/arcade/README.md)) |
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
 | "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |

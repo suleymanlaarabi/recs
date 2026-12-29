@@ -1,0 +1,109 @@
+// Camera and answers to the actions of the player
+use engine;
+
+// On the camera of the window. With `show`, the half size of a field, it stays
+// still and the field fills the picture. Without it, it keeps `offset` from the
+// `Followed` entity.
+struct Rig(show: Vec2 = Vec2 {}, offset: Vec3 = Vec3 {0, 9, 7}, stiffness: f32 = 6)
+tag Followed()
+private struct RigPlace(at: Vec3 = Vec3 {}, ready: bool = false)
+private mut rig_shake: f32 = 0;
+
+// Shake the camera: 0.2 for a hit, 1 for an explosion.
+fn shake(strength: f32) { rig_shake = max(rig_shake, strength); }
+
+private system PlaceRig for (id: entity, Rig, !RigPlace) { id.add(RigPlace); }
+private system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
+    mut goal = Vec3 {};
+    mut offset = copy(r.offset);
+    if r.show.x > 0 {
+        // Measured for a 16:9 picture and 60 degrees.
+        let far = max(r.show.x * 1.02 + r.show.y * 0.42, r.show.y * 1.62) + 0.6;
+        offset = Vec3 {0, far * 0.82, far * 0.57};
+        goal = Vec3 {0, 0, r.show.y * 0.1};
+    } else {
+        for id: entity, &f: Transform3d, Followed { goal = f.position; }
+    }
+    if !p.ready { p.ready = true; p.at = goal; }
+    p.at = lerp(p.at, goal, clamp(r.stiffness * time.dt, 0, 1));
+    let now = time.elapsed.seconds() as f32;
+    let push = rig_shake * rig_shake * 0.5;
+    let eye = p.at + offset;
+    t.rotation = look_at(eye, p.at, Vec3 {0, 1, 0});
+    t.position = eye + Vec3 {sin(now * 71) * push, sin(now * 83 + 1) * push, 0};
+    rig_shake = max(rig_shake - time.dt * 2, 0);
+}
+
+// Sparks in all directions.
+fn burst(at: Vec3, color: Color) {
+    emit SpawnParticleBurst(ParticleBurst {position: at, count: 18, velocity: Vec3 {0, 3, 0}, spread: 3, acceleration: Vec3 {0, -9, 0}, lifetime: 0.55, color: color, size: 0.16});
+}
+// A big explosion, with smoke and a flash.
+fn blast(at: Vec3, color: Color) {
+    emit SpawnParticleBurst(ParticleBurst {position: at, count: 40, velocity: Vec3 {0, 4, 0}, spread: 6, acceleration: Vec3 {0, -8, 0}, lifetime: 0.7, color: color, size: 0.28});
+    emit SpawnParticleBurst(ParticleBurst {position: at, count: 14, velocity: Vec3 {0, 1.5, 0}, spread: 1.6, lifetime: 1.1, color: #4a4e5a, size: 0.5, end_size: 1.2, opacity: 0.6});
+    spawn Sphere { Fading: {0.22} NoShadowCast position: at scale: 1.1 color: #fff3c4 Bloom: {intensity: 3} PointLight: {color: color, range: 9, intensity: 3} };
+}
+// What lives `left` seconds and shrinks to nothing.
+struct Fading(left: f32 = 0.5)
+private system Fade for (id: entity, f: Fading, t: Transform3d) {
+    if f.left <= time.dt { despawn id; return; }
+    t.scale = t.scale * ((f.left - time.dt) / f.left);
+    f.left -= time.dt;
+}
+
+animation PopAnimation { keyframes Transform3d.scale { 0ms: {1, 1, 1}, 70ms: {1.35, 0.75, 1.35}, 160ms: {0.9, 1.15, 0.9}, 260ms: {1, 1, 1} ease EaseOut } }
+// Squash an entity whose scale is 1: a hit, a jump, a pickup.
+fn pop(id: entity) { play(id, PopAnimation); }
+
+// "+10" that rises from a place.
+struct Rising(left: f32 = 0.9)
+prefab FloatingText(at: Vec3, text: string, color: Color) : Spatial {
+    Rising Billboard Text3d: {value: text, size: 0.7, depth: 0.05, color: color} NoShadowCast
+    position: at + Vec3 {0, 1.2, 0}
+}
+private system Rise for (id: entity, r: Rising, t: Transform3d) {
+    t.position.y += 1.8 * time.dt;
+    t.scale = Vec3 {1, 1, 1} * clamp(r.left * 4, 0.01, 1);
+    r.left -= time.dt;
+    if r.left <= 0 { despawn id; }
+}
+
+// Motions for decor, pickups and hazards. They move a child or a free entity.
+struct Spinning(speed: f32 = 2)
+private system SpinAll for (t: Transform3d, s: Spinning) { t.rotation = rotation_y(s.speed * time.dt) * t.rotation; }
+struct Bobbing(height: f32 = 0.12, speed: f32 = 3)
+private struct BobBase(y: f32)
+private system KeepBob for (id: entity, t: Transform3d, Bobbing, !BobBase) { id.add(BobBase, {t.position.y}); }
+private system BobAll for (t: Transform3d, b: Bobbing, base: BobBase) {
+    t.position.y = base.y + b.height * sin(time.elapsed.seconds() as f32 * b.speed + t.position.x + t.position.z);
+}
+// Turn so that the front, +Z, looks along `way`. `part` is 1 at once, or 10 * time.dt each tick.
+fn turned(now: Quat, way: Vec3, part: f32) -> Quat {
+    if abs(way.x) + abs(way.z) < 0.001 { return now; }
+    let front = now * Vec3 {0, 0, 1};
+    let from = atan2(front.x, front.z);
+    let turn = wrap_angle(atan2(way.x, way.z) - from);
+    return rotation_y(from + turn * clamp(part, 0, 1));
+}
+
+// The mouse, without naming the window. The camera is the one with a `Rig`.
+fn mouse_ground(height: f32) -> Vec3 {
+    for window: entity, Window { for eye: entity, Rig {
+        let at = window_input(window);
+        let ray = view_ray(window, eye, Vec2 {at.x, at.y});
+        if ray.direction.y < -0.001 { return ray.origin + ray.direction * ((height - ray.origin.y) / ray.direction.y); }
+    } }
+    return Vec3 {0, height, 0};
+}
+fn mouse_held() -> bool {
+    for window: entity, Window { if scene_down(window, MouseButton.Left) { return true; } }
+    return false;
+}
+fn mouse_clicked() -> bool {
+    for window: entity, Window { if scene_pressed(window, MouseButton.Left) { return true; } }
+    return false;
+}
+
+// A counter of seconds as a whole number: 0.2 left is still 1.
+fn whole(value: f32) -> u32 { return if value <= 0 { 0u32 } else { floor(value + 0.999) as u32 }; }

@@ -2,6 +2,7 @@
 id = "forge.topview"
 
 [dependencies]
+arcade = "libs/arcade/arcade.ecs"
 characters = "libs/characters/characters.ecs"
 city = "libs/city/city.ecs"
 curve = "libs/curve/curve.ecs"

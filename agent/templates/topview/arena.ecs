@@ -1,14 +1,10 @@
-// The ground and its border
-use engine;
+// The place and its border
+use arcade;
 
-const HALF: f32 = 5;
+const HALF: f32 = 7;
 
 prefab Arena : Spatial {
-    Cube { position: {0, -0.2, 0} scale: {HALF * 2, 0.4, HALF * 2} color: #3d5a80 }
-    for side in [-1, 1] {
-        Cube { position: {side * (HALF + 0.15), 0.1, 0} scale: {0.3, 1, HALF * 2 + 0.8} color: #98c1d9 }
-        Cube { position: {0, 0.05, side * (HALF + 0.15)} scale: {HALF * 2, 0.9, 0.3} color: #98c1d9 }
-    }
+    World(theme: Theme.Meadow, half: Vec2 {HALF, HALF}) {}
 }
 // Keep a position inside the border.
 fn inside(p: Vec3, radius: f32) -> Vec3 {

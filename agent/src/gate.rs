@@ -3,11 +3,11 @@
 use crate::draft::Draft;
 use crate::items::Kind;
 use crate::model::{Effort, Failure, Model, Request, Usage};
-use crate::plan::{Task, broken_contract};
+use crate::plan::Task;
 use crate::rules;
 use crate::sandbox::{Folder, Run, Sandbox, TEST};
 use crate::tools::run;
-use crate::worker::{changed, diagnostics, picture};
+use crate::worker::{changed, diagnostics, picture, scenarios};
 use crate::world::{ENTRY, World};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -107,14 +107,12 @@ impl Gate<'_> {
         if !broken.is_empty() {
             return no(format!("the architecture is broken:\n{}", broken.join("\n")));
         }
-        if let Some(why) = broken_contract(&world, self.task) {
-            return no(why);
+        let mine = scenarios(self.draft);
+        let touched = changed(self.draft, &world);
+        let behaves = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| matches!(world.decls[id].item.kind, Kind::System | Kind::Handler));
+        if mine.is_empty() && behaves && !self.task.requirements.is_empty() {
+            return no("no scenario proves the new behavior: add one to three with the op `test`".into());
         }
-        // The files of the tests belong to the planner.
-        for (name, text) in &self.task.scenarios {
-            self.draft.write(&format!("tests/{name}.play"), Some(text)).map_err(|e| Ok(e.to_string()))?;
-        }
-        let mine: Vec<_> = self.task.scenarios.iter().map(|(name, _)| name.clone()).collect();
         let failed = play_all(self.sandbox, &root, &mine, self.stop).map_err(Ok)?;
         if let Some((name, text)) = failed.first() {
             return no(format!("scenario `{name}` fails:\n{text}"));
@@ -125,10 +123,9 @@ impl Gate<'_> {
             // A scenario that the game already failed is not the fault of the task.
             let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
             if !old {
-                return no(format!("the change breaks the earlier scenario `{name}`:\n{text}"));
+                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game, or dispute the scenario if the task asks for this change:\n{text}"));
             }
         }
-        let touched = changed(self.draft, &world);
         let geometry = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| {
             matches!(world.decls[id].item.kind, Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const)
         });

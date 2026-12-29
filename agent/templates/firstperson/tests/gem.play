@@ -1,6 +1,6 @@
 scenario "Walking to a gem takes it"
 requirement "Gems are collected on contact"
 step 16ms
-input 10-60:W
-at 80 expect found == 1
-end 80
+input 5-140:W
+at 140 expect found == 1
+end 140

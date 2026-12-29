@@ -1,0 +1,25 @@
+// Numbers in the corners and a panel for the end of a round
+use ui;
+
+// `Stat(icon: IconName.Coins) { value: bind "{score}" }`, in a row of the HUD.
+prefab Stat(icon: IconName) : Row {
+    expose number.value as value
+    expose mark.color as tint
+    background: #10142699 radius: 14 padding: 10 gap: 8 align: Center hit: None
+    mark : Icon { name: icon width: 26 height: 26 color: #ffd166 }
+    number : Heading { value: "" color: #ffffff }
+}
+// `Banner { title: "Game over" hint: "Space" shown: bind Game.Over }`, in the center.
+prefab Banner : Column {
+    expose head.value as title
+    expose line.value as result
+    expose foot.value as hint
+    background: #101426dd radius: 24 padding: 34 gap: 12 align: Center hit: None
+    head : Heading { value: "" color: #ffd166 size: 52 }
+    line : Heading { value: "" color: #ffffff size: 28 }
+    foot : Text { value: "" color: #b9c4e6 size: 20 }
+}
+// Fills the window: children `HudTop`, then `HudCenter`.
+prefab HudLayer : Root { background: #00000000 padding: 20 hit: None }
+prefab HudTop : Row { gap: 10 justify: SpaceBetween hit: None }
+prefab HudCenter : Column { grow: 1 align: Center justify: Center hit: None }

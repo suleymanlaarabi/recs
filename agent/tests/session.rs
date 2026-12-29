@@ -40,14 +40,11 @@ fn a_request_becomes_an_accepted_change() {
     let game = game("accepted");
     let before = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     let steps = vec![
-        // A forgotten wish, an unknown name and a test that proves nothing go back to the planner.
-        Say(json!({"kind": "work", "reply": "", "requirements": ["a", "b"], "questions": [], "tasks": [task(json!([]), TEST)]})),
+        // A forgotten wish goes back to the planner.
+        Say(json!({"kind": "work", "reply": "", "requirements": ["a", "b"], "questions": [], "tasks": [task()]})),
         Expect("no task covers requirement 1: b"),
-        Say(plan(vec![task(json!([]), TEST)])),
-        Expect("RedCoin"),
-        Say(plan(vec![task(json!([]), "scenario \"x\"\nat 5 expect score == 0\n")])),
-        Expect("already passes before the work"),
         Say(good()),
+        // The code of the modules to change is there from the start.
         Expect("spawn CoinPiece(at: place(score))"),
         Call("view", json!({"names": ["coins.Collect"]})),
         Expect("system Collect"),
@@ -55,13 +52,15 @@ fn a_request_becomes_an_accepted_change() {
         Expect("You already did exactly this"),
         edit("on Collected(e) as Score { scroe += 3; }"),
         Expect("coins.score"),
-        edit("on Collected(e) as Score { score += 3; transition Game.Over; }"),
-        Expect("R2: `coins.Score` writes `game.Game`"),
         Call("finish", json!({"summary": "x"})),
         Expect("does not compile"),
-        edit(RED_DONE),
+        edit("on Collected(e) as Score { score += 3; transition Game.Over; }"),
+        Expect("R2: `coins.Score` writes `game.Game`"),
+        test("red_coin", "scenario \"x\"\nend 2\n"),
+        Expect("needs at least one `at N expect condition`"),
+        done(),
         Expect("the game compiles"),
-        Call("play", json!({"scenario": "red_coin", "state": ["score"], "image": false})),
+        Call("play", json!({"scenario": "red_coin", "state": ["coins.score"]})),
         Expect("ok   at 20 expect score == 3"),
         Call("finish", json!({"summary": "Les pièces rouges valent trois points."})),
     ];
@@ -92,7 +91,7 @@ fn a_request_becomes_an_accepted_change() {
 #[test]
 fn a_pause_keeps_the_work_for_another_session() {
     let game = game("pause");
-    let steps = vec![Say(good()), edit(RED_DONE), Fail(Failure::PlanLimit)];
+    let steps = vec![Say(good()), done(), Fail(Failure::PlanLimit)];
     let (session, _) = open(&game, steps, false);
     rest(&session);
     session.send(Command::Request("red coins".into(), vec![]));
@@ -145,7 +144,7 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
     first["questions"] = json!([{"question": "How many?", "default": "one"}]);
     let mut long = good();
     let extra = |name: &str| {
-        let mut task = task(json!([]), TEST);
+        let mut task = task();
         task["goal"] = json!(name);
         task
     };
@@ -154,11 +153,12 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
         Say(first),
         Expect("How many? five"),
         Say(long),
+        test("red_coin", TEST),
         Call("dispute", json!({"scenario": "red_coin", "reason": "three is wrong"})),
         Expect("three is wrong"),
         Say(json!({"stands": true, "why": "three was asked", "text": ""})),
         Expect("the scenario stands: three was asked"),
-        edit(RED_DONE),
+        done(),
         Call("finish", json!({"summary": "done"})),
         Say(json!({"kind": "answer", "reply": "Ten coins.", "requirements": [], "questions": [], "tasks": []})),
     ];

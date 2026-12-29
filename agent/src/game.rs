@@ -31,8 +31,30 @@ pub fn create(folder: &Path, template: &str, title: &str) -> Result<(), String> 
         }
         write(&folder.join(name), text.as_bytes()).map_err(bad)?;
     }
-    for (name, text) in LIBRARIES.iter().filter(|(name, _)| name.ends_with(".ecs")) {
-        write(&folder.join("libs").join(name), text.as_bytes()).map_err(bad)?;
+    supply(folder).map_err(bad)
+}
+
+/// Give a game the libraries that it lacks. Those it has never change.
+pub fn supply(game: &Path) -> std::io::Result<()> {
+    let manifest = game.join("recs.toml");
+    let mut text = std::fs::read_to_string(&manifest)?;
+    let known: Vec<_> = crate::tools::edit::dependencies(game).into_iter().map(|(name, _)| name).collect();
+    let mut lines = String::new();
+    for library in LIBRARIES.iter().filter_map(|(name, _)| name.strip_suffix(".ecs")).filter_map(|name| name.split_once('/')).filter(|(folder, file)| folder == file).map(|(folder, _)| folder) {
+        let folder = game.join("libs").join(library);
+        if !known.iter().any(|name| name == library) {
+            lines += &format!("{library} = \"libs/{library}/{library}.ecs\"\n");
+        }
+        if !folder.exists() {
+            let prefix = format!("{library}/");
+            for (name, bytes) in LIBRARIES.iter().filter(|(name, _)| name.starts_with(&prefix) && !name.ends_with(".md")) {
+                write(&game.join("libs").join(name), bytes)?;
+            }
+        }
+    }
+    if !lines.is_empty() && let Some(at) = text.find("[dependencies]\n") {
+        text.insert_str(at + "[dependencies]\n".len(), &lines);
+        write(&manifest, text.as_bytes())?;
     }
     Ok(())
 }

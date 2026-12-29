@@ -1,16 +1,20 @@
 // The player and its movement
 use input;
+use arcade;
 
 // Metres per second
 const SPEED: f32 = 6;
 const RADIUS: f32 = 0.4;
+// How fast the body turns
+const TURN: f32 = 12;
 tag Player()
 
 on enter Game.Playing as PlacePlayer after ClearRound {
-    spawn Sphere { RoundPiece Player position: {0, RADIUS, 0} scale: RADIUS * 2 color: #ee6c4d };
+    spawn RobotModel { RoundPiece Player Followed color: #ff7a45 };
 }
 system Move for (t: Transform3d, Player) when Game.Playing {
     let way = axis(ARROWS_OR_WASD);
-    let step = Vec3 {way.x, 0, -way.y} * (SPEED * time.dt);
-    t.position = inside(t.position + step, RADIUS);
+    let step = Vec3 {way.x, 0, -way.y};
+    t.position = inside(t.position + step * (SPEED * time.dt), RADIUS);
+    t.rotation = turned(t.rotation, step, TURN * time.dt);
 }

@@ -1,11 +1,10 @@
-// Window, camera, light and assembly
-use engine;
+// Window, camera and place
+use arcade;
 use "./game.ecs";
 use "./player.ecs";
 
 screen : Window {
-    title: "Game" size: {1280, 720} clear: #1d3557
-    camera : Camera3d { position: {0, 4, 9} look_at: {0, 0.5, 0} }
+    title: "New game" size: {1280, 720} clear: #a8dcf0
+    camera : Camera3d { Rig: {show: {8, 6}} AudioListener }
 }
-sun : Spatial { DirectionalLight: {ambient: 0.5, shadows: true} rotation: {-50deg, 30deg, 0} }
-ground : Cube { position: {0, -0.25, 0} scale: {12, 0.5, 12} color: #457b9d }
+place : World(theme: Theme.Meadow, half: Vec2 {8, 6}) {}

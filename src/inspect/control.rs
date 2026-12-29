@@ -36,14 +36,16 @@ pub fn control(program: &mut Program) -> Result<(), String> {
         let mut shown = Vec::new();
         for (_, node) in ast.declarations() {
             let own = node.span.file == source.id();
+            // The generated file cannot name what is private to another one.
+            let open = |name: crate::syntax::ast::Name| own && !ast.privates.contains(&name.symbol);
             match node.kind {
                 Decl::Struct { name, .. } | Decl::Enum { name, .. } => {
                     printer.declarations.insert(printer.text(name), node.kind);
-                    if let (true, Decl::Struct { fields, .. }) = (own, node.kind) {
+                    if let (true, Decl::Struct { fields, .. }) = (open(name), node.kind) {
                         shown.push((printer.text(name), Some(fields)));
                     }
                 }
-                Decl::Tag { name } if own => shown.push((printer.text(name), None)),
+                Decl::Tag { name } if open(name) => shown.push((printer.text(name), None)),
                 _ => {}
             }
         }

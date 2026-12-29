@@ -52,13 +52,10 @@ pub fn game(name: &str) -> PathBuf {
     path
 }
 
-pub const RED: &str = "prefab RedCoin(at: Vec3) : CoinPiece(at: at) {}";
-
-pub fn task(contract: Value, scenario: &str) -> Value {
+pub fn task() -> Value {
     json!({
-        "goal": "Add red coins that give three points", "modules": ["coins"], "new_modules": [], "targets": ["coins.Score", "coins.CoinPiece"],
-        "cards": ["spawning"], "requirements": [0], "contract": contract,
-        "scenarios": [{"name": "Red coin", "text": scenario}], "decision": "a red coin is worth three",
+        "goal": "Add red coins that give three points", "modules": ["coins"], "new_modules": [],
+        "cards": ["spawning"], "requirements": [0], "decision": "a red coin is worth three",
     })
 }
 
@@ -69,12 +66,26 @@ pub fn plan(tasks: Vec<Value>) -> Value {
 pub const TEST: &str = "scenario \"A red coin gives three points\"\nrequirement \"A red coin gives three points\"\ngiven spawn RedCoin(at: Vec3 {0, 0.5, 0}) {};\nat 20 expect score == 3\nend 20\n";
 
 pub fn good() -> Value {
-    plan(vec![task(json!([{"module": "coins", "code": RED}]), TEST)])
+    plan(vec![task()])
 }
 
 pub fn edit(code: &str) -> Step {
     Call("edit", json!({"operations": [{"op": "put", "module": "coins", "code": code, "address": null, "old": null, "new": null}]}))
 }
 
-pub const RED_DONE: &str = "// How much a coin gives\nstruct Worth(points: u32 = 1)\nprefab RedCoin(at: Vec3) : CoinPiece(at: at) { Worth: {3} color: #ef233c }\n\
-    on Collected(e) as Score {\n    score += e.coin[Worth].points ?? 1;\n    despawn e.coin;\n    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }\n}";
+pub const RED_DONE: &str = "// How much a coin gives\nstruct Worth(points: u32 = 1)\nprefab RedCoin(at: Vec3) : CoinPiece(at: at) { Worth: {3} scale: 1.4 }\n\
+    on Collected(e) as Score {\n    score += e.coin[Worth].points ?? 1;\n    despawn_tree(e.coin);\n    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }\n}";
+
+fn operation(op: &str, module: Value, address: Value, code: &str) -> Value {
+    json!({"op": op, "module": module, "code": code, "address": address, "old": null, "new": null})
+}
+
+pub fn test(name: &str, text: &str) -> Step {
+    Call("edit", json!({"operations": [operation("test", Value::Null, json!(name), text)]}))
+}
+
+/// The whole change, with its scenario.
+pub fn done() -> Step {
+    Call("edit", json!({"operations": [
+        operation("put", json!("coins"), Value::Null, RED_DONE), operation("test", Value::Null, json!("red_coin"), TEST)]}))
+}

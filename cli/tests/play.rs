@@ -14,9 +14,12 @@ impl Drop for Fixture {
 }
 
 const GAME: &str = r#"
+use engine;
 struct Body(speed: f32 = 1)
+private struct Hidden(left: f32 = 1)
+private tag Secret()
 mut presses: u32 = 0;
-mesh_a : Cube { position: {0, 0, 0} Body: {} }
+mesh_a : Cube { position: {0, 0, 0} Body: {} Hidden Secret }
 screen : Window {
     size: {320, 200} clear: #ff0000
     camera : Camera3d { position: {0, 0, 5} }
@@ -59,7 +62,7 @@ fn a_scenario_passes_fails_or_proves_nothing() {
 
 #[test]
 fn surfaces_and_errors_are_data() {
-    let folder = fixture("data", &format!("{GAME}\nmesh_b : Cube {{ position: {{0.5, 0, 0}} }}\n"));
+    let folder = fixture("data", &format!("{GAME}\nmesh_b : Cube {{ position: {{0.5, 0, 0}} color: #00ff00 }}\n"));
     let output = recs(&folder, &["surfaces", "game.ecs", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
     assert_eq!(report["solids"], 2);
@@ -99,7 +102,7 @@ fn a_running_game_obeys_and_names_what_is_clicked() {
     until("@control ready");
     writeln!(input, "pick\nclick 160,100").unwrap();
     let picked = until("@control picked");
-    assert!(picked.contains("from mesh_a") && picked.contains("has Body"), "{picked}");
+    assert!(picked.contains("from mesh_a") && picked.contains("has Body") && !picked.contains("Hidden"), "{picked}");
     writeln!(input, "pause\nstep\ncapture shot.png").unwrap();
     until("@control captured");
     assert!(folder.0.join("shot.png").metadata().unwrap().len() > 100);

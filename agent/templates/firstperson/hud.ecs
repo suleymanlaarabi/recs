@@ -1,10 +1,8 @@
-// Gems found, in a corner. Reads the game, never changes it
+// Gems found and the end of the round. Reads the game, never changes it
 use ui;
+use arcade;
 
-prefab Hud : Root {
-    background: #00000000 padding: 20 hit: None
-    Row { gap: 8 align: Center
-        Icon { name: IconName.Zap width: 28 height: 28 color: #ffb703 }
-        Heading { value: bind "{found}" color: #ffffff }
-    }
+prefab Hud : HudLayer {
+    HudTop { Stat(icon: IconName.Gem) { value: bind "{found}/{COUNT}" } }
+    HudCenter { Banner { title: "All found" result: "" hint: "Space" shown: bind Game.Over } }
 }

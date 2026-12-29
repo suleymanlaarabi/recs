@@ -181,7 +181,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
     let game = game("app");
     let steps = vec![
         Say(good()),
-        edit(RED_DONE),
+        done(),
         Call("finish", json!({"summary": "Les pièces rouges valent trois points."})),
         Say(good()),
         Fail(Failure::PlanLimit),
@@ -259,7 +259,14 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.shot("history");
     screen.key(Modifiers::COMMAND | Modifiers::ALT, Key::Z);
     screen.see("Le jeu est revenu à");
-    assert!(!std::fs::read_to_string(game.join("coins.ecs")).unwrap().contains("7.25"));
+    // The imported file is undone first, then the constant.
+    screen.key(Modifiers::COMMAND | Modifiers::ALT, Key::Z);
+    let end = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(game.join("coins.ecs")).unwrap().contains("7.25") {
+        assert!(Instant::now() < end, "{}", screen.all());
+        screen.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(script.lock().unwrap().is_empty());
 
     // The conversation is still there after a restart.
@@ -280,11 +287,9 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     std::fs::write(game.join("coins.ecs"), code + "system Bad when score == 0 { score -= 1; }\n").unwrap();
     let mut long = good();
     long["questions"] = json!([{"question": "How many points?", "default": "three"}]);
-    long["tasks"][0]["scenarios"][0]["text"] = json!("scenario \"x\"\nrequirement \"A red coin gives three points\"\nat 1 expect GOAL == 11\nend 2\n");
     for goal in ["Second task", "Third task"] {
         let mut task = long["tasks"][0].clone();
         task["goal"] = json!(goal);
-        task["contract"] = json!([]);
         long["tasks"].as_array_mut().unwrap().push(task);
     }
     let (mut screen, _) = Screen::new(&home, Lang::En, vec![Say(long), Fail(Failure::Cancelled)]);

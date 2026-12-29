@@ -139,6 +139,8 @@ pub struct Client {
     model: String,
     strict: bool,
     effort: bool,
+    /// The service accepts a cache key.
+    keyed: bool,
     pub delays: Vec<Duration>,
 }
 
@@ -152,6 +154,7 @@ impl Client {
             model: MODEL.into(),
             strict: true,
             effort: true,
+            keyed: true,
             delays: [1, 4, 15, 60].map(Duration::from_secs).into(),
         };
         let list = out.models()?;
@@ -207,6 +210,11 @@ impl Client {
             "instructions": request.instructions,
             "input": request.input,
         });
+        if self.keyed {
+            // Requests with the same start go to the same cache.
+            let kind = request.schema.map_or("worker", |(name, _)| name);
+            body["prompt_cache_key"] = json!(format!("forge-{kind}"));
+        }
         if !request.tools.is_empty() {
             let tools: Vec<_> = request.tools.iter().map(|tool| {
                 let mut tool = tool.clone();
@@ -331,6 +339,7 @@ fn trouble(status: u16, body: &Value) -> Trouble {
         _ => {}
     }
     match status {
+        400 if message.contains("prompt_cache_key") => Trouble::Unsupported("prompt_cache_key".into()),
         401 => Trouble::Token,
         429 | 500.. => Trouble::Retry(format!("{status} {message}")),
         _ => Trouble::Stop(Failure::Other(format!("OpenAI refused the request: {message} ({status} {code})"))),
@@ -364,7 +373,9 @@ impl Model for Client {
                 Err(Trouble::Token) => {}
                 Err(Trouble::Unsupported(what)) => {
                     // These two fields are the only ones the agent can do without.
-                    if self.effort && what.contains("reasoning") {
+                    if self.keyed && what.contains("prompt_cache_key") {
+                        self.keyed = false;
+                    } else if self.effort && what.contains("reasoning") {
                         self.effort = false;
                     } else if self.strict && (what.contains("strict") || what.contains("tools") || what.contains("text")) {
                         self.strict = false;

@@ -9,7 +9,7 @@ fn walk(folder: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     for path in paths {
         if path.is_dir() {
             walk(&path, root, out);
-        } else if path.extension().is_some_and(|ext| ["md", "ecs", "toml", "play"].iter().any(|kept| ext == *kept)) {
+        } else if path.extension().is_some_and(|ext| ["md", "ecs", "toml", "play", "wav"].iter().any(|kept| ext == *kept)) {
             let name = path.strip_prefix(root).unwrap().display().to_string();
             out.push((name, path.canonicalize().unwrap().display().to_string()));
         }
@@ -24,9 +24,11 @@ fn main() {
         let folder = root.join(folder);
         let mut files = Vec::new();
         walk(&folder, &folder, &mut files);
-        writeln!(code, "pub static {name}: &[(&str, &str)] = &[").unwrap();
+        // Libraries hold sounds too.
+        let (kind, include) = if name == "LIBRARIES" { ("[u8]", "include_bytes") } else { ("str", "include_str") };
+        writeln!(code, "pub static {name}: &[(&str, &{kind})] = &[").unwrap();
         for (name, path) in files {
-            writeln!(code, "    ({name:?}, include_str!({path:?})),").unwrap();
+            writeln!(code, "    ({name:?}, {include}!({path:?})),").unwrap();
         }
         writeln!(code, "];").unwrap();
     }

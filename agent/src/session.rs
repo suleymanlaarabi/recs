@@ -3,7 +3,7 @@
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
 use crate::model::{Effort, Failure, Model, Usage};
-use crate::plan::{Plan, Planner, Task, apply_contract};
+use crate::plan::{Plan, Planner, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
 use crate::worker::{Attempt, End, Referee};
@@ -118,6 +118,7 @@ impl Session {
         if !game.join(crate::world::ENTRY).is_file() {
             return Err(format!("{} has no main.ecs", game.display()));
         }
+        let _ = crate::game::supply(&game);
         draft::prepare(&game).map_err(|e| format!("cannot open the game: {e}"))?;
         draft::change(&game, |history| history.keep_current("")).map_err(|e| format!("cannot open the history: {e}"))?;
         let sandbox = Sandbox::new()?;
@@ -150,6 +151,13 @@ struct Out {
     talk: VecDeque<String>,
 }
 
+/// One line of the journal, with the time in milliseconds.
+fn log(mut file: &std::fs::File, line: &Value) {
+    let mut line = line.clone();
+    line["at"] = json!(std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64));
+    let _ = file.write_all(format!("{line}\n").as_bytes());
+}
+
 impl Out {
     fn event(&mut self, event: Event) {
         self.write(&event.json());
@@ -161,7 +169,7 @@ impl Out {
     fn write(&mut self, line: &Value) {
         self.remember(line);
         if let Some(file) = &mut self.journal {
-            let _ = file.write_all(format!("{line}\n").as_bytes());
+            log(file, line);
         }
     }
 }
@@ -255,7 +263,8 @@ impl Referee for Judge<'_> {
     }
 
     fn dispute(&mut self, model: &mut dyn Model, task: &Task, name: &str, reason: &str) -> Result<Result<String, String>, Failure> {
-        Planner { model, sandbox: self.sandbox, draft: self.draft, stop: self.stop, usage: &mut self.usage }.dispute(task, name, reason)
+        let out = &mut *self.out;
+        Planner { model, sandbox: self.sandbox, draft: self.draft, stop: self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) }.dispute(task, name, reason)
     }
 }
 
@@ -265,6 +274,8 @@ struct Work {
     plan: Plan,
     index: usize,
     split: bool,
+    /// The whole game was looked at.
+    reviewed: bool,
 }
 
 enum Outcome {
@@ -319,7 +330,7 @@ impl Desk {
     }
 
     fn save(&self, work: &Work) {
-        let state = json!({"request": work.request, "plan": work.plan.json(), "index": work.index, "split": work.split});
+        let state = json!({"request": work.request, "plan": work.plan.json(), "index": work.index, "split": work.split, "reviewed": work.reviewed});
         let _ = draft::write(&self.file(), state.to_string().as_bytes());
     }
 
@@ -330,6 +341,7 @@ impl Desk {
             plan: Plan::read(&state["plan"]),
             index: state["index"].as_u64()? as usize,
             split: state["split"] == true,
+            reviewed: state["reviewed"] == true,
         })
     }
 
@@ -383,7 +395,8 @@ impl Desk {
         self.out.event(Event::Status("planning".into()));
         let talk: Vec<_> = self.out.talk.iter().map(|line| format!("{line}\n")).collect();
         let extra = &format!("# Conversation, the latest last\n\n{}\n{extra}", talk.concat());
-        let mut planner = Planner { model, sandbox: &self.sandbox, draft, stop: &self.stop, usage: &mut self.usage };
+        let out = &mut self.out;
+        let mut planner = Planner { model, sandbox: &self.sandbox, draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
         planner.plan(request, extra, images)?.map_err(|why| Failure::Other(format!("no valid plan was found for this request. The last problem: {why}")))
     }
 
@@ -439,7 +452,7 @@ impl Desk {
             })?;
             self.out.event(Event::Plan { plan: plan.clone(), waiting: false });
         }
-        self.work(model, Work { request: text.into(), plan, index: 0, split: false }, None)
+        self.work(model, Work { request: text.into(), plan, index: 0, split: false, reviewed: false }, None)
     }
 
     fn start(&self) -> Result<Draft, Failure> {
@@ -460,7 +473,24 @@ impl Desk {
     }
 
     fn work(&mut self, model: &mut dyn Model, mut work: Work, mut resumed: Option<Draft>) -> Result<(), Failure> {
-        while work.index < work.plan.tasks.len() {
+        loop {
+            if work.index == work.plan.tasks.len() {
+                // A game made in several tasks is judged once as a whole.
+                if work.reviewed || work.index < 2 {
+                    break;
+                }
+                work.reviewed = true;
+                self.out.event(Event::Status("reviewing".into()));
+                let draft = self.start()?;
+                let design = work.plan.tasks[0].design.clone();
+                let out = &mut self.out;
+                let mut planner = Planner { model: &mut *model, sandbox: &self.sandbox, draft: &draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
+                let found = planner.review(&work.request, &design)?;
+                let _ = draft.close();
+                let Some(task) = found else { break };
+                work.plan.tasks.push(task);
+                self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
+            }
             self.save(&work);
             // Commands sent during the last task.
             while let Ok(command) = self.inbox.try_recv() {
@@ -473,37 +503,11 @@ impl Desk {
                 work.index += 1;
                 continue;
             }
-            let fresh = resumed.is_none();
             let mut draft = match resumed.take() {
                 Some(draft) => draft,
                 None => self.start()?,
             };
-            if fresh && work.index > 0 {
-                // The game moved since the plan: what remains must still fit.
-                let rest = Plan { tasks: work.plan.tasks[work.index..].to_vec(), ..work.plan.clone() };
-                let fits = {
-                    let planner = Planner { model: &mut *model, sandbox: &self.sandbox, draft: &draft, stop: &self.stop, usage: &mut self.usage };
-                    planner.fits(&rest.tasks)
-                };
-                if let Err(why) = fits {
-                    let wishes: BTreeSet<_> = rest.tasks.iter().flat_map(|task| task.requirements.clone()).collect();
-                    let wishes: Vec<_> = wishes.into_iter().filter_map(|n| rest.requirements.get(n)).map(|r| format!("- {r}")).collect();
-                    let extra = format!("# Remaining work\n\nThe first tasks of this request are done. Plan only what remains:\n{}\nThe earlier plan no longer fits: {why}\n\n", wishes.join("\n"));
-                    let next = self.plan(model, &draft, &work.request, &extra, &[])?;
-                    work.plan = Plan { questions: Vec::new(), ..next };
-                    work.index = 0;
-                    self.skipped.clear();
-                    self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
-                    continue;
-                }
-            }
             let mut task = work.plan.tasks[work.index].clone();
-            if fresh {
-                apply_contract(&draft, &task).map_err(Failure::Other)?;
-                for (name, text) in &task.scenarios {
-                    draft.write(&format!("tests/{name}.play"), Some(text)).map_err(|e| Failure::Other(e.to_string()))?;
-                }
-            }
             match self.attempts(model, &mut draft, &mut task, &work) {
                 Outcome::Done => {
                     let _ = draft.close();
@@ -531,7 +535,7 @@ impl Desk {
                             questions: Vec::new(),
                             reply: next.reply,
                         },
-                        request: work.request, index: 0, split: true,
+                        request: work.request, index: 0, split: true, reviewed: work.reviewed,
                     };
                     self.skipped.clear();
                     self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
@@ -549,7 +553,8 @@ impl Desk {
     /// What the user reads when Forge gives up.
     fn failed(&mut self, draft: &Draft, task: &Task, work: &Work) {
         let (mut works, mut fails) = (Vec::new(), Vec::new());
-        for (name, text) in &task.scenarios {
+        for name in &crate::worker::scenarios(draft) {
+            let text = std::fs::read_to_string(draft.root.join("tests").join(format!("{name}.play"))).unwrap_or_default();
             let requirement = text.lines().find_map(|line| line.trim().strip_prefix("requirement ")).unwrap_or(name).trim_matches('"').to_owned();
             let passed = crate::tools::run::play(&self.sandbox, &draft.root, name, &[], &self.stop).is_ok_and(|played| played.passed());
             if passed { works.push(requirement) } else { fails.push(requirement) }
@@ -579,7 +584,7 @@ impl Desk {
             };
             let stop = self.stop.clone();
             // Both the tools and the gate speak to the interface.
-            let mut journal = self.out.journal.as_ref().and_then(|file| file.try_clone().ok());
+            let journal = self.out.journal.as_ref().and_then(|file| file.try_clone().ok());
             let outbox = self.out.outbox.clone();
             let mut judge = Judge {
                 sandbox: &self.sandbox, draft, allowed: &allowed, stop: &stop, usage: Usage::default(), images: HashMap::new(),
@@ -589,11 +594,15 @@ impl Desk {
                 sandbox: &self.sandbox, draft: &view, task, allowed: &allowed, stop: &stop, usage: &mut self.usage,
                 effort: if number == 1 { Effort::Low } else { Effort::Medium }, disputed: &mut disputed,
                 show: &mut |name, arguments| {
-                    if let Some(file) = &mut journal {
-                        let line = json!({"tool": name, "arguments": arguments});
-                        let _ = file.write_all(format!("{line}\n").as_bytes());
+                    if let Some(file) = &journal {
+                        log(file, &json!({"tool": name, "arguments": arguments}));
                     }
                     let _ = outbox.send(Event::Tool { name: name.into(), subject: subject(name, arguments) });
+                },
+                note: &mut |line| {
+                    if let Some(file) = &journal {
+                        log(file, &line);
+                    }
                 },
             };
             let end = attempt.run(model, &report, &mut judge);
@@ -606,13 +615,7 @@ impl Desk {
                 End::Stop(_) if conflict.is_some() => {
                     // The version of the user is the new start.
                     let list = conflict.unwrap_or_default().join(", ");
-                    let started = self.start().and_then(|next| {
-                        apply_contract(&next, task).map_err(Failure::Other)?;
-                        for (name, text) in &task.scenarios {
-                            next.write(&format!("tests/{name}.play"), Some(text)).map_err(|e| Failure::Other(e.to_string()))?;
-                        }
-                        Ok(next)
-                    });
+                    let started = self.start();
                     match started {
                         Ok(next) => *draft = next,
                         Err(failure) => return Outcome::Stop(failure),
@@ -621,7 +624,7 @@ impl Desk {
                 }
                 End::Stop(failure) => return Outcome::Stop(failure),
                 End::Done(summary, images, warnings) => {
-                    if let Err(e) = tidy(draft, task) {
+                    if let Err(e) = tidy(draft) {
                         return Outcome::Stop(Failure::Other(e));
                     }
                     let decision = (!task.decision.trim().is_empty())
@@ -647,9 +650,9 @@ impl Desk {
     }
 }
 
-/// R5: what only its module uses becomes `private`. Names of the contract and
-/// of the scenarios stay public. The result must still compile.
-fn tidy(draft: &Draft, task: &Task) -> Result<(), String> {
+/// R5: what only its module uses becomes `private`. Names of
+/// the scenarios stay public. The result must still compile.
+fn tidy(draft: &Draft) -> Result<(), String> {
     use crate::items::Kind;
     let world = World::load(&draft.root);
     let mut tests = String::new();
@@ -659,11 +662,6 @@ fn tidy(draft: &Draft, task: &Task) -> Result<(), String> {
         }
     }
     let named = |name: &str| tests.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
-    let agreed = |address: &str| {
-        task.contract.iter().any(|(module, code)| {
-            crate::items::scan(code).unwrap_or_default().iter().any(|item| format!("{module}.{}", item.name) == *address)
-        })
-    };
     let changed = crate::worker::changed(draft, &world);
     let mut places: HashMap<usize, Vec<usize>> = HashMap::new();
     for address in &changed {
@@ -676,7 +674,7 @@ fn tidy(draft: &Draft, task: &Task) -> Result<(), String> {
         });
         let can = matches!(item.kind, Kind::Struct | Kind::Tag | Kind::Relation | Kind::Event | Kind::Const | Kind::Global | Kind::Function | Kind::Query | Kind::Derive | Kind::Enum);
         let own = world.users(id).iter().all(|&user| world.decls[user].module == decl.module);
-        if can && own && !old && !item.private && !item.name.contains(['#', ' ']) && !named(&item.name) && !agreed(address) {
+        if can && own && !old && !item.private && !item.name.contains(['#', ' ']) && !named(&item.name) {
             places.entry(decl.module).or_default().push(item.head.start);
         }
     }

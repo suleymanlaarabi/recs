@@ -1,5 +1,6 @@
-// Window, light and assembly
+// Window and assembly
 use engine;
+use arcade;
 use "./game.ecs";
 use "./room.ecs";
 use "./player.ecs";
@@ -7,9 +8,7 @@ use "./gems.ecs";
 use "./hud.ecs";
 
 screen : Window {
-    title: "Gems" size: {1280, 720} clear: #8ecae6 relative_mouse: true
+    (View, body.eye) title: "Gems" size: {1280, 720} clear: #24222f relative_mouse: true
     hud : Hud {}
 }
-view : Spatial { (View, body.eye) }
-sun : Spatial { DirectionalLight: {ambient: 0.5, shadows: true} rotation: {-55deg, 30deg, 0} }
 room : Room {}

@@ -65,6 +65,16 @@ ICONS = {
     "Crosshair": "crosshair",
     "ChevronsLeftRight": "chevrons-left-right",
     "Shirt": "shirt",
+    "Heart": "heart",
+    "Star": "star",
+    "Trophy": "trophy",
+    "Shield": "shield",
+    "Skull": "skull",
+    "Key": "key",
+    "Gem": "gem",
+    "Swords": "swords",
+    "Target": "target",
+    "Bomb": "bomb",
 }
 
 

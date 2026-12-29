@@ -23,6 +23,8 @@ static void eng_control_capture(const char *path)
     eng_capture();
     eng_screenshot = NULL;
     printf("@control captured %s\n", path);
+    // A paused game answers too.
+    fflush(stdout);
 }
 
 // The next command, or false when none is waiting. `wait` is in milliseconds.

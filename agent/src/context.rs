@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 /// Bytes per token of our estimates.
 pub const BYTES: usize = 3;
-pub const PREFIX: usize = 6_000;
+pub const PREFIX: usize = 7_500;
 pub const MAP: usize = 2_000;
 pub const PACK: usize = 7_000;
 pub const TOTAL: usize = 30_000;
@@ -219,6 +219,13 @@ pub fn limit(text: String, tokens: usize, call: &str) -> String {
     let kept = &kept[..kept.rfind('\n').unwrap_or(kept.len())];
     let missing = text[kept.len()..].lines().count();
     format!("{kept}\n[{missing} lines are missing: use {call}]\n")
+}
+
+/// A whole module, without its links.
+pub fn module_source(world: &World, index: usize) -> String {
+    let module = &world.modules[index];
+    let lines: Vec<_> = module.text.lines().filter(|line| !line.starts_with("use ")).collect();
+    format!("// module {}\n{}\n\n", module.name, lines.join("\n").trim())
 }
 
 /// The source of a declaration under its address.
