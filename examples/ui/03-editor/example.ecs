@@ -136,10 +136,10 @@ app : Window {
                         Heading { value: bind name_text level: Section }
                         Text {
                             value: "Choose a row in the table." tone: Muted
-                            visibility: bind if empty { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                            shown: bind empty
                         }
                         Tabs(bind: tab) {
-                            visibility: bind if empty { UiVisibility.Collapsed } else { UiVisibility.Visible }
+                            shown: bind !empty
                             Tab {
                                 label: "Details"
                                 Text { value: bind stock_text tone: Muted }

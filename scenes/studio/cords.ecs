@@ -13,7 +13,7 @@ fn ring(from: &MeshPoint, x: f32, y: f32, z: f32, thick: f32) -> TubeStop {
 fn bead(m: &mut MeshData, from: &MeshPoint, size: f32) {
     mut path: Buffer<TubeStop> = [];
     for i in 0..9 {
-        let turn = i as f32 * 3.1415927 / 8;
+        let turn = i * PI / 8;
         path.push(ring(&from, -cos(turn) * size, 0, size * 0.5, sin(turn) * size + 0.00005));
     }
     mesh_tube(&mut m, &path, false);
@@ -108,7 +108,7 @@ fn flatten(ways: &Buffer<Vec2>, straight: bool) -> Flat {
         }
         let steps = clamp(run / 8, 3, 60) as u32;
         for k in 0..steps {
-            let t = k as f32 / steps as f32;
+            let t = k / steps as f32;
             let t2 = t * t;
             let t3 = t2 * t;
             out.points.push(a * (2 * t3 - 3 * t2 + 1) + b * (3 * t2 - 2 * t3) + (from * (t3 - 2 * t2 + t) + to * (t3 - t2)) * run);
@@ -225,7 +225,7 @@ fn draw_cord(m: &mut MeshData, cord: &Cord, both: bool, pen: &Pen) {
         for first in 0..2 {
             mut zigzag: Buffer<Vec2> = [];
             for k in 0..turns + 1 {
-                let t = k as f32 / turns as f32;
+                let t = k / turns as f32;
                 go(&mut zigzag, if (k + first) % 2 == 0 { way_along(&left, t) } else { way_along(&right, t) });
             }
             let flat = flatten(&zigzag, true);
@@ -276,7 +276,7 @@ fn outline(kind: PinKind, turn: f32) -> Vec2 {
         return Vec2 {s * s * s, (13 * cos(turn) - 5 * cos(2 * turn) - 2 * cos(3 * turn) - cos(4 * turn)) / 16};
     }
     // The tips of a star, and the hollows between them, are on the way.
-    let part = fract(turn / 6.2831853 * 5);
+    let part = fract(turn / TAU * 5);
     let r = if kind == PinKind.Star { lerp(1, 0.42, 1 - abs(1 - 2 * part)) } else if kind == PinKind.Flower { 0.75 + 0.25 * cos(5 * turn) } else { 1 };
     return Vec2 {sin(turn) * r, cos(turn) * r};
 }
@@ -293,7 +293,7 @@ fn plate(m: &mut MeshData, pin: &Pin, at: Vec2, color: Color) {
     for row in 0..PLATE_ROWS + 1 {
         for k in 0..PLATE_SIDES {
             let t = min(row, PLATE_ROWS - 1) as f32 / (PLATE_ROWS - 1) as f32;
-            let p = outline(pin.kind, k as f32 * 6.2831853 / PLATE_SIDES as f32) * (half * t);
+            let p = outline(pin.kind, k * TAU / PLATE_SIDES as f32) * (half * t);
             let spot = on_form(Vec2 {at.x + p.x / around, at.y + p.y});
             mut here = if spot.found { spot.at } else { middle.at };
             // The last row goes down to the cloth.
@@ -324,7 +324,7 @@ fn draw_pin(m: &mut MeshData, id: entity, pin: &Pin, color: Color, side: f32) {
         let wire = half * 0.17;
         mut path: Buffer<TubeStop> = [];
         for i in 0..24 {
-            let turn = i as f32 * 6.2831853 / 24;
+            let turn = i * TAU / 24;
             path.push(ring(&from.at, cos(turn) * half, sin(turn) * half, 0, wire));
         }
         mesh_tube(&mut m, &path, true);
@@ -335,7 +335,7 @@ fn draw_pin(m: &mut MeshData, id: entity, pin: &Pin, color: Color, side: f32) {
         if pin.kind == PinKind.Flower { from.at.color = #f2c14e; bead(&mut m, &from.at, half * 0.25); }
         if pin.kind == PinKind.Button {
             mut rim: Buffer<TubeStop> = [];
-            for i in 0..24 { let turn = i as f32 * 6.2831853 / 24; rim.push(ring(&from.at, cos(turn) * half * 0.9, sin(turn) * half * 0.9, 0.001, half * 0.12)); }
+            for i in 0..24 { let turn = i * TAU / 24; rim.push(ring(&from.at, cos(turn) * half * 0.9, sin(turn) * half * 0.9, 0.001, half * 0.12)); }
             mesh_tube(&mut m, &rim, true);
         }
         return;
@@ -347,7 +347,7 @@ fn draw_pin(m: &mut MeshData, id: entity, pin: &Pin, color: Color, side: f32) {
         let way: f32 = if part == 0 { k } else { -k };
         mut ear: Buffer<TubeStop> = [];
         for i in 0..20 {
-            let turn = i as f32 * 6.2831853 / 20;
+            let turn = i * TAU / 20;
             ear.push(ring(&from.at, way * 0.0125 * (1 - cos(turn)), k * (0.0085 * sin(turn) + 0.004 * (1 - cos(turn))), 0.002, cord));
         }
         mesh_tube(&mut m, &ear, true);

@@ -211,6 +211,8 @@ pub enum Filter {
 #[derive(Clone, Copy, Debug)]
 pub enum QueryTarget {
     Fixed(Name),
+    /// `= expression` in a loop or a search, evaluated once before it.
+    Value(ExprId),
     Binding(Name),
     Any,
 }
@@ -240,6 +242,26 @@ pub struct QueryTerm {
     pub borrow: Option<PassMode>,
     pub filter: Filter,
     pub selector: Selector,
+}
+
+/// `first`, `any` or `count` over the rows of a query.
+#[derive(Clone, Copy, Debug)]
+pub struct Search {
+    pub kind: SearchKind,
+    /// A named query, whose declared binding names are in scope.
+    pub query: Option<Name>,
+    /// The terms written after `for` when there is no named query.
+    pub terms: List<QueryTerm>,
+    pub filter: Option<ExprId>,
+    /// `by key`: the row with the smallest key.
+    pub key: Option<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchKind {
+    First,
+    Any,
+    Count,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -418,6 +440,13 @@ pub enum Condition {
         borrow: Option<PassMode>,
         value: ExprId,
     },
+    /// `let id, &mut g = first Query ...`. Each name is a binding of the query.
+    First {
+        names: List<QueryTerm>,
+        search: ExprId,
+    },
+    /// `a && let b = c[D] && ...`, from left to right.
+    Chain(List<Condition>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -494,6 +523,11 @@ pub enum Stmt {
         body: BlockId,
         alternative: Option<Else>,
     },
+    /// `let a = e[A] else { return; }`. The block leaves the scope.
+    Unless {
+        condition: Condition,
+        otherwise: BlockId,
+    },
     While {
         condition: ExprId,
         body: BlockId,
@@ -526,6 +560,8 @@ pub enum Stmt {
         /// What follows `in`. A lone name is also in `query`: it can name a
         /// query, a buffer or an array.
         source: Option<ExprId>,
+        /// `where condition`.
+        filter: Option<ExprId>,
         body: BlockId,
     },
     Return(Option<ExprId>),
@@ -712,6 +748,8 @@ pub enum Expr {
     },
     /// `Lamp.size` or `Lamp(arms: 5).size`, an index in `Ast::extents`.
     Extent(u32),
+    /// `any Query where ...`, an index in `Ast::searches`.
+    Search(u32),
     /// `match value { A | B => x, _ => y }` produces the value of the first
     /// matching arm. The scrutinee is a plain variable, field or global.
     Match {
@@ -883,6 +921,11 @@ pub struct Ast<'source> {
     pub(crate) patterns: Lists<Pattern>,
     pub(crate) arms: Lists<Arm>,
     pub(crate) value_arms: Lists<ValueArm>,
+    pub(crate) conditions: Lists<Condition>,
+    pub searches: Vec<Search>,
+    /// Each `has` and `??`: the span of the called name, the component and the
+    /// fields as written.
+    pub optional: Vec<(Span, Name, Vec<Name>)>,
 }
 
 impl Ast<'_> {
@@ -1048,6 +1091,10 @@ impl Ast<'_> {
                 Expr::ArrayFor {
                     start, end, item, ..
                 } => pending.extend([start, end, item]),
+                Expr::Search(index) => {
+                    let search = self.searches[index as usize];
+                    pending.extend(search.filter.into_iter().chain(search.key));
+                }
                 Expr::Call { args: items, .. } | Expr::Array(items) => {
                     pending.extend(self.args(items))
                 }
@@ -1088,6 +1135,7 @@ impl Ast<'_> {
         groups: GroupBinding, fields: Field, terms: QueryTerm, variants: Name, entries: Entry, values: ValueField,
         args: ExprId, instructions: StmtId, parts: StringPart, orders: Order,
         patterns: Pattern, arms: Arm, value_arms: ValueArm,
+        conditions: Condition,
     }
 
     /// Write flat tables to keep inspection linear even for long expression chains.
@@ -1117,7 +1165,9 @@ impl Ast<'_> {
         write_table(out, "orders", &self.orders.items)?;
         write_table(out, "patterns", &self.patterns.items)?;
         write_table(out, "arms", &self.arms.items)?;
-        write_table(out, "value_arms", &self.value_arms.items)
+        write_table(out, "value_arms", &self.value_arms.items)?;
+        write_table(out, "conditions", &self.conditions.items)?;
+        write_table(out, "searches", &self.searches)
     }
 }
 

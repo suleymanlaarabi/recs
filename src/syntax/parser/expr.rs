@@ -13,7 +13,14 @@ impl ExprContext {
         changed: false,
         pipe: true,
     };
+    const HEADER: Self = Self {
+        record: false,
+        ..Self::VALUE
+    };
 }
+
+/// Above `&&`, so a term of a condition stops there.
+const EQUALITY: u8 = 3;
 
 const PREFIX: u8 = 12;
 const CAST: u8 = 11;
@@ -34,6 +41,98 @@ impl<T: TokenStream> Parser<'_, T> {
         )
     }
 
+    /// One term of an `if` condition: what stands between `&&`.
+    pub(super) fn condition_value(&mut self) -> Parsed<ExprId> {
+        self.precedence(EQUALITY, ExprContext::HEADER)
+    }
+
+    /// Continue a header expression whose first operand is known.
+    pub(super) fn header_rest(&mut self, start: u32, left: ExprId) -> Parsed<ExprId> {
+        self.climb(start, left, 0, ExprContext::HEADER)
+    }
+
+    /// Whether `first`, `any` or `count` starts a search here. They stay
+    /// ordinary names elsewhere.
+    pub(super) fn search_start(&mut self) -> Option<SearchKind> {
+        let kind = if self.word("first") {
+            SearchKind::First
+        } else if self.word("any") {
+            SearchKind::Any
+        } else if self.word("count") {
+            SearchKind::Count
+        } else {
+            return None;
+        };
+        let search = match self.next.kind {
+            // `size: count for i in 0..3 { }` is a property and a scene loop.
+            Kind::For => self.ahead(2) != Kind::Name || self.ahead(3) != Kind::In,
+            Kind::Name => {
+                let word = &self.source[self.next.span(self.file).range()];
+                !matches!(
+                    word,
+                    "ease"
+                        | "where"
+                        | "by"
+                        | "partition"
+                        | "step"
+                        | "range"
+                        | "label"
+                        | "description"
+                        | "renamed"
+                ) && !matches!(self.ahead(2), Kind::Colon | Kind::LParen)
+            }
+            _ => false,
+        };
+        search.then_some(kind)
+    }
+
+    /// `first Query where condition by key`, or terms after `for`.
+    fn search(&mut self, kind: SearchKind) -> Parsed<Expr> {
+        self.bump();
+        let (query, terms) = if self.eat(Kind::For) {
+            let terms = self.pending(
+                |ast| &mut ast.terms,
+                |p| {
+                    let mark = p.ast.terms.mark();
+                    loop {
+                        let term = p.query_term(true)?;
+                        p.ast.terms.push(term);
+                        if !p.eat(Kind::Comma) {
+                            break;
+                        }
+                    }
+                    Ok(p.ast.terms.finish(mark))
+                },
+            )?;
+            (None, terms)
+        } else {
+            (Some(self.name()?), List::default())
+        };
+        let filter = self.where_clause()?;
+        let key = if self.word("by") {
+            if kind != SearchKind::First {
+                return self.error(
+                    "E201",
+                    "only first takes a key",
+                    "remove by: any and count do not choose a row",
+                );
+            }
+            self.bump();
+            Some(self.condition_value()?)
+        } else {
+            None
+        };
+        let index = self.ast.searches.len() as u32;
+        self.ast.searches.push(Search {
+            kind,
+            query,
+            terms,
+            filter,
+            key,
+        });
+        Ok(Expr::Search(index))
+    }
+
     pub(super) fn pattern_expr(&mut self) -> Parsed<ExprId> {
         self.precedence(
             0,
@@ -51,7 +150,17 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn precedence_inner(&mut self, min: u8, context: ExprContext) -> Parsed<ExprId> {
         let start = self.current.start;
-        let mut left = self.prefix(context)?;
+        let left = self.prefix(context)?;
+        self.climb(start, left, min, context)
+    }
+
+    fn climb(
+        &mut self,
+        start: u32,
+        mut left: ExprId,
+        min: u8,
+        context: ExprContext,
+    ) -> Parsed<ExprId> {
         loop {
             let kind = self.current.kind;
             if kind == Kind::Percent
@@ -128,6 +237,12 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn primary(&mut self, context: ExprContext) -> Parsed<ExprId> {
         let start = self.current.start;
+        if let Some(kind) = self.search_start()
+            && !(context.record && self.ahead(2) == Kind::LBrace)
+        {
+            let search = self.search(kind)?;
+            return Ok(self.expression_node(start, search));
+        }
         let kind = match self.current.kind {
             Kind::Name => {
                 let name = self.name()?;
@@ -321,9 +436,21 @@ impl<T: TokenStream> Parser<'_, T> {
                         _ => Expr::Index { base, index },
                     }
                 }
+                Kind::Question
+                    if self.next.kind == Kind::Question
+                        && self.next.start == self.current.end
+                        && !group =>
+                {
+                    self.bump();
+                    self.bump();
+                    let default = self.precedence(PREFIX, ExprContext::VALUE)?;
+                    base = self.default_value(start, base, default)?;
+                    continue;
+                }
                 _ => return Ok(base),
             };
             base = self.expression_node(start, kind);
+            base = self.presence_call(start, base);
         }
     }
 
@@ -365,6 +492,22 @@ impl<T: TokenStream> Parser<'_, T> {
             true,
             |ast| &mut ast.values,
             |p| {
+                // `..value` completes the fields that the others leave out.
+                if p.at(Kind::DotDot) {
+                    let token = p.current;
+                    if named.is_some() {
+                        return p.error(
+                            "E206",
+                            ".. comes before the fields it completes",
+                            "write {..value, field: x}",
+                        );
+                    }
+                    p.bump();
+                    named = Some(true);
+                    let name = Some(p.intern(token));
+                    let value = p.expr()?;
+                    return Ok(ValueField { name, value });
+                }
                 let is_named = p.at(Kind::Name) && p.next.kind == Kind::Colon;
                 if named.is_some_and(|previous| previous != is_named) {
                     return p.error(

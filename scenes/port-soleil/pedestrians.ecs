@@ -169,7 +169,7 @@ system SwitchPedestrians when changed pedestrians_enabled before Drive {
 }
 
 system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
-    let dt = time.step.seconds() as f32;
+    let dt = time.dt;
     for id, &mut w, link, c, path in OnFoot {
         let lap = WALK_LENGTHS[c.route].lap;
         mut gap = lap;

@@ -343,6 +343,7 @@ prefab Node {
     expose UiPosition.left
     expose UiPosition.z_index
     expose UiAppearance.visibility
+    expose UiAppearance.visibility as shown
     expose UiAppearance.opacity
     expose UiAppearance.overflow
     expose optional UiBackground.color as background

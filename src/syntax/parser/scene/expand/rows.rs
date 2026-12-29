@@ -436,6 +436,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 terms,
                 query: Some(query),
                 source: None,
+                    filter: None,
                 body,
             },
         );

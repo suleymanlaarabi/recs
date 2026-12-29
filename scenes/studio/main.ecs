@@ -30,39 +30,39 @@ window : Window {
             Scroll { grow: 1 shrink: 1 basis: 0 min_height: 0
                 Column { gap: 10 padding: {4, 8, 8, 4}
 
-                    Column { gap: 10 visibility: bind see(on_page(Page.Ideas))
+                    Column { gap: 10 shown: bind on_page(Page.Ideas)
                         Row { gap: 8 wrap: Wrap for n in 0..IDEAS { IdeaButton(n: n) {} } }
                         Button { label: "Surprise me" variant: Primary on Activate { surprise(); } }
                     }
 
-                    Group { visibility: bind see(on_page(Page.Body))
+                    Group { shown: bind on_page(Page.Body)
                         Kinds { for n in 0..FIGURES { FigureButton(n: n) {} } }
                         for n in 0..MAIN_TRAITS { SliderField(bind: Design.figure[n]) { label: TRAIT_NAMES[n] min: -100 max: 100 step: 1 } }
                         Toggle(bind: more) { label: "More" }
-                        Group { visibility: bind see(more)
+                        Group { shown: bind more
                             for n in MAIN_TRAITS..TRAITS { SliderField(bind: Design.figure[n]) { label: TRAIT_NAMES[n] min: -100 max: 100 step: 1 } }
                             SliderField(bind: arms) { label: "Arms down" unit: "°" min: 0 max: 70 step: 1 }
                         }
                     }
 
-                    Group { visibility: bind see(on_page(Page.Top))
+                    Group { shown: bind on_page(Page.Top)
                         Row { gap: 4 wrap: Wrap for n in 0..TOP_CUTS { TopCard(n: n) {} } }
                         Setting(bind: Design.top.coverage) { label: "Coverage" text: bind in_percent(Design.top.coverage) }
                         Setting(bind: Design.top.neckline) { label: "Neckline" text: bind in_percent(Design.top.neckline) }
                         Caption { value: "Straps" }
                         Row { gap: 4 wrap: Wrap for n in 0..STRAP_SETS { StrapCard(n: n) {} } }
                     }
-                    Group { visibility: bind see(on_page(Page.Bottom))
+                    Group { shown: bind on_page(Page.Bottom)
                         Row { gap: 4 wrap: Wrap for n in 0..BOTTOM_CUTS { BottomCard(n: n) {} } }
                         Setting(bind: Design.front) { label: "Front" min: -1 max: 2 text: bind in_percent(Design.front) }
                         Setting(bind: Design.bottom.seat) { label: "Back" min: -1 max: 2 text: bind in_percent(Design.bottom.seat) }
                         Length(bind: Design.between) { label: "Between the legs" min: 0 max: 80 }
-                        Group { visibility: bind see(!Design.one_piece)
+                        Group { shown: bind !Design.one_piece
                             Caption { value: "Sides" }
                             Row { gap: 4 wrap: Wrap for n in 0..SIDE_SETS { SideCard(n: n) {} } }
                         }
                     }
-                    Group { visibility: bind see(on_piece())
+                    Group { shown: bind on_piece()
                         Caption { value: "Fabric" }
                         Dyes(part: Part.Fabric) {}
                         Caption { value: "Trim" }
@@ -70,38 +70,38 @@ window : Window {
                         Kinds { for n in 0..5 { PatternButton(n: n) {} } }
                         Toggle(bind: more) { label: "More" }
                     }
-                    Group { visibility: bind see(on_piece() && more)
+                    Group { shown: bind on_piece() && more
                         Section { value: "Shape" }
                         Row { gap: 6
                             Choice { label: "Two pieces" selected: bind !Design.one_piece on Activate { set_whole(false); } }
                             Choice { label: "One piece" selected: bind Design.one_piece on Activate { set_whole(true); } }
                         }
-                        Group { visibility: bind see(page == Page.Top)
-                            SliderField(bind: Design.gap) { label: "Cup gap" unit: "°" min: 0 max: 32 step: 1 visibility: bind see(has_cups()) }
-                            SliderField(bind: Design.around) { label: "Cup width" unit: "°" min: -40 max: 95 step: 1 visibility: bind see(has_cups()) }
+                        Group { shown: bind page == Page.Top
+                            SliderField(bind: Design.gap) { label: "Cup gap" unit: "°" min: 0 max: 32 step: 1 shown: bind has_cups() }
+                            SliderField(bind: Design.around) { label: "Cup width" unit: "°" min: -40 max: 95 step: 1 shown: bind has_cups() }
                             Length(bind: Design.side) { label: "Side height" min: -70 max: 70 }
-                            Length(bind: Design.arch) { label: "Arch" min: -80 max: 60 visibility: bind see(!Design.one_piece) }
-                            Setting(bind: Design.top.length) { label: "Length" min: -0.6 max: 2.5 visibility: bind see(!Design.one_piece) text: bind in_percent(Design.top.length) }
-                            Setting(bind: Design.top.back) { label: "Back" visibility: bind see(!has_cups()) text: bind in_percent(Design.top.back) }
+                            Length(bind: Design.arch) { label: "Arch" min: -80 max: 60 shown: bind !Design.one_piece }
+                            Setting(bind: Design.top.length) { label: "Length" min: -0.6 max: 2.5 shown: bind !Design.one_piece text: bind in_percent(Design.top.length) }
+                            Setting(bind: Design.top.back) { label: "Back" shown: bind !has_cups() text: bind in_percent(Design.top.back) }
                         }
-                        Group { visibility: bind see(page == Page.Bottom)
-                            Setting(bind: Design.bottom.waist) { label: "Waist height" min: -0.4 max: 1.5 visibility: bind see(!Design.one_piece) text: bind in_percent(Design.bottom.waist) }
+                        Group { shown: bind page == Page.Bottom
+                            Setting(bind: Design.bottom.waist) { label: "Waist height" min: -0.4 max: 1.5 shown: bind !Design.one_piece text: bind in_percent(Design.bottom.waist) }
                             Setting(bind: Design.bottom.leg) { label: "Leg height" min: -2 max: 1.8 text: bind in_percent(Design.bottom.leg) }
-                            Length(bind: Design.dip) { label: "Corners" min: -20 max: 100 visibility: bind see(Design.open_sides && !Design.one_piece) }
-                            Length(bind: Design.strip) { label: "Side strip" min: 0 max: 60 visibility: bind see(!Design.open_sides || Design.one_piece) }
+                            Length(bind: Design.dip) { label: "Corners" min: -20 max: 100 shown: bind Design.open_sides && !Design.one_piece }
+                            Length(bind: Design.strip) { label: "Side strip" min: 0 max: 60 shown: bind !Design.open_sides || Design.one_piece }
                         }
                         Section { value: "Edges" }
                         Length { label: "Edge width" value: bind look.hem min: 0 max: 15 step: 0.5 on SliderRequested(e) { mut l = look; l.hem = e.value; dye(l); } }
                         Length { label: "Ruffles" value: bind frill.x min: 0 max: 60 on SliderRequested(e) { set_frill(Vec2 {e.value, frill.y}); } }
-                        Length { label: "Wave" value: bind frill.y min: 4 max: 60 visibility: bind see(frill.x != 0) on SliderRequested(e) { set_frill(Vec2 {frill.x, e.value}); } }
+                        Length { label: "Wave" value: bind frill.y min: 4 max: 60 shown: bind frill.x != 0 on SliderRequested(e) { set_frill(Vec2 {frill.x, e.value}); } }
                         Toggle(bind: by_hand) { label: "Edit points" }
-                        Group { visibility: bind see(by_hand)
+                        Group { shown: bind by_hand
                             Caption { value: "Right click: add or remove" tone: Muted }
                             Toggle { label: "Symmetric" checked: bind Design.same_sides on ToggleRequested(e) { set_same_sides(e.checked); } }
-                            Button { label: "Reset" density: Compact visibility: bind see(edges_moved) on Activate { settle(first_edge()); set_same_sides(true); } }
+                            Button { label: "Reset" density: Compact shown: bind edges_moved on Activate { settle(first_edge()); set_same_sides(true); } }
                         }
                         Section { value: "Any color" }
-                        Toggle(bind: Design.matching) { label: "Match both pieces" visibility: bind see(!Design.one_piece) on ToggleRequested(e) { if e.checked { dye(look); } } }
+                        Toggle(bind: Design.matching) { label: "Match both pieces" shown: bind !Design.one_piece on ToggleRequested(e) { if e.checked { dye(look); } } }
                         Caption { value: "Fabric" }
                         for n in 0..3 { Mix(n: n, part: Part.Fabric) {} }
                         Caption { value: "Trim" }
@@ -112,37 +112,37 @@ window : Window {
                         }
                     }
 
-                    Column { gap: 10 visibility: bind see(on_page(Page.Add))
+                    Column { gap: 10 shown: bind on_page(Page.Add)
                         Button { label: bind if tool == Tool.Cord { "Pull on the form" } else { "Draw a string" } variant: Primary on Activate { take(Tool.Cord, 0); } }
                         Section { value: bind if tool == Tool.Pin { "Click the form" } else { "Charms" } }
                         Kinds { for n in 0..7 { PinTool(n: n) {} } }
                         Section { value: bind if tool == Tool.Hole { "Click the form" } else { "Cut-outs" } }
                         Kinds { for n in 0..5 { HoleTool(n: n) {} } }
                         Toggle(bind: Design.stockings.worn) { label: "Stockings" }
-                        Group { visibility: bind see(Design.stockings.worn)
+                        Group { shown: bind Design.stockings.worn
                             Length(bind: Design.stockings.from) { label: "Top" min: 80 max: 780 step: 5 }
                             Length(bind: Design.stockings.until) { label: "Bottom" min: 0 max: 600 step: 5 }
                             Dyes(part: Part.Stockings) {}
                         }
                         Toggle(bind: Design.sleeves.worn) { label: "Sleeves" }
-                        Group { visibility: bind see(Design.sleeves.worn)
+                        Group { shown: bind Design.sleeves.worn
                             Length(bind: Design.sleeves.from) { label: "Top" min: 110 max: 700 step: 5 }
                             Length(bind: Design.sleeves.until) { label: "Bottom" min: 130 max: 750 step: 5 }
                             Dyes(part: Part.Sleeves) {}
                         }
                     }
 
-                    Group { visibility: bind see(pick == Pick.Cord)
+                    Group { shown: bind pick == Pick.Cord
                         Picked(title: "String") {}
                         Kinds { for n in 0..5 { LineButton(n: n) {} } }
                         Length(bind: picked[Line].size) { label: "Size" min: 0 max: 50 step: 0.5 }
                     }
-                    Group { visibility: bind see(pick == Pick.Pin)
+                    Group { shown: bind pick == Pick.Pin
                         Picked(title: "Charm") {}
                         Kinds { for n in 0..7 { PinButton(n: n) {} } }
                         Length(bind: picked[Pin].size) { label: "Size" min: 0 max: 100 }
                     }
-                    Group { visibility: bind see(pick == Pick.Hole)
+                    Group { shown: bind pick == Pick.Hole
                         Picked(title: "Cut-out") {}
                         Kinds { for n in 0..5 { HoleButton(n: n) {} } }
                         Length(bind: picked[Hole].size.x) { label: "Width" min: 5 max: 200 }
@@ -156,29 +156,29 @@ window : Window {
                         }
                         BorderSlider(bind: picked[Line].size) { label: "Border width" unit: "mm" min: 0 max: 30 step: 0.5 }
                         BorderSlider(bind: picked[Border].frill.x) { label: "Ruffles" unit: "mm" min: -60 max: 60 step: 1 }
-                        BorderSlider(bind: picked[Border].frill.y) { label: "Wave" unit: "mm" min: 4 max: 60 step: 1 visibility: bind see(has_ruffles()) }
+                        BorderSlider(bind: picked[Border].frill.y) { label: "Wave" unit: "mm" min: 4 max: 60 step: 1 shown: bind has_ruffles() }
                     }
-                    Group { visibility: bind see(pick != Pick.None)
+                    Group { shown: bind pick != Pick.None
                         Caption { value: "Color" }
                         Dyes(part: Part.Picked) {}
                         Choice { label: "Match edges" basis: Auto selected: bind !own_color() on Activate { if let &mut t = picked[Tint] { t.own = false; } } }
                     }
-                    Group { visibility: bind see(pick != Pick.None)
+                    Group { shown: bind pick != Pick.None
                         Toggle(bind: picked[Both].yes) { label: "On both sides" }
-                        Button { label: "Apply to all" density: Compact visibility: bind see(pick == Pick.Cord) on Activate { spread_style(); } }
-                        Button { label: "Apply to all" density: Compact visibility: bind see(pick == Pick.Hole) on Activate { spread_border(); } }
+                        Button { label: "Apply to all" density: Compact shown: bind pick == Pick.Cord on Activate { spread_style(); } }
+                        Button { label: "Apply to all" density: Compact shown: bind pick == Pick.Hole on Activate { spread_border(); } }
                         Button { label: "Remove" density: Compact variant: Danger on Activate { remove_picked(); } }
                     }
-                    Group { visibility: bind see(pick != Pick.None)
+                    Group { shown: bind pick != Pick.None
                         Toggle(bind: more) { label: "More" }
-                        Group { visibility: bind see(more && pick != Pick.Pin)
-                            BorderSlider(bind: picked[Line].thick) { label: "Thickness" unit: "mm" min: 0 max: 10 step: 0.1 visibility: bind see(!is_line(1)) }
-                            BorderSlider(bind: picked[Line].spacing) { label: "Spacing" min: 0 max: 4 step: 0.05 visibility: bind see(!is_line(0)) }
+                        Group { shown: bind more && pick != Pick.Pin
+                            BorderSlider(bind: picked[Line].thick) { label: "Thickness" unit: "mm" min: 0 max: 10 step: 0.1 shown: bind !is_line(1) }
+                            BorderSlider(bind: picked[Line].spacing) { label: "Spacing" min: 0 max: 4 step: 0.05 shown: bind !is_line(0) }
                             BorderSlider(bind: picked[Line].strands) { label: "Strands" min: 1 max: 6 step: 1 }
-                            BorderSlider(bind: picked[Line].apart) { label: "Strand gap" unit: "mm" min: 0 max: 40 step: 1 visibility: bind see(has_strands()) }
-                            SliderField(bind: picked[Cord].laces) { label: "Lacing" min: 0 max: 16 step: 1 visibility: bind see(pick == Pick.Cord) }
+                            BorderSlider(bind: picked[Line].apart) { label: "Strand gap" unit: "mm" min: 0 max: 40 step: 1 shown: bind has_strands() }
+                            SliderField(bind: picked[Cord].laces) { label: "Lacing" min: 0 max: 16 step: 1 shown: bind pick == Pick.Cord }
                         }
-                        Group { visibility: bind see(more)
+                        Group { shown: bind more
                             Caption { value: "Any color" }
                             for n in 0..3 { Mix(n: n, part: Part.Picked) {} }
                         }
@@ -201,7 +201,7 @@ window : Window {
                 Choice { label: "Undo" disabled: bind !can_undo on Activate { save.undo(); } }
                 Choice { label: "Redo" disabled: bind !can_redo on Activate { save.redo(); } }
             }
-            Text { value: bind status size: 13 tone: Muted visibility: bind see(status != "") }
+            Text { value: bind status size: 13 tone: Muted shown: bind status != "" }
         }
         Row {
             position: Absolute left: 356 right: 0 bottom: 20 justify: Center hit: Children

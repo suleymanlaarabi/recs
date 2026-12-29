@@ -42,7 +42,9 @@ function expressionRules(header) {
       header ? alias($[fieldAccess], $.field_expression) : $[fieldAccess],
       node($, 'access_expression'),
       node($, 'index_expression'),
+      node($, 'default_expression'),
       header ? $.changed_expression : $.record_expression,
+      $.search_expression,
     );
   const table = [
     [PREC.or, '||'],
@@ -64,6 +66,9 @@ function expressionRules(header) {
     prec(PREC.postfix, prec.dynamic(1, seq(field('value', e($)), '[', field('key', choice($._type_name, $.pair)), ']')));
   rules[`${p}index_expression`] = ($) =>
     prec(PREC.postfix, seq(field('value', e($)), '[', field('index', $._header_expression), ']'));
+  // `??` follows an optional access and binds tighter than any operator.
+  rules[`${p}default_expression`] = ($) =>
+    prec.left(PREC.postfix, seq(field('value', e($)), '??', field('default', e($))));
   return rules;
 }
 
@@ -289,9 +294,7 @@ module.exports = grammar({
       ),
 
     term_pair: ($) => seq('(', field('relation', $._type_name), ',',
-      choice(seq('=', field('target', $.entity_path)), seq('as', field('target', $.identifier)), '_'), ')'),
-
-    entity_path: ($) => seq($.identifier, repeat(seq('.', $.identifier))),
+      choice(seq('=', field('target', $._expression)), seq('as', field('target', $.identifier)), '_'), ')'),
 
     // ----- states and phases ------------------------------------------------------------
 
@@ -383,6 +386,7 @@ module.exports = grammar({
         $.match_statement,
         $.for_statement,
         $.let_statement,
+        $.group_statement,
         $.return_statement,
         $.break_statement,
         $.continue_statement,
@@ -401,8 +405,19 @@ module.exports = grammar({
         optional(seq(':', field('type', $._type))),
         '=',
         field('value', $._expression),
-        ';',
+        choice(';', $._otherwise),
       ),
+
+    // `let id, &mut q = first Tills else { return; }` leaves when nothing is found.
+    group_statement: ($) => seq(
+      'let', choice(
+        seq($.borrow, field('name', $.identifier)),
+        seq(optional($.borrow), field('name', $.identifier),
+          repeat1(seq(',', optional($.borrow), field('name', $.identifier)))),
+      ),
+      '=', field('value', $._expression), $._otherwise),
+
+    _otherwise: ($) => prec.right(seq('else', field('alternative', $.block), optional(';'))),
 
     assignment_statement: ($) =>
       seq(
@@ -417,7 +432,12 @@ module.exports = grammar({
     if_statement: ($) =>
       seq(
         'if',
-        choice(field('condition', $._header_expression), $.let_condition),
+        // `a && let x = e[A] && x.ok`: the names of a condition reach the next ones.
+        choice(
+          field('condition', $._header_expression),
+          seq(optional(seq(field('condition', $._header_expression), '&&')), $.let_condition,
+            repeat(seq('&&', $.let_condition))),
+        ),
         field('consequence', $.block),
         optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
       ),
@@ -430,6 +450,16 @@ module.exports = grammar({
           '[', field('key', $._type_name), repeat1(seq(',', field('key', $._type_name))), ']'),
       ));
     },
+
+    where_clause: ($) => seq('where', field('condition', $._header_expression)),
+
+    // `first Guests where g.ticket < 0 by g.index`, `count for q: Till, (In, = home)`.
+    search_expression: ($) => prec.right(seq(
+      field('kind', choice('first', 'any', 'count')),
+      choice(field('query', $._type_name), seq('for', commaSep1($.query_term))),
+      optional($.where_clause),
+      optional(seq('by', field('key', $._header_expression))),
+    )),
 
     while_statement: ($) => seq('while', field('condition', $._header_expression), field('body', $.block)),
 
@@ -458,7 +488,7 @@ module.exports = grammar({
     _arm_assignment: ($) =>
       seq(field('left', $._expression), field('operator', choice('=', '+=', '-=', '*=', '/=', '%=')), field('right', $._expression)),
 
-    for_statement: ($) => seq('for', choice($.loop_bindings, commaSep1($.query_term)), field('body', $.block)),
+    for_statement: ($) => seq('for', choice($.loop_bindings, commaSep1($.query_term)), optional($.where_clause), field('body', $.block)),
 
     loop_bindings: ($) => seq(commaSep1(choice(seq(optional($.borrow), field('binding', $.identifier)),
       seq(field('binding', $.identifier), ':', field('column', $.identifier)))), 'in',
@@ -518,7 +548,10 @@ module.exports = grammar({
 
     record_expression: ($) => prec(1, seq(optional(field('type', $._type_name)), field('fields', $.record))),
 
-    record: ($) => seq('{', commaSep(choice($.field_initializer, $._field_value)), '}'),
+    record: ($) => seq('{', optional(seq($.record_rest, optional(','))), commaSep(choice($.field_initializer, $._field_value)), '}'),
+
+    // `{..value, field: x}` keeps the other fields of a value.
+    record_rest: ($) => seq('..', field('value', $._expression)),
 
     // `bind` only has a meaning in the components of a scene entry.
     _field_value: ($) => seq(optional('bind'), $._expression),

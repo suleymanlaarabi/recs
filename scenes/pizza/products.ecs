@@ -51,7 +51,7 @@ system Convey after FindShop {
         line.release = line.stock+line.pending < capacity(b.storage);
         line.active = b.open && a.owned && (line.pending > 0 || line.release);
         if line.active {
-            line.travel += min(time.delta.seconds() as f32, 0.1) * (if b.turbo { 4.8 } else { 2.4 });
+            line.travel += min(time.dt, 0.1) * (if b.turbo { 4.8 } else { 2.4 });
             if line.travel >= 20 { line.travel -= 20; }
         }
     }

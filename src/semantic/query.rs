@@ -2,12 +2,12 @@ use super::*;
 
 impl Checker<'_, '_> {
     pub(super) fn query(&mut self, list: List<QueryTerm>, projection: bool) -> QueryId {
-        self.query_with_names(list, projection).0
+        self.query_with_names(self.ast.terms(list), projection).0
     }
 
     pub(super) fn query_with_names(
         &mut self,
-        list: List<QueryTerm>,
+        list: &[QueryTerm],
         projection: bool,
     ) -> (QueryId, Vec<Name>) {
         let terms = self.hir.terms.len() as u32;
@@ -21,7 +21,7 @@ impl Checker<'_, '_> {
         let lookups = self.hir.lookups.len() as u32;
         // Names a loop binds: visible bindings and lookups.
         let mut slots = 0u32;
-        for term in self.ast.terms(list) {
+        for term in list {
             let mut target_name = None;
             let (selector, ty, mutable, key) = match term.selector {
                 Selector::Lookup {
@@ -202,6 +202,14 @@ impl Checker<'_, '_> {
                             None
                         }
                         QueryTarget::Any => None,
+                        QueryTarget::Value(value) => {
+                            let span = self.ast.expression(value).span;
+                            self.diagnostics.push(
+                                Diagnostic::new("E314", span, "this query needs a static target")
+                                    .help("a target computed at run time belongs in a for loop, or in first, any or count"),
+                            );
+                            continue;
+                        }
                     };
                     if target_id.is_none() && term.filter != Filter::Excluded && !exclusive {
                         multiple_rows = true;
@@ -365,6 +373,7 @@ impl Checker<'_, '_> {
             bindings: bindings..self.hir.bindings.len() as u32,
             lookups: lookups..self.hir.lookups.len() as u32,
             multiple_rows,
+            seek: None,
             changed: self.hir.terms[terms as usize..end as usize]
                 .iter()
                 .any(|term| term.filter == Filter::Changed),

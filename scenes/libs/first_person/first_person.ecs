@@ -22,7 +22,7 @@ system LookAround {
                     pitch -= input.dy * look.sensitivity;
                 }
                 if look.turn > 0 {
-                    let step = look.turn * min(0.12, time.delta.seconds() as f32);
+                    let step = look.turn * min(0.12, time.dt);
                     yaw += (key_axis(Key.Right, Key.Left)) * step;
                     pitch += (key_axis(Key.Down, Key.Up)) * step * 0.75;
                 }

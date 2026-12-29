@@ -128,6 +128,9 @@ impl WorldUse {
                 result.locals[local.index()] = true;
             }
         }
+        for local in module.scans.iter().filter_map(|scan| scan.seek) {
+            result.locals[local.index()] = true;
+        }
         for handle in module.host.projection_write_handles.values() {
             if let crate::native::publication::ProjectionWriteHandle::Local(local) = handle {
                 result.locals[local.index()] = true;

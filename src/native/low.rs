@@ -51,6 +51,8 @@ pub(super) struct Scan {
     pub pairs: Box<[super::world::PairTerm]>,
     pub projections: Box<[(DeclId, Filter)]>,
     pub pair_driver: bool,
+    /// The local that holds the only target of the pair driver.
+    pub seek: Option<LocalId>,
 }
 
 #[derive(Clone, Copy, Debug)]

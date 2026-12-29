@@ -84,7 +84,7 @@ system Exit {
 }
 
 system Fly {
-    let dt = time.delta.seconds() as f32;
+    let dt = time.dt;
     if let pose = camera[Transform3d] {
         if key_down(Key.Left) { pose.position.x -= 2 * dt; }
         if key_down(Key.Right) { pose.position.x += 2 * dt; }
@@ -103,7 +103,7 @@ system Fly {
 query Cubes(transform: Transform3d, Turn)
 
 system Spin {
-    angle += time.delta.seconds() as f32;
+    angle += time.dt;
     for transform in Cubes {
         transform.rotation = rotation_euler(0.65 + angle * 0.3, angle, 0);
     }

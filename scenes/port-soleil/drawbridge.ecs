@@ -118,7 +118,7 @@ inline fn slot_clear(t: f32) -> bool {
 }
 system LiftBridges in Animate {
     if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { forced = !forced; }
-    let step = time.step.seconds() as f32;
+    let step = time.dt;
     if forced {
         warning_time += step;
         if warning_time > 7 { manual_lift = min(4, manual_lift + step); }

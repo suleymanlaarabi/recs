@@ -177,7 +177,7 @@ fn release_crossing(node: entity, d: Dir) {
 
 // Quarter-circle distance measured from the incoming stop line.
 inline fn path_length(turn: i32) -> f32 {
-    return if turn == 0 { 10.72 } else { (5.36 - 1.2 * (turn as f32)) * 1.57079633 };
+    return if turn == 0 { 10.72 } else { (5.36 - 1.2 * (turn as f32)) * 90deg };
 }
 
 fn bridge_clear(bridge: entity) -> bool {
@@ -321,7 +321,7 @@ fn update_signals(now: f64) {
 
 mut next_signal: f64 = 0;
 system Drive every DRIVE_PERIOD {
-    let step = time.step.seconds() as f32;
+    let step = time.dt;
     traffic_clock = time.elapsed.seconds();
     let fraction = traffic_clock % 1;
     if traffic_clock >= next_signal {

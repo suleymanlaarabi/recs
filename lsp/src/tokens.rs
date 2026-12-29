@@ -77,7 +77,7 @@ fn classify(ix: &Index, reference: &Ref) -> Option<(u32, u32)> {
             Builtin::SurfaceAxis => (8, LIBRARY | READONLY),
             Builtin::Type => (1, LIBRARY),
             Builtin::Time => (8, LIBRARY | READONLY),
-            Builtin::Delta | Builtin::Elapsed | Builtin::Spent => (9, LIBRARY | READONLY),
+            Builtin::Delta | Builtin::Elapsed | Builtin::Spent | Builtin::Dt => (9, LIBRARY | READONLY),
             Builtin::Seconds | Builtin::Add | Builtin::Remove => (13, LIBRARY),
             _ => (12, LIBRARY),
         },

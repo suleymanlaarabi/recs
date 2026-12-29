@@ -1,5 +1,6 @@
 mod decl;
 mod expr;
+mod optional;
 mod persist;
 mod scene;
 
@@ -19,6 +20,7 @@ use super::lexer::{Kind, Lexer, Token};
 pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run_files(source, false);
     parser.append_engine();
+    parser.expand_optional();
     parser.expand_scenes();
     finish(parser)
 }
@@ -42,7 +44,8 @@ pub(crate) fn parse_selected<'a>(
         parser.splits = splits;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
-        parser.expand_scenes();
+        parser.expand_optional();
+    parser.expand_scenes();
         if parser.ast.expanded_ranges.is_empty() && parser.new_splits.is_empty() {
             return finish(parser);
         }
@@ -69,6 +72,7 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let mut parser = run_files(source, true);
     let source_count = parser.ast.declarations.len();
     parser.append_engine();
+    parser.expand_optional();
     let original_scenes = parser.expand_scenes();
     parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
     (parser.ast, parser.diagnostics.finish())
@@ -149,6 +153,7 @@ struct Parser<'a, T> {
     new_splits: Vec<(Span, u32)>,
     synthetic: Option<Span>,
     tracks: Vec<tween::Target>,
+    readers: Vec<optional::Reader>,
     scenes: scene::Scenes,
     /// Meshes already built from this source, kept when it is parsed again.
     built: Vec<std::rc::Rc<crate::geometry::Custom>>,
@@ -183,6 +188,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             new_splits: Vec::new(),
             synthetic: None,
             tracks: Vec::new(),
+            readers: Vec::new(),
             scenes: scene::Scenes::default(),
             built: Vec::new(),
         }
@@ -428,7 +434,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         Ok(self.intern(token))
     }
 
-    fn intern(&mut self, token: Token) -> Name {
+    pub(super) fn intern(&mut self, token: Token) -> Name {
         let span = token.span(self.file);
         let text = &self.source[span.range()];
         let symbol = *self.symbols.entry(text).or_insert_with_key(|_| {
@@ -532,6 +538,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     fn list_fence(&self, end: ListEnd) -> bool {
         let kind = self.current.kind;
         end.at(kind)
+            || matches!(end, ListEnd::LoopBindings) && self.word("where")
             || matches!(
                 kind,
                 Kind::Eof

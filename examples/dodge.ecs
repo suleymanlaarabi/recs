@@ -35,7 +35,7 @@ system Move for (t: Transform3d, m: Mover, Player) when Game.Playing {
     mut dir: f32 = 0;
     if key_down(Key.Left) { dir -= 1; }
     if key_down(Key.Right) { dir += 1; }
-    t.position.x = clamp(t.position.x + dir * m.speed * (time.delta.seconds() as f32), -5.5, 5.5);
+    t.position.x = clamp(t.position.x + dir * m.speed * time.dt, -5.5, 5.5);
 }
 
 system DropRocks every 500ms when Game.Playing {
@@ -44,7 +44,7 @@ system DropRocks every 500ms when Game.Playing {
 }
 
 system FallDown for (id: entity, t: Transform3d, f: Fall) when Game.Playing after Move {
-    t.position.y -= f.speed * (time.delta.seconds() as f32);
+    t.position.y -= f.speed * time.dt;
     if t.position.y < -1.3 { score += 1; despawn id; }
 }
 

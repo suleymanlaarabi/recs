@@ -256,6 +256,20 @@ enum Item {
 }
 
 impl Item {
+    fn condition(ast: &Ast<'_>, condition: Condition, pending: &mut Vec<Self>) {
+        match condition {
+            Condition::Group { source: expr, .. }
+            | Condition::Value(expr)
+            | Condition::Let { value: expr, .. }
+            | Condition::First { search: expr, .. } => pending.push(Self::Expr(expr)),
+            Condition::Chain(parts) => {
+                for &part in ast.conditions(parts) {
+                    Self::condition(ast, part, pending);
+                }
+            }
+        }
+    }
+
     fn expand(self, ast: &Ast<'_>, pending: &mut Vec<Self>) -> Option<Name> {
         match self {
             Self::Name(name) => return Some(name),
@@ -268,6 +282,10 @@ impl Item {
                             | Selector::Lookup {
                                 component: name, ..
                             } => Some(Self::Name(name)),
+                            Selector::Pair {
+                                target: QueryTarget::Value(value),
+                                ..
+                            } => Some(Self::Expr(value)),
                             Selector::Pair { .. } => None,
                         }),
                 )
@@ -284,9 +302,11 @@ impl Item {
                     terms,
                     query,
                     source,
+                    filter,
                     body,
                 } => {
                     pending.push(Self::Block(body));
+                    pending.extend(filter.map(Self::Expr));
                     pending.push(match (query, source) {
                         (Some(query), _) => Self::Name(query),
                         (None, Some(source)) => Self::Expr(source),
@@ -338,17 +358,20 @@ impl Item {
                     body,
                     alternative,
                 } => {
-                    let expr = match condition {
-                        Condition::Group { source: expr, .. }
-                        | Condition::Value(expr)
-                        | Condition::Let { value: expr, .. } => expr,
-                    };
-                    pending.extend([Self::Expr(expr), Self::Block(body)]);
+                    Self::condition(ast, condition, pending);
+                    pending.push(Self::Block(body));
                     match alternative {
                         Some(Else::Block(block)) => pending.push(Self::Block(block)),
                         Some(Else::If(stmt)) => pending.push(Self::Stmt(stmt)),
                         None => {}
                     }
+                }
+                Stmt::Unless {
+                    condition,
+                    otherwise,
+                } => {
+                    Self::condition(ast, condition, pending);
+                    pending.push(Self::Block(otherwise));
                 }
                 Stmt::Emit { args, .. } => {
                     pending.extend(ast.args(args).iter().copied().map(Self::Expr))
@@ -408,6 +431,14 @@ impl Item {
                         .iter()
                         .map(|arg| Self::Expr(arg.value)),
                 ),
+                Expr::Search(index) => {
+                    let search = ast.searches[index as usize];
+                    pending.extend(search.filter.into_iter().chain(search.key).map(Self::Expr));
+                    pending.push(match search.query {
+                        Some(query) => Self::Name(query),
+                        None => Self::Terms(search.terms),
+                    });
+                }
                 Expr::Changed(args) => {
                     pending.extend(ast.args(args).iter().copied().map(Self::Expr))
                 }

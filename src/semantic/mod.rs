@@ -14,6 +14,7 @@ pub(crate) mod persist;
 pub(crate) mod texture;
 mod projection;
 mod query;
+mod search;
 mod world;
 
 use crate::hash::HashMap;
@@ -466,7 +467,9 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         pending_defaults: Vec::new(),
         buffer_fields: Vec::new(),
         parallel_index: None,
+        searches: HashMap::default(),
         iterated: Vec::new(),
+        body_exit: None,
         projection_exprs: Vec::new(),
         projection_names: HashMap::default(),
         projection_stack: Vec::new(),
@@ -814,6 +817,9 @@ struct Scope {
     /// Locals that hold the index of an element and are read as the element:
     /// the buffer or array, and whether it can be written.
     elements: HashMap<LocalId, (ValueId, bool)>,
+    /// Locals that hold the index of a loop. Alone where a float is expected,
+    /// they convert to it.
+    counters: std::collections::HashSet<LocalId>,
     names: Vec<Option<ScopedLocal>>,
     changes: Vec<(Symbol, LocalId, Option<ScopedLocal>)>,
     floor: usize,
@@ -825,7 +831,9 @@ impl Scope {
         Self {
             columns: HashMap::default(),
             elements: HashMap::default(),
-            names: vec![None; symbols],
+            counters: Default::default(),
+            // The last one is the name that no program can write.
+            names: vec![None; symbols + 1],
             changes: Vec::new(),
             marks: Vec::new(),
             floor: 0,
@@ -890,8 +898,12 @@ checker! {
     pending_defaults: Vec<(FieldId, ExprId)>,
     buffer_fields: Vec<FieldId>,
     parallel_index: Option<LocalId>,
+    /// The results of the searches that run before the current statement.
+    searches: HashMap<ExprId, LocalId>,
     /// Buffers that the enclosing loops go through.
     iterated: Vec<ValueId>,
+    /// Where `return;` leads in a system or a handler, and its scope.
+    body_exit: Option<(FlowId, usize)>,
     projection_exprs: Vec<Option<ExprId>>,
     projection_names: HashMap<DeclId, Vec<Name>>,
     projection_stack: Vec<FieldId>,
@@ -998,7 +1010,10 @@ impl Checker<'_, '_> {
     }
 
     fn spelling(&self, name: Name) -> &str {
-        self.ast.spelling(self.source, name.symbol).unwrap()
+        // Only the hidden source of a query has no text.
+        self.ast
+            .spelling(self.source, name.symbol)
+            .unwrap_or("entity")
     }
 
     fn find(&self, name: Name) -> Option<DeclId> {
@@ -1789,7 +1804,8 @@ impl Checker<'_, '_> {
         let index = self.scope.changes.len();
         self.hir.locals[id.index()].previous = self.scope.point(index);
         let previous = self.scope.names[name.symbol.index()].replace((id, index));
-        if let Some((prior, index)) = previous
+        if name.symbol.index() != self.ast.symbol_count()
+            && let Some((prior, index)) = previous
             && index >= *self.scope.marks.last().unwrap()
         {
             self.duplicate(name.span, self.hir.locals[prior.index()].span);
@@ -2170,9 +2186,11 @@ impl Checker<'_, '_> {
                     self.system_rows(node.span, body, query, locals, end)
                 } else {
                     let start = self.flow(node.span, Flow::End);
+                    self.body_exit = Some((end, self.scope.marks.len()));
                     self.block(body, start, end);
                     start
                 };
+                self.body_exit = None;
                 self.hir.declarations[index].root = Some(start);
             }
             Decl::Phase { cadence, order, .. } => self.schedule(
@@ -2190,7 +2208,7 @@ impl Checker<'_, '_> {
     fn schedule(&mut self, id: DeclId, schedule: Schedule) {
         let index = id.index();
         if let Some(terms) = schedule.query {
-            let (query, names) = self.query_with_names(terms, false);
+            let (query, names) = self.query_with_names(self.ast.terms(terms), false);
             let (locals, lookups) = self.bind_query(query, names);
             if !lookups.is_empty() {
                 let span = self.hir.values[lookups[0].0.index()].span;

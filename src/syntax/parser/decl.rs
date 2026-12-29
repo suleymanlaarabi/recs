@@ -249,6 +249,12 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     pub(super) fn binding(&mut self) -> Parsed<(Name, Option<TypeRef>, ExprId)> {
+        let binding = self.binding_value()?;
+        self.statement_end("end the declaration with ;")?;
+        Ok(binding)
+    }
+
+    pub(super) fn binding_value(&mut self) -> Parsed<(Name, Option<TypeRef>, ExprId)> {
         let name = self.name()?;
         let ty = if self.eat(Kind::Colon) {
             Some(self.type_ref(false)?)
@@ -266,7 +272,6 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             self.expr()?
         };
-        self.statement_end("end the declaration with ;")?;
         Ok((name, ty, value))
     }
 
@@ -373,11 +378,12 @@ impl<T: TokenStream> Parser<'_, T> {
             ListEnd::Token(Kind::RParen),
             true,
             |ast| &mut ast.terms,
-            Self::query_term,
+            |p| p.query_term(false),
         )
     }
 
-    pub(super) fn query_term(&mut self) -> Parsed<QueryTerm> {
+    /// `values`: a pair target can be computed, once before the rows are read.
+    pub(super) fn query_term(&mut self, values: bool) -> Parsed<QueryTerm> {
         let start = self.current.start;
         let borrow = self.binding_borrow();
         let binding = if self.at(Kind::Name) && self.next.kind == Kind::Colon {
@@ -403,7 +409,15 @@ impl<T: TokenStream> Parser<'_, T> {
                 "expected , between the relation and its target",
             )?;
             let target = if self.eat(Kind::Equal) {
-                QueryTarget::Fixed(self.scene_target()?)
+                if values {
+                    let value = self.expr()?;
+                    match self.ast.expression(value).kind {
+                        Expr::Name(name) => QueryTarget::Fixed(name),
+                        _ => QueryTarget::Value(value),
+                    }
+                } else {
+                    QueryTarget::Fixed(self.scene_target()?)
+                }
             } else if self.eat(Kind::As) {
                 QueryTarget::Binding(self.name()?)
             } else if self.at(Kind::Name)

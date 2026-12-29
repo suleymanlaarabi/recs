@@ -239,6 +239,8 @@ impl Verify<'_, '_> {
                         Binary::Equal | Binary::NotEqual => {
                             left.ty != Type::Unit && value.ty == Type::Bool
                         }
+                        // Handles only have an order for the row a search keeps.
+                        Binary::Less if left.ty == Type::Entity => value.ty == Type::Bool,
                         Binary::Less
                         | Binary::LessEqual
                         | Binary::Greater

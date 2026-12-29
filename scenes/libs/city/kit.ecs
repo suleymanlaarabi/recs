@@ -98,7 +98,7 @@ system TurnParts in Animate {
 }
 
 system SpinParts in Animate {
-    let dt = time.step.seconds() as f32;
+    let dt = time.dt;
     for &mut p: Transform3d, &mut m: Spin {
         m.angle = wrap_angle(m.angle + m.rate * dt);
         p.rotation = axis_angle(m.axis, m.angle);

@@ -20,10 +20,7 @@ struct Station(step: Task)
 inline const fn counter(lane: i32) -> Vec2 { return Vec2 {2.35+lane as f32*2.45,2.38}; }
 inline const fn tableX(table: i32) -> f32 { return -3.1 - ((table-1)%5) as f32 * 3.2; }
 inline const fn rowZ(table: i32) -> f32 { return (max(0,table-1)/5) as f32 * 4.5; }
-fn hired(id: entity) -> bool {
-    if let a = id[Asset] { return a.owned; }
-    return false;
-}
+fn hired(id: entity) -> bool { return id[Asset].owned ?? false; }
 
 // The register the player works for, and its ticket.
 mut job: entity = nobody;
@@ -31,17 +28,12 @@ mut ticket = Till {0};
 derive holding = job != nobody && match ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false };
 derive byHand = nearby.number == 0 && ticket.step == Task.Dough && ticket.recipe != Recipe.Royal;
 system FollowTicket after FindShop before FocusInteraction {
-    mut idle = true;
-    if let q = job[Till] { idle = q.step == Task.Wait || q.step == Task.Order; }
-    if idle {
-        mut best: f32 = 1e9;
-        mut next = nobody;
-        for id, q, a, home in Tills {
-            if home != shop || !inside || !a.owned || q.step != Task.Order || hired(q.server) { continue; }
-            let d = distance(offset,counter(q.lane));
-            if d < best { best = d; next = id; }
-        }
-        job = next;
+    let step = job[Till].step ?? Task.Wait;
+    if step == Task.Wait || step == Task.Order {
+        if let id = first for id: entity, q: Till, a: Asset, (ChildOf,= shop)
+            where inside && a.owned && q.step == Task.Order && !hired(q.server)
+            by distance(offset,counter(q.lane)) { job = id; }
+        else { job = nobody; }
     }
     if let &mut q = job[Till] {
         let baked = time.elapsed-q.loaded;
@@ -59,7 +51,7 @@ on Interact(e) as Work {
                 Pepperoni => Task.Bake, Bake => Task.Cooking, Ready => Task.Serve, _ => Task.Dough
             };
             if s.step == Task.Bake && q.step == Task.Cooking { q.loaded = time.elapsed; }
-            if q.step == Task.Dough { if let &mut b = shop[Branch] { b.chain = 0; } }
+            if q.step == Task.Dough && let &mut b = shop[Branch] { b.chain = 0; }
         } else if let &mut line = e.target[Conveyor] {
             if q.step == Task.Serve {
                 line.stock += 1;
@@ -83,7 +75,7 @@ event Served(till: entity, by: entity)
 on Served(e) {
     let home = pose_parent(e.till);
     let learned = 1+mentors(home,e.by);
-    if let &mut q = e.till[Till] { if let &mut b = home[Branch] {
+    if let &mut q = e.till[Till] && let &mut b = home[Branch] {
         let manual = e.by == nobody;
         let dining = q.table != nobody;
         let place = world_pose(if dining { q.table } else { e.till }).position;
@@ -133,5 +125,5 @@ on Served(e) {
         paidAt = time.elapsed;
         if let &mut t = q.table[Dining] { t.eating = true; t.recipe = q.recipe; }
         q = Till {lane: q.lane, server: q.server, ticket: q.ticket+1, called: q.called};
-    } }
+    }
 }

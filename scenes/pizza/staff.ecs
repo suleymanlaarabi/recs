@@ -29,9 +29,7 @@ inline const fn carried(tray: [i32; 4]) -> i32 { return tray[1]+tray[2]+tray[3];
 
 system Staff in Startup {
     for id: entity, &mut s: Server, (ChildOf,as home) {
-        for till: entity, &mut q: Till, (ChildOf,as place) {
-            if place == home && q.lane == s.lane { s.till = till; q.server = id; }
-        }
+        for till: entity, &mut q: Till, (ChildOf,= home) where q.lane == s.lane { s.till = till; q.server = id; }
     }
 }
 // Where a server stands for the next step, and what it faces.
@@ -53,8 +51,7 @@ fn post(q: Till) -> Post {
     return Post {at,at+Vec2 {0,1}};
 }
 system Serve after FollowTicket before Navigate {
-    for id: entity, &mut s: Server, a: Asset, m: Member, &mut n: Navigator, b: Branch of ChildOf {
-        if !a.owned { continue; }
+    for id: entity, &mut s: Server, a: Asset, m: Member, &mut n: Navigator, b: Branch of ChildOf where a.owned {
         if let &mut q = s.till[Till] {
             let stand = post(q);
             let arrived = n.arrived && n.goal.x == stand.at.x && n.goal.y == stand.at.y;
@@ -71,7 +68,7 @@ system Serve after FollowTicket before Navigate {
                 let progress = min(1.0,(time.elapsed-s.since).seconds() as f32*10/(prepOf(m,who) as f32));
                 let extension = progress*progress*(3-2*progress);
                 // The arm comes back slowly after a pizza was handed over.
-                s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.delta.seconds() as f32) } else { extension };
+                s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.dt) } else { extension };
                 if progress < 1 { continue; }
                 let k = line.kind;
                 s.since = time.elapsed;

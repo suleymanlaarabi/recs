@@ -179,7 +179,7 @@ fn wear_sides(set: u32) {
     if set < 4 {
         for n in 0..set - 1 {
             mut c = tie(Role.Sides, front, back);
-            through(&mut c, 90, base + 24 + n as f32 * 38);
+            through(&mut c, 90, base + 24 + n * 38);
             lay_on(c, &style);
         }
         return;

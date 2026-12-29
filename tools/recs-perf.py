@@ -242,6 +242,8 @@ ECS_CASES = {
     "migrate": (10000, 50, 550),
     "lookup": (100000, 20, 220),
     "lookup_large": (2097152, 2, 12),
+    "children": (800, 100, 5100),
+    "children_large": (80000, 20, 120),
     "events": (10000, 50, 1050),
 }
 

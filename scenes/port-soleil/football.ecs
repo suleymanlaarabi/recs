@@ -69,7 +69,7 @@ animation CatchBall {
 }
 
 system MovePlayers in Animate after PlayFootball {
-    let rate = time.step.seconds() as f32*360deg;
+    let rate = time.dt*360deg;
     for id: entity, &mut role: Player, &mut p: Transform3d, &mut g: Gesture, game: MatchClock of ChildOf {
         let i = role.index;
         let u = game.u;

@@ -12,7 +12,7 @@ chimney : Spatial {
 mut angle: f32 = 0;
 
 system MoveSource {
-    angle += time.delta.seconds() as f32;
+    angle += time.dt;
     if let transform = chimney[Transform3d] {
         transform.position.x = 8 * sin(angle * 2);
     }

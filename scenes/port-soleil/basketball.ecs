@@ -148,7 +148,7 @@ fn play_role(h: &mut Hooper, k: u32, i: u32, t: f32, attack: bool) -> f32 {
 }
 
 system MoveHoopers in Animate after PlayBasketball {
-    let dt = time.step.seconds() as f32;
+    let dt = time.dt;
     for &mut h: Hooper, &mut p: Transform3d, &mut g: Gesture, play: Possession of ChildOf {
         let t = play.t;
         let d = play.direction;
@@ -201,7 +201,7 @@ prefab StreetGame(offset: f32, sideline: f32) : Spatial {
         }
         for i in 0..10 {
             Supporter(look: PEOPLE[(i*7)%20],pitch: self) {
-                position: {i as f32*0.96-4.92+(i/5) as f32*1.2,0.5,0}
+                position: {i*0.96-4.92+(i/5) as f32*1.2,0.5,0}
             }
         }
     }

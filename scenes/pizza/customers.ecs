@@ -3,7 +3,6 @@
 enum Trip { Home, Stroll, Pause, Return, Waiting, Ordering, Table, Eating }
 struct Guest(index: i32, trip: Trip = Trip.Home, home: entity = nobody, until: duration = 0ns, errand: u32 = 0,
              till: entity = nobody, ticket: i32 = -1, table: entity = nobody, boxed: bool = false)
-query Guests(id: entity, g: Guest, t: Transform3d, (ChildOf,as home))
 prefab Shopper(const slot: i32) : Person(look: PEOPLE[slot%16]) {
     Guest: {slot}
     Visible: {bind Guest.trip != Trip.Home}
@@ -66,42 +65,27 @@ system SettleResidents in Startup {
 }
 // Orders ahead of time keep a short line outside while the kitchen works.
 system CallGuests after Serve before Visit {
-    for till, &mut q, a, home in Tills {
-        if !a.owned { continue; }
-        if let b = home[Branch] {
-            if !b.open || q.called-q.ticket >= (if VENUES[b.number].lanes <= 3 { 3 } else { 2 }) { continue; }
-            let door = Vec2 {0,entrance(b.number)};
-            mut best: f32 = 1e9;
-            mut found = nobody;
-            for id, g, t, place in Guests {
-                if place != home || g.ticket >= 0 || g.trip == Trip.Return && time.elapsed < g.until { continue; }
-                let away = distance(to_xz(t.position),door);
-                if away < best { best = away; found = id; }
-            }
-            if let &mut g = found[Guest] {
-                g.till = till;
-                g.ticket = q.called;
-                g.trip = Trip.Waiting;
-                g.boxed = false;
-                q.called += 1;
-            }
+    for till, &mut q, a, home in Tills where a.owned {
+        let b = home[Branch] else { continue; };
+        if !b.open || q.called-q.ticket >= (if VENUES[b.number].lanes <= 3 { 3 } else { 2 }) { continue; }
+        let door = Vec2 {0,entrance(b.number)};
+        if let &mut g = first for g: Guest, t: Transform3d, (ChildOf,= home)
+            where g.ticket < 0 && (g.trip != Trip.Return || time.elapsed >= g.until)
+            by distance(to_xz(t.position),door) {
+            g.till = till;
+            g.ticket = q.called;
+            g.trip = Trip.Waiting;
+            g.boxed = false;
+            q.called += 1;
         }
     }
 }
 fn freeTable(home: entity, number: i32) -> entity {
-    mut found = nobody;
-    mut best: i32 = 1000;
-    let seats = VENUES[nearestNumber(home)].seats;
-    for id, t, a, place in Tables {
-        let rank = (t.number-1+seats*8-number%seats)%seats;
-        if place == home && a.owned && !t.taken && rank < best { best = rank; found = id; }
-    }
-    if let &mut t = found[Dining] { t.taken = true; }
-    return found;
-}
-fn nearestNumber(home: entity) -> i32 {
-    if let b = home[Branch] { return b.number; }
-    return 0;
+    let seats = VENUES[home[Branch].number ?? 0].seats;
+    let id, &mut t = first for id: entity, t: Dining, a: Asset, (ChildOf,= home)
+        where a.owned && !t.taken by (t.number-1+seats*8-number%seats)%seats else { return nobody; };
+    t.taken = true;
+    return id;
 }
 fn placeOrder(q: &mut Till, b: Branch, home: entity) {
     let number = q.ticket+q.lane;

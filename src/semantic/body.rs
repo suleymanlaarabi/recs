@@ -110,12 +110,16 @@ impl Checker<'_, '_> {
         id
     }
 
-    fn patch(&mut self, slot: FlowId, kind: Flow) {
+    pub(super) fn patch(&mut self, slot: FlowId, kind: Flow) {
         self.hir.flows[slot.index()].kind = kind;
     }
 
-    fn leaving(&mut self, span: Span, tail: FlowId, scopes: usize) -> FlowId {
-        let start = self.scope.marks[scopes];
+    pub(super) fn leaving(&mut self, span: Span, tail: FlowId, scopes: usize) -> FlowId {
+        self.leaving_from(span, tail, self.scope.marks[scopes])
+    }
+
+    /// Leave the locals bound since the first `start` changes of the scope.
+    pub(super) fn leaving_from(&mut self, span: Span, tail: FlowId, start: usize) -> FlowId {
         let end = self.scope.changes.len();
         if end == start {
             return tail;
@@ -141,6 +145,7 @@ impl Checker<'_, '_> {
         let next = self.flow(span, Flow::End);
         let row = self.flow(span, Flow::End);
         let cleanup = self.leaving(span, next, self.scope.marks.len() - 1);
+        self.body_exit = Some((cleanup, self.scope.marks.len()));
         self.block(body, row, cleanup);
         self.patch(
             next,
@@ -161,8 +166,17 @@ impl Checker<'_, '_> {
     }
 
     fn block_in_scope(&mut self, id: BlockId, start: FlowId, end: FlowId) {
+        self.filtered_block(id, None, start, end);
+    }
+
+    /// `filter`: what `where` asks, with the names of the row.
+    fn filtered_block(&mut self, id: BlockId, filter: Option<ExprId>, start: FlowId, end: FlowId) {
         let block = *self.ast.block(id);
         let mut cursor = start;
+        if let Some(filter) = filter {
+            let scopes = self.scope.marks.len() - 1;
+            cursor = self.keep_row(&[filter], cursor, end, scopes);
+        }
         for &stmt in self.ast.instructions(block.kind) {
             let after = self.flow(self.ast.statement(stmt).span, Flow::End);
             self.statement(stmt, cursor, after);
@@ -527,7 +541,7 @@ impl Checker<'_, '_> {
     }
 
     /// Whether a lone name after `in` is a variable and not a query.
-    fn names_elements(&self, name: Name) -> bool {
+    pub(super) fn names_elements(&self, name: Name) -> bool {
         self.scope.get(name.symbol).is_some()
             || self
                 .find(name)
@@ -541,6 +555,7 @@ impl Checker<'_, '_> {
         span: Span,
         terms: List<QueryTerm>,
         source: ExprId,
+        filter: Option<ExprId>,
         body: BlockId,
         after: FlowId,
     ) -> Flow {
@@ -604,7 +619,7 @@ impl Checker<'_, '_> {
             Some((index.map(|_| item), base, mutable)),
             zero,
             end,
-            body,
+            (filter, body),
             after,
         );
         self.iterated.pop();
@@ -622,7 +637,7 @@ impl Checker<'_, '_> {
         element: Option<(Option<Name>, ValueId, bool)>,
         start: ValueId,
         end: ValueId,
-        body: BlockId,
+        (filter, body): (Option<ExprId>, BlockId),
         after: FlowId,
     ) -> Flow {
         let fixed = Place::Addressable {
@@ -650,6 +665,9 @@ impl Checker<'_, '_> {
         let exit = self.leaving(span, after, scopes);
         self.scope.enter();
         let local = self.bind(index, U32, fixed, Origin::Owned);
+        if element.is_none_or(|(item, ..)| item.is_some()) {
+            self.scope.counters.insert(local);
+        }
         let row = self.flow(span, Flow::End);
         let mut first = self.flow(span, Flow::End);
         let value = self.value(index.span, U32, moving, Operation::Local(cursor));
@@ -690,7 +708,7 @@ impl Checker<'_, '_> {
             scopes: scopes + 1,
             parallel: false,
         });
-        self.block_in_scope(body, first, increment);
+        self.filtered_block(body, filter, first, increment);
         self.loops.pop();
         self.scope.leave();
         self.scope.leave();
@@ -792,6 +810,18 @@ impl Checker<'_, '_> {
             } if query.is_none_or(|name| self.names_elements(name)) => Some(source),
             _ => None,
         };
+        let hoisted = self.searches_in(node.kind);
+        let (mut at, mut after) = (at, after);
+        let scoped = !hoisted.is_empty() && !matches!(node.kind, Stmt::Bind { .. });
+        if scoped {
+            self.scope.enter();
+        }
+        for search in hoisted {
+            at = self.hoist(search, at);
+        }
+        if scoped {
+            after = self.leaving(span, after, self.scope.marks.len() - 1);
+        }
         if self.initial == Initial::Function
             && elements.is_none()
             && matches!(
@@ -890,6 +920,16 @@ impl Checker<'_, '_> {
                 let yes = self.flow(span, Flow::End);
                 let no = alternative.map_or(after, |_| self.flow(span, Flow::End));
                 let branch = match condition {
+                    Condition::First { .. } | Condition::Chain(_) => {
+                        self.scope.enter();
+                        let outer = self.scope.changes.len();
+                        let start = self.flow(span, Flow::End);
+                        let found = self.meet(condition, start, no, outer);
+                        self.patch(yes, Flow::Jump(after));
+                        self.block_in_scope(body, found, yes);
+                        self.scope.leave();
+                        Flow::Jump(start)
+                    }
                     Condition::Value(expr) => {
                         let condition = self.owned(expr, Some(Type::Bool), false);
                         self.block(body, yes, after);
@@ -958,6 +998,28 @@ impl Checker<'_, '_> {
                 arms,
                 entity_dispatch,
             } => self.match_statement(span, binding, scrutinee, arms, entity_dispatch, after),
+            Stmt::Unless {
+                condition,
+                otherwise,
+            } => {
+                if !self.leaves(otherwise) {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E310",
+                            self.ast.block(otherwise).span,
+                            "the else block of a let must leave the scope",
+                        )
+                        .help("end it with return, continue or break"),
+                    );
+                }
+                let no = self.flow(span, Flow::End);
+                self.block(otherwise, no, after);
+                let start = self.flow(span, Flow::End);
+                let until = self.scope.changes.len();
+                let found = self.meet(condition, start, no, until);
+                self.patch(found, Flow::Jump(after));
+                Flow::Jump(start)
+            }
             Stmt::While { condition, body } => {
                 let condition = self.owned(condition, Some(Type::Bool), false);
                 let yes = self.flow(span, Flow::End);
@@ -1008,6 +1070,7 @@ impl Checker<'_, '_> {
                     },
                     Origin::Owned,
                 );
+                self.scope.counters.insert(index_local);
                 let body_start = self.flow(span, Flow::End);
                 let body_done = self.flow(span, Flow::ParallelEnd);
                 let body_leave = self.leaving(span, body_done, outer_scopes);
@@ -1045,13 +1108,40 @@ impl Checker<'_, '_> {
             } => {
                 let start = self.owned(start, Some(U32), false);
                 let end = self.owned(end, Some(U32), false);
-                self.counted(span, index, None, start, end, body, after)
-            }
-            Stmt::For { terms, body, .. } if let Some(source) = elements => {
-                self.each(span, terms, source, body, after)
+                self.counted(span, index, None, start, end, (None, body), after)
             }
             Stmt::For {
-                terms, query, body, ..
+                terms,
+                filter,
+                body,
+                ..
+            } if let Some(source) = elements => {
+                self.each(span, terms, source, filter, body, after)
+            }
+            Stmt::For {
+                terms,
+                query: None,
+                filter,
+                body,
+                ..
+            } if self.sought(self.ast.terms(terms)) => {
+                self.rows(span, self.ast.terms(terms), filter, after, |checker, start, next, end, scopes| {
+                    checker.loops.push(Loop {
+                        next,
+                        exit: end,
+                        scopes,
+                        parallel: false,
+                    });
+                    checker.block_in_scope(body, start, next);
+                    checker.loops.pop();
+                })
+            }
+            Stmt::For {
+                terms,
+                query,
+                filter,
+                body,
+                ..
             } => {
                 let mut scopes = self.scope.marks.len();
                 self.scope.enter();
@@ -1114,7 +1204,7 @@ impl Checker<'_, '_> {
                         (query, locals, lookups)
                     }
                     None => {
-                        let (query, names) = self.query_with_names(terms, false);
+                        let (query, names) = self.query_with_names(self.ast.terms(terms), false);
                         let (locals, lookups) = self.bind_query(query, names);
                         (query, locals, lookups)
                     }
@@ -1137,6 +1227,7 @@ impl Checker<'_, '_> {
                         },
                         Origin::Owned,
                     );
+                    self.scope.counters.insert(index);
                     let value = self.value(
                         name.span,
                         U32,
@@ -1165,33 +1256,12 @@ impl Checker<'_, '_> {
                 } else {
                     row
                 };
-                // A row whose pair target lacks a looked-up component is skipped.
-                // Skipping releases the row like `continue`.
                 let mut start = start;
-                let until = self.scope.point(self.scope.marks[scopes]);
                 if !dense.is_empty() {
                     start = self.bind_dense(query, &locals, dense, span, start);
                 }
-                for (value, alias) in lookups {
-                    let yes = self.flow(span, Flow::End);
-                    let no = match self.hir.locals[alias.index()].previous {
-                        Some(from) if Some(from) != until => {
-                            self.flow(span, Flow::Leave { from, until, next })
-                        }
-                        _ => next,
-                    };
-                    self.patch(
-                        start,
-                        Flow::Present {
-                            value,
-                            alias,
-                            yes,
-                            no,
-                        },
-                    );
-                    start = yes;
-                }
-                self.block_in_scope(body, start, next);
+                start = self.skip_absent(span, lookups, start, next, scopes);
+                self.filtered_block(body, filter, start, next);
                 self.scope.leave();
                 self.loops.pop();
                 self.patch(
@@ -1235,6 +1305,13 @@ impl Checker<'_, '_> {
                     self.error("E310", span, "loop control outside a loop");
                     Flow::Jump(after)
                 }
+            }
+            Stmt::Return(None)
+                if self.function.is_none()
+                    && self.parallel_depth == 0
+                    && let Some((exit, scopes)) = self.body_exit =>
+            {
+                Flow::Jump(self.leaving(span, exit, scopes))
             }
             Stmt::Return(expr) => {
                 if self.parallel_depth > 0 {
@@ -1324,6 +1401,9 @@ impl Checker<'_, '_> {
             }
         };
         self.patch(at, op);
+        if scoped {
+            self.scope.leave();
+        }
     }
 
     pub(super) fn finish_returns(&mut self) {

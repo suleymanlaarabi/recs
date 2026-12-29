@@ -262,7 +262,11 @@ impl Checker<'_, '_> {
             return self.bad(node.span);
         }
         self.depth += 1;
-        let result = self.expression_inner(node, expected);
+        let result = if matches!(node.kind, Expr::Search(_)) {
+            self.search_value(id)
+        } else {
+            self.expression_inner(node, expected)
+        };
         self.depth -= 1;
         result
     }
@@ -379,7 +383,13 @@ impl Checker<'_, '_> {
                         Operation::Literal(Constant::Int(index.into())),
                     );
                 }
-                return self.name_value(name);
+                let value = self.name_value(name);
+                if let Some(float @ Type::Float { .. }) = expected
+                    && self.counts(name)
+                {
+                    return self.value(span, float, Place::Owned, Operation::Cast(value));
+                }
+                return value;
             }
             Expr::Group(inner) => return self.expression(inner, expected),
             Expr::Match { scrutinee, arms } => {
@@ -550,6 +560,7 @@ impl Checker<'_, '_> {
             } => {
                 return self.array_comprehension(span, index, start, end, item, expected);
             }
+            Expr::Search(_) => unreachable!("read by `expression`"),
             Expr::Extent(index) => return self.extent(span, index),
             Expr::Repeat { value, count } => {
                 return self.array_repeat(span, value, count, expected);
@@ -1054,6 +1065,7 @@ impl Checker<'_, '_> {
         };
         self.scope.enter();
         let local = self.bind(index, U32, Place::Owned, Origin::Owned);
+        self.scope.counters.insert(local);
         let mut values = Vec::with_capacity(length);
         for i in start..end {
             self.array_indices.push((local, i));
@@ -1306,7 +1318,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn name_value(&mut self, name: Name) -> ValueId {
+    pub(super) fn name_value(&mut self, name: Name) -> ValueId {
         if let Some(local) = self.scope.get(name.symbol) {
             if let Some(&(_, index)) = self.array_indices.iter().rev().find(|(id, _)| *id == local)
             {
@@ -1452,6 +1464,9 @@ impl Checker<'_, '_> {
                 self.step_reads.push((value, owner));
                 return value;
             }
+            if self.spelling(name) == "time" && self.spelling(field) == "dt" {
+                return self.frame_seconds(span, field);
+            }
             if self.spelling(name) == "time" && matches!(self.spelling(field), "delta" | "elapsed")
             {
                 if self.initial != Initial::Runtime {
@@ -1588,6 +1603,46 @@ impl Checker<'_, '_> {
         self.bad(span)
     }
 
+    /// `time.dt`: the seconds that one run of this body covers.
+    fn frame_seconds(&mut self, span: Span, field: Name) -> ValueId {
+        if self.function.is_some() {
+            self.diagnostics.push(
+                Diagnostic::new("E305", field.span, "time.dt depends on the system that runs")
+                    .help("take it as a parameter: fn move(dt: f32)"),
+            );
+            return self.bad(span);
+        }
+        let operation = match self.step_owner {
+            Some(_) => Operation::Literal(Constant::Duration(0)),
+            None => {
+                if self.initial != Initial::Runtime {
+                    self.world_read(span);
+                }
+                Operation::Time {
+                    elapsed: false,
+                    since: None,
+                }
+            }
+        };
+        let duration = self.value(span, Type::Duration, Place::Owned, operation);
+        if let Some(owner) = self.step_owner {
+            self.step_reads.push((duration, owner));
+        }
+        let operands = self.operands([duration]);
+        let seconds = self.value(
+            span,
+            Type::Float { bits: 64 },
+            Place::Owned,
+            Operation::Builtin(Builtin::Seconds, operands),
+        );
+        self.value(
+            span,
+            Type::Float { bits: 32 },
+            Place::Owned,
+            Operation::Cast(seconds),
+        )
+    }
+
     pub(super) fn variant(&mut self, state: DeclId, name: Name) -> Option<u32> {
         let index = self.members.get(&(state, name.symbol)).copied();
         if index.is_none() {
@@ -1596,7 +1651,75 @@ impl Checker<'_, '_> {
         index
     }
 
+    /// Whether an expression is the index of a loop, alone.
+    fn counter(&self, id: ExprId) -> bool {
+        match self.ast.expression(id).kind {
+            Expr::Group(inner) => self.counter(inner),
+            Expr::Name(name) => self.counts(name),
+            _ => false,
+        }
+    }
+
+    fn counts(&self, name: Name) -> bool {
+        (self.scope.get(name.symbol)).is_some_and(|local| self.scope.counters.contains(&local))
+    }
+
+    /// Whether an expression is known to be a float before it is typed.
+    fn is_float(&self, id: ExprId) -> bool {
+        let float = |name: Name| matches!(self.spelling(name), "f32" | "f64");
+        match self.ast.expression(id).kind {
+            Expr::Number(Number::Decimal | Number::Degrees | Number::F32 | Number::F64) => true,
+            Expr::Group(inner) | Expr::Unary { arg: inner, .. } => self.is_float(inner),
+            Expr::Cast { ty, .. } => float(ty),
+            Expr::Binary { op, left, right } => {
+                matches!(
+                    op,
+                    Binary::Add
+                        | Binary::Subtract
+                        | Binary::Multiply
+                        | Binary::Divide
+                        | Binary::Remainder
+                ) && (self.is_float(left) || self.is_float(right))
+            }
+            Expr::If { then, .. } => self.is_float(then),
+            Expr::Call { callee, args } => {
+                let Expr::Name(name) = self.ast.expression(callee).kind else {
+                    return matches!(self.ast.expression(callee).kind,
+                        Expr::Member { field, .. } if self.spelling(field) == "seconds");
+                };
+                match self.spelling(name) {
+                    "sin" | "cos" | "atan2" | "sqrt" | "floor" | "fract" | "rand01" => true,
+                    "min" | "max" | "abs" | "clamp" | "copy" => {
+                        self.ast.args(args).iter().any(|&arg| self.is_float(arg))
+                    }
+                    _ => (self.find(name)).is_some_and(|id| {
+                        matches!(self.ast.declaration(id).kind,
+                            Decl::Function { result: Some(result), .. }
+                                if !result.buffer
+                                    && self.ast.args(result.dims).is_empty()
+                                    && float(result.name))
+                    }),
+                }
+            }
+            Expr::Member { base, field }
+                if self.spelling(field) == "dt"
+                    && matches!(self.ast.expression(base).kind, Expr::Name(name)
+                        if self.spelling(name) == "time") =>
+            {
+                true
+            }
+            Expr::Name(_) | Expr::Member { .. } | Expr::Index { .. } => {
+                matches!(self.place_type(id), Some(Type::Float { .. }))
+            }
+            _ => false,
+        }
+    }
+
     fn context_from_right(&mut self, left: ExprId, right: ExprId) -> Option<ValueId> {
+        if self.counter(left) {
+            // `i * 0.5`: the float types the index.
+            return self.is_float(right).then(|| self.owned(right, None, false));
+        }
         let left_number = self.contextual_number(left)?;
         match self.contextual_number(right) {
             Some(Number::Integer) => None,
@@ -2513,6 +2636,12 @@ impl Checker<'_, '_> {
         let range = self.hir.declarations[owner.index()].fields.clone();
         let mut initialized = vec![false; range.len()];
         let mut values = Vec::with_capacity(range.len());
+        let (rest, fields) = match fields.split_first() {
+            Some((first, others)) if first.name.is_some_and(|name| self.spelling(name) == "..") => {
+                (self.rest_of(owner, first.value), others)
+            }
+            _ => (None, fields),
+        };
         let named = fields.first().is_some_and(|field| field.name.is_some());
         for (position, field) in fields.iter().enumerate() {
             let field_span = self.ast.expression(field.value).span;
@@ -2553,6 +2682,11 @@ impl Checker<'_, '_> {
             if supplied {
                 continue;
             }
+            if let Some((source, copied)) = rest {
+                let value = self.rest_field(span, source, copied, FieldId(index));
+                values.push((FieldId(index), value));
+                continue;
+            }
             let field = &self.hir.fields[index as usize];
             if !field.has_default {
                 self.diagnostics.push(
@@ -2576,6 +2710,53 @@ impl Checker<'_, '_> {
         self.hir.record_fields.extend(values);
         let op = Operation::Record(start..self.hir.record_fields.len() as u32);
         self.value(span, Type::Record(owner), Place::Owned, op)
+    }
+
+    /// The value whose fields complete `{..value, field: x}`, and whether it is
+    /// written `copy(value)`.
+    fn rest_of(&mut self, owner: DeclId, value: ExprId) -> Option<(ExprId, bool)> {
+        let (source, copied) = match self.ast.expression(value).kind {
+            Expr::Call { callee, args }
+                if matches!(self.ast.expression(callee).kind, Expr::Name(name) if self.spelling(name) == "copy")
+                    && self.ast.args(args).len() == 1 =>
+            {
+                (self.ast.args(args)[0], true)
+            }
+            _ => (value, false),
+        };
+        let span = self.ast.expression(source).span;
+        if !self.pure_place(source) {
+            self.diagnostics.push(
+                Diagnostic::new("E305", span, ".. takes a variable, a constant or one of its fields")
+                    .help("name the value first: let base = ...;"),
+            );
+            return None;
+        }
+        let known = self.expression(source, None);
+        self.readable(known);
+        let ty = self.get(known).ty;
+        self.require(span, ty, Type::Record(owner));
+        (ty == Type::Record(owner)).then_some((source, copied))
+    }
+
+    /// Reads one field that `{..value}` completes. Only the fields that the
+    /// initializer leaves out are read.
+    fn rest_field(&mut self, span: Span, source: ExprId, copied: bool, field: FieldId) -> ValueId {
+        let base = self.expression(source, None);
+        let ty = self.hir.fields[field.0 as usize].ty;
+        let place = self.get(base).place;
+        let value = self.value(span, ty, place, Operation::Field(base, field));
+        self.check_owned(value);
+        if copied || self.constant_place(value) {
+            let operands = self.operands([value]);
+            return self.value(
+                span,
+                ty,
+                Place::Owned,
+                Operation::Builtin(Builtin::Copy, operands),
+            );
+        }
+        self.pass_value(value)
     }
 
     /// The size or a corner of a mesh, as a `Vec3`.

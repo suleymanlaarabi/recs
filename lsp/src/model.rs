@@ -232,6 +232,7 @@ pub enum Builtin {
     Elapsed,
     Spent,
     Step,
+    Dt,
     Since,
     Seconds,
     Add,

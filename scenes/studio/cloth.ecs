@@ -87,7 +87,7 @@ fn learn_shoulders() {
     rises.clear();
     for a in 0..SPREADS {
         for k in 0..TILTS {
-            let hit = shape_hit(&form, ray_up(a as f32 * 3 / 57.29578, k as f32 * TILT));
+            let hit = shape_hit(&form, ray_up(a * 3 / 57.29578, k * TILT));
             rises.push(if hit.hit { rise_of(hit.position) } else { -1 });
         }
     }

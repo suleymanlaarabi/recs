@@ -85,7 +85,7 @@ system Explore after LookAround {
                 let v = walk_input();
                 if dot(v,v) > 0 {
                     let speed = 2.8 + 2.4 * held(Key.LeftShift);
-                    let step = min(time.delta.seconds() as f32,0.14)*speed;
+                    let step = min(time.dt,0.14)*speed;
                     t.position = walk(t.position,rotation_y(look.yaw)*v*step);
                 }
                 mut best: f32 = 2.35;

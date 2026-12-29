@@ -21,7 +21,7 @@ inline const fn arc_length(t: f32) -> f32 {
     }
     return sum * t / 32;
 }
-const ARC_LENGTHS: [f32; 17] = [for i in 0..17 { arc_length(i as f32 * 0.0625) / arc_length(1) }];
+const ARC_LENGTHS: [f32; 17] = [for i in 0..17 { arc_length(i * 0.0625) / arc_length(1) }];
 const ARC_STEPS = 64u32;
 
 const fn inverse_arc(s: f32) -> f32 {
@@ -34,7 +34,7 @@ const fn inverse_arc(s: f32) -> f32 {
     let t = i as f32 * 0.0625;
     return lerp(t, t + 0.0625, (s - low) / (high - low));
 }
-const ARC_PARAMETER: [f32; 65] = [for i in 0..65 { inverse_arc(i as f32 / ARC_STEPS as f32) }];
+const ARC_PARAMETER: [f32; 65] = [for i in 0..65 { inverse_arc(i / ARC_STEPS as f32) }];
 
 inline fn arc_parameter(s: f32) -> f32 {
     let point = s * ARC_STEPS as f32;

@@ -157,10 +157,6 @@ fn __insp_choose(id: entity) {
 }
 
 fn __insp_pixels(v: f32) -> UiLength { return UiLength {v, UiUnit.Pixels}; }
-fn __insp_seen(shown: bool) -> UiVisibility {
-    if shown { return UiVisibility.Visible; }
-    return UiVisibility.Collapsed;
-}
 // Whether a row shows the name of a field.
 fn __insp_named(kind: __InspKind) -> bool {
     match kind {
@@ -202,7 +198,7 @@ prefab __InspPick(list: u32, slot: u32) : Button {
     variant: Quiet density: Compact shrink: 0 width: 100% height: 28 padding: {0, 8} radius: 6
     direction: Row align: Center justify: Start gap: 8
     accessible_name: bind __InspLine.text
-    visibility: bind __insp_seen(__InspLine.shown)
+    shown: bind __InspLine.shown
     background: bind if __InspLine.active { #24564f } else { #00000000 }
     Icon {
         name: bind if __InspLine.list == 1u32 { IconName.MapPin } else if __InspLine.mark { IconName.Check } else { IconName.Package }
@@ -228,15 +224,15 @@ prefab __InspBox(slot: u32) : Row {
     __InspCell: {slot: slot}
     grow: 1 basis: 0 height: 26 min_width: 0 align: Center radius: 6 background: #0c1114 overflow: Hidden
     border: bind __insp_edge(__InspCell.bad)
-    visibility: bind __insp_seen(__InspCell.shown)
+    shown: bind __InspCell.shown
     Button {
         __InspIn: {slot: slot}
         accessible_name: "Drag to change"
         variant: Quiet density: Compact width: 22 shrink: 0 height: 100% padding: 0 radius: 0 direction: Row align: Center justify: Center
         background: bind if __insp_grip == __InspCell.slot + 1u32 { #2a3841 } else { #182026 }
-        visibility: bind __insp_seen(__InspCell.number)
-        Text { value: bind __InspCell.axis size: 12 weight: 700 color: bind __InspCell.hue hit: None visibility: bind __insp_seen(__InspCell.axis != "") }
-        Icon { name: ChevronsLeftRight size: 14 color: #8fa3af hit: None visibility: bind __insp_seen(__InspCell.axis == "") }
+        shown: bind __InspCell.number
+        Text { value: bind __InspCell.axis size: 12 weight: 700 color: bind __InspCell.hue hit: None shown: bind __InspCell.axis != "" }
+        Icon { name: ChevronsLeftRight size: 14 color: #8fa3af hit: None shown: bind __InspCell.axis == "" }
         on HoverEnter { if let &at = self[__InspIn] { __insp_hover(at.slot, true); } }
         on HoverLeave { if let &at = self[__InspIn] { __insp_hover(at.slot, false); } }
     }
@@ -273,7 +269,7 @@ prefab __InspRow(slot: u32) : Row {
     height: bind __insp_pixels(if __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen { 34 } else { 30 })
     shrink: 0 gap: 8 align: Center padding: {0, 4} radius: 6
     background: bind if __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen { #1e2930 } else if __InspField.kind == __InspKind.Item { #192228 } else { #00000000 }
-    visibility: bind __insp_seen(__InspField.kind != __InspKind.Empty)
+    shown: bind __InspField.kind != __InspKind.Empty
 
     // The title of a component folds it.
     Button {
@@ -281,7 +277,7 @@ prefab __InspRow(slot: u32) : Row {
         variant: Quiet density: Compact grow: 1 basis: 0 height: 28 padding: {0, 4} direction: Row align: Center justify: Start gap: 6
         background: #00000000
         accessible_name: bind __InspField.name
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen)
+        shown: bind __InspField.kind == __InspKind.Header || __InspField.kind == __InspKind.Frozen
         // A tag has nothing to unfold.
         Icon {
             name: bind if __InspField.value == "tag" { IconName.Check } else if __InspField.shut { IconName.ChevronRight } else { IconName.ChevronDown }
@@ -296,7 +292,7 @@ prefab __InspRow(slot: u32) : Row {
         }
     }
     __InspTool(slot: slot, icon: Trash, name: "Remove component") {
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Header && !__InspField.sure)
+        shown: bind __InspField.kind == __InspKind.Header && !__InspField.sure
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
@@ -310,7 +306,7 @@ prefab __InspRow(slot: u32) : Row {
     Button {
         __InspAt: {slot: slot}
         label: "Remove?" variant: Danger density: Compact height: 24 size: 12 padding: {0, 10} radius: 6 shrink: 0
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Header && __InspField.sure)
+        shown: bind __InspField.kind == __InspKind.Header && __InspField.sure
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Remove, f.key, f.item); }
@@ -325,18 +321,18 @@ prefab __InspRow(slot: u32) : Row {
         variant: Quiet density: Compact background: #00000000 text_align: Start weight: 400 height: 26
         width: 34% shrink: 0 padding: {0, 0, 0, 8} size: 13 wrap: NoWrap max_lines: 1 ellipsis: true
         color: bind if __InspField.grip && __insp_grip == __InspField.slot * 4u32 + 1u32 { #8be3cf } else { #a9b9c3 }
-        visibility: bind __insp_seen(__insp_named(__InspField.kind))
+        shown: bind __insp_named(__InspField.kind)
         on HoverEnter { __insp_hover_row(self, true); }
         on HoverLeave { __insp_hover_row(self, false); }
     }
     Node {
         width: 26 height: 20 radius: 5 shrink: 0 border: {1, #ffffff30}
         background: bind __InspField.tint
-        visibility: bind __insp_seen(__InspField.tinted)
+        shown: bind __InspField.tinted
     }
     Row {
         grow: 1 basis: 0 min_width: 0 gap: 6
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Edit)
+        shown: bind __InspField.kind == __InspKind.Edit
         __InspBox(slot: slot * 4u32) {}
         __InspBox(slot: slot * 4u32 + 1u32) {}
         __InspBox(slot: slot * 4u32 + 2u32) {}
@@ -345,13 +341,13 @@ prefab __InspRow(slot: u32) : Row {
     Text {
         value: bind __InspField.value
         grow: 1 basis: 0 size: 13 color: #7d909c wrap: NoWrap max_lines: 1 ellipsis: true
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Fixed)
+        shown: bind __InspField.kind == __InspKind.Fixed
     }
     Button {
         __InspAt: {slot: slot}
         label: bind __InspField.value
         variant: Quiet density: Compact height: 26 size: 13 padding: {0, 8} radius: 6 color: #8be3cf
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Link || __InspField.kind == __InspKind.Point)
+        shown: bind __InspField.kind == __InspKind.Link || __InspField.kind == __InspKind.Point
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
@@ -362,9 +358,9 @@ prefab __InspRow(slot: u32) : Row {
             }
         }
     }
-    Node { grow: 1 basis: 0 visibility: bind __insp_seen(__InspField.kind == __InspKind.Point || __InspField.kind == __InspKind.Item) }
+    Node { grow: 1 basis: 0 shown: bind __InspField.kind == __InspKind.Point || __InspField.kind == __InspKind.Item }
     __InspTool(slot: slot, icon: Crosshair, name: "Choose another entity") {
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Point)
+        shown: bind __InspField.kind == __InspKind.Point
         color: bind if __insp_aim == __InspAim.Target && __insp_aim_key == __InspField.key && __insp_aim_item == __InspField.item { #8be3cf } else { #9fb1bc }
         on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_aim_for(__InspAim.Target, f.key, f.item); } } }
     }
@@ -372,7 +368,7 @@ prefab __InspRow(slot: u32) : Row {
         __InspAt: {slot: slot}
         variant: Quiet density: Compact grow: 1 basis: 0 height: 26 padding: {0, 6, 0, 8} radius: 6 direction: Row align: Center gap: 6
         background: #0c1114 border: {1, #35434d} accessible_name: bind __InspField.name
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.List)
+        shown: bind __InspField.kind == __InspKind.List
         Text { value: bind __InspField.value size: 13 weight: 400 color: #e4ebef grow: 1 basis: 0 wrap: NoWrap hit: None }
         Icon { name: ChevronRight size: 14 color: #8fa3af hit: None }
         on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_open_list(f.key); } } }
@@ -381,7 +377,7 @@ prefab __InspRow(slot: u32) : Row {
         __InspAt: {slot: slot}
         label: "" accessible_name: bind __InspField.name density: Compact height: 26 padding: {0, 48, 0, 0} accent: #3aa58f
         checked: bind __InspField.value == "true"
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Toggle)
+        shown: bind __InspField.kind == __InspKind.Toggle
         on ToggleRequested {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Set, f.key, f.item); }
@@ -390,7 +386,7 @@ prefab __InspRow(slot: u32) : Row {
     }
     Row {
         grow: 1 basis: 0 height: 26 align: Center radius: 6 background: #0c1114 border: {1, #35434d}
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Cycle)
+        shown: bind __InspField.kind == __InspKind.Cycle
         __InspTool(slot: slot, icon: ChevronLeft, name: "Previous value") {
             on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Back, f.key, f.item); } } }
         }
@@ -400,14 +396,14 @@ prefab __InspRow(slot: u32) : Row {
         }
     }
     __InspTool(slot: slot, icon: Trash, name: "Remove item") {
-        visibility: bind __insp_seen(__InspField.drop)
+        shown: bind __InspField.drop
         on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Drop, __insp_list_key, f.item); } } }
     }
     Button {
         __InspAt: {slot: slot}
         variant: Quiet density: Compact width: 100% height: 28 padding: {0, 8} direction: Row align: Center justify: Start gap: 8 radius: 6
         accessible_name: bind __InspField.name
-        visibility: bind __insp_seen(__InspField.kind == __InspKind.Choice)
+        shown: bind __InspField.kind == __InspKind.Choice
         Icon { name: Plus size: 14 color: #58c9b0 hit: None }
         Text { value: bind __InspField.name size: 13 color: #e4ebef grow: 1 basis: 0 wrap: NoWrap hit: None }
         on Activate {
@@ -453,7 +449,7 @@ __insp_root : Root {
         left: bind __insp_pixels(__insp_x) top: bind __insp_pixels(__insp_y)
         width: bind __insp_pixels(__insp_w) height: bind __insp_pixels(__insp_h)
         background: #141b20 radius: 12 border: {1, #3a4a55}
-        visibility: bind __insp_seen(__insp_open)
+        shown: bind __insp_open
         Row {
             height: 40 shrink: 0 padding: {0, 8, 0, 14} gap: 10 align: Center background: #1b252b
             Icon { name: Search size: 16 color: #58c9b0 hit: None }
@@ -485,7 +481,7 @@ __insp_root : Root {
                     }
                     Row {
                         position: Absolute left: 30 top: 0 height: 28 align: Center hit: None
-                        visibility: bind __insp_seen(__insp_query == "")
+                        shown: bind __insp_query == ""
                         Text { value: "Filter components" size: 13 color: #5f717d hit: None }
                     }
                 }
@@ -501,13 +497,13 @@ __insp_root : Root {
                     }
                     IconButton {
                         icon: ChevronLeft accessible_name: "Previous entities" variant: Quiet density: Compact width: 24 height: 24 padding: 4 radius: 6
-                        visibility: bind __insp_seen(__insp_total > __INSP_PAGE)
+                        shown: bind __insp_total > __INSP_PAGE
                         disabled: bind __insp_first == 0u32
                         on Activate { if __insp_touch() && __insp_first > 0u32 { __insp_first -= min(__insp_first, __INSP_PAGE); __insp_refresh(); } }
                     }
                     IconButton {
                         icon: ChevronRight accessible_name: "Next entities" variant: Quiet density: Compact width: 24 height: 24 padding: 4 radius: 6
-                        visibility: bind __insp_seen(__insp_total > __INSP_PAGE)
+                        shown: bind __insp_total > __INSP_PAGE
                         disabled: bind __insp_first + __INSP_PAGE >= __insp_total
                         on Activate { if __insp_touch() && __insp_first + __INSP_PAGE < __insp_total { __insp_first += __INSP_PAGE; __insp_refresh(); } }
                     }
@@ -520,23 +516,23 @@ __insp_root : Root {
                 grow: 1 basis: 0 min_width: 0 gap: 8 padding: {10, 6, 10, 12}
                 Row {
                     height: 30 shrink: 0 gap: 8 align: Center padding: {0, 12, 0, 0}
-                    visibility: bind __insp_seen(__insp_sel != __insp_none)
+                    shown: bind __insp_sel != __insp_none
                     Text { value: bind __insp_title grow: 1 basis: 0 weight: 700 size: 15 color: #f0f5f7 wrap: NoWrap max_lines: 1 ellipsis: true }
                     IconButton {
                         icon: ChevronLeft accessible_name: "Previous items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                        visibility: bind __insp_seen(__insp_mode == __InspMode.Items && __insp_size > __insp_span)
+                        shown: bind __insp_mode == __InspMode.Items && __insp_size > __insp_span
                         disabled: bind __insp_from == 0u32
                         on Activate { if __insp_touch() && __insp_from > 0u32 { __insp_turn_to(__insp_from - min(__insp_from, __insp_span), 0); } }
                     }
                     IconButton {
                         icon: ChevronRight accessible_name: "Next items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                        visibility: bind __insp_seen(__insp_mode == __InspMode.Items && __insp_size > __insp_span)
+                        shown: bind __insp_mode == __InspMode.Items && __insp_size > __insp_span
                         disabled: bind __insp_from + __insp_span >= __insp_size
                         on Activate { if __insp_touch() && __insp_from + __insp_span < __insp_size { __insp_turn_to(__insp_from + __insp_span, 0); } }
                     }
                     Button {
                         label: bind if __insp_mode == __InspMode.Items { "Back" } else { "Cancel" } variant: Quiet density: Compact height: 28 size: 13 padding: {0, 12} radius: 6
-                        visibility: bind __insp_seen(__insp_mode != __InspMode.Browse)
+                        shown: bind __insp_mode != __InspMode.Browse
                         on Activate {
                             if __insp_touch() {
                                 let back = if __insp_mode == __InspMode.Items { __insp_back } else { __InspMode.Browse };
@@ -548,7 +544,7 @@ __insp_root : Root {
                     Button {
                         variant: Primary density: Compact height: 28 padding: {0, 12} radius: 6 direction: Row align: Center gap: 6
                         accessible_name: "Add a component"
-                        visibility: bind __insp_seen(__insp_mode != __InspMode.Choose && (__insp_mode != __InspMode.Items || __insp_grows))
+                        shown: bind __insp_mode != __InspMode.Choose && (__insp_mode != __InspMode.Items || __insp_grows)
                         Icon { name: bind if __insp_mode == __InspMode.Fill { IconName.Check } else { IconName.Plus } size: 14 hit: None color: #0d211c }
                         Text { value: bind if __insp_mode == __InspMode.Fill { "Add to entity" } else if __insp_mode == __InspMode.Items { "Add item" } else { "Add component" } size: 13 weight: 700 color: #0d211c hit: None }
                         on Activate {
@@ -562,7 +558,7 @@ __insp_root : Root {
                 }
                 Column {
                     grow: 1 basis: 0 align: Center justify: Center gap: 10
-                    visibility: bind __insp_seen(__insp_sel == __insp_none)
+                    shown: bind __insp_sel == __insp_none
                     Icon { name: Hand size: 32 color: #4d606c }
                     Text { value: "Choose a component, then an entity" size: 14 color: #8fa3af }
                     Button {
@@ -574,12 +570,12 @@ __insp_root : Root {
                     }
                 }
                 __InspArea(area: 2u32) {
-                    visibility: bind __insp_seen(__insp_sel != __insp_none)
+                    shown: bind __insp_sel != __insp_none
                     for i in 0..72 { __InspRow(slot: i) {} }
                 }
                 Text {
                     value: bind __insp_hint() size: 12 shrink: 0 height: 18 color: #7d909c wrap: NoWrap max_lines: 1 ellipsis: true
-                    visibility: bind __insp_seen(__insp_sel != __insp_none || __insp_aim != __InspAim.None)
+                    shown: bind __insp_sel != __insp_none || __insp_aim != __InspAim.None
                 }
             }
         }

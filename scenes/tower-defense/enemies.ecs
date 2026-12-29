@@ -31,7 +31,7 @@ system Advance in Movement when Game.Playing {
     for id, &mut path, slow in MovingEnemies {
         mut speed = path.speed;
         if let s = slow { speed *= s.factor; }
-        path.progress += speed * (time.step.seconds() as f32);
+        path.progress += speed * time.dt;
         if path.progress >= END as f32 {
             emit EnemyEscaped(id);
         } else {

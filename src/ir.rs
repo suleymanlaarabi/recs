@@ -427,6 +427,9 @@ pub struct Query {
     pub lookups: std::ops::Range<u32>,
     pub multiple_rows: bool,
     pub changed: bool,
+    /// An entity computed before the loop. The query then has one pair term,
+    /// open, and only yields its rows with this target.
+    pub seek: Option<LocalId>,
 }
 
 /// One instruction or terminator per node. Assignment prepares its place

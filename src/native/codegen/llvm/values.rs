@@ -140,6 +140,7 @@ impl Object {
                     0,
                 ));
             },
+            Constant::Int(0) if ty == Type::Entity => return Ok(self.number(64, 0)),
             Constant::Int(n) => *n as u64,
             Constant::Bool(flag) => u64::from(*flag),
             Constant::Duration(ns) => *ns,

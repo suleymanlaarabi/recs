@@ -111,7 +111,7 @@ mesh Ground(const ix: i32, const iz: i32) {
 }
 for ix in 0..12 {
     for iz in 0..12 {
-        Ground(ix: ix - 6, iz: iz - 6) { Mountain: {} position: {(ix as f32 - 5.5) * TILE, 0, (iz as f32 - 5.5) * TILE} }
+        Ground(ix: ix - 6, iz: iz - 6) { Mountain: {} position: {(ix - 5.5) * TILE, 0, (iz - 5.5) * TILE} }
     }
 }
 
@@ -128,7 +128,7 @@ mesh Summits(const seed: i32) {
 }
 for i in 0..12 {
     Spatial {
-        rotation: {0, i as f32 * 30deg, 0}
+        rotation: {0, i * 30deg, 0}
         Summits(seed: i % 4) { NoShadowCast Mountain: {} position: {0, 0, -960} }
     }
 }
@@ -144,9 +144,9 @@ mesh Fir(const tiers: u32, const seed: u32) {
     Lathe { profile: [{0, -1}, {0.24, -1}, {0.16, 1.5}, {0, 1.5}] facets: 6 color: #3c2a22 }
     for i in 0..tiers {
         Spatial {
-            position: {(rand01(seed + i) - 0.5) * 0.16, 0.9 + i as f32 * 1.12, (rand01(seed + i + 40) - 0.5) * 0.16}
+            position: {(rand01(seed + i) - 0.5) * 0.16, 0.9 + i * 1.12, (rand01(seed + i + 40) - 0.5) * 0.16}
             rotation: {0, rand01(seed + i + 80) * 90deg, 0}
-            scale: 1 - i as f32 / (tiers as f32 + 1.2)
+            scale: 1 - i / (tiers as f32 + 1.2)
             occlusion: 1
             Lathe { profile: [{0, 0.3}, {1.95, -0.2}, {1.8, 0.05}, {0.7, 1.15}, {0, 2.2}] facets: 9 color: #1f4038 }
             Lathe { profile: [{0, 0.45}, {1.82, 0.02}, {1.7, 0.26}, {0.8, 1.28}, {0, 2.42}] facets: 9 color: #dbe6f5 }

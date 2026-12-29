@@ -440,7 +440,7 @@ system GuardLook before LookAround {
     }
 }
 system Fly after LookAround {
-    let dt = time.delta.seconds() as f32;
+    let dt = time.dt;
     if let pose, &look = camera[Transform3d, FirstPerson] {
         let speed = 8 * dt * (if shift_down() { 3 } else { 1 });
         // Use the heading from this frame, even when looking straight down.

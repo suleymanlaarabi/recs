@@ -18,7 +18,7 @@ mesh Chalet(const w: f32, const d: f32, const h: f32, const walls: Color) {
     // Balcony and door.
     Cube { position: {0, 3.62, d / 2 + 0.55} scale: {w - 0.4, 0.14, 1.1} color: #3c2a22 }
     Cube { position: {0, 4.45, d / 2 + 1.03} scale: {w - 0.5, 0.1, 0.1} color: #a8703f }
-    for i in 0..13 { Cube { position: {(i as f32 / 12 - 0.5) * (w - 0.7), 4.04, d / 2 + 1.03} scale: {0.09, 0.72, 0.05} color: #a8703f } }
+    for i in 0..13 { Cube { position: {(i / 12 - 0.5) * (w - 0.7), 4.04, d / 2 + 1.03} scale: {0.09, 0.72, 0.05} color: #a8703f } }
     Cube { position: {-w * 0.27, 2.17, d / 2 + 0.04} scale: {1.1, 2.0, 0.12} color: #7d2430 }
     Cube { position: {w * 0.24, h + w * 0.3, -d * 0.2} scale: {0.9, 2.8, 0.9} color: #6f788c }
     Cube { position: {w * 0.24, h + w * 0.3 + 1.5, -d * 0.2} scale: {1.1, 0.2, 1.1} color: #e4ecf8 }
@@ -78,7 +78,7 @@ mesh Church {
     Cube { position: {0, 32.7, 2.4} scale: {0.9, 0.14, 0.13} color: #d2a24a }
     Extrude { outline: [{-1.1, 0}, {-1.1, 2.4}, {-0.7, 3.2}, {0, 3.6}, {0.7, 3.2}, {1.1, 2.4}, {1.1, 0}] depth: 0.3 position: {0, 0.1, 4.95} color: #5d3522 }
     for i in 0..12 {
-        Spatial { position: {0, 16.6, 4.99} rotation: {0, 0, i as f32 * 30deg} Cube { position: {0, 1.15, 0.1} scale: {0.1, 0.3, 0.06} color: #20242e } }
+        Spatial { position: {0, 16.6, 4.99} rotation: {0, 0, i * 30deg} Cube { position: {0, 1.15, 0.1} scale: {0.1, 0.3, 0.06} color: #20242e } }
     }
     Cube { position: {0, 17.1, 5.1} scale: {0.1, 1, 0.05} color: #20242e }
     Cube { position: {0.32, 16.6, 5.12} scale: {0.7, 0.12, 0.05} color: #20242e }
@@ -88,7 +88,7 @@ mesh ChurchGlass {
     for side in [-1, 1] {
         for i in 0..4 {
             Extrude { outline: [{-0.6, 0}, {-0.6, 3}, {-0.4, 3.8}, {0, 4.4}, {0.4, 3.8}, {0.6, 3}, {0.6, 0}] depth: 0.12
-                      position: {side * 4.5, 2.6, -2.8 - i as f32 * 3.6} rotation: {0, 90deg, 0} }
+                      position: {side * 4.5, 2.6, -2.8 - i * 3.6} rotation: {0, 90deg, 0} }
         }
     }
 }
@@ -103,7 +103,7 @@ Spatial {
 mesh Garland(const shade: u32) {
     for i in 0..26 {
         Sphere {
-            position: {(3.6 - i as f32 * 0.13) * cos(i as f32 * 1.9 + shade as f32 * 2.1), 1.6 + i as f32 * 0.37 + shade as f32 * 0.12, (3.6 - i as f32 * 0.13) * sin(i as f32 * 1.9 + shade as f32 * 2.1)}
+            position: {(3.6 - i * 0.13) * cos(i * 1.9 + shade as f32 * 2.1), 1.6 + i * 0.37 + shade as f32 * 0.12, (3.6 - i * 0.13) * sin(i * 1.9 + shade as f32 * 2.1)}
             scale: 0.24 facets: 6
         }
     }
@@ -132,18 +132,18 @@ mesh Platform {
 for side in [-1, 1] { Platform { position: {side * 37.5, 0, -BEND - 4.75} } }
 mesh Canopy {
     for i in 0..5 {
-        Lathe { position: {-16 + i as f32 * 8, 0.78, 0} profile: [{0, 0}, {0.24, 0}, {0.2, 0.3}, {0.09, 0.45}, {0.08, 3.3}, {0.22, 3.6}, {0, 3.6}] color: #27506a }
+        Lathe { position: {-16 + i * 8, 0.78, 0} profile: [{0, 0}, {0.24, 0}, {0.2, 0.3}, {0.09, 0.45}, {0.08, 3.3}, {0.22, 3.6}, {0, 3.6}] color: #27506a }
         for side in [-1, 1] {
-            Sweep { path: [{0, 3, 0}, {0, 3.5, side * 0.5}, {0, 4.1, side * 1.6}] radius: 0.05 curve: true position: {-16 + i as f32 * 8, 0.1, 0} color: #27506a }
+            Sweep { path: [{0, 3, 0}, {0, 3.5, side * 0.5}, {0, 4.1, side * 1.6}] radius: 0.05 curve: true position: {-16 + i * 8, 0.1, 0} color: #27506a }
         }
     }
     Extrude { outline: [{-2.3, 0.12}, {0, 0}, {2.3, 0.12}, {2.3, 0.3}, {0, 0.16}, {-2.3, 0.3}] depth: 36 position: {0, 4.3, 0} rotation: {0, 90deg, 0} color: #27506a }
     Extrude { outline: [{-2.2, 0.31}, {0, 0.17}, {2.2, 0.31}, {2.1, 0.55}, {0, 0.46}, {-2.1, 0.55}] depth: 35.8 position: {0, 4.3, 0} rotation: {0, 90deg, 0} color: #e4ecf8 }
 }
-mesh CanopyLamps { for i in 0..4 { Lathe { position: {-12 + i as f32 * 8, 4.05, 0} profile: [{0, 0}, {0.2, 0.05}, {0.24, 0.16}, {0, 0.22}] } } }
+mesh CanopyLamps { for i in 0..4 { Lathe { position: {-12 + i * 8, 4.05, 0} profile: [{0, 0}, {0.2, 0.05}, {0.24, 0.16}, {0, 0.22}] } } }
 mesh Bench {
-    for i in 0..3 { Cube { position: {0, 0.5, i as f32 * 0.16} scale: {2, 0.05, 0.13} color: #8a5a38 } }
-    for i in 0..2 { Cube { position: {0, 0.78 + i as f32 * 0.2, -0.1} scale: {2, 0.15, 0.05} color: #8a5a38 } }
+    for i in 0..3 { Cube { position: {0, 0.5, i * 0.16} scale: {2, 0.05, 0.13} color: #8a5a38 } }
+    for i in 0..2 { Cube { position: {0, 0.78 + i * 0.2, -0.1} scale: {2, 0.15, 0.05} color: #8a5a38 } }
     for side in [-1, 1] { Sweep { path: [{side * 0.8, 0, 0.36}, {side * 0.8, 0.46, 0.34}, {side * 0.8, 0.46, -0.05}, {side * 0.8, 1.05, -0.15}] radius: 0.035 color: #20242e } }
 }
 Spatial {
@@ -157,6 +157,6 @@ Spatial {
 Home(kind: 1, at: Vec2 {-22, -105.5}, turn: 0) {}
 Home(kind: 0, at: Vec2 {22, -105.5}, turn: 0) {}
 for i in 0..8 {
-    Lantern { position: {-98 + i as f32 * 28, FLOOR, -134} }
-    if i != 3 && i != 4 { Lantern { position: {-70 + i as f32 * 20, 0.785, -BEND - 6.9} } }
+    Lantern { position: {-98 + i * 28, FLOOR, -134} }
+    if i != 3 && i != 4 { Lantern { position: {-70 + i * 20, 0.785, -BEND - 6.9} } }
 }

@@ -18,7 +18,7 @@ system Wind every 100ms {
 // The tunnel stays dry.
 for i in 0..5 {
     Spatial {
-        position: {-HALF, 0, 0} rotation: {0, 180deg + (i as f32 - 2) * STEP, 0}
+        position: {-HALF, 0, 0} rotation: {0, 180deg + (i - 2) * STEP, 0}
         ParticleShelter { position: {BEND, 2, 0} scale: {6.8, 8, 18.2} }
     }
 }

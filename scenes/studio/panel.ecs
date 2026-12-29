@@ -3,7 +3,6 @@ use "./hands.ecs";
 
 // The parts of the panel. A slider goes past its ends: they are only the usual range.
 
-fn see(yes: bool) -> UiVisibility { return if yes { UiVisibility.Visible } else { UiVisibility.Collapsed }; }
 fn in_percent(v: f32) -> string { return "{floor(v * 100 + 0.5) as i32}%"; }
 
 prefab Choice : Button { density: Compact grow: 1 basis: 0 size: 14 }

@@ -27,9 +27,10 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). `a[i]` bounds-checked unless statically proven; `a[name]` is array index unless base is `entity`. |
 | `Buffer<T>` | Mutable global or local (`mut b: Buffer<T> = [];`, a local is freed at the end of its block), borrowed parameter (`&Buffer<T>`, `&mut Buffer<T>`) or struct field (`struct Bag(items: Buffer<T>)`, always starts empty). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity), `.append(&other)` (`other` can be the same buffer), `.insert(i, v)` (`i <= .count`), `.remove(i)` (keeps the order), `.swap_remove(i)` (the last element takes the place). An index out of range traps `N111`. Non-copyable; not a reactive source; element borrow blocks structural buffer writes. A value with a buffer field moves like one with a string: `copy(v)` duplicates the elements, and they are freed with their component, entity or local. It has no `==` and cannot be an element. |
 
-- **Conversions**: No implicit numeric conversions. `x as T` range-checks; float->int truncates toward zero and rejects NaN/Inf.
+- **Conversions**: No implicit numeric conversions, with one exception: the index of a loop (`for i in a..b`, `for i, v in items`, the ordinal of a query, an array comprehension), alone where a float is expected or beside a float operand, converts as with `as`: `i * 0.5`, `360deg * i / 8`, `Vec2 {i, 0}`. `i / 8` stays an integer division. `x as T` range-checks; float->int truncates toward zero and rejects NaN/Inf.
+- **Completing a record**: `Look {..base, hem: 3}` takes the fields it does not name from `base`, a variable, a constant or one of their fields, and reads only those. `..` comes first and the other fields are named. It copies each field as an initializer written by hand would: `..copy(base)` when `base` is a borrow whose fields own text.
 - **Precedence** (high->low, left-assoc, left-to-right eval for args/operands; `&&`/`||` short-circuit):
-  `access/call` > unary `! - ~ & &mut` > `as` > `* / %` > `+ -` > `<< >>` > `&` > `^` > `|` > `< <= > >=` > `== !=` > `&&` > `||`.
+  `access/call` > `??` > unary `! - ~ & &mut` > `as` > `* / %` > `+ -` > `<< >>` > `&` > `^` > `|` > `< <= > >=` > `== !=` > `&&` > `||`.
 - **Bitwise**: `~ & | ^ << >>` (+ compound) on matching int types. Shift `< 0` or `>= bit_width` -> `N101`. `>>` is arithmetic (signed) / logical (unsigned).
 - **Loops over ranges and elements**:
   - `for i in start..end`: `i: u32` is immutable, both bounds are read once, and nothing runs if `start >= end`.
@@ -42,6 +43,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Built-ins**:
   - `trailing_zeros(x)`, `leading_zeros(x)`, `count_ones(x)` (any int -> `u32`; `0` returns bit width for tz/lz).
   - `fma(a, b, c)` (single-rounding `a*b+c` for `f32/f64/f32x4/f32x8`); `select(cond, yes, no)` (`yes` if `cond > 0` else `no`, lane-wise on SIMD).
+  - `PI` and `TAU` (`use engine;`): `f32` constants.
   - `sin(x)`, `cos(x)`, `atan2(y, x)` (matching `f32`/`f64`, radians, `atan2` in `[-π, π]`; const-eval vs native may differ in last bits).
   - `min(a, b)`, `max(a, b)`, `abs(x)` (min signed int overflows), `clamp(x, lo, hi)` (`lo` if `x < lo`, else `hi` if `x > hi`, else `x`; NaN passes through): preserve operand type.
   - `sqrt(x)`, `floor(x)`, `fract(x)` (`x - floor(x)`): preserve float type.
@@ -54,10 +56,14 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 ## 3. Control Flow, Functions & Borrows
 
 - **Expressions**: `if cond { a } else [if ...] { b }` (evals cond once, single branch type); `match v { A | B => x, _ => z }` (`v` is plain var/field/global; comma-separated arms; lazy arm eval).
-- **Statements**: `let` (immutable) / `mut` (mutable); `=`, `op=` (evals target & reads old value once before RHS); `if / else if / else`; `while cond { ... }`; `for i in start..end { ... }`; `for v in items { ... }`; `match v { pat => block | simple_stmt, ... }` (enum: exhaustive or `_`; int: requires `_`; no dup variant or arm after `_`); `break;` / `continue;` / `return [expr];` (release borrows, do not publish); `emit`, `transition`, `despawn`, `stop`.
+- **Statements**: `let` (immutable) / `mut` (mutable); `=`, `op=` (evals target & reads old value once before RHS); `if / else if / else`; `while cond { ... }`; `for i in start..end { ... }`; `for v in items { ... }`; `match v { pat => block | simple_stmt, ... }` (enum: exhaustive or `_`; int: requires `_`; no dup variant or arm after `_`); `break;` / `continue;` / `return [expr];` (release borrows, do not publish; `return;` ends a system, handler or hook early, for its current row in a per-entity system); `emit`, `transition`, `despawn`, `stop`.
 - **Optional bindings**:
   - `if let [&|&mut] x = e[Comp] { ... } [else { ... }]` (also for pairs `e[(Rel, tgt)]` or query bindings). Dead entity or absent entry runs `else`.
   - Multi-bind: `if let &mut a, &b = e[A, B] { ... }` (>=2 distinct names and distinct components/tags/projections; projections read-only; pairs use single form). Evaluates `e` once, checks left-to-right, no partial bindings on failure, only attempted accesses add dependencies.
+  - `&&` chains conditions and `let`s from left to right, in `if` and `else if`: `if let q = g.till[Till] && q.ready && let s = q.server[Staff] { ... }`. Each sees the names of the earlier ones. The `else` runs when one fails. `||` next to a `let` is `E201`.
+  - `let x = e[Comp] else { ... }` and `let a, &mut b = e[A, B] else { ... }` keep the names for the rest of the block. The `else` block must end with `return`, `break` or `continue` (`E310`).
+  - `e.has(Comp)` tests presence and reads no field. Tags count.
+  - `e[Comp].field ?? value` reads a field, or gives `value` for a dead entity or an absent component. `e[Comp] ?? value` copies the whole component. Both sides are always evaluated.
 - **Functions**:
   - Params: `T` (value copy), `&T` (read borrow), `&mut T` (exclusive write borrow). Borrows cannot be returned or stored past the call.
   - Return types & effects inferred through borrows (recursive fns must annotate `-> Type`; omitted return = `unit`; all paths must match).
@@ -180,7 +186,12 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 ```
 
 - **Terms**: `!Comp` excludes, `?Comp` optional. Access (`&`/`&mut`) specified in `for`/`if let` or inferred from use. Leading ordinal `for i, ... in NamedQuery` binds 0-based `u32` visit index (counts `continue`).
-- **Relation terms**: `(Rel, = static_ent)` filters, `(Rel, as target)` binds target, `(Rel, _)` matches any, `d: (Rel, as target)` binds data + target (loop order: source, data, target; target cannot collide with source name). Exclusions use `=` or `_`. Multiple pair terms yield their cartesian product per source; absent optional pair yields absent data & target.
+- **Relation terms**: `(Rel, = static_ent)` filters, `(Rel, = expr)` in a loop or a search walks only the pairs of an entity computed once before it (dead entity = no row; the other terms are point lookups, so they cannot be optional, `changed` or another pair to walk: `E314`; a declared query has no caller to give the value, use `where`), `(Rel, as target)` binds target, `(Rel, _)` matches any, `d: (Rel, as target)` binds data + target (loop order: source, data, target; target cannot collide with source name). Exclusions use `=` or `_`. Multiple pair terms yield their cartesian product per source; absent optional pair yields absent data & target.
+- **Filter**: `for ... where cond { ... }` skips the rows, elements or indices for which the pure `bool` expression `cond` is false, before the body and without a mutable borrow or a change mark. It sees the loop names. It filters what the loop visits and never picks an index: write `(Rel, = expr)` to visit only the pairs of an entity. A leading ordinal counts the rows before the filter.
+- **Searches**: `first`, `any` and `count`, followed by a named query or by `for` and inline terms, then an optional `where`.
+  - `if let id, &mut q = first Tills where q.open by distance(at, here) { ... } [else { ... }]`: `by` picks the smallest key (`by -x` the largest). Equal keys, and searches without `by`, take the lowest entity handle. A NaN key never wins. The names are those the query gives to its terms, in any number and order; an optional term cannot be taken. Also `let ... = first ... else { ... }`.
+  - `any Q where ...` is a `bool` and stops at the first match. `count Q where ...` is a `u32`.
+  - `first` exists only in a condition or `let ... else` (`E315`). `any` and `count` run once, before their statement: where the expression may not run (right of `&&` in a plain expression, a branch of an `if` value), name the result first (`E315`). In an `if` chain or a `while` header they run at their place. Not in `parallel for`.
 - **Lookup term**: `x: Comp of Rel` binds target's `Comp` (skips missing pair/comp; non-exclusive yields 1 row/target; add `(Rel, as t)` to bind target). `x: Comp of Second of First` follows `First` from the source, then `Second`. Every relation after the first one taken must be `exclusive`. Loops only (forbidden in projections/per-entity systems).
 - **Cardinality & indexing**: `Q.count -> u32`, `Q.nth(i: u32) -> entity` (traps if `>= count`). Requires named query without `changed`, relation, or projection terms; membership updates only at publication.
 - **Query locals** (named single-entity queries):
@@ -219,6 +230,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - `time.elapsed`: simulation timeline (starts at `0`, advances by `time.delta`/frame even when paused); inside periodic phase/system = current deadline, else frame-start sim time.
   - `time.spent`: wall time since the current frame started, sampled at each read. Use it to spread long work over frames. Always `0ns` under a virtual clock (`--ticks`), so budgeted work runs whole there.
   - `time.step`: constant cadence period inside periodic system/phase.
+  - `time.dt`: `f32` seconds that this run covers: `time.step` with a cadence, else `time.delta`. A function takes it as a parameter (`E305`).
   - `time.since(Target)`: sim time since last deadline (or activation) of periodic system/phase.
 - **Cadences (`every D`, positive const `duration`)**:
   - First deadline = activation + `D`. Catches up in deadline order; default max **8 steps** per system or periodic phase per frame (when earliest hits cap, later deadlines in same phase wait and carry over).
@@ -351,7 +363,7 @@ Native deps: SDL3 (windows, input), Vulkan 1.3 with push descriptors, `multiDraw
 - **Camera UI** — A transparent `CameraRoot` under a camera with `CameraCanvas` draws after that view, before the next view and window UI. `UiWorldAnchor(camera, target?, point, offset)` places an absolute child at a projected world point or target position plus point, then applies a pixel offset. Out-of-view anchors collapse. Window controls precede camera controls and visible interactive cube faces. Mouse capture and drops stay within the source canvas.
 - **Nodes & Tree**: `Root` (direct `Window` child, fills viewport w/ theme canvas; `#00000000` for 3D overlay; missing window link = inactive). Containers: `Node`, `Column`, `Row`, `Stack`, `Panel` (decorated column + `actions` slot). Leaves: `Text`, `Heading` (`Title`/`Section`), `Image` (`source` relative to entry file; `fit`: `Contain`/`Cover`/`Fill`/`Native`; missing = 0 size), `Icon` (Lucide `name: IconName`, `size` default 20, inherits foreground, `IconName.None` empty; tree-shaken unless int cast), `Badge` (`Neutral`/`Success`/`Warning`/`Danger`), `Progress`, `Separator`.
   - Ops: `reorder(child, idx)` (0-based, clamped), `despawn_tree(root)` (queues published descendants before parent).
-- **Values & Layout**: `UiLength` (px, `50%`, `percent(p)`, `Auto`, `None`); `UiPaint` (`#RRGGBB` alpha 255, `#RRGGBBAA`); unqualified UI enum variants. Border-box sizing; margins outside; 1/2/4-edge shorthand (all / V,H / T,R,B,L); radii TL,TR,BR,BL; gap uniform or `{row, col}`; border `{widths, paint}`; shadow `{x, y, blur, paint}`. Min beats max; negative margins/offsets allowed; nonnegative clamped; opacity `[0,1]`. `UiFont` (16px, normal, word-wrap, `family`/`language`/`text_direction`) & `UiForeground` inherit. Hidden keeps layout; collapsed = 0 size/gap; overflow clips rounded inner border.
+- **Values & Layout**: `UiLength` (px, `50%`, `percent(p)`, `Auto`, `None`); `UiPaint` (`#RRGGBB` alpha 255, `#RRGGBBAA`); unqualified UI enum variants. Border-box sizing; margins outside; 1/2/4-edge shorthand (all / V,H / T,R,B,L); radii TL,TR,BR,BL; gap uniform or `{row, col}`; border `{widths, paint}`; shadow `{x, y, blur, paint}`. Min beats max; negative margins/offsets allowed; nonnegative clamped; opacity `[0,1]`. `UiFont` (16px, normal, word-wrap, `family`/`language`/`text_direction`) & `UiForeground` inherit. Hidden keeps layout; collapsed = 0 size/gap; `shown: cond` (`bool`, `bind` too) is `visibility` that collapses when false; overflow clips rounded inner border.
   - Read-only outputs: `UiLayout` (border/content rects, baseline, content extent), `UiClip.chain` (0 = none). Draws after 3D views by asc `z_index` then sibling order; subtree group compositing; DPI & edge snapping at paint.
 - **Slots, Bindings & Themes**:
   - `slot children` / `slot actions` (populated by `actions { ... }`, no entity created; inherited, unique names; caller-scope args, physical parent paths; default appends).
@@ -499,7 +511,7 @@ system DecayVel in Physics before Integrate {
     for &mut vel: Vel, !Frozen { vel.x *= 0.99; }
 }
 system Integrate in Physics {
-    let dt = time.step.seconds() as f32;
+    let dt = time.dt;
     for &mut pos, &vel in Movable { pos.x += vel.x * dt; pos.y += vel.y * dt; }
 }
 system TickCooldown in Physics {
@@ -536,7 +548,7 @@ mut simd_vel: Buffer<f32x8> = [];
 system StepParticles in Physics {
     let n = simd_pos.checked_end(min(simd_pos.count, simd_vel.count));
     let n2 = simd_vel.checked_end(n);
-    let dt = f32x8(time.step.seconds() as f32);
+    let dt = f32x8(time.dt);
     parallel for i in 0u32..n2 {
         simd_pos[i] = fma(simd_vel[i], dt, simd_pos[i]);
     }

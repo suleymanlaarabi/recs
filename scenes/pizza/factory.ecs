@@ -100,7 +100,7 @@ prefab PizzaSign : Spatial {
 }
 prefab Canopy(const count: u32, const depth: f32, const shade: Color) : Spatial {
     for i in 0..count {
-        Spatial { position: {i as f32-count as f32*0.5+0.5,0,0}
+        Spatial { position: {i-count as f32*0.5+0.5,0,0}
             Cube { position: {0,4.7,0} scale: {1,0.24,depth} color: if i%2 == 0 { shade } else { MILK } }
             Cube { position: {0,4.36,depth*0.5-0.1} scale: {1,0.44,0.2} color: if i%2 == 0 { shade } else { MILK } }
         }

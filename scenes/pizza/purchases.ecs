@@ -64,7 +64,7 @@ catalog : Camera3d {
     CameraCanvas: {width: 840, height: 490, layers: 0}
     CameraRoot { background: #103c36 justify: Center padding: 28
         Column { align: Center gap: 26
-            visibility: bind if shopping { UiVisibility.Collapsed } else { UiVisibility.Visible }
+            shown: bind !shopping
             Icon { name: IconName.Store size: 76 color: #ffcd67 }
             Text { value: "UPGRADES" size: 66 weight: 800 color: #fff3d4 }
             Text { value: bind if Progress.awards[nearby.number] { "All shops   •   {reward}" } else {
@@ -75,7 +75,7 @@ catalog : Camera3d {
             }
         }
         Column { gap: 20
-            visibility: bind if shopping { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            shown: bind shopping
             Row { justify: SpaceBetween align: Center
                 Text { value: bind "←   {section}   →" size: 45 weight: 800 color: #ffcd67 }
                 Text { value: "E   Close" size: 30 color: #c1e3d3 }
@@ -102,7 +102,7 @@ catalog : Camera3d {
 // Why a purchase cannot happen now, for the player and the manager alike.
 fn obstacle(id: entity) -> string {
     let home = pose_parent(id);
-    if let a = id[Asset] { if let b = home[Branch] {
+    if let a = id[Asset] && let b = home[Branch] {
         if a.kind == Purchase.Promo { return if (b.campaign as i32) == a.slot { "Active" } else { "" }; }
         if a.owned { return "Installed"; }
         if a.kind == Purchase.Manager && !b.staffed { return "Hire staff first"; }
@@ -113,32 +113,29 @@ fn obstacle(id: entity) -> string {
                 if q.step != Task.Wait && (q.step != Task.Order || q.line == nobody) { return "Finish order"; }
             }
         }
-    } }
+    }
     return "";
 }
 event Install(target: entity)
 on Install(e) {
     let home = pose_parent(e.target);
-    if let &mut a = e.target[Asset] { if let &mut b = home[Branch] {
+    if let &mut a = e.target[Asset] && let &mut b = home[Branch] {
         if a.kind == Purchase.Promo {
             b.campaign = a.slot as Campaign;
             // Pizzas kept for the old menu go back to the stands.
-            for &mut line: Conveyor, (ChildOf,as place) {
-                if place != home { continue; }
-                for &mut s: Server, (ChildOf,as crew) {
-                    if crew == home { line.stock += s.tray[line.kind]; s.tray[line.kind] = 0; }
-                }
+            for &mut line: Conveyor, (ChildOf,= home) {
+                for &mut s: Server, (ChildOf,= home) { line.stock += s.tray[line.kind]; s.tray[line.kind] = 0; }
             }
         } else {
             a.owned = true;
             emit Built(world_pose(e.target).position+Vec3 {0,1,0});
         }
-    } }
+    }
 }
 // A shop comes with its starting equipment. Other upgrades change all of it,
 // also after loading a save.
 system ApplyUpgrades after FindShop {
-    for &mut a: Asset, b: Branch of ChildOf { if a.starter && b.purchased && !a.owned { a.owned = true; } }
+    for &mut a: Asset, b: Branch of ChildOf where a.starter && b.purchased && !a.owned { a.owned = true; }
     for a: changed Asset, &mut b: Branch of ChildOf {
         match a.kind {
             Storage => { b.storage = a.owned; }, Turbo => { b.turbo = a.owned; },
@@ -147,7 +144,7 @@ system ApplyUpgrades after FindShop {
     }
 }
 on Interact(e) as Buy {
-    if let wall = e.target[Management] {
+    if e.target.has(Management) {
         let reset = preview.kind == Purchase.Franchise;
         if e.action == 0 { shopping = !shopping; confirmReset = false; }
         else if shopping && blocked == "" && Progress.cash >= preview.cost {
@@ -160,24 +157,19 @@ on Interact(e) as Buy {
     }
 }
 system Browse after FocusInteraction {
-    mut near = false;
-    if let wall = focus[Management] { near = true; }
-    if !near { shopping = false; }
+    if !focus.has(Management) { shopping = false; }
     if shopping {
         let turn = (if key_pressed(Key.Right) { 1 } else { 0 })-(if key_pressed(Key.Left) { 1 } else { 0 });
         let step = (if key_pressed(Key.Down) { 1 } else { 0 })-(if key_pressed(Key.Up) { 1 } else { 0 });
         category = (category+turn+6)%6;
         cursor = if turn != 0 { 0 } else { cursor+step };
         if turn != 0 || step != 0 { confirmReset = false; }
-        mut size: i32 = 0;
-        for id, a, home in Assets { if home == shop && listed(a,category) { size += 1; } }
-        count = size;
-        cursor = (cursor+size)%size;
-        for id, a, home in Assets {
-            if home != shop || !listed(a,category) { continue; }
-            mut ahead: i32 = 0;
-            for other, o, place in Assets { if place == shop && listed(o,category) && rank(o) < rank(a) { ahead += 1; } }
-            if ahead == cursor { offered = id; preview = copy(a); }
+        count = (count for a: Asset, (ChildOf,= shop) where listed(a,category)) as i32;
+        cursor = (cursor+count)%count;
+        // The entry with `cursor` others before it.
+        for id: entity, a: Asset, (ChildOf,= shop) where listed(a,category) {
+            let ahead = count for o: Asset, (ChildOf,= shop) where listed(o,category) && rank(o) < rank(a);
+            if ahead as i32 == cursor { offered = id; preview = copy(a); }
         }
         blocked = obstacle(offered);
     }

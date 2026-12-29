@@ -388,7 +388,7 @@ impl<'a, 's> Walk<'a, 's> {
         id
     }
 
-    /// Whether a lone name after `in` is a variable and not a query.
+    /// Whether a name is a variable, not a query or a static entity.
     fn names_elements(&self, name: Name) -> bool {
         let text = self.name_text(name);
         self.find_local(text).is_some()
@@ -1228,6 +1228,8 @@ impl<'a, 's> Walk<'a, 's> {
                                     let Target::Def(id) = owner else { break };
                                     owner = self.child_ref(id, part);
                                 }
+                            } else if self.names_elements(target) {
+                                self.value_name(target, &Ctx::value(Type::Entity));
                             } else {
                                 self.global(target, Want::PairTarget, |_| Role::PairTarget);
                             }
@@ -1244,6 +1246,7 @@ impl<'a, 's> Walk<'a, 's> {
                             ),
                         },
                         QueryTarget::Any => {}
+                        QueryTarget::Value(value) => self.expr(value, Ctx::value(Type::Entity)),
                     }
                     self.ix.type_name(self.name_text(relation))
                 }
@@ -1876,28 +1879,7 @@ impl<'a, 's> Walk<'a, 's> {
                 alternative,
             } => {
                 let mark = self.scope.len();
-                match condition {
-                    Condition::Value(value) => self.header_expr(value, Type::Bool, true),
-                    Condition::Group { source, bindings } => {
-                        self.expr(source, Ctx::value(Type::Entity));
-                        let scope = sp(self.ast.block(body).span);
-                        for item in self.ast.groups(bindings) {
-                            self.key(WorldKey::Component(item.component));
-                            self.note(item.name, |_| Role::NewName);
-                            let ty = self.record_def(item.component).map_or(Type::Error, |id| {
-                                Type::Record(DeclId::from_index(id as usize))
-                            });
-                            self.declare_local(item.name, LocalKind::Alias, scope, ty);
-                        }
-                    }
-                    Condition::Let { binding, value, .. } => {
-                        self.expr(value, Ctx::value(Type::Error));
-                        self.note(binding, |_| Role::NewName);
-                        let fallback = self.type_of(value);
-                        let scope = sp(self.ast.block(body).span);
-                        self.declare_local(binding, LocalKind::Alias, scope, fallback);
-                    }
-                }
+                self.condition(condition, sp(self.ast.block(body).span).end);
                 self.block(body);
                 self.scope.truncate(mark);
                 match alternative {
@@ -1905,6 +1887,15 @@ impl<'a, 's> Walk<'a, 's> {
                     Some(Else::If(statement)) => self.statement(statement, block),
                     None => {}
                 }
+            }
+            Stmt::Unless {
+                condition,
+                otherwise,
+            } => {
+                let mark = self.scope.len();
+                self.block(otherwise);
+                self.scope.truncate(mark);
+                self.condition(condition, block.end);
             }
             Stmt::While { condition, body } => {
                 self.header_expr(condition, Type::Bool, true);
@@ -1972,6 +1963,7 @@ impl<'a, 's> Walk<'a, 's> {
                 terms,
                 query,
                 source: Some(source),
+                filter,
                 body,
             } if query.is_none_or(|name| self.names_elements(name)) => {
                 self.header_expr(source, Type::Error, true);
@@ -2002,13 +1994,20 @@ impl<'a, 's> Walk<'a, 's> {
                         self.ix.locals[local as usize].ty = ty;
                     }
                 }
+                if let Some(filter) = filter {
+                    self.header_expr(filter, Type::Bool, true);
+                }
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
                 self.scope.truncate(mark);
             }
             Stmt::For {
-                terms, query, body, ..
+                terms,
+                query,
+                filter,
+                body,
+                ..
             } => {
                 let mark = self.scope.len();
                 let scope = sp(self.ast.block(body).span);
@@ -2080,6 +2079,9 @@ impl<'a, 's> Walk<'a, 's> {
                     }
                     None => self.terms(terms, Some(scope)),
                 }
+                if let Some(filter) = filter {
+                    self.header_expr(filter, Type::Bool, true);
+                }
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
@@ -2111,6 +2113,128 @@ impl<'a, 's> Walk<'a, 's> {
             Stmt::Transition { state, variant } => self.state_variant(state, variant),
             Stmt::Despawn(value) => self.expr(value, Ctx::value(Type::Entity)),
         }
+    }
+
+    /// The names that a condition binds are visible until `end`.
+    fn condition(&mut self, condition: Condition, end: u32) {
+        let after = |span: recs::source::Span| model::Span::new(span.end, end.max(span.end));
+        match condition {
+            Condition::Chain(parts) => {
+                for part in self.ast.conditions(parts).to_vec() {
+                    self.condition(part, end);
+                }
+            }
+            Condition::Value(value) => self.header_expr(value, Type::Bool, true),
+            Condition::Group { source, bindings } => {
+                self.expr(source, Ctx::value(Type::Entity));
+                for item in self.ast.groups(bindings).to_vec() {
+                    self.key(WorldKey::Component(item.component));
+                    self.note(item.name, |_| Role::NewName);
+                    let ty = self.record_def(item.component).map_or(Type::Error, |id| {
+                        Type::Record(DeclId::from_index(id as usize))
+                    });
+                    self.declare_local(item.name, LocalKind::Alias, after(item.name.span), ty);
+                }
+            }
+            Condition::Let { binding, value, .. } => {
+                self.expr(value, Ctx::value(Type::Error));
+                // `id.has(A)` binds nothing that the program names.
+                if self.ast.expression(value).span == binding.span {
+                    return;
+                }
+                self.note(binding, |_| Role::NewName);
+                let ty = self.type_of(value);
+                self.declare_local(binding, LocalKind::Alias, after(binding.span), ty);
+            }
+            Condition::First { names, search } => {
+                self.expr(search, Ctx::value(Type::Error));
+                let Expr::Search(index) = self.ast.expression(search).kind else {
+                    return;
+                };
+                let known = self.search_names(index);
+                for term in self.ast.terms(names).to_vec() {
+                    let Selector::Name(name) = term.selector else {
+                        continue;
+                    };
+                    self.note(name, |_| Role::NewName);
+                    let ty = (known.iter())
+                        .find(|(known, _)| known.symbol == name.symbol)
+                        .map_or(Type::Error, |&(_, ty)| ty);
+                    self.declare_local(name, LocalKind::Alias, after(name.span), ty);
+                }
+            }
+        }
+    }
+
+    /// The names that the rows of a search bind, with their types.
+    fn search_names(&self, index: u32) -> Vec<(Name, Type)> {
+        let search = self.ast.searches[index as usize];
+        let terms = match search.query {
+            None => search.terms,
+            Some(query) => {
+                let Some(terms) = self.ast.declarations().find_map(|(_, node)| match node.kind {
+                    Decl::Query { name, terms, .. } if name.symbol == query.symbol => Some(terms),
+                    _ => None,
+                }) else {
+                    return Vec::new();
+                };
+                terms
+            }
+        };
+        let mut names = Vec::new();
+        for term in self.ast.terms(terms) {
+            let ty = match term.selector {
+                Selector::Name(name) if self.name_text(name) == "entity" => Type::Entity,
+                Selector::Name(name)
+                | Selector::Lookup {
+                    component: name, ..
+                }
+                | Selector::Pair { relation: name, .. } => {
+                    self.ix.type_name(self.name_text(name))
+                }
+            };
+            names.extend(term.binding.map(|name| (name, ty)));
+            if let Selector::Pair {
+                target: QueryTarget::Binding(name),
+                ..
+            } = term.selector
+            {
+                names.push((name, Type::Entity));
+            }
+        }
+        names
+    }
+
+    fn search(&mut self, index: u32, span: recs::source::Span) {
+        let search = self.ast.searches[index as usize];
+        let mark = self.scope.len();
+        let scope = sp(span);
+        match search.query {
+            None => self.terms(search.terms, Some(scope)),
+            Some(query) => {
+                self.global(query, Want::Query, |_| Role::Query);
+                // The names belong to the query: they are not declared again.
+                for (name, ty) in self.search_names(index) {
+                    let id = self.ix.locals.len() as LocalId;
+                    self.ix.locals.push(Local {
+                        name: self.name_text(name).to_owned(),
+                        span: sp(name.span),
+                        kind: LocalKind::Binding,
+                        ty,
+                        scope,
+                        owner: self.def,
+                    });
+                    self.scope.push(id);
+                }
+            }
+        }
+        if let Some(filter) = search.filter {
+            self.header_expr(filter, Type::Bool, true);
+        }
+        if let Some(key) = search.key {
+            self.header_expr(key, Type::Error, true);
+        }
+        self.scope.truncate(mark);
     }
 
     fn query_binding_types(&self, query: DefId) -> Vec<Type> {
@@ -2239,6 +2363,14 @@ impl<'a, 's> Walk<'a, 's> {
         let mut names = Vec::with_capacity(fields.len());
         for (index, field) in fields.iter().enumerate() {
             let member = match field.name {
+                Some(name) if self.name_text(name) == ".." => {
+                    let ty = record.map_or(Type::Error, |r| {
+                        Type::Record(DeclId::from_index(r as usize))
+                    });
+                    self.expr_record(field.value, Ctx::value(ty), None);
+                    names.push(None);
+                    continue;
+                }
                 Some(name) => {
                     let used = used.clone();
                     self.note(name, |_| Role::RecordField { record, used });
@@ -2290,10 +2422,35 @@ impl<'a, 's> Walk<'a, 's> {
             self.scene(scene, scene.base);
             return;
         }
+        if let Expr::Call { callee, args } = self.ast.expression(id).kind
+            && let Expr::Name(function) = self.ast.expression(callee).kind
+            && let Some((_, component, path)) = (self.ast.optional.iter())
+                .find(|(span, ..)| *span == function.span)
+                .cloned()
+        {
+            let args = self.ast.args(args).to_vec();
+            self.expr(args[0], Ctx::value(Type::Entity));
+            self.key(WorldKey::Component(component));
+            let mut owner = self.record_def(component);
+            let mut ty = Type::Error;
+            for field in path {
+                let text = self.name_text(field);
+                let member = owner.and_then(|owner| self.ix.member(owner, text));
+                let target = member.map_or(Target::Unresolved, Target::Def);
+                self.push(sp(field.span), target, Access::Read, Want::Member);
+                ty = member.map_or(Type::Error, |member| self.ix.def(member).ty);
+                owner = self.ix.record(ty);
+            }
+            if let Some(&default) = args.get(1) {
+                self.expr(default, Ctx::value(ty));
+            }
+            return;
+        }
         let node = *self.ast.expression(id);
         match node.kind {
             Expr::Name(name) => self.value_name(name, &ctx),
             Expr::Bool(_) | Expr::Number(_) => {}
+            Expr::Search(index) => self.search(index, node.span),
             Expr::Extent(index) => {
                 let extent = self.ast.extents[index as usize].clone();
                 let mesh = match self.global(extent.mesh, Want::Prefab, |_| Role::Prefab) {
@@ -2764,6 +2921,7 @@ impl<'a, 's> Walk<'a, 's> {
                 "elapsed" => Target::Builtin(Builtin::Elapsed),
                 "spent" => Target::Builtin(Builtin::Spent),
                 "step" => Target::Builtin(Builtin::Step),
+                "dt" => Target::Builtin(Builtin::Dt),
                 "since" => Target::Builtin(Builtin::Since),
                 _ => Target::Unresolved,
             }

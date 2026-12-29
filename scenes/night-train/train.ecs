@@ -28,7 +28,7 @@ mesh SpokedWheel(const spokes: u32) {
     Lathe { rotation: {0, 0, 90deg} profile: [{0.86, -0.08}, {1, -0.08}, {1, 0.05}, {1.05, 0.07}, {1.05, 0.11}, {0.86, 0.11}, {0.86, -0.08}] color: #aab4c6 }
     Cylinder { rotation: {0, 0, 90deg} scale: {0.42, 0.26, 0.42} color: #7d2430 }
     for i in 0..spokes {
-        Spatial { rotation: {i as f32 * 360deg / spokes as f32, 0, 0} Cube { position: {0, 0.52, 0} scale: {0.08, 0.74, 0.09} color: #a5303c } }
+        Spatial { rotation: {i * 360deg / spokes as f32, 0, 0} Cube { position: {0, 0.52, 0} scale: {0.08, 0.74, 0.09} color: #a5303c } }
     }
 }
 mesh Counterweight { Extrude { outline: [{-0.6, -0.55}, {-0.3, -0.8}, {0, -0.86}, {0.3, -0.8}, {0.6, -0.55}] depth: 0.14 rotation: {0, 90deg, 0} color: #7d2430 } }
@@ -134,20 +134,20 @@ mesh Coach(const dining: bool) {
         Cube { position: {side * 1.49, 3.06, 0} scale: {0.05, 0.05, 15.9} color: #d2a24a }
         Cube { position: {side * 1.49, 1.24, 0} scale: {0.04, 0.05, 15.9} color: #d2a24a }
         for i in 0..8 {
-            Cube { position: {side * 1.44, 2.49, -7.7 + i as f32 * 2.2} scale: {0.08, 1.0, 0.6} color: #1c3a63 }
-            Cube { position: {side * 1.38, 2.49, -7.7 + i as f32 * 2.2} scale: {0.05, 1.03, 0.58} color: #8d552f }
+            Cube { position: {side * 1.44, 2.49, -7.7 + i * 2.2} scale: {0.08, 1.0, 0.6} color: #1c3a63 }
+            Cube { position: {side * 1.38, 2.49, -7.7 + i * 2.2} scale: {0.05, 1.03, 0.58} color: #8d552f }
         }
         for i in 0..7 {
             for edge in [-1, 1] {
-                Cube { position: {side * 1.33, 2.62, -6.6 + i as f32 * 2.2 + edge * 0.71} scale: {0.05, 0.86, 0.17} color: #b03a48 }
+                Cube { position: {side * 1.33, 2.62, -6.6 + i * 2.2 + edge * 0.71} scale: {0.05, 0.86, 0.17} color: #b03a48 }
             }
             for way in [-1, 1] {
-                Cube { position: {side * 0.92, 1.52, -6.6 + i as f32 * 2.2 + way * 0.74} scale: {0.82, 0.24, 0.46} bevel: 0.04 color: #b03a48 }
-                Cube { position: {side * 0.92, 1.93, -6.6 + i as f32 * 2.2 + way * 1.0} scale: {0.82, 1.02, 0.1} bevel: 0.03 color: #8f2b3a }
+                Cube { position: {side * 0.92, 1.52, -6.6 + i * 2.2 + way * 0.74} scale: {0.82, 0.24, 0.46} bevel: 0.04 color: #b03a48 }
+                Cube { position: {side * 0.92, 1.93, -6.6 + i * 2.2 + way * 1.0} scale: {0.82, 1.02, 0.1} bevel: 0.03 color: #8f2b3a }
             }
             if dining {
-                Cube { position: {side * 0.96, 1.92, -6.6 + i as f32 * 2.2} scale: {0.78, 0.05, 0.72} color: #f4efe2 }
-                Cylinder { position: {side * 0.96, 1.55, -6.6 + i as f32 * 2.2} scale: {0.08, 0.7, 0.08} facets: 6 color: #d2a24a }
+                Cube { position: {side * 0.96, 1.92, -6.6 + i * 2.2} scale: {0.78, 0.05, 0.72} color: #f4efe2 }
+                Cylinder { position: {side * 0.96, 1.55, -6.6 + i * 2.2} scale: {0.08, 0.7, 0.08} facets: 6 color: #d2a24a }
             }
         }
     }
@@ -176,10 +176,10 @@ mesh TableSet {
 }
 mesh CoachLamps(const dining: bool) {
     for i in 0..7 {
-        Lathe { position: {0, 3.27, -6.6 + i as f32 * 2.2} profile: [{0, 0}, {0.13, 0.04}, {0.17, 0.12}, {0, 0.16}] facets: 10 }
+        Lathe { position: {0, 3.27, -6.6 + i * 2.2} profile: [{0, 0}, {0.13, 0.04}, {0.17, 0.12}, {0, 0.16}] facets: 10 }
         if dining {
             for side in [-1, 1] {
-                Lathe { position: {side * 0.96 - 0.16, 2.12, -6.73 + i as f32 * 2.2} profile: [{0, 0}, {0.085, 0}, {0.045, 0.12}, {0, 0.12}] facets: 10 }
+                Lathe { position: {side * 0.96 - 0.16, 2.12, -6.73 + i * 2.2} profile: [{0, 0}, {0.085, 0}, {0.045, 0.12}, {0, 0.12}] facets: 10 }
             }
         }
     }
@@ -223,12 +223,12 @@ dining_car : Spatial {
     Lit(dining: true) {}
     Coach(dining: true) {}
     CoachLamps(dining: true) { NoShadowCast color: #ffd890 Bloom: {color: #ffb04a, intensity: 0.7} }
-    for side in [-1, 1] { for i in 0..7 { TableSet { position: {side * 0.96, 1.945, -6.6 + i as f32 * 2.2} } } }
+    for side in [-1, 1] { for i in 0..7 { TableSet { position: {side * 0.96, 1.945, -6.6 + i * 2.2} } } }
 }
 for i in 0..COACHES {
     if i != 2 {
         Spatial {
-            Vehicle: {FIRST_COACH + i as f32 * COACH_STEP, 6}
+            Vehicle: {FIRST_COACH + i * COACH_STEP, 6}
             Lit(dining: false) {}
             Coach(dining: false) {}
             CoachLamps(dining: false) { NoShadowCast color: #ffd890 Bloom: {color: #ffb04a, intensity: 1} }
@@ -243,7 +243,7 @@ fn train_yaw(back: f32) -> f32 {
 
 // Cruise, brake for the station, wait, leave.
 system Drive {
-    let dt = min(0.1, time.delta.seconds() as f32);
+    let dt = min(0.1, time.dt);
     if standing > 0 {
         standing -= dt;
         if standing <= 0 { run += 0.3; }

@@ -59,7 +59,7 @@ screen : Window {
             value: bind if shots == 0u32 { "OUT OF AMMO" } else if reload > 0 { "RELOADING" } else if fast { "FAST   /   4 KG" } else { "HEAVY   /   8 KG     •     HIT THE RED CHARGES" }
         }
         Column { position: Absolute top: 37% left: 33% width: 34% align: Center
-            visibility: bind if finished { UiVisibility.Visible } else { UiVisibility.Collapsed }
+            shown: bind finished
             gap: 12 padding: 28 background: #102537fa radius: 12
             Text { value: bind if won { "SITE CLEARED" } else { "TRY AGAIN" } color: #ffca53 size: 30 weight: 800 }
             Text { value: bind "{score} blocks    /    {points} points" size: 19 color: #ffffff }
@@ -133,18 +133,12 @@ fn targetMouse() {
     let initial = pointer.x < 0;
     pointer = Vec2 {input.x, input.y};
     if initial { return; }
-    if let &pose, &lens = screen.cam[Transform3d, Camera3d] {
-        let half = lens.fov_y_degrees * 0.5deg;
-        let t = sin(half) / cos(half);
-        let x = (2 * input.x - size.width as f32) / size.height as f32 * t;
-        let y = (1 - 2 * input.y / size.height as f32) * t;
-        let dir = pose.rotation * Vec3 {x, y, -1};
-        if dir.z < -0.001 { aim = pose.position - dir * (pose.position.z / dir.z); }
-    }
+    let ray = view_ray(screen, screen.cam, pointer);
+    if ray.direction.z < -0.001 { aim = ray.origin - ray.direction * (ray.origin.z / ray.direction.z); }
 }
 fn launchVelocity() -> Vec3 { return (aim - MUZZLE) / flightTime - gravity * (0.5 * flightTime); }
 system Controls {
-    let dt = time.delta.seconds() as f32;
+    let dt = time.dt;
     physicsSpeed = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 0.25 } else { 1 };
     reload = max(0, reload-dt * physicsSpeed);
     settle = max(0, settle-dt * physicsSpeed);
@@ -208,7 +202,7 @@ system Tally in Physics after Reimpact {
         }
     }
     for id: entity, flash: Flash {
-        flash.life -= time.step.seconds() as f32 * physicsSpeed;
+        flash.life -= time.dt * physicsSpeed;
         if flash.life <= 0 { despawn_tree(id); }
     }
 }

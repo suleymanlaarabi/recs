@@ -1855,10 +1855,12 @@ impl Collector<'_> {
                 ("elapsed", Builtin::Elapsed, 890),
                 ("spent", Builtin::Spent, 875),
                 ("step", Builtin::Step, 880),
+                ("dt", Builtin::Dt, 910),
             ] {
                 let (signature, doc) = docs::builtin(builtin);
                 let item = self.add(name, CompletionItemKind::PROPERTY, score);
-                item.detail = Some(": duration".into());
+                let ty = if name == "dt" { ": f32" } else { ": duration" };
+                item.detail = Some(ty.into());
                 item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
             }
             let (signature, doc) = docs::builtin(Builtin::Since);

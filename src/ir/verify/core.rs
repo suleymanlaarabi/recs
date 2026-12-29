@@ -419,6 +419,8 @@ impl Verify<'_, '_> {
                 self.entity(at, *id)?;
                 true
             }
+            // The handle of no entity, until a search finds one.
+            (Constant::Int(0), Type::Entity) => true,
             (Constant::Int(value), Type::AudioClip) => {
                 usize::try_from(*value).is_ok_and(|index| index < self.hir.audio_clips.len())
             }

@@ -281,7 +281,7 @@ fn navParent(id: entity) -> NavFrame {
     return NavFrame {pose.position, pose.rotation};
 }
 system Navigate {
-    let dt = min(0.1, time.delta.seconds() as f32);
+    let dt = min(0.1, time.dt);
     navSteps.clear();
     for id, &mut n, t in Navigators {
         let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y;

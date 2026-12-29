@@ -46,7 +46,7 @@ system Fly after LookAround {
     if let pose, &look = camera[Transform3d, FirstPerson] {
         let fast: f32 = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 4 } else { 1 };
         let base: f32 = if aboard { 2 } else { 10 };
-        pose.position += rotation_y(look.yaw) * fly_input() * (base * fast * (time.delta.seconds() as f32));
+        pose.position += rotation_y(look.yaw) * fly_input() * (base * fast * time.dt);
     }
 }
 

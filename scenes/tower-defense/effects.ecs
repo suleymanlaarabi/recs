@@ -32,5 +32,5 @@ on ApplyPoison(e) as Poison in Battle after Attack {
 }
 on ApplySlow(e) as Chill in Battle after Attack { e.target.add(Slowed, {}); }
 on ApplyStun(e) as Stun in Battle after Attack {
-    if let immune = e.target[StunImmune] {} else { e.target.add(Stunned, {}); }
+    if !e.target.has(StunImmune) { e.target.add(Stunned, {}); }
 }

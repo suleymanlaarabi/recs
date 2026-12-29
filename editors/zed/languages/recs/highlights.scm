@@ -34,9 +34,9 @@
 (loop_bindings binding: (identifier) @variable.parameter)
 (query_term binding: (identifier) @variable.parameter)
 (term_pair target: (identifier) @variable.parameter)
-(term_pair target: (entity_path (identifier) @variable))
 (scene_repetition binding: (identifier) @variable.parameter)
 (let_condition name: (identifier) @variable)
+(search_expression kind: _ @keyword)
 
 (state_variant) @variant
 (enum_variant) @variant
@@ -100,7 +100,7 @@
 ] @keyword
 
 [
-  "in" "for" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind"
+  "in" "for" "where" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind"
 ] @keyword
 
 [

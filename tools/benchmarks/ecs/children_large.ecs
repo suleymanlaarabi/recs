@@ -1,0 +1,15 @@
+relation In() exclusive
+struct Home(total: i32 = 0)
+struct Child(value: i32)
+system Seed in Startup {
+    for i in 0..10000 {
+        let home = spawn { Home };
+        for j in 0..8 { spawn { Child: {j as i32} (In, home) }; }
+    }
+}
+// Each parent asks for its own children: the cost follows them, not the world.
+system Visit {
+    for id: entity, &mut h: Home {
+        for c: Child, (In, = id) where c.value < 6 { h.total += c.value; }
+    }
+}

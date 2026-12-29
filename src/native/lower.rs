@@ -941,6 +941,7 @@ impl Lower<'_, '_> {
                         pairs,
                         projections,
                         pair_driver,
+                        seek: self.hir.queries[query.index()].seek,
                     });
                     self.scans[next.index()] = Some(scan);
                     Exit::ScanStart {

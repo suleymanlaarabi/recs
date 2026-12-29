@@ -324,7 +324,7 @@ on leave Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics 
 }
 system ContinuePhysics in PhysicsWork {
     // Whatever follows this system in a frame must fit after it.
-    let delta = time.delta.seconds() as f32;
+    let delta = time.dt;
     let tail = clamp(delta-phySpent,0,0.005);
     phyTail = max(tail,phyTail+(tail-phyTail)*0.1);
     if !phyBroken && phyPart != PhyStage.Done {

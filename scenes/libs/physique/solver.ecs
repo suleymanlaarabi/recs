@@ -290,7 +290,7 @@ const PHY_SLOP: f32 = 0.001;
 enum PhyPass { Warm, Soft, Relax }
 fn phySweep(pass: PhyPass, h: f32, first: bool) {
     // Implicit spring, critical damping. Cap frequency relative to substep rate.
-    let omega: f32 = min(2 * 3.14159265 * 60, 1.57079633 / h);
+    let omega: f32 = min(2 * PI * 60, 90deg / h);
     let damp = 2 + h * omega;
     let rate = f32x8(omega / damp);
     let scale = f32x8(h * omega * damp / (1 + h * omega * damp));

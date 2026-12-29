@@ -10,10 +10,8 @@ const fn route(i: u32) -> Vec2 {
 }
 const ROAD: [Vec2; 40] = [for i in 0..40 { route(i) }];
 const fn paved(p: Vec2) -> bool {
-    mut i: u32 = 0;
-    while i <= END {
+    for i in 0..END + 1 {
         if ROAD[i].x == p.x && ROAD[i].y == p.y { return true; }
-        i += 1;
     }
     return false;
 }
@@ -54,30 +52,19 @@ island : Spatial {
 struct Pick(ok: bool, point: Vec2)
 fn pick(height: f32) -> Pick {
     let input = window_input(screen);
-    let size = window_size(screen);
-    if size.width > 0 && size.height > 0 {
-        if let &pose, &lens = screen.cam[Transform3d, Camera3d] {
-            let half = lens.fov_y_degrees * 0.5deg;
-            let t = sin(half) / cos(half);
-            let x = (2 * input.x - size.width as f32) * t / size.height as f32;
-            let y = (1 - 2 * input.y / size.height as f32) * t;
-            let dir = pose.rotation * Vec3 {x, y, -1};
-            if dir.y < -0.001 {
-                return Pick {true, to_xz(pose.position + dir * ((height - pose.position.y) / dir.y))};
-            }
-        }
-    }
-    return Pick {false, Vec2 {}};
+    let ray = view_ray(screen, screen.cam, {input.x, input.y});
+    if ray.direction.y > -0.001 { return Pick {false, Vec2 {}}; }
+    return Pick {true, to_xz(ray.origin + ray.direction * ((height - ray.origin.y) / ray.direction.y))};
 }
 
 mut cursor = Vec2 {};
 mut buildable = false;
 system SelectTile after Controls {
-    if key_pressed(30u16) { choice = Kind.Archer; }
-    if key_pressed(31u16) { choice = Kind.Venom; }
-    if key_pressed(32u16) { choice = Kind.Frost; }
-    if key_pressed(33u16) { choice = Kind.Thunder; }
-    if key_pressed(34u16) { choice = Kind.Cannon; }
+    if key_pressed(Key.Digit1) { choice = Kind.Archer; }
+    if key_pressed(Key.Digit2) { choice = Kind.Venom; }
+    if key_pressed(Key.Digit3) { choice = Kind.Frost; }
+    if key_pressed(Key.Digit4) { choice = Kind.Thunder; }
+    if key_pressed(Key.Digit5) { choice = Kind.Cannon; }
     buildable = false;
     let ground = pick(0);
     if Game.Building && ground.ok {
@@ -85,10 +72,8 @@ system SelectTile after Controls {
         let z = floor(ground.point.y + 6);
         if x >= 0 && x < 16 && z >= 0 && z < 12 {
             cursor = Vec2 {x - 7.5, z - 5.5};
-            buildable = OPEN[z as u32 * 16 + x as u32];
-            for &t: Tower {
-                if distance(t.pos, cursor) < 0.5 { buildable = false; }
-            }
+            let taken = any for t: Tower where distance(t.pos, cursor) < 0.5;
+            buildable = OPEN[z as u32 * 16 + x as u32] && !taken;
         }
     }
     if mouse_pressed(screen, MouseButton.Left) {
@@ -99,12 +84,8 @@ system SelectTile after Controls {
             buildable = false;
         } else if Game.Playing || Game.Paused {
             let hit = pick(0.3);
-            mut nearest: f32 = 0.65;
             selected = nobody;
-            for id, &p in Foes {
-                let d = distance(p.pos, hit.point);
-                if hit.ok && d < nearest { nearest = d; selected = id; }
-            }
+            if let id = first Foes where hit.ok && distance(path.pos, hit.point) < 0.65 by distance(path.pos, hit.point) { selected = id; }
         }
     }
 }

@@ -5,7 +5,7 @@ impl Checker<'_, '_> {
     pub(super) fn collect_projections(&mut self) {
         for (id, node) in self.ast.declarations() {
             if let Decl::Projection { query, .. } = node.kind {
-                let (query, names) = self.query_with_names(query, true);
+                let (query, names) = self.query_with_names(self.ast.terms(query), true);
                 self.scope.enter();
                 let (locals, _) = self.bind_query(query, names.iter().copied());
                 self.scope.leave();

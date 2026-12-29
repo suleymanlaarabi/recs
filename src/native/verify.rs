@@ -841,6 +841,7 @@ impl<'a> Verifier<'a, '_> {
                 a == b
                     && match op {
                         Binary::Equal | Binary::NotEqual => out == Type::Bool,
+                        Binary::Less if a == Type::Entity => out == Type::Bool,
                         Binary::Less
                         | Binary::LessEqual
                         | Binary::Greater
@@ -939,6 +940,7 @@ fn constant_matches(value: &Constant, ty: Type) -> bool {
         | (Constant::Simd8(_), Type::Simd { lanes: 8 })
         | (Constant::Duration(_), Type::Duration)
         | (Constant::Entity(_), Type::Entity) => true,
+        (Constant::Int(0), Type::Entity) => true,
         (Constant::Int(value), Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile | Type::Texture) => u32::try_from(*value).is_ok(),
         (Constant::Int(value), Type::Int { signed, bits }) => {
             let (min, max) = crate::ir::integer_bounds(signed, bits);

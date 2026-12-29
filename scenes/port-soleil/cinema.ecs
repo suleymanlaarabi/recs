@@ -82,7 +82,7 @@ projector : Camera3d {
                 }
             }
             FilmButton {
-                visibility: bind if programme == Programme.Film { UiVisibility.Visible } else { UiVisibility.Collapsed }
+                shown: bind programme == Programme.Film
                 label: bind if film_playing { "Pause" } else { "Play" }
                 on Activate { film_playing = !film_playing; }
             }
@@ -143,7 +143,7 @@ system SyncProjectorSky in UiBindings {
 
 tag FilmBoat()
 system SailAcrossScreen every 40ms when film_playing && programme == Programme.Film {
-    film_time = (film_time + time.step.seconds() as f32) % FILM_LENGTH;
+    film_time = (film_time + time.dt) % FILM_LENGTH;
     for &mut pose: Transform3d, FilmBoat {
         pose.position.x = -6.5*cos(film_time*360deg/FILM_LENGTH);
         pose.position.y = -0.85 + 0.09*sin(film_time*60deg);

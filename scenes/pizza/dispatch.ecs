@@ -19,10 +19,8 @@ const MENU: [[Recipe; 4]; 5] = [
 ];
 // The machine that bakes line `kind` of a shop, or nobody when it is not built.
 fn machine(home: entity, kind: i32) -> entity {
-    for id: entity, line: Conveyor, a: Asset, (ChildOf,as place) {
-        if place == home && line.kind == kind && a.owned { return id; }
-    }
-    return nobody;
+    let id = first for id: entity, line: Conveyor, a: Asset, (ChildOf,= home) where line.kind == kind && a.owned else { return nobody; };
+    return id;
 }
 
 // The crest is visible from across the kitchen even when the stand is empty.

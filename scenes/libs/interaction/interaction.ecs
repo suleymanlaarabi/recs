@@ -25,11 +25,9 @@ inline const fn in_reach(eye: Vec2, yaw: f32, at: Vec2, range: f32, cone: f32) -
 system FocusInteraction after LookAround {
     mut best: f32 = -2;
     mut target = nobody;
-    for viewer: entity, look: FirstPerson, Camera3d {
-        if !look.enabled { continue; }
+    for viewer: entity, look: FirstPerson, Camera3d where look.enabled {
         let eye = to_xz(world_pose(viewer).position);
-        for id: entity, item: Interactable, Transform3d {
-            if !item.enabled { continue; }
+        for id: entity, item: Interactable, Transform3d where item.enabled {
             let at = to_xz(world_pose(id).position);
             if !in_reach(eye, look.yaw, at, item.range, item.cone) { continue; }
             let d = at - eye;
@@ -41,10 +39,8 @@ system FocusInteraction after LookAround {
     if focus != target { focus = target; }
     if let item = target[Interactable] {
         if prompt != item.label { prompt = copy(item.label); }
-        mut action: u32 = 0;
-        while action < 4 {
-            if item.keys[action] != 0 && key_pressed(item.keys[action]) { emit Interact(target, action); }
-            action += 1;
+        for action, key in item.keys {
+            if key != 0 && key_pressed(key) { emit Interact(target, action); }
         }
     } else if prompt != "" { prompt = ""; }
 }

@@ -442,6 +442,12 @@ impl Machine<'_> {
             }
             matching.extend(rows);
         }
+        if let Some(seek) = self.hir.queries[query.index()].seek {
+            let Binding::Owned(Value::Entity(wanted)) = self.frame().locals[&seek] else {
+                unreachable!("verified seek local")
+            };
+            matching.retain(|row| row.targets.iter().all(|&(_, target)| target == Some(wanted)));
+        }
         matching.sort_unstable();
         matching
     }

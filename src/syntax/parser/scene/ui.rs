@@ -189,6 +189,28 @@ impl<T: TokenStream> Parser<'_, T> {
         self.ui_record(span, ty, &args)
     }
 
+    /// `shown: condition` is `visibility`, which collapses when it is false.
+    pub(super) fn ui_shown(&mut self, alias: Alias, value: ExprId) -> ExprId {
+        if !self.is(alias.component, "UiAppearance") || !self.is(alias.name, "shown") {
+            return value;
+        }
+        let span = self.ast.expression(value).span;
+        let [then, otherwise] = ["Visible", "Collapsed"].map(|variant| {
+            let base = Expr::Name(self.known_name("UiVisibility", span));
+            let base = self.node(span, base);
+            let field = self.known_name(variant, span);
+            self.node(span, Expr::Member { base, field })
+        });
+        self.node(
+            span,
+            Expr::If {
+                condition: value,
+                then,
+                otherwise,
+            },
+        )
+    }
+
     pub(super) fn ui_value(
         &mut self,
         component: Name,

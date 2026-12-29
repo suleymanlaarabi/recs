@@ -901,3 +901,27 @@ fn loops_declare_their_index_and_element() {
     .collect();
     assert!(labels.iter().any(|label| label == "x"), "{labels:?}");
 }
+
+#[test]
+fn searches_and_conditions_declare_their_names() {
+    let source = format!(
+        "{PRELUDE}{}",
+        "\
+relation In() exclusive
+query Crowd(id: entity, h: Health, (In, as home))
+fn best(place: entity) -> u32 {
+    let near, &mut h = first Crowd where home == place && h.value > 1 by h.value else { return 0; };
+    if let p = near[Position] && p.x > 1 && !near.has(Enemy) { return near[Health].value ?? 3; }
+    for q: Health, (In, = place) where q.value > 2 { return q.value; }
+    return h.value;
+}
+"
+    );
+    let index = index::build(None, &source, None);
+    let unresolved: Vec<_> = (index.refs.iter())
+        .filter(|r| r.access != recs_lsp::model::Access::Decl)
+        .filter(|r| r.target == recs_lsp::model::Target::Unresolved)
+        .map(|r| text_at(&source, r.span))
+        .collect();
+    assert_eq!(unresolved, Vec::<&str>::new());
+}

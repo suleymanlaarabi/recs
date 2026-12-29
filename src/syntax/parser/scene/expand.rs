@@ -1222,6 +1222,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let theme = self.is(component, "UiTheme");
         let ui = self.ast.ui.is_some() && self.is_ui(component);
+        let value = self.ui_shown(alias, value);
         let value = if ui {
             self.ui_value(component, alias.field, value)
         } else {

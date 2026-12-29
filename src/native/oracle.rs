@@ -463,6 +463,9 @@ impl<'a> Machine<'a> {
             Operation::Spent => Value::Scalar(Constant::Duration(0)),
             Operation::Changed(_) => Value::Scalar(Constant::Bool(self.pending_reaction(id))),
             Operation::Literal(Constant::Entity(decl)) => Value::Entity(self.handles.named(*decl)),
+            Operation::Literal(_) if hir.values[id.index()].ty == Type::Entity => {
+                Value::Entity(world::Handle(0))
+            }
             Operation::Literal(value) => Value::Scalar(value.clone()),
             Operation::Default(field) => prepared(
                 hir,
@@ -1032,6 +1035,9 @@ fn binary(op: Binary, a: &Value, b: &Value, ty: Type, span: Span) -> Result<Valu
         return Ok(Value::Scalar(Constant::Bool(
             (a == b) == (op == Binary::Equal),
         )));
+    }
+    if let (Binary::Less, Value::Entity(a), Value::Entity(b)) = (op, a, b) {
+        return Ok(Value::Scalar(Constant::Bool(a < b)));
     }
     let a = a.to_constant();
     let b = b.to_constant();

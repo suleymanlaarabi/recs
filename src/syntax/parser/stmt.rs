@@ -36,6 +36,8 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn statement(&mut self) -> Parsed<StmtId> {
         let start = self.current.start;
+        let several = self.at(Kind::Let)
+            && (self.next.kind == Kind::Amp || self.ahead(2) == Kind::Comma);
         let kind = match self.current.kind {
             Kind::LBrace => Stmt::Block(self.block()?),
             Kind::If => {
@@ -44,7 +46,13 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::While => {
                 self.bump();
+                let searches = self.ast.searches.len();
                 let condition = self.header_expr(false)?;
+                if self.ast.searches.len() != searches {
+                    // The search runs again before each round.
+                    let body = self.block()?;
+                    return Ok(self.searching_while(start, condition, body));
+                }
                 Stmt::While {
                     condition,
                     body: self.block()?,
@@ -94,14 +102,35 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.bump();
                 self.for_stmt()?
             }
+            Kind::Let if several => {
+                self.bump();
+                let condition = self.let_condition()?;
+                self.unless(condition)?
+            }
             Kind::Let | Kind::Mut => {
                 let mutable = self.bump().kind == Kind::Mut;
-                let (name, ty, value) = self.binding()?;
-                Stmt::Bind {
-                    mutable,
-                    name,
-                    ty,
-                    value,
+                let (name, ty, value) = self.binding_value()?;
+                if self.at(Kind::Else) && !mutable && ty.is_none() {
+                    let search = matches!(self.ast.expression(value).kind, Expr::Search(index)
+                        if self.ast.searches[index as usize].kind == SearchKind::First);
+                    let condition = if search {
+                        self.first_condition(vec![(name, None)], value)
+                    } else {
+                        Condition::Let {
+                            binding: name,
+                            borrow: None,
+                            value,
+                        }
+                    };
+                    self.unless(condition)?
+                } else {
+                    self.statement_end("end the declaration with ;")?;
+                    Stmt::Bind {
+                        mutable,
+                        name,
+                        ty,
+                        value,
+                    }
                 }
             }
             _ => {
@@ -111,6 +140,49 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         };
         Ok(self.statement_node(start, kind))
+    }
+
+    fn unless(&mut self, condition: Condition) -> Parsed<Stmt> {
+        self.require(
+            Kind::Else,
+            "write else { return; } after a let that can find nothing",
+        )?;
+        let otherwise = self.block()?;
+        // The semicolon after the block is optional, as after a match arm.
+        self.eat(Kind::Semicolon);
+        Ok(Stmt::Unless {
+            condition,
+            otherwise,
+        })
+    }
+
+    /// `while true { if condition { body } else { break; } }`
+    fn searching_while(&mut self, start: u32, condition: ExprId, body: BlockId) -> StmtId {
+        let stop = self.statement_node(start, Stmt::Break);
+        let otherwise = self.single_block(start, stop);
+        let parts = self.ast.conditions.store([Condition::Value(condition)]);
+        let step = self.statement_node(
+            start,
+            Stmt::If {
+                condition: Condition::Chain(parts),
+                body,
+                alternative: Some(Else::Block(otherwise)),
+            },
+        );
+        let body = self.single_block(start, step);
+        let condition = self.expression_node(start, Expr::Bool(true));
+        self.statement_node(start, Stmt::While { condition, body })
+    }
+
+    fn single_block(&mut self, start: u32, statement: StmtId) -> BlockId {
+        let instructions = self.ast.instructions.store([statement]);
+        let id = BlockId::from_index(self.ast.blocks.len());
+        let span = self.span_from(start);
+        self.ast.blocks.push(Node {
+            span,
+            kind: instructions,
+        });
+        id
     }
 
     pub(super) fn statement_end(&mut self, help: &'static str) -> Parsed<()> {
@@ -224,14 +296,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 if !self.at(Kind::RBrace) {
                     self.require(Kind::Comma, "expected , after the arm")?;
                 }
-                let instructions = self.ast.instructions.store([statement]);
-                let id = BlockId::from_index(self.ast.blocks.len());
-                let span = self.span_from(at);
-                self.ast.blocks.push(Node {
-                    span,
-                    kind: instructions,
-                });
-                id
+                self.single_block(at, statement)
             };
             let span = self.span_from(start);
             self.ast.arms.push(Arm {
@@ -297,46 +362,126 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(Pattern::Value(self.pattern_expr()?))
     }
 
-    fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {
-        let condition = if self.eat(Kind::Let) {
+    /// `let [&mut] a = e[A]`, `let a, b = e[A, B]` or `let a, b = first ...`,
+    /// after `let`.
+    fn let_condition(&mut self) -> Parsed<Condition> {
+        let mut names = Vec::new();
+        loop {
             let borrow = self.binding_borrow();
-            let binding = self.name()?;
-            if self.at(Kind::Comma) {
-                let mut names = vec![(binding, borrow)];
-                while self.eat(Kind::Comma) {
-                    let borrow = self.binding_borrow();
-                    names.push((self.name()?, borrow));
-                }
-                self.require(Kind::Equal, "expected = after the if let bindings")?;
-                let source = self.group_source()?;
-                self.require(Kind::LBracket, "expected [ before the component names")?;
-                let mut bindings = Vec::with_capacity(names.len());
-                for (i, (name, borrow)) in names.into_iter().enumerate() {
-                    if i != 0 {
-                        self.require(Kind::Comma, "expected one component per binding")?;
-                    }
-                    bindings.push(GroupBinding {
-                        name,
-                        borrow,
-                        component: self.name()?,
-                    });
-                }
-                self.require(Kind::RBracket, "expected ] after one component per binding")?;
-                Condition::Group {
-                    source,
-                    bindings: self.ast.groups.store(bindings),
-                }
-            } else {
-                self.require(Kind::Equal, "expected = after the if let binding")?;
-                Condition::Let {
-                    binding,
-                    borrow,
-                    value: self.header_expr(false)?,
-                }
+            names.push((self.name()?, borrow));
+            if !self.eat(Kind::Comma) {
+                break;
             }
-        } else {
-            Condition::Value(self.header_expr(false)?)
-        };
+        }
+        self.require(Kind::Equal, "expected = after the bindings")?;
+        if self.search_start() == Some(SearchKind::First) {
+            let search = self.condition_value()?;
+            return Ok(self.first_condition(names, search));
+        }
+        if let [(binding, borrow)] = names[..] {
+            return Ok(Condition::Let {
+                binding,
+                borrow,
+                value: self.condition_value()?,
+            });
+        }
+        let source = self.group_source()?;
+        self.require(Kind::LBracket, "expected [ before the component names")?;
+        let mut bindings = Vec::with_capacity(names.len());
+        for (i, (name, borrow)) in names.into_iter().enumerate() {
+            if i != 0 {
+                self.require(Kind::Comma, "expected one component per binding")?;
+            }
+            bindings.push(GroupBinding {
+                name,
+                borrow,
+                component: self.name()?,
+            });
+        }
+        self.require(Kind::RBracket, "expected ] after one component per binding")?;
+        Ok(Condition::Group {
+            source,
+            bindings: self.ast.groups.store(bindings),
+        })
+    }
+
+    fn first_condition(
+        &mut self,
+        names: Vec<(Name, Option<PassMode>)>,
+        search: ExprId,
+    ) -> Condition {
+        Condition::First {
+            names: self
+                .ast
+                .terms
+                .store(names.into_iter().map(|(name, borrow)| QueryTerm {
+                    span: name.span,
+                    binding: None,
+                    borrow,
+                    filter: Filter::Required,
+                    selector: Selector::Name(name),
+                })),
+            search,
+        }
+    }
+
+    /// The condition of an `if`: a value, or a chain that binds names.
+    fn condition(&mut self) -> Parsed<Condition> {
+        let start = self.current.start;
+        let searches = self.ast.searches.len();
+        let mut parts = Vec::new();
+        let mut binds = false;
+        loop {
+            parts.push(if self.eat(Kind::Let) {
+                binds = true;
+                self.let_condition()?
+            } else {
+                Condition::Value(self.condition_value()?)
+            });
+            if !self.eat(Kind::And) {
+                break;
+            }
+        }
+        if binds && self.at(Kind::Or) {
+            return self.error(
+                "E201",
+                "|| cannot follow a let condition",
+                "write one if for each case, or name the first test with let before the if",
+            );
+        }
+        let searched = self.ast.searches.len() != searches;
+        if !binds && (!searched || self.at(Kind::Or)) {
+            let mut values = parts.into_iter().map(|part| match part {
+                Condition::Value(value) => value,
+                _ => unreachable!("only values"),
+            });
+            let mut left = values.next().unwrap();
+            for right in values {
+                left = self.expression_node(
+                    start,
+                    Expr::Binary {
+                        op: Binary::And,
+                        left,
+                        right,
+                    },
+                );
+            }
+            let value = self.header_rest(start, left)?;
+            parts = vec![Condition::Value(value)];
+        }
+        for part in &mut parts {
+            if let Condition::Value(value) = *part {
+                *part = self.presence_condition(value);
+            }
+        }
+        Ok(match parts[..] {
+            [only] if !searched => only,
+            _ => Condition::Chain(self.ast.conditions.store(parts)),
+        })
+    }
+
+    fn if_stmt(&mut self, start: u32) -> Parsed<StmtId> {
+        let condition = self.condition()?;
         let body = self.block()?;
         let alternative = if self.eat(Kind::Else) {
             if self.at(Kind::If) {
@@ -358,12 +503,21 @@ impl<T: TokenStream> Parser<'_, T> {
         ))
     }
 
+    /// `where condition`, when present.
+    pub(super) fn where_clause(&mut self) -> Parsed<Option<ExprId>> {
+        if !self.word("where") {
+            return Ok(None);
+        }
+        self.bump();
+        self.header_expr(false).map(Some)
+    }
+
     fn for_stmt(&mut self) -> Parsed<Stmt> {
         let terms = self.separated(
             ListEnd::LoopBindings,
             false,
             |ast| &mut ast.terms,
-            Self::query_term,
+            |p| p.query_term(true),
         )?;
         let mut source = None;
         let query = if self.eat(Kind::In) {
@@ -417,11 +571,13 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             None
         };
+        let filter = self.where_clause()?;
         let body = self.block()?;
         Ok(Stmt::For {
             terms,
             query,
             source,
+            filter,
             body,
         })
     }

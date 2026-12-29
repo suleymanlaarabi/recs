@@ -285,6 +285,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             }
             if self.ast.ui.is_some() {
+                value = self.ui_shown(*alias, value);
                 value = self.ui_value(component, alias.field, value);
                 entry.value = Some(value);
             }

@@ -127,7 +127,7 @@ system Steer for (vel: Velocity, Paddle) after Restart {
 }
 
 system Move in Physics for (pos: Position, vel: Velocity) {
-    let dt = time.step.seconds() as f32;
+    let dt = time.dt;
     pos.x += vel.x * dt;
     pos.y += vel.y * dt;
 }
@@ -154,7 +154,7 @@ system BounceOffPaddle in Physics for (ball: Position, vel: Velocity, Ball)
         let surface = paddle.y + bounds.half_height + BALL_RADIUS;
         let offset = ball.x - paddle.x;
         let reach = bounds.half_width + BALL_RADIUS;
-        let previous_y = ball.y - vel.y * (time.step.seconds() as f32);
+        let previous_y = ball.y - vel.y * time.dt;
         if vel.y < 0 && ball.y <= surface && previous_y >= surface && abs(offset) <= reach {
             ball.y = surface;
             vel.x = 6.5 * offset / reach;

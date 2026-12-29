@@ -25,30 +25,26 @@ prefab Director(const number: i32) : Person(look: suited(number)) {
 // Walk behind the registers and stop at each open one.
 system WalkRounds every 6s before Navigate {
     let turn = time.elapsed.seconds() as i32/6;
-    for Manager, a: Asset, &mut n: Navigator, b: Branch of ChildOf, (ChildOf,as home) {
-        if !a.owned { continue; }
+    for Manager, a: Asset, &mut n: Navigator, b: Branch of ChildOf, (ChildOf,as home) where a.owned {
         n.yaw = 0;
         n.goal = Vec2 {0.9,1.25};
-        for id, q, open, place in Tills {
-            if place == home && open.owned && q.lane == (turn+b.number)%VENUES[b.number].lanes { n.goal.x = counter(q.lane).x-1.2; }
-        }
+        let lane = (turn+b.number)%VENUES[b.number].lanes;
+        if any for q: Till, open: Asset, (ChildOf,= home) where open.owned && q.lane == lane { n.goal.x = counter(lane).x-1.2; }
     }
 }
 
 system Manage every 1s after Serve {
-    for home, &mut b, t in Branches {
-        if !b.managed { continue; }
+    for home, &mut b, t in Branches where b.managed {
         // The least trained skill first.
-        for id: entity, m: Member, a: Asset, (ChildOf,as place) {
-            if place != home || !a.owned || points(m) <= 0 { continue; }
+        for id: entity, m: Member, a: Asset, (ChildOf,= home) where a.owned && points(m) > 0 {
             let skill = if m.load < limit(Skill.Load) && m.load*2 <= min(m.pace,m.hands) { Skill.Load }
                         else { if m.hands < m.pace { Skill.Hands } else { if m.pace < limit(Skill.Pace) { Skill.Pace } else { Skill.Load } } };
             emit Train(id,skill);
         }
         // Then the cheapest upgrade that can be installed now.
         b.wanted = 0;
-        for id, a, place in Assets {
-            if place != home || a.owned || page(a.kind) > 3 || (b.wanted > 0 && a.cost >= b.wanted) || obstacle(id) != "" { continue; }
+        if let id, a = first for id: entity, a: Asset, (ChildOf,= home)
+            where !a.owned && page(a.kind) <= 3 && obstacle(id) == "" by a.cost {
             b.wanted = a.cost;
             b.plan = id;
         }

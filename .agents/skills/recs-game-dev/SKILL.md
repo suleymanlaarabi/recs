@@ -87,7 +87,7 @@ system Move for (t: Transform3d, m: Mover, Player) when Game.Playing {
     mut dir: f32 = 0;
     if key_down(Key.Left) { dir -= 1; }
     if key_down(Key.Right) { dir += 1; }
-    t.position.x = clamp(t.position.x + dir * m.speed * (time.delta.seconds() as f32), -5.5, 5.5);
+    t.position.x = clamp(t.position.x + dir * m.speed * time.dt, -5.5, 5.5);
 }
 
 system DropRocks every 500ms when Game.Playing {
@@ -96,7 +96,7 @@ system DropRocks every 500ms when Game.Playing {
 }
 
 system FallDown for (id: entity, t: Transform3d, f: Fall) when Game.Playing after Move {
-    t.position.y -= f.speed * (time.delta.seconds() as f32);
+    t.position.y -= f.speed * time.dt;
     if t.position.y < -1.3 { score += 1; despawn id; }
 }
 
@@ -114,6 +114,11 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 - Scene entries have no commas; record initializers do. Relation pairs come before properties.
 - System clauses keep this order: `system Name in Phase for (...) every D when Cond after X before Y`.
 - `for id: entity, &a: Comp, &mut b: Other, Tag, !Excluded { ... }` queries inline. `if let v = e[Comp] { ... }` reads one entity.
+- Children of an entity: `for id: entity, l: Line, (ChildOf, = home) where l.open { ... }`. It visits only the pairs of `home`; `where` alone visits every row. Never write `if place != home { continue; }`.
+- Searches: `if let id, &mut q = first Tills where q.open by distance(q.at, here) { ... }`, `any Q where ...`, `count for t: Tower, (ChildOf, = home)`. Never keep a `mut best`.
+- Optional access: `if let q = e[Till] && q.open { ... }`, `let q = e[Till] else { return; };`, `e.has(Tag)`, `e[Till].lane ?? 0`.
+- `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
+- UI: `shown: bind cond` hides a node and frees its place.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
 - `despawn id;` detaches children. Use `despawn_tree(id);` from `use ui;` for a subtree.
 - All names share one namespace with the engine and UI (`Text`, `Color`, `Row`...).

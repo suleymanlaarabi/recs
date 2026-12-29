@@ -739,6 +739,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     terms,
                     query: None,
                     source: None,
+                    filter: None,
                     body,
                 },
             ));
@@ -839,6 +840,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 terms,
                 query: None,
                 source: None,
+                    filter: None,
                 body,
             },
         );

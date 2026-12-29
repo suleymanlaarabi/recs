@@ -72,15 +72,20 @@ impl Gen<'_> {
         if term.filter == Filter::Changed {
             self.label(&format!("q{id}_pair_next"));
             self.changed_pair_driver(id, &pair, term, &end_label);
-        } else if let Some(target) = term.target {
-            let target = self.u64(module.world.location(target).handle());
+        } else if term.target.is_some() || scan.seek.is_some() {
+            let target = |g: &mut Self| match term.target {
+                Some(target) => g.u64(module.world.location(target).handle()),
+                None => g.get(&format!("l{}", scan.seek.unwrap().index())),
+            };
             let p = self.load(place);
             let next = self.pair_link_next(graph, p, self.u32(1));
-            let next = self.call("recs_pair_next", &[graph, self.u32(1), target, next]);
+            let wanted = target(self);
+            let next = self.call("recs_pair_next", &[graph, self.u32(1), wanted, next]);
             self.store(place, next);
             self.goto(&format!("q{id}_body"));
             self.label(&format!("q{id}_setup"));
-            let first = self.call("recs_pair_first", &[graph, self.u32(1), target]);
+            let wanted = target(self);
+            let first = self.call("recs_pair_first", &[graph, self.u32(1), wanted]);
             self.store(place, first);
             self.label(&format!("q{id}_body"));
             let p = self.load(place);

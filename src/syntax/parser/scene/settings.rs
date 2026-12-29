@@ -229,7 +229,7 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => None,
         }
     }
-    fn field_type(&self, owner: Name, field: Name) -> Option<TypeRef> {
+    pub(in crate::syntax::parser) fn field_type(&self, owner: Name, field: Name) -> Option<TypeRef> {
         self.ast.declarations.iter().find_map(|node| match node.kind {
             Decl::Struct { name, fields } if name.symbol == owner.symbol => {
                 (self.ast.fields(fields).iter())
@@ -320,7 +320,7 @@ impl<T: TokenStream> Parser<'_, T> {
         self.node(span, kind)
     }
 
-    fn bind_block(&mut self, span: Span, statements: Vec<Stmt>) -> BlockId {
+    pub(in crate::syntax::parser) fn bind_block(&mut self, span: Span, statements: Vec<Stmt>) -> BlockId {
         let first = self.ast.statements.len();
         (self.ast.statements).extend(statements.into_iter().map(|kind| Node { span, kind }));
         let ids = (first..self.ast.statements.len()).map(StmtId::from_index);
@@ -332,7 +332,7 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// `if let [&mut] alias = place { body }`
-    fn bind_let(&mut self, alias: Name, write: bool, value: ExprId, body: BlockId) -> Stmt {
+    pub(in crate::syntax::parser) fn bind_let(&mut self, alias: Name, write: bool, value: ExprId, body: BlockId) -> Stmt {
         Stmt::If {
             condition: Condition::Let {
                 binding: alias,

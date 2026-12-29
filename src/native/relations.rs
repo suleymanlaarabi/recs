@@ -57,6 +57,7 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
                 let plan = use_relation(&mut used, hir, term.relation);
                 plan.driven |= scan.pair_driver;
                 plan.indexes |= match (scan.pair_driver, term.target) {
+                    (true, None) if scan.seek.is_some() => TARGET,
                     (true, Some(_)) => TARGET,
                     (true, None) => 0,
                     (false, Some(_)) => IDENTITY,

@@ -48,7 +48,7 @@ system build in Startup {
 
 system turn {
     let input = window_input(window);
-    let seconds = time.delta.seconds() as f32;
+    let seconds = time.dt;
     if key_down(Key.Q) { radius = max(radius - seconds, 0.2); }
     if key_down(Key.E) { radius = min(radius + seconds, 3); }
     if mouse_down(window, MouseButton.Right) {
@@ -86,7 +86,7 @@ system sculpt after turn {
     if let &mut shown = tip[Visible] { shown.shown = hit.hit; }
     if let &mut t = tip[Transform3d] { t.position = copy(hit.position); }
     if hit.hit && mouse_down(window, MouseButton.Left) {
-        let step = time.delta.seconds() as f32 * if key_down(Key.LeftShift) { -1.5 } else { 1.5 };
+        let step = time.dt * if key_down(Key.LeftShift) { -1.5 } else { 1.5 };
         press(copy(hit), step, key_down(Key.LeftCtrl));
     }
 }
