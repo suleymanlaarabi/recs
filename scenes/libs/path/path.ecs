@@ -40,7 +40,7 @@ fn spot_off(spot: &Spot, along: f32, side: f32, up: f32) -> MeshPoint {
 
 // A line without the small waves of the faces that it follows. Its corners stay, and so do
 // the ends of an open one.
-const CORNER: f32 = 0.6; // cosine of the least turn of a corner
+private const CORNER: f32 = 0.6; // cosine of the least turn of a corner
 fn path_even(path: &mut Buffer<TubeStop>, closed: bool) {
     let count = path.count;
     mut turns: Buffer<f32> = [];
@@ -109,7 +109,7 @@ fn thread(m: &mut MeshData, track: &mut Track, from: f32, end: f32, up: f32, rad
     mesh_tube(&mut m, &path, false);
 }
 // A closed loop of wire, `tilt` around the line.
-fn loop_of(m: &mut MeshData, spot: &Spot, long: f32, wide: f32, wire: f32, up: f32, tilt: f32) {
+private fn loop_of(m: &mut MeshData, spot: &Spot, long: f32, wide: f32, wire: f32, up: f32, tilt: f32) {
     let across = spot.side * cos(tilt) + spot.up * sin(tilt);
     mut path: Buffer<TubeStop> = [];
     for i in 0..16 {
@@ -121,8 +121,8 @@ fn loop_of(m: &mut MeshData, spot: &Spot, long: f32, wide: f32, wire: f32, up: f
     }
     mesh_tube(&mut m, &path, true);
 }
-const MOST_PIECES: f32 = 1500; // of one strap, for the memory
-fn lay_strand(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, closed: bool) {
+private const MOST_PIECES: f32 = 1500; // of one strap, for the memory
+private fn lay_strand(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, closed: bool) {
     if line.kind == LineKind.Ribbon { mesh_tube(&mut m, &path, closed); return; }
     let size = line.size / 1000;
     mut track = track_of(&path, closed);
@@ -197,7 +197,7 @@ fn lay_line(m: &mut MeshData, path: &Buffer<TubeStop>, line: &Line, closed: bool
     }
 }
 
-const RUFFLE_ROWS: u32 = 4;
+private const RUFFLE_ROWS: u32 = 4;
 // A strip along an edge, away from the cloth, in waves: down its outer face and
 // back up its inner one.
 fn lay_ruffle(m: &mut MeshData, rim: &Buffer<TubeStop>, frill: Vec2, full: f32, closed: bool, calm: bool) {

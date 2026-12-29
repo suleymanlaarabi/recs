@@ -1,6 +1,6 @@
 // A server takes orders at its register, fetches pizzas at the machines and
 // brings them to the counter or to a table.
-struct Server(lane: i32, till: entity = nobody, since: duration = 0ns, task: Task = Task.Wait, reach: f32 = 0,
+struct Server(lane: i32, till: entity = nobody, work: f32 = 0, task: Task = Task.Wait, reach: f32 = 0,
               boxed: bool = false, recipe: Recipe = Recipe.Classic,
               // Pizzas taken ahead for the next guests, by line.
               tray: [i32; 4] = [0,0,0,0])
@@ -63,15 +63,16 @@ system Serve after FollowTicket before Navigate {
             s.recipe = q.recipe;
             if let &mut line = q.line[Conveyor] {
                 if q.step == Task.Dough && line.stock == 0 { ready = false; }
-                if !ready { s.since = time.elapsed; }
                 let who = profile(b.number,s.lane);
-                let progress = min(1.0,(time.elapsed-s.since).seconds() as f32*10/(prepOf(m,who) as f32));
+                // The part of the current step that is done.
+                s.work = if ready { min(1,s.work+time.dt*10/prepOf(m,who) as f32) } else { 0 };
+                let progress = s.work;
                 let extension = progress*progress*(3-2*progress);
                 // The arm comes back slowly after a pizza was handed over.
                 s.reach = if q.step == Task.Serve { max(extension,s.reach-3.5*time.dt) } else { extension };
                 if progress < 1 { continue; }
                 let k = line.kind;
-                s.since = time.elapsed;
+                s.work = 0;
                 if q.step == Task.Serve { emit Served(s.till,id); }
                 else if q.step == Task.Order {
                     q.started = time.elapsed;
@@ -85,7 +86,7 @@ system Serve after FollowTicket before Navigate {
                     q.premium = line.reward;
                     q.step = Task.Serve;
                 }
-            } else { s.since = time.elapsed; s.reach = 0; }
+            } else { s.work = 0; s.reach = 0; }
         }
     }
 }

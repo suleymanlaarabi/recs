@@ -46,7 +46,7 @@ snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 veloc
 // Direct tween (replaces overlapping tracks on the same field):
 // tween(e[Transform3d].scale.y, to: 1.2, over: 160ms, delay: 20ms, ease: EaseOut, repeat: 2, ping_pong: true);
 ```
-- Curves: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `Bounce`, `Elastic`, `Step`, `cubic(a, b)`. Custom interpolation: `using: mix` with `const fn mix(a: T, b: T, t: f32) -> T`. Keep `opacity`/`duty` in `0..1`. Sampling runs after `Update` before rendering.
+- Curves: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `Smooth`, `Bounce`, `Elastic`, `Step`, `cubic(a, b)`. Custom interpolation: `using: mix` with `const fn mix(a: T, b: T, t: f32) -> T`. Keep `opacity`/`duty` in `0..1`. Sampling runs after `Update` before rendering.
 
 **Rigid-body physics (`use physique;` from `scenes/libs/physique`)**
 - Includes `engine`, fixed 8 ms `Physics` phase, `SyncPhysics`, warm-started sequential impulses (12 passes), sleeping, and box/sphere/capsule/cylinder collision.

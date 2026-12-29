@@ -1,6 +1,6 @@
 //! Propagate concrete global paths through the lowered reference arguments.
 use super::{Path, Plan, Signal, Write};
-use crate::ir::{FieldId, Hir, Origin, Type};
+use crate::ir::{BufferOp, FieldId, Hir, Origin, Type};
 use crate::native::low::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -124,8 +124,10 @@ impl Plan {
             }
         }
         for step in &module.steps {
-            let Op::Store(place, _) = step.op else {
-                continue;
+            let place = match step.op {
+                Op::Store(place, _) => place,
+                Op::Buffer { base, op, .. } if op.writes() && op != BufferOp::Reserve => base,
+                _ => continue,
             };
             let (base, fields) = root(module, place);
             let mut signals = BTreeMap::<Signal, (bool, Vec<Path>)>::new();

@@ -925,3 +925,65 @@ fn best(place: entity) -> u32 {
         .collect();
     assert_eq!(unresolved, Vec::<&str>::new());
 }
+
+#[test]
+fn machines_resolve_their_variants_and_payloads() {
+    let source = format!(
+        "{PRELUDE}{}",
+        "\
+machine Trip { Home, Waiting(till: entity, ticket: i32) }
+walker { Trip: Home }
+on enter Trip.Waiting(id, w) { println(\"{w.ticket} {id.has(Trip.Home)}\"); }
+after 2s in Trip.Home(id) { transition id -> Trip.Waiting {id, 1}; }
+system Walk {
+    for id: entity, &mut w: Trip.Waiting where w.ticket > 0 { w.ticket += 1; }
+    if let w = walker[Trip.Waiting] && w.ticket > 3 { transition walker -> Trip.Home; }
+    if let trip = walker[Trip] {
+        match trip { Waiting(w) => { println(w.ticket); } Home => {} }
+    }
+}
+"
+    );
+    let index = index::build(None, &source, None);
+    let unresolved: Vec<_> = (index.refs.iter())
+        .filter(|r| r.access != recs_lsp::model::Access::Decl)
+        .filter(|r| r.target == recs_lsp::model::Target::Unresolved)
+        .map(|r| text_at(&source, r.span))
+        .collect();
+    assert_eq!(unresolved, Vec::<&str>::new());
+    let trip = index.lookup("Trip").expect("the machine is a name");
+    assert_eq!(index.def(trip).name, "Trip");
+    assert!(index.globals.keys().all(|name| !name.starts_with("__")));
+}
+
+#[test]
+fn private_places_tracks_and_watched_counts_resolve() {
+    let source = format!(
+        "{PRELUDE}{}",
+        "\
+private mut heap: Buffer<f32> = [];
+mut gap: f32 = 1;
+struct Grip(up: place f32 = place none)
+track Lift(cycle: 5s) -> f32 { 1s: 0, 2s: 1 ease Smooth }
+private fn solve(s: place f32) { s.value += Lift(2); heap.push_min(s.value); heap.pop_min(); }
+system Pull { let g = Grip {place gap}; solve(g.up); heap.sort_by(); }
+system Seen when changed heap.count { println(heap.count); }
+"
+    );
+    let index = index::build(None, &source, None);
+    let unresolved: Vec<_> = (index.refs.iter())
+        .filter(|r| r.access != recs_lsp::model::Access::Decl)
+        .filter(|r| r.target == recs_lsp::model::Target::Unresolved)
+        .map(|r| text_at(&source, r.span))
+        .collect();
+    // The operations of a buffer are not declarations.
+    assert_eq!(unresolved, ["push_min", "pop_min", "sort_by", "count", "count"]);
+    for name in ["heap", "gap", "Grip", "Lift", "solve"] {
+        let id = index.lookup(name).unwrap_or_else(|| panic!("{name} is a name"));
+        assert_eq!(index.def(id).name, name);
+    }
+    let known: Vec<_> = (index.globals.keys())
+        .filter(|name| name.starts_with("__") || *name == "_" || name.contains(' '))
+        .collect();
+    assert!(known.is_empty(), "{known:?}");
+}

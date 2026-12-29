@@ -817,6 +817,8 @@ struct Scope {
     /// Locals that hold the index of an element and are read as the element:
     /// the buffer or array, and whether it can be written.
     elements: HashMap<LocalId, (ValueId, bool)>,
+    /// Locals that stand for a place: the place, and whether it can be written.
+    views: HashMap<LocalId, (ValueId, bool)>,
     /// Locals that hold the index of a loop. Alone where a float is expected,
     /// they convert to it.
     counters: std::collections::HashSet<LocalId>,
@@ -831,6 +833,7 @@ impl Scope {
         Self {
             columns: HashMap::default(),
             elements: HashMap::default(),
+            views: HashMap::default(),
             counters: Default::default(),
             // The last one is the name that no program can write.
             names: vec![None; symbols + 1],
@@ -1028,6 +1031,20 @@ impl Checker<'_, '_> {
         Some(id)
     }
 
+    pub(super) fn unknown_name(&mut self, name: Name) {
+        let text = self.spelling(name);
+        let mut diagnostic =
+            Diagnostic::new("E302", name.span, format!("unknown name `{text}`"));
+        let mut privates = self.ast.privates.iter();
+        if let Some(&symbol) = privates.find(|&&symbol| {
+            self.source.text().get(self.ast.symbols[symbol.index()].range()) == Some(text)
+        }) {
+            diagnostic = diagnostic
+                .note(self.ast.symbols[symbol.index()], "this one is private to its file");
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     fn expect_decl(
         &mut self,
         name: Name,
@@ -1040,11 +1057,7 @@ impl Checker<'_, '_> {
             }
             self.error("E303", name.span, format!("expected {category}"));
         } else {
-            self.error(
-                "E302",
-                name.span,
-                format!("unknown name `{}`", self.spelling(name)),
-            );
+            self.unknown_name(name);
         }
         None
     }
@@ -1528,6 +1541,9 @@ impl Checker<'_, '_> {
                     self.symbols[name.symbol.index()] = Some(id);
                 }
             }
+        }
+        for &(alias, ty) in &ast.place_aliases {
+            self.symbols[alias.index()] = self.symbols[ty.index()];
         }
         if let Some(engine) = self.hir.engine.as_mut().filter(|e| e.hierarchy()) {
             for (id, node) in ast.declarations() {

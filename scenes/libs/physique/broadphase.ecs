@@ -1,5 +1,5 @@
-struct PhyHits(offset: u32 = 0, rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
-mut phyHits: Buffer<PhyHits> = [];
+private struct Hits(offset: u32 = 0, rows: [u32; 8] = [0u32; 8], count: u32 = 0, resume: u32 = PHY_END)
+private mut phyHits: Buffer<Hits> = [];
 mut phyUpdates: Buffer<u32> = [];
 
 mut phyLeaves: Buffer<u32> = [];
@@ -43,20 +43,20 @@ fn phyRefreshFace(m: &mut PhyManifold) -> bool {
 
 // A leaf is stable until removal. Keep the previous dense row map so
 // membership hooks can repair swap removals even after an entity is gone.
-mut phyBuckets: Buffer<u32> = [];
-mut phyNextLeaf: Buffer<u32> = [];
+private mut phyBuckets: Buffer<u32> = [];
+private mut nextLeaf: Buffer<u32> = [];
 
-fn phyLinkLeaf(leaf: u32) {
+private fn linkLeaf(leaf: u32) {
     let bucket = hash(spatialOwner[leaf]) % phyBuckets.count;
-    while phyNextLeaf.count <= leaf { phyNextLeaf.push(PHY_END); }
-    phyNextLeaf[leaf] = phyBuckets[bucket];
+    while nextLeaf.count <= leaf { nextLeaf.push(PHY_END); }
+    nextLeaf[leaf] = phyBuckets[bucket];
     phyBuckets[bucket] = leaf;
 }
 
 fn phyTracks(id: entity) -> bool {
     if phyBuckets.count == 0 { return false; }
     mut leaf = phyBuckets[hash(id) % phyBuckets.count];
-    while leaf != PHY_END && spatialOwner[leaf] != id { leaf = phyNextLeaf[leaf]; }
+    while leaf != PHY_END && spatialOwner[leaf] != id { leaf = nextLeaf[leaf]; }
     return leaf != PHY_END;
 }
 
@@ -68,7 +68,7 @@ fn phyResizeLeaves() {
         while phyBuckets.count < capacity { phyBuckets.push(PHY_END); }
         mut k: u32 = 0;
         while k < phyLeaves.count {
-            if phyLeaves[k] != PHY_END { phyLinkLeaf(phyLeaves[k]); }
+            if phyLeaves[k] != PHY_END { linkLeaf(phyLeaves[k]); }
             k += 1;
         }
     }
@@ -101,12 +101,12 @@ fn phyDepart() {
         mut prev = PHY_END;
         while leaf != PHY_END && spatialOwner[leaf] != id {
             prev = leaf;
-            leaf = phyNextLeaf[leaf];
+            leaf = nextLeaf[leaf];
         }
         if leaf == PHY_END { continue; }
-        if prev == PHY_END { phyBuckets[bucket] = phyNextLeaf[leaf]; }
-        else { phyNextLeaf[prev] = phyNextLeaf[leaf]; }
-        phyMarkNeighbors(leaf);
+        if prev == PHY_END { phyBuckets[bucket] = nextLeaf[leaf]; }
+        else { nextLeaf[prev] = nextLeaf[leaf]; }
+        markNeighbors(leaf);
         mut hole = phyTree[leaf].row;
         phyTree[leaf].row = PHY_END;
         if SpatialBodyChanged.subscribed { emit SpatialBodyChanged(id); }
@@ -119,7 +119,7 @@ fn phyDepart() {
             phyLeaves[hole] = moved;
             if moved == PHY_END || phyTree[moved].row == hole { break; }
             let old = phyTree[moved].row;
-            phyMarkNeighbors(moved);
+            markNeighbors(moved);
             phyTree[moved].row = hole;
             hole = old;
         }
@@ -130,25 +130,25 @@ fn phyDepart() {
 
 // Candidate links include sensors and separated fat-box neighbours. Leaf
 // heads survive dense row moves until phyDepart marks all affected slots.
-struct PhyNeighbor(row: u32, next: u32, prev: u32 = PHY_END)
-mut phyNeighbors: Buffer<PhyNeighbor> = [];
+private struct Neighbor(row: u32, next: u32, prev: u32 = PHY_END)
+private mut phyNeighbors: Buffer<Neighbor> = [];
 mut phyOrder: Buffer<u32> = [];
 mut phyPosition: Buffer<u32> = [];
 mut phyUnused: Buffer<u32> = [];
-mut phyChanged: Buffer<u32> = [];
-mut phyTransitions: Buffer<bool> = [];
+private mut phyChanged: Buffer<u32> = [];
+private mut phyTransitions: Buffer<bool> = [];
 
 // Order positions are never reused while work is pending. A bit can be
 // marked by both endpoints, but is drained exactly once in insertion order.
-struct PhyWork(dirty: u64 = 0, dead: u64 = 0, active: u64 = 0, layout: u64 = 0)
-mut phyPairWork: Buffer<PhyWork> = [];
+private struct Work(dirty: u64 = 0, dead: u64 = 0, active: u64 = 0, layout: u64 = 0)
+mut phyPairWork: Buffer<Work> = [];
 // Each summary skips up to 4096 candidate pairs without changing visit order.
-mut phyBlocks: Buffer<PhyWork> = [];
-fn phyAppendWord() {
-    if phyPairWork.count & 63 == 0 { phyBlocks.push(PhyWork {}); }
-    phyPairWork.push(PhyWork {});
+mut phyBlocks: Buffer<Work> = [];
+private fn appendWord() {
+    if phyPairWork.count & 63 == 0 { phyBlocks.push(Work {}); }
+    phyPairWork.push(Work {});
 }
-inline fn phyActivatePair(pos: u32) {
+private inline fn activatePair(pos: u32) {
     let word = pos >> 6;
     if phyPairWork[word].active == 0 {
         phyBlocks[word >> 6].active |= 1u64 << ((word & 63) as u64);
@@ -162,7 +162,7 @@ inline fn phyDeactivatePair(pos: u32) {
         phyBlocks[word >> 6].active &= ~(1u64 << ((word & 63) as u64));
     }
 }
-fn phyMarkNeighbors(leaf: u32) {
+private fn markNeighbors(leaf: u32) {
     mut link = phyTree[leaf].head;
     while link != PHY_END {
         let pos = phyPosition[link >> 1];
@@ -178,18 +178,18 @@ fn phyActivateLinks(row: u32) {
     while link != PHY_END {
         phyMarkLane(link >> 1);
         let pos = phyPosition[link >> 1];
-        phyActivatePair(pos);
+        activatePair(pos);
         link = phyLinks[link].next;
     }
 }
-fn phyRemember(row: u32, other: u32, edge: u32) {
+private fn remember(row: u32, other: u32, edge: u32) {
     let leaf = Bodies.leaf[row];
     let head = phyTree[leaf].head;
     if head != PHY_END { phyNeighbors[head].prev = edge; }
-    phyNeighbors[edge] = PhyNeighbor {other,head};
+    phyNeighbors[edge] = Neighbor {other,head};
     phyTree[leaf].head = edge;
 }
-fn phyForget(row: u32, edge: u32) {
+private fn phyForget(row: u32, edge: u32) {
     if row == PHY_END { return; }
     let link = phyNeighbors[edge];
     if link.prev == PHY_END { phyTree[Bodies.leaf[row]].head = link.next; }
@@ -208,13 +208,13 @@ fn phyCompact() {
         let slot = phyOrder[k];
         k += 1;
         if slot == PHY_END { continue; }
-        if used & 63 == 0 { phyAppendWord(); }
+        if used & 63 == 0 { appendWord(); }
         phyOrder[used] = slot;
         phyPosition[slot] = used;
         if phyLayoutDirty { phyMarkLane(slot); }
         if phyManifolds[slot].count > 0 {
             if (PHY_TRACK && !phyManifolds[slot].responds) || Bodies.active[phyManifolds[slot].i] != PHY_END || Bodies.active[phyManifolds[slot].j] != PHY_END {
-                phyActivatePair(used);
+                activatePair(used);
             }
         }
         used += 1;
@@ -224,9 +224,9 @@ fn phyCompact() {
 
 // Parent lanes let a query resume at any depth without a worker-local
 // traversal stack. The hit batch bounds scratch memory, never the contacts.
-fn phySearch(row: u32, start: u32) -> PhyHits {
+private fn phySearch(row: u32, start: u32) -> Hits {
     let box = phyTree[Bodies.leaf[row]].box;
-    mut hits = PhyHits {};
+    mut hits = Hits {};
     mut node = start;
     mut lane: u32 = 0;
     while node != PHY_END {
@@ -263,15 +263,15 @@ fn phySearch(row: u32, start: u32) -> PhyHits {
 }
 
 // New fat boxes stay aside until the tree can take all of them.
-mut phyFat: Buffer<PhyBox> = [];
+private mut phyFat: Buffer<PhyBox> = [];
 
 // Reach a few steps ahead along the motion so a falling body does not leave
 // its box every step. Its own size bounds the reach.
-inline fn phyReach(v: f32, size: f32) -> f32 { return clamp(v*phyOldDt*8,-size,size); }
+private inline fn phyReach(v: f32, size: f32) -> f32 { return clamp(v*phyOldDt*8,-size,size); }
 
 // With many bodies awake, testing every pair in order on all workers costs
 // less than following each body's neighbour list on one.
-mut phyScan = false;
+private mut phyScan = false;
 
 fn phyUpdateBounds() {
     phyScan = phyAwake.count >= 256 && phyAwake.count*4 >= bodyCount;
@@ -291,7 +291,7 @@ fn phyUpdateBounds() {
             }
             Bodies.leaf[i] = node;
             phyLeaves[i] = node;
-            phyLinkLeaf(node);
+            linkLeaf(node);
             phyTree[node].row = i;
             phyTree[node].root = node;
             phyTree[node].member = node;
@@ -314,7 +314,7 @@ fn phyUpdateBounds() {
                 tight.hi + margin + Vec3 {max(0,ahead.x),max(0,ahead.y),max(0,ahead.z)}});
             phyUpdates.push(i);
         }
-        if !phyScan && (update || phyAltered(i)) { phyMarkNeighbors(leaf); }
+        if !phyScan && (update || phyAltered(i)) { markNeighbors(leaf); }
     }
     // Rebuilding visits every leaf once and runs on all workers. Separate
     // insertions only win when few leaves move.
@@ -341,17 +341,17 @@ fn phyUpdateBounds() {
 }
 
 // A removed entity can re-enter with a new collider before this step.
-inline fn phyPreviousRow(id: entity, old: u32) -> u32 {
+private inline fn previousRow(id: entity, old: u32) -> u32 {
     let row = phyFind(id,old);
     return if row == PHY_END || Bodies.flags[row].fresh { PHY_END } else { row };
 }
 
-inline fn phyAltered(i: u32) -> bool {
+private inline fn phyAltered(i: u32) -> bool {
     return Bodies.flags[i].material || Bodies.flags[i].refresh || Bodies.flags[i].translated;
 }
 
 // Departures move dense rows. Repair the marked pairs before any test.
-fn phyRelocate() {
+private fn relocate() {
     mut block: u32 = 0;
     while block < phyBlocks.count {
         mut words = phyBlocks[block].dirty;
@@ -363,8 +363,8 @@ fn phyRelocate() {
                 let slot = phyOrder[word*64 + trailing_zeros(mask)];
                 mask &= mask-1;
                 let old = phyManifolds[slot].support;
-                let x = phyPreviousRow(old.a,old.aRow);
-                let y = phyPreviousRow(old.b,old.bRow);
+                let x = previousRow(old.a,old.aRow);
+                let y = previousRow(old.b,old.bRow);
                 let forward = phyNeighbors[slot*2+1].row == old.aRow;
                 let a = if forward { x } else { y };
                 let b = if forward { y } else { x };
@@ -382,7 +382,7 @@ fn phyRelocate() {
 
 fn phyRefreshCandidates(departed: bool) {
     phyChanged.clear();
-    if departed { phyRelocate(); }
+    if departed { relocate(); }
     // Workers sort the pairs of each word into separated and altered ones.
     parallel for word in 0..phyPairWork.count {
         mut mask = if phyScan { ~0u64 } else { phyPairWork[word].dirty };
@@ -446,7 +446,7 @@ inline fn phySparse() -> bool { return phyOrder.count / 2 > phyManifolds.count -
 
 // Reserve the complete output before dispatch. Only the high-water mark
 // needs new slots. Recycled slots retain the original LIFO assignment.
-fn phyGrowPairs(total: u32, reused: u32) {
+private fn growPairs(total: u32, reused: u32) {
     let end = phyManifolds.count + (total-reused);
     if end > phyManifolds.count {
         let id = Bodies.nth(0);
@@ -460,8 +460,8 @@ fn phyGrowPairs(total: u32, reused: u32) {
             phyManifolds.push(empty);
             phyPlacement.push(PhyPlacement {});
             phyPosition.push(0);
-            phyNeighbors.push(PhyNeighbor {0,PHY_END});
-            phyNeighbors.push(PhyNeighbor {0,PHY_END});
+            phyNeighbors.push(Neighbor {0,PHY_END});
+            phyNeighbors.push(Neighbor {0,PHY_END});
             if PHY_TRACK { phyHistory.push(PhyHistory {id,id,Vec3 {},0}); }
         }
     }
@@ -469,7 +469,7 @@ fn phyGrowPairs(total: u32, reused: u32) {
     phyOrder.reserve(limit);
     phyChanged.reserve(phyChanged.count + total);
     while phyOrder.count < limit {
-        if phyOrder.count & 63 == 0 { phyAppendWord(); }
+        if phyOrder.count & 63 == 0 { appendWord(); }
         phyOrder.push(PHY_END);
         phyChanged.push(PHY_END);
     }
@@ -478,7 +478,7 @@ fn phyGrowPairs(total: u32, reused: u32) {
 fn phyAddCandidates() {
     let count = phyUpdates.count;
     if count == 0 { return; }
-    while phyHits.count < count { phyHits.push(PhyHits {}); }
+    while phyHits.count < count { phyHits.push(Hits {}); }
     parallel for cursor in 0..count {
         let row = phyUpdates[cursor];
         mut hits = phySearch(row,spatialRoots[BODY_TREE]);
@@ -508,7 +508,7 @@ fn phyAddCandidates() {
     let base = phyManifolds.count;
     let free = phyUnused.count;
     let reused = min(free,total);
-    phyGrowPairs(total,reused);
+    growPairs(total,reused);
     parallel for task in 0..count {
         let row = phyUpdates[task];
         mut hits = phyHits[task];
@@ -541,8 +541,8 @@ fn phyAddCandidates() {
         let slot = phyOrder[cursor];
         let a = phyManifolds[slot].i;
         let b = phyManifolds[slot].j;
-        phyRemember(a,b,slot*2);
-        phyRemember(b,a,slot*2+1);
+        remember(a,b,slot*2);
+        remember(b,a,slot*2+1);
         cursor += 1;
     }
 }
@@ -550,7 +550,7 @@ fn phyAddCandidates() {
 fn phyRefreshContacts() {
     while phyTransitions.count < phyChanged.count { phyTransitions.push(false); }
     parallel for task in 0..phyChanged.count {
-        phyTransitions[task] = phyRefreshPair(&mut phyManifolds[phyChanged[task]]);
+        phyTransitions[task] = refreshPair(&mut phyManifolds[phyChanged[task]]);
     }
 }
 
@@ -572,7 +572,7 @@ fn phyPublishContacts(departed: bool) {
             if PHY_TRACK { phyEnd(slot); }
             phyDeactivatePair(pos);
         } else {
-            phyActivatePair(pos);
+            activatePair(pos);
         }
         k += 1;
     }
@@ -598,7 +598,7 @@ fn phyPublishContacts(departed: bool) {
 
 // Only lifecycle, support and packet membership changes require serial
 // publication. Restitution and the tangent frame stay local to the lane.
-inline fn phyRefreshPair(m: &mut PhyManifold) -> bool {
+private inline fn refreshPair(m: &mut PhyManifold) -> bool {
     let count = m.count;
     let a = m.i;
     let b = m.j;
@@ -608,7 +608,7 @@ inline fn phyRefreshPair(m: &mut PhyManifold) -> bool {
     return count != m.count || (m.count > 0 && (Bodies.flags[a].edited || Bodies.flags[b].edited || material || Bodies.flags[a].moved || Bodies.flags[b].moved));
 }
 
-inline fn phyNarrow(m: &mut PhyManifold) {
+private inline fn phyNarrow(m: &mut PhyManifold) {
     let a = m.i;
     let b = m.j;
     let retained = m.count >= 2 && m.responds

@@ -295,10 +295,9 @@ impl Gen<'_> {
         dirty: u16,
     ) {
         let module = self.module;
-        let writes = module
-            .host
-            .writes
-            .get(&place)
+        // A parallel loop marks the tables it fills before it starts.
+        let filled = self.parallel_done.is_some() && self.filled_table(crate::native::low::PlaceId(place)).is_some();
+        let writes = (module.host.writes.get(&place).filter(|_| !filled))
             .map_or(&[][..], Vec::as_slice);
         self.check_bound_store(place, address, span);
         self.persist_before_store(place, address);
@@ -323,7 +322,9 @@ impl Gen<'_> {
             }
         }
         let signals = |g: &mut Self| {
-            g.store_signals(place, address, span);
+            if !filled {
+                g.store_signals(place, address, false, span);
+            }
             if let Some(resource) = audio {
                 g.audio_write(resource, address);
             }
@@ -504,7 +505,50 @@ impl Gen<'_> {
         });
     }
 
-    fn store_signals(&mut self, place: usize, address: L, span: Span) {
+    /// The buffer of a global that holds the element `place`.
+    fn filled_table(
+        &self,
+        mut place: crate::native::low::PlaceId,
+    ) -> Option<crate::native::low::PlaceId> {
+        use crate::native::low::Address;
+        let mut table = None;
+        loop {
+            match self.module.places[place.0].address {
+                Address::Field(base, _) => place = base,
+                Address::Index(base, _) => {
+                    if matches!(self.module.places[base.0].ty, Type::Buffer(_)) {
+                        table = Some(base);
+                    }
+                    place = base;
+                }
+                Address::Global(_) => return table,
+                Address::Local(_) => return None,
+            }
+        }
+    }
+
+    /// Mark once the watched tables that the blocks of a parallel loop fill.
+    pub(super) fn mark_parallel_tables(&mut self, blocks: &[crate::native::low::BlockId]) {
+        use crate::native::low::Op;
+        let mut marked = std::collections::BTreeSet::new();
+        for block in blocks {
+            let steps = self.module.blocks[block.0].code.clone();
+            for step in &self.module.steps[steps] {
+                if let Op::Store(place, _) = step.op
+                    && self.module.host.writes.contains_key(&place.0)
+                    && let Some(table) = self.filled_table(place)
+                    && marked.insert((table.0, place.0))
+                {
+                    let address = self.address(table);
+                    self.store_signals(place.0, address, true, step.span);
+                }
+            }
+        }
+    }
+
+    /// Mark what observes `place`. `table`: a buffer whose elements moved, so
+    /// the address of a single value says nothing.
+    pub(super) fn store_signals(&mut self, place: usize, address: L, table: bool, span: Span) {
         use crate::native::publication::ProjectionWriteHandle;
         let module = self.module;
         let host = &module.host;
@@ -550,7 +594,7 @@ impl Gen<'_> {
                 }
             };
             for write in writes {
-                let test = g.write_test(write, address);
+                let test = g.write_test(write, address, table);
                 let body = |g: &mut Self| match write.signal {
                     Signal::Version(resource) => g.touch_change(place, resource, address, span),
                     Signal::Projection(route) => {
@@ -559,8 +603,10 @@ impl Gen<'_> {
                             let version = g.var(&format!("recs_projection_version_{route}"));
                             let version = g.load(version);
                             g.assign(g.member(w, "before"), version);
-                            g.assign(g.member(w, "address"), pointer);
-                            let size = g.size(g.size_of(address.t));
+                            let start = if table { g.null(PVOID) } else { pointer };
+                            g.assign(g.member(w, "address"), start);
+                            let bytes = if table { i64::MAX as u64 } else { g.size_of(address.t) };
+                            let size = g.size(bytes);
                             g.assign(g.member(w, "size"), size);
                         }
                         let e = epoch(g);
@@ -629,7 +675,7 @@ impl Gen<'_> {
         });
     }
 
-    fn write_test(&mut self, write: &Write, address: L) -> Option<V> {
+    fn write_test(&mut self, write: &Write, address: L, table: bool) -> Option<V> {
         let pointer = self.addr(address);
         let pointer = self.cast(pointer, PVOID);
         let mut targets: Option<V> = None;
@@ -643,7 +689,9 @@ impl Gen<'_> {
                 None => same,
             });
         }
-        if let Signal::DynamicDerivation(id) = write.signal {
+        if let Signal::DynamicDerivation(id) = write.signal
+            && !table
+        {
             let log = self.var(&format!("recs_reads_{id}"));
             let log = self.addr(log);
             let size = self.size(self.size_of(address.t));

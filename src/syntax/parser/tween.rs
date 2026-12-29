@@ -31,7 +31,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(())
     }
 
-    fn ease(&mut self) -> Parsed<u32> {
+    pub(super) fn ease(&mut self) -> Parsed<u32> {
         for (i, word) in [
             "Linear",
             "EaseIn",
@@ -49,13 +49,20 @@ impl<T: TokenStream> Parser<'_, T> {
                 return Ok(i as u32);
             }
         }
-        if self.word("cubic") {
+        let smooth = self.word("Smooth");
+        if smooth || self.word("cubic") {
             self.bump();
-            self.require(Kind::LParen, "expected cubic(a, b)")?;
-            let a = self.control_point()?;
-            self.require(Kind::Comma, "expected two control points")?;
-            let b = self.control_point()?;
-            self.require(Kind::RParen, "expected ) after control points")?;
+            // `Smooth` is the curve of `smoothstep`.
+            let (a, b) = if smooth {
+                (0.0, 1.0)
+            } else {
+                self.require(Kind::LParen, "expected cubic(a, b)")?;
+                let a = self.control_point()?;
+                self.require(Kind::Comma, "expected two control points")?;
+                let b = self.control_point()?;
+                self.require(Kind::RParen, "expected ) after control points")?;
+                (a, b)
+            };
             let coeff = [3.0 * a, 3.0 * b - 6.0 * a, 1.0 + 3.0 * (a - b)];
             let id = self
                 .ast
@@ -69,7 +76,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return Ok(7 + id as u32);
         }
         self.expected(
-            "expected Linear, EaseIn, EaseOut, EaseInOut, Elastic, Bounce, Step or cubic(a, b)",
+            "expected Linear, EaseIn, EaseOut, EaseInOut, Smooth, Elastic, Bounce, Step or cubic(a, b)",
         )
     }
 
@@ -273,7 +280,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    fn clip_duration(&mut self) -> Parsed<(ExprId, u64)> {
+    pub(super) fn clip_duration(&mut self) -> Parsed<(ExprId, u64)> {
         if let Kind::Number(
             n @ (Number::Seconds
             | Number::Milliseconds

@@ -1,0 +1,156 @@
+// Repeated for each `machine`. A request waits in a queue. The pump is a state
+// that changes at each publication with a request: its hook serves the queue.
+// __state is the variant, __since the time of entry, __serial counts entries.
+struct __Request(id: entity, to: __Machine, at: duration, last: bool)
+state __Pump { __Even, __Odd }
+mut __requests: Buffer<__Request> = [];
+mut __served: u32 = 0;
+mut __waiting: bool = false;
+fn __ask(id: entity, to: __Machine, at: duration, last: bool) {
+    __requests.push(__Request {id, to, at, last});
+    if __waiting { return; }
+    __waiting = true;
+    if __Pump.__Even { transition __Pump.__Odd; } else { transition __Pump.__Even; }
+}
+fn __go(id: entity, to: __Machine) { __ask(id, to, time.elapsed, false); }
+fn __put(id: entity, to: __Machine) {
+    if let old = id[__Machine] { __go(id, to); } else { id.add(__Machine, to); }
+}
+// The hooks of a variant. The generator writes their calls.
+fn __enter(id: entity, now: &__Machine) {}
+fn __exit(id: entity, old: &__Machine) {}
+// The first variant of an entity starts here. A request can come first.
+fn __begin(id: entity, at: duration) {
+    mut now = __Machine {};
+    if let &mut m = id[__Machine] {
+        if m.__serial != 0 { return; }
+        m.__serial = 1;
+        m.__since = at;
+        now = copy(m);
+    } else { return; }
+    __enter(id, &now);
+}
+fn __serve() {
+    // What the hooks ask for waits for the next wave.
+    let end = __requests.count;
+    while __served < end {
+        let next = copy(__requests[__served]);
+        __served += 1;
+        if next.last { __exit(next.id, &next.to); continue; }
+        __begin(next.id, next.at);
+        mut old = __Machine {};
+        if let m = next.id[__Machine] { old = copy(m); } else { continue; }
+        if old.__serial == 4294967295u32 { continue; }
+        __exit(next.id, &old);
+        mut now = copy(next.to);
+        now.__serial = old.__serial + 1;
+        now.__since = next.at;
+        if let &mut m = next.id[__Machine] { m = copy(now); } else { continue; }
+        __enter(next.id, &now);
+    }
+    __waiting = false;
+    if __served == __requests.count { __requests.clear(); __served = 0; }
+    else {
+        __waiting = true;
+        if __Pump.__Even { transition __Pump.__Odd; } else { transition __Pump.__Even; }
+    }
+}
+on enter __Pump.__Even { __serve(); }
+on enter __Pump.__Odd { __serve(); }
+// An entity that leaves the world runs the exit hook of its variant.
+fn __release(id: entity) {
+    mut old = __Machine {};
+    if let &mut m = id[__Machine] {
+        if m.__serial == 0 || m.__serial == 4294967295u32 { return; }
+        old = copy(m);
+        m.__serial = 4294967295u32;
+    } else { return; }
+    __ask(id, old, time.elapsed, true);
+}
+// Only for a machine with an entry hook, a timer or an `age`.
+query __Living(__Machine)
+on enter __Living(id) { __begin(id, time.elapsed); }
+// Repeated for each `after`. All entries have the same delay, so they come due
+// in the order they were made: only the first one is looked at.
+struct __Due(id: entity, serial: u32, at: duration)
+mut __due: Buffer<__Due> = [];
+mut __first: u32 = 0;
+fn __arm(id: entity, serial: u32) { __due.push(__Due {id, serial, __clock() + __DELAY}); }
+fn __forget() {
+    if __first == __due.count { __due.clear(); __first = 0; }
+    else if __first >= 256 && __first * 2 >= __due.count {
+        for i in __first..__due.count { __due[i - __first] = copy(__due[i]); }
+        __due.truncate(__due.count - __first);
+        __first = 0;
+    }
+}
+fn __fire(id: entity, now: &__Machine) {}
+system __ring {
+    __advance();
+    while __first < __due.count {
+        let next = copy(__due[__first]);
+        if next.at > __clock() { break; }
+        __first += 1;
+        mut now = __Machine {};
+        if let m = next.id[__Machine] { now = copy(m); } else { continue; }
+        if now.__serial == next.serial { __fire(next.id, &now); }
+    }
+    __forget();
+}
+// Repeated for each component added `for` a time: its end, on the entity.
+struct __End(at: duration, ring: u32)
+fn __keep(id: entity) { id.remove(__End); }
+fn __left(id: entity) -> duration { return 0ns; }
+// Repeated for each such duration.
+const __RING: u32 = 0;
+struct __Lease(id: entity, at: duration)
+fn __left(id: entity) -> duration {
+    if let end = id[__End] { if end.ring == __RING { return max(0ns, end.at - __clock()); } }
+    return __other(id);
+}
+fn __end(id: entity, at: duration) {
+    if let end = id[__End] { if end.at == at && end.ring == __RING { id.remove(__Component); id.remove(__End); } }
+}
+mut __leases: Buffer<__Lease> = [];
+mut __old: u32 = 0;
+fn __lend(id: entity) {
+    let at = __clock() + __DELAY;
+    __leases.push(__Lease {id, at});
+    id.add(__End, __End {at, __RING});
+}
+system __expire {
+    __advance();
+    while __old < __leases.count {
+        let next = copy(__leases[__old]);
+        if next.at > __clock() { break; }
+        __old += 1;
+        __end(next.id, next.at);
+    }
+    if __old == __leases.count { __leases.clear(); __old = 0; }
+    else if __old >= 256 && __old * 2 >= __leases.count {
+        for i in __old..__leases.count { __leases[i - __old] = copy(__leases[i]); }
+        __leases.truncate(__leases.count - __old);
+        __old = 0;
+    }
+}
+// Repeated for each `after` and each duration: its clock. With a condition, time
+// passes only while it holds.
+const __DELAY: duration = 1s;
+fn __clock() -> duration { return time.elapsed; }
+fn __advance() {}
+// The other form of the clock.
+const __DELAY: duration = 1s;
+mut __ticks: duration = 0ns;
+mut __last: duration = 0ns;
+fn __runs() -> bool { return true; }
+fn __clock() -> duration { return __ticks; }
+fn __advance() {
+    let now = time.elapsed;
+    if __runs() { __ticks += now - __last; }
+    __last = now;
+}
+// Ends the children of an entity with it.
+fn __release_tree(root: entity) -> unit {
+    for child: entity, (ChildOf, = root) { __release_tree(child); }
+    __release(root);
+}

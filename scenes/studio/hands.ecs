@@ -29,23 +29,22 @@ fn place_on_form(hit: &MeshHit) -> Vec2 {
 
 // Settings that a dot on the form changes: a point of an edge, and which setting its
 // angle and its height follow.
-enum Slot { None, Waist, Leg, Front, Seat, Dip, Neckline, Gap, Coverage, Around, Side, Length, Back }
-struct Grip(edge: u32, point: u32, across: Slot = Slot.None, up: Slot = Slot.None)
+struct Grip(edge: u32, point: u32, across: place f32 = place none, up: place f32 = place none)
 const BETWEEN: u32 = 4;
 const GRIPS: u32 = 10;
 fn grip(n: u32) -> Grip {
     let open = Design.open_sides && !Design.one_piece;
     let cups = Design.top.cut == TopCut.Triangle && !Design.one_piece;
     let triangle = Design.top.cut == TopCut.Triangle;
-    if n == 0 { return Grip {BOTTOM_UPPER, 0, Slot.None, Slot.Waist}; }
-    if n == 1 { return if open { Grip {BOTTOM_LOWER, 1, Slot.None, Slot.Leg} } else { Grip {BOTTOM_LOWER, 3, Slot.None, Slot.Leg} }; }
-    if n == 2 { return if open { Grip {BOTTOM_UPPER, 1, Slot.Front, Slot.Dip} } else { Grip {BOTTOM_LOWER, 2, Slot.Front} }; }
-    if n == 3 { return if open { Grip {BOTTOM_UPPER, 2, Slot.Seat} } else { Grip {BOTTOM_LOWER, 4, Slot.None, Slot.Seat} }; }
-    if n == 5 { return Grip {TOP_UPPER, 0, if cups { Slot.Gap } else { Slot.None }, Slot.Neckline}; }
-    if n == 6 { return Grip {TOP_UPPER, if triangle { 2 } else { 1 }, Slot.None, Slot.Coverage}; }
-    if n == 7 { return if cups { Grip {TOP_UPPER, 4, Slot.Around, Slot.Side} } else { Grip {TOP_UPPER, if triangle { 4 } else { 2 }, Slot.None, Slot.Side} }; }
-    if n == 8 { return Grip {TOP_LOWER, 1, Slot.None, Slot.Length}; }
-    return Grip {TOP_UPPER, if triangle { 5 } else if Design.top.cut == TopCut.Bandeau { 3 } else { 4 }, Slot.None, Slot.Back};
+    if n == 0 { return Grip {BOTTOM_UPPER, 0, place none, place Design.bottom.waist}; }
+    if n == 1 { return if open { Grip {BOTTOM_LOWER, 1, place none, place Design.bottom.leg} } else { Grip {BOTTOM_LOWER, 3, place none, place Design.bottom.leg} }; }
+    if n == 2 { return if open { Grip {BOTTOM_UPPER, 1, place Design.front, place Design.dip} } else { Grip {BOTTOM_LOWER, 2, place Design.front} }; }
+    if n == 3 { return if open { Grip {BOTTOM_UPPER, 2, place Design.bottom.seat} } else { Grip {BOTTOM_LOWER, 4, place none, place Design.bottom.seat} }; }
+    if n == 5 { return Grip {TOP_UPPER, 0, if cups { place Design.gap } else { place none }, place Design.top.neckline}; }
+    if n == 6 { return Grip {TOP_UPPER, if triangle { 2 } else { 1 }, place none, place Design.top.coverage}; }
+    if n == 7 { return if cups { Grip {TOP_UPPER, 4, place Design.around, place Design.side} } else { Grip {TOP_UPPER, if triangle { 4 } else { 2 }, place none, place Design.side} }; }
+    if n == 8 { return Grip {TOP_LOWER, 1, place none, place Design.top.length}; }
+    return Grip {TOP_UPPER, if triangle { 5 } else if Design.top.cut == TopCut.Bandeau { 3 } else { 4 }, place none, place Design.top.back};
 }
 fn grip_shown(n: u32) -> bool {
     let whole = Design.one_piece;
@@ -53,35 +52,22 @@ fn grip_shown(n: u32) -> bool {
     if n <= BETWEEN || whole && n == 8 { return false; }
     return n < 9 || whole || Design.top.cut != TopCut.Triangle;
 }
-fn slot(s: Slot) -> f32 {
-    return match s {
-        Slot.Waist => Design.bottom.waist, Slot.Leg => Design.bottom.leg, Slot.Front => Design.front, Slot.Seat => Design.bottom.seat,
-        Slot.Dip => Design.dip, Slot.Neckline => Design.top.neckline, Slot.Gap => Design.gap, Slot.Coverage => Design.top.coverage,
-        Slot.Around => Design.around, Slot.Side => Design.side, Slot.Length => Design.top.length, Slot.Back => Design.top.back, _ => 0
-    };
-}
-fn set_slot(s: Slot, v: f32) {
-    if s == Slot.Waist { Design.bottom.waist = v; } else if s == Slot.Leg { Design.bottom.leg = v; }
-    else if s == Slot.Front { Design.front = v; } else if s == Slot.Seat { Design.bottom.seat = v; }
-    else if s == Slot.Dip { Design.dip = v; } else if s == Slot.Neckline { Design.top.neckline = v; }
-    else if s == Slot.Gap { Design.gap = max(v, 0); } else if s == Slot.Coverage { Design.top.coverage = v; }
-    else if s == Slot.Around { Design.around = v; } else if s == Slot.Side { Design.side = v; }
-    else if s == Slot.Length { Design.top.length = v; } else if s == Slot.Back { Design.top.back = v; }
-}
 // Changes a setting until its point of the edge is where the hand is.
-fn solve(s: Slot, g: &Grip, across: bool, wanted: f32) {
-    if s == Slot.None { return; }
-    let unit: f32 = if s == Slot.Dip || s == Slot.Gap || s == Slot.Around || s == Slot.Side { 1 } else { 0.02 };
+fn solve(s: place f32, g: &Grip, across: bool, wanted: f32) {
+    if s == place none { return; }
+    // These are in millimeters, the others are shares of the body.
+    let unit: f32 = if s == place Design.dip || s == place Design.gap || s == place Design.around || s == place Design.side { 1 } else { 0.02 };
     for round in 0..4 {
-        let from = slot(s);
+        let from = s.value;
         let here = measure_point(&g, across);
         // Away from where the hand goes, a setting can have no effect.
-        set_slot(s, from + unit);
+        s.value = from + unit;
         mut rate = (measure_point(&g, across) - here) / unit;
-        if abs(rate) < 0.01 { set_slot(s, from - unit); rate = (here - measure_point(&g, across)) / unit; }
-        set_slot(s, from);
+        if abs(rate) < 0.01 { s.value = from - unit; rate = (here - measure_point(&g, across)) / unit; }
+        s.value = from;
         if abs(rate) < 0.01 { return; }
-        set_slot(s, from + clamp((wanted - here) / rate, -30 * unit, 30 * unit));
+        s.value = from + clamp((wanted - here) / rate, -30 * unit, 30 * unit);
+        if s == place Design.gap { s.value = max(s.value, 0); }
     }
 }
 fn measure_point(g: &Grip, across: bool) -> f32 {
@@ -158,7 +144,6 @@ fn drag(dot: &mut Dot, hit: Vec2) {
         let at = Vec2 {clamp(to.x, 1, 179), to.y};
         if on_right(dot.side) { if dot.index < Design.added_right.count { Design.added_right[dot.index].at = at; } }
         else if dot.index < Design.added.count { Design.added[dot.index].at = at; }
-        added_edits += 1;
         return;
     }
     if k == DotKind.Grip {
@@ -206,7 +191,6 @@ fn undo_dot(dot: &Dot) {
     else if dot.kind == DotKind.Added {
         if on_right(dot.side) { if dot.index < Design.added_right.count { Design.added_right.remove(dot.index); } }
         else if dot.index < Design.added.count { Design.added.remove(dot.index); }
-        added_edits += 1;
     }
     else if is_bend(&dot) { if let &mut c = picked[Cord] { c.bends.remove(dot.index - 1); } }
     else if dot.kind != DotKind.Grip && dot.kind != DotKind.Between { remove_picked(); }
@@ -375,7 +359,6 @@ fn add_dot(at: Vec2) {
     if edge == DOTS { return; }
     let one = Added {edge, Vec2 {clamp(abs(at.x), 1, 179), at.y}};
     if on_right(side) { Design.added_right.push(one); } else { Design.added.push(one); }
-    added_edits += 1;
 }
 // What a ray meets first among the cords and the pins, when nothing hides it.
 fn nearest_seen(list: &Buffer<Seen>, ray: &Ray3d, wall: f32) -> entity {

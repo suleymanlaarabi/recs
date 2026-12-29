@@ -10,7 +10,7 @@ event HandleMoved(target: entity, ray: Ray3d)
 event HandleReleased(target: entity)
 // A click with the right button.
 event HandleRemoved(target: entity)
-query HandleViews(window: entity, input: WindowInput, Window, (View, as viewer))
+private query HandleViews(window: entity, input: WindowInput, Window, (View, as viewer))
 query Handles(id: entity, h: Handle, place: Transform3d)
 
 // Whether the left button holds a handle, or was pressed on one in this tick.
@@ -59,7 +59,7 @@ system UseHandles {
         }
     }
 }
-fn handle_distance(window: entity, viewer: entity, mouse: &Vec2, place: &Transform3d, ray: &Ray3d, wall: f32) -> f32 {
+private fn handle_distance(window: entity, viewer: entity, mouse: &Vec2, place: &Transform3d, ray: &Ray3d, wall: f32) -> f32 {
     let seen = project_to_view(window, viewer, copy(place.position));
     if seen.status != ProjectionState.Visible || distance(copy(place.position), copy(ray.origin)) > wall { return 1000000; }
     return distance(copy(seen.position), copy(mouse));

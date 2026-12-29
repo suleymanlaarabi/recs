@@ -50,7 +50,6 @@ fn spread_border() {
 }
 fn own_border() { if let &mut b = picked[Border] { b.own = true; } }
 fn no_border() -> bool { if let b, l = picked[Border, Line] { return b.own && l.size <= 0 && b.frill.x == 0; } return false; }
-fn has_ruffles() -> bool { if let b = picked[Border] { return b.frill.x != 0; } return false; }
 fn has_strands() -> bool { if let l = picked[Line] { return l.strands > 1; } return false; }
 fn has_cups() -> bool { return !Design.one_piece && Design.top.cut == TopCut.Triangle; }
 
@@ -94,8 +93,8 @@ fn turn_to(view: u32) {
     }
 }
 
-// No binding can watch what `save` answers, nor a buffer.
-mut edges_moved: bool = false;
+derive edges_moved = is_moved(first_edge());
+// No binding can watch what `save` answers.
 mut can_undo: bool = false;
 mut can_redo: bool = false;
 mut title = "";
@@ -108,7 +107,6 @@ system Steps {
     if key_pressed(Key.Delete) { remove_picked(); }
 }
 system Watch after Steps {
-    edges_moved = is_moved(first_edge());
     can_undo = save.undo_count > 0;
     can_redo = save.redo_count > 0;
     let now = "Design {place_of_design() + 1} of {max(save.count, 1)}";

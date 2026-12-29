@@ -30,6 +30,7 @@ pub fn animation(word: &str) -> Option<&'static str> {
         "Linear" => "Constant speed.",
         "EaseIn" => "Quadratic acceleration from rest.",
         "EaseOut" => "Quadratic deceleration to rest.",
+        "Smooth" => "The curve of `smoothstep`: a slow start and a slow end.",
         "EaseInOut" => "Quadratic acceleration followed by deceleration.",
         "Bounce" => "Rebound at the destination with diminishing amplitude.",
         "Elastic" => "Spring motion that can overshoot the destination.",
@@ -88,6 +89,18 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         }
         "state" => {
             "Declares a state machine: `state Game { Menu, Playing }`.\n\nOne variant is active; the first is initial. Read `Game.Playing` as a `bool`, change it with `transition Game.Playing;`."
+        }
+        "track" => {
+            "Declares a value that follows time: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`.\n\n`Lift(t)` takes seconds as an `f32`, or a `duration`. The value holds before the first key and after the last one."
+        }
+        "private" => {
+            "Keeps a declaration in its file: `private fn step() { ... }`. Another file cannot name it, and can use the same name for something else."
+        }
+        "place" => {
+            "Names a variable: `place Design.gap` is a value of type `place f32`. Read and write the variable with `.value`. `place none` names nothing."
+        }
+        "machine" => {
+            "Declares a component in one of several variants, each with its own fields: `machine Trip { Home, Waiting(till: entity, ticket: i32) }`.\n\nRead it with `match trip { Waiting(w) => ... }` or `if let w = id[Trip.Waiting]`, change it with `transition id -> Trip.Home;`. `on enter`, `on exit` and `after 2s in Trip.Home(id)` run at its changes."
         }
         "phase" => {
             "Declares a phase: `phase Physics every 16ms after Update`.\n\nStandard phases run `Startup` → `Update` → `Shutdown`. A periodic phase repeats its whole graph at each deadline."

@@ -357,4 +357,35 @@ mod tests {
         assert_eq!(Program::load(&entry).unwrap().paths().len(), 2);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn private_names_stay_in_their_file() {
+        let root = std::env::temp_dir().join(format!("recs-private-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write(
+            "a.ecs",
+            "private struct Cell(open: f32)\nprivate mut open: Buffer<Cell> = [];\nprivate fn step() -> u32 { open.push(Cell {open: 2}); return open.count; }\nfn from_a() -> u32 { return step(); }",
+        );
+        write(
+            "b.ecs",
+            "private tag Cell()\nprivate mut open = 5u32;\n// The dot before a name.\nprivate fn step() -> u32 { open += 1; return open; }\nthing { Cell }\nstruct Door(open: bool = true)\nfn from_b() -> u32 { return step(); }",
+        );
+        let check = |text: &str| {
+            write("main.ecs", &format!("use \"./a.ecs\";\nuse \"./b.ecs\";\n{text}"));
+            let program = Program::load(root.join("main.ecs")).unwrap();
+            let source = program.source(FILE);
+            crate::lower(&source).map(|_| ()).map_err(|errors| format!("{errors:?}"))
+        };
+        check("gate { Door: {open: false} }\nprivate fn step() {}\nsystem R { step(); println(from_a() + from_b()); }").unwrap();
+        for wrong in ["system R { step(); }", "x { Cell }", "system R { println(open); }"] {
+            let shown = check(wrong).unwrap_err();
+            assert!(shown.contains("E302") && shown.contains("private to its file"), "{shown}");
+        }
+        let shown = check("private fn f() {}\nfn g(f: i32) {}").unwrap_err();
+        assert!(shown.contains("E202"), "{shown}");
+        let shown = check("private 3").unwrap_err();
+        assert!(shown.contains("private applies"), "{shown}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

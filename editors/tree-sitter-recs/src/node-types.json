@@ -36,6 +36,10 @@
         "named": true
       },
       {
+        "type": "machine_declaration",
+        "named": true
+      },
+      {
         "type": "mesh_declaration",
         "named": true
       },
@@ -53,6 +57,10 @@
       },
       {
         "type": "prefab_declaration",
+        "named": true
+      },
+      {
+        "type": "private_declaration",
         "named": true
       },
       {
@@ -97,6 +105,14 @@
       },
       {
         "type": "tag_declaration",
+        "named": true
+      },
+      {
+        "type": "timer_declaration",
+        "named": true
+      },
+      {
+        "type": "track_declaration",
         "named": true
       },
       {
@@ -267,6 +283,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -451,6 +471,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -648,6 +676,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -755,6 +791,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -947,6 +987,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -1214,6 +1262,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -1257,6 +1313,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -1430,6 +1490,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -1514,6 +1582,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -1697,6 +1769,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -1904,6 +1984,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -2098,6 +2186,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -2208,6 +2304,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -2299,6 +2399,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -2491,6 +2595,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -2758,6 +2870,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -2868,6 +2988,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -2895,6 +3019,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -3068,6 +3196,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -3152,6 +3288,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -3335,6 +3475,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -3532,6 +3680,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -3575,6 +3731,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -3661,6 +3821,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -3853,6 +4017,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -4050,6 +4222,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -4314,6 +4494,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -4357,6 +4545,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -4527,6 +4719,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -4730,6 +4930,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -4924,6 +5132,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -5031,6 +5247,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -5223,6 +5443,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -5514,6 +5742,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -5557,6 +5793,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -5730,6 +5970,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -5843,6 +6091,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -5998,6 +6250,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -6061,6 +6317,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -6153,6 +6413,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -6337,6 +6601,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -6544,6 +6816,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -6738,6 +7018,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -6845,6 +7133,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -7037,6 +7329,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -7304,6 +7604,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7347,6 +7655,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -7520,6 +7832,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7569,6 +7889,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -7655,6 +7979,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -7792,6 +8120,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -7897,6 +8229,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -7988,6 +8324,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -8175,6 +8515,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -8369,6 +8717,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -8476,6 +8832,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -8668,6 +9028,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -8945,6 +9313,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -8988,6 +9364,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -9158,6 +9538,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -9361,6 +9749,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -9555,6 +9951,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -9662,6 +10066,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -9854,6 +10262,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -10121,6 +10537,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10164,6 +10588,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -10337,6 +10765,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10421,6 +10857,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -10793,6 +11233,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10987,6 +11435,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -11094,6 +11550,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -11286,6 +11746,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -11553,6 +12021,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -11596,6 +12072,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -11769,6 +12249,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -11804,7 +12292,7 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
@@ -11836,6 +12324,10 @@
           "named": true
         },
         {
+          "type": "lease",
+          "named": true
+        },
+        {
           "type": "match_expression",
           "named": true
         },
@@ -11853,6 +12345,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -12036,6 +12532,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -12233,6 +12737,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -12340,6 +12852,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -12532,6 +13048,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -12809,6 +13333,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -12852,6 +13384,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -13022,6 +13558,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -13225,6 +13769,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -13419,6 +13971,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -13536,6 +14096,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -13728,6 +14292,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -13995,6 +14567,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14038,6 +14618,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -14208,6 +14792,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -14411,6 +15003,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14605,6 +15205,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14712,6 +15320,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -14904,6 +15516,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -15181,6 +15801,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -15224,6 +15852,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -15397,6 +16029,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -15525,6 +16165,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -15701,6 +16345,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -15898,6 +16550,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -16005,6 +16665,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -16214,6 +16878,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -16488,6 +17160,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -16531,6 +17211,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -16701,6 +17385,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -16914,6 +17606,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -17108,6 +17808,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -17215,6 +17923,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -17407,6 +18119,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -17684,6 +18404,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -17727,6 +18455,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -17897,6 +18629,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -18095,10 +18835,40 @@
           "named": true
         },
         {
+          "type": "hook_names",
+          "named": true
+        },
+        {
           "type": "order",
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "hook_names",
+    "named": true,
+    "fields": {
+      "entity": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "payload": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -18263,6 +19033,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -18468,6 +19246,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -18575,6 +19361,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -18753,6 +19543,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -18950,6 +19748,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19057,6 +19863,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -19249,6 +20059,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -19516,6 +20334,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19559,6 +20385,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -19732,6 +20562,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19862,6 +20700,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -19982,6 +20824,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -20073,6 +20919,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -20260,6 +21110,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -20454,6 +21312,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -20561,6 +21427,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -20753,6 +21623,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -21020,6 +21898,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21063,6 +21949,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -21236,6 +22126,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21323,6 +22221,10 @@
           "named": true
         },
         {
+          "type": "place_expression",
+          "named": true
+        },
+        {
           "type": "record_expression",
           "named": true
         },
@@ -21342,6 +22244,120 @@
     }
   },
   {
+    "type": "lease",
+    "named": true,
+    "fields": {
+      "duration": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "condition",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "let_condition",
     "named": true,
     "fields": {
@@ -21349,6 +22365,10 @@
         "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "state_path",
+            "named": true
+          },
           {
             "type": "type_identifier",
             "named": true
@@ -21439,6 +22459,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -21646,6 +22670,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21840,6 +22872,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21947,6 +22987,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -22156,6 +23200,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -22430,6 +23482,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -22473,6 +23533,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -22646,6 +23710,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -22782,6 +23854,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -22873,6 +23949,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -22970,6 +24050,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -22997,6 +24081,58 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "machine_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "machine_variant",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "machine_variant",
+    "named": true,
+    "fields": {
+      "fields": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "field_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "state_variant",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -23110,6 +24246,14 @@
             "named": true
           },
           {
+            "type": "payload_pattern",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -23211,6 +24355,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -23321,6 +24469,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -23518,6 +24670,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -23712,6 +24872,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -23819,6 +24987,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -24014,6 +25186,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24191,6 +25371,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "payload_pattern",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -24376,6 +25564,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24419,6 +25615,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -24592,6 +25792,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24749,6 +25957,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -24944,6 +26156,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25138,6 +26358,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25245,6 +26473,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -25437,6 +26669,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -25714,6 +26954,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25908,6 +27156,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25951,6 +27207,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -26124,6 +27384,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26183,6 +27451,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -26387,6 +27659,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26581,6 +27861,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26688,6 +27976,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -26880,6 +28172,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -27147,6 +28447,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -27190,6 +28498,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -27363,6 +28675,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -27450,6 +28770,10 @@
           "named": true
         },
         {
+          "type": "place_expression",
+          "named": true
+        },
+        {
           "type": "record_expression",
           "named": true
         },
@@ -27463,6 +28787,42 @@
         },
         {
           "type": "string",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "payload_pattern",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "variant": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "state_variant",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "borrow",
           "named": true
         }
       ]
@@ -27630,6 +28990,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -27827,6 +29195,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -27934,6 +29310,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -28126,6 +29506,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -28403,6 +29791,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -28446,6 +29842,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -28619,6 +30019,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -28703,6 +30111,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -28835,6 +30247,45 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "place_expression",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "field_identifier",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "place_type",
+    "named": true,
+    "fields": {
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -29071,6 +30522,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29265,6 +30724,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29372,6 +30839,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -29564,6 +31035,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -29841,6 +31320,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29884,6 +31371,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -30057,6 +31548,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -30096,6 +31595,86 @@
     "type": "primitive_type",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "private_declaration",
+    "named": true,
+    "fields": {
+      "declaration": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "derive_declaration",
+            "named": true
+          },
+          {
+            "type": "enum_declaration",
+            "named": true
+          },
+          {
+            "type": "event_declaration",
+            "named": true
+          },
+          {
+            "type": "function_declaration",
+            "named": true
+          },
+          {
+            "type": "global_declaration",
+            "named": true
+          },
+          {
+            "type": "machine_declaration",
+            "named": true
+          },
+          {
+            "type": "mesh_declaration",
+            "named": true
+          },
+          {
+            "type": "phase_declaration",
+            "named": true
+          },
+          {
+            "type": "prefab_declaration",
+            "named": true
+          },
+          {
+            "type": "query_declaration",
+            "named": true
+          },
+          {
+            "type": "relation_declaration",
+            "named": true
+          },
+          {
+            "type": "state_declaration",
+            "named": true
+          },
+          {
+            "type": "struct_declaration",
+            "named": true
+          },
+          {
+            "type": "surface_declaration",
+            "named": true
+          },
+          {
+            "type": "system_declaration",
+            "named": true
+          },
+          {
+            "type": "tag_declaration",
+            "named": true
+          },
+          {
+            "type": "track_declaration",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "projection_declaration",
@@ -30298,6 +31877,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -30492,6 +32079,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -30599,6 +32194,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -30791,6 +32390,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -31068,6 +32675,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31111,6 +32726,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -31281,6 +32900,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -31520,6 +33147,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31714,6 +33349,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31821,6 +33464,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -32013,6 +33660,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -32290,6 +33945,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -32333,6 +33996,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -32506,6 +34173,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -32604,6 +34279,10 @@
       "types": [
         {
           "type": "borrow",
+          "named": true
+        },
+        {
+          "type": "state_path",
           "named": true
         },
         {
@@ -32793,6 +34472,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -32987,6 +34674,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33094,6 +34789,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -33286,6 +34985,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -33553,6 +35260,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33596,6 +35311,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -33769,6 +35488,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33860,6 +35587,10 @@
           "named": true
         },
         {
+          "type": "place_expression",
+          "named": true
+        },
+        {
           "type": "record_expression",
           "named": true
         },
@@ -33900,6 +35631,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "state_path",
+            "named": true
+          },
           {
             "type": "type_identifier",
             "named": true
@@ -34073,6 +35808,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -34267,6 +36010,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -34374,6 +36125,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -34566,6 +36321,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -34833,6 +36596,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -34876,6 +36647,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -35046,6 +36821,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -35290,6 +37073,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -35484,6 +37275,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -35591,6 +37390,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -35783,6 +37586,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -36050,6 +37861,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36093,6 +37912,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -36266,6 +38089,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36350,6 +38181,10 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "place_expression",
           "named": true
         },
         {
@@ -36449,6 +38284,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -36667,6 +38506,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -36761,6 +38604,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -36852,6 +38699,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -36974,6 +38825,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -37461,6 +39316,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -37655,6 +39518,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -37762,6 +39633,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -37954,6 +39829,14 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -38231,6 +40114,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38425,6 +40316,14 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38468,6 +40367,10 @@
           },
           {
             "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
             "named": true
           },
           {
@@ -38641,6 +40544,1485 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "timer_declaration",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "delay": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      },
+      "state": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "state_path",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "condition",
+          "named": true
+        },
+        {
+          "type": "hook_names",
+          "named": true
+        },
+        {
+          "type": "order",
+          "named": true
+        },
+        {
+          "type": "phase_clause",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "track_declaration",
+    "named": true,
+    "fields": {
+      "cycle": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "track_key",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "track_ease",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "track_key",
+    "named": true,
+    "fields": {
+      "argument": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "default": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "ease": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "track_ease",
+            "named": true
+          }
+        ]
+      },
+      "index": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      },
+      "key": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "left": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "operator": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "right": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "time": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38680,6 +42062,1208 @@
     "type": "transition_statement",
     "named": true,
     "fields": {
+      "argument": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "default": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "entity": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "fields": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "record",
+            "named": true
+          }
+        ]
+      },
+      "index": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      },
+      "key": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "left": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "operator": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
+      "right": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
+          }
+        ]
+      },
       "state": {
         "multiple": false,
         "required": true,
@@ -38687,6 +43271,234 @@
           {
             "type": "state_path",
             "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "!",
+            "named": false
+          },
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "%",
+            "named": false
+          },
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "&&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "/",
+            "named": false
+          },
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": "<=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": ">=",
+            "named": false
+          },
+          {
+            "type": "??",
+            "named": false
+          },
+          {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
+            "type": "access_expression",
+            "named": true
+          },
+          {
+            "type": "array_expression",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "as",
+            "named": false
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "buffer_type",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "cast_expression",
+            "named": true
+          },
+          {
+            "type": "changed_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "default_expression",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "mesh_variant",
+            "named": true
+          },
+          {
+            "type": "mut",
+            "named": false
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "pair",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
+            "named": true
+          },
+          {
+            "type": "place_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "record_expression",
+            "named": true
+          },
+          {
+            "type": "search_expression",
+            "named": true
+          },
+          {
+            "type": "spawn_expression",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "||",
+            "named": false
           }
         ]
       }
@@ -38770,6 +43582,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -38915,6 +43731,10 @@
             "named": true
           },
           {
+            "type": "place_expression",
+            "named": true
+          },
+          {
             "type": "search_expression",
             "named": true
           },
@@ -39022,6 +43842,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -39175,6 +43999,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "place_expression",
             "named": true
           },
           {
@@ -39411,6 +44239,10 @@
     "named": false
   },
   {
+    "type": "cycle",
+    "named": false
+  },
+  {
     "type": "derive",
     "named": false
   },
@@ -39424,6 +44256,10 @@
   },
   {
     "type": "duration",
+    "named": false
+  },
+  {
+    "type": "ease",
     "named": false
   },
   {
@@ -39556,6 +44392,10 @@
     "named": false
   },
   {
+    "type": "machine",
+    "named": false
+  },
+  {
     "type": "match",
     "named": false
   },
@@ -39596,7 +44436,15 @@
     "named": true
   },
   {
+    "type": "place",
+    "named": false
+  },
+  {
     "type": "prefab",
+    "named": false
+  },
+  {
+    "type": "private",
     "named": false
   },
   {
@@ -39673,6 +44521,10 @@
   },
   {
     "type": "tag",
+    "named": false
+  },
+  {
+    "type": "track",
     "named": false
   },
   {

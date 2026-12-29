@@ -118,6 +118,12 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 - Searches: `if let id, &mut q = first Tills where q.open by distance(q.at, here) { ... }`, `any Q where ...`, `count for t: Tower, (ChildOf, = home)`. Never keep a `mut best`.
 - Optional access: `if let q = e[Till] && q.open { ... }`, `let q = e[Till] else { return; };`, `e.has(Tag)`, `e[Till].lane ?? 0`.
 - `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
+- What an entity is doing is a `machine Trip { Home, Waiting(till: entity), Eating(table: entity) }`, never an enum beside `since`, `until` and handles that mean something in one stage only. `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
+- An effect that ends: `id.add(Slowed, {0.5}) for 2200ms when Game.Playing;`, `id.left(Slowed)`. No countdown field.
+- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. Never keep an edit counter beside it. `list.sort_by(-score)`, `open.push_min(Step {cost, cell}, cost)`, `open.pop_min(cost)`.
+- A motion that repeats: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
+- One function for several settings: pass `place Design.gap` to a parameter `s: place f32`, use `s.value`. No enum with a getter and a setter.
+- In a library, write `private` before everything that other files must not use.
 - UI: `shown: bind cond` hides a node and frees its place.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
 - `despawn id;` detaches children. Use `despawn_tree(id);` from `use ui;` for a subtree.
@@ -130,6 +136,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 | Need | Use |
 | --- | --- |
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
+| Named actions, several keys for one, rebinding | `use input;`: `const JUMP = Action {Key.Space, Key.Enter};`, `pressed(JUMP)`, `axis(ARROWS_OR_WASD)` |
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
 | "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |

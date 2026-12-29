@@ -722,6 +722,7 @@ impl Gen<'_> {
         self.profile_function = prev_profile;
 
         self.mark_parallel_meshes(&body_blocks);
+        self.mark_parallel_tables(&body_blocks);
         // Invalidate once on the dispatcher, never concurrently per row.
         for id in &ploop.writes {
             self.invalidate_table(*id);
@@ -1335,6 +1336,9 @@ impl Gen<'_> {
                 self.u8(0)
             }
         };
+        if op.writes() && self.module.host.writes.contains_key(&base.0) {
+            self.store_signals(base.0, buffer, true, span);
+        }
         self.put(out, value);
     }
 

@@ -13,7 +13,7 @@ fn curve_slope(c: &Curve, i: u32) -> f32 {
     let b = curve_run(&c, i);
     return if a * b <= 0 { 0 } else { 2 * a * b / (a + b) };
 }
-fn curve_run(c: &Curve, i: u32) -> f32 {
+private fn curve_run(c: &Curve, i: u32) -> f32 {
     return (c.points[i + 1].y - c.points[i].y) / max(c.points[i + 1].x - c.points[i].x, 0.000001);
 }
 

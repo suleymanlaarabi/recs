@@ -1,12 +1,17 @@
 mod decl;
 mod expr;
+mod machine;
 mod optional;
+mod order;
+mod place;
+mod private;
 mod persist;
 mod scene;
 
 pub use scene::{Alias as SceneAlias, Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
 mod surface;
+mod track;
 mod tween;
 
 use crate::hash::HashMap;
@@ -21,6 +26,7 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run_files(source, false);
     parser.append_engine();
     parser.expand_optional();
+    parser.expand_machines();
     parser.expand_scenes();
     finish(parser)
 }
@@ -45,6 +51,7 @@ pub(crate) fn parse_selected<'a>(
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
         parser.expand_optional();
+        parser.expand_machines();
     parser.expand_scenes();
         if parser.ast.expanded_ranges.is_empty() && parser.new_splits.is_empty() {
             return finish(parser);
@@ -73,6 +80,7 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let source_count = parser.ast.declarations.len();
     parser.append_engine();
     parser.expand_optional();
+    parser.expand_machines();
     let original_scenes = parser.expand_scenes();
     parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
     (parser.ast, parser.diagnostics.finish())
@@ -97,6 +105,7 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
     };
     let mut parser = Parser::new(source, Lexer::range(source, 0, end(1)));
     parser.partial = partial;
+    parser.find_privates();
     parser.imports_end = source.files.first().map_or(0, |file| file.imports_end);
     parser.declarations();
     for (index, file) in source.files.iter().enumerate().skip(1) {
@@ -108,6 +117,7 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         parser.imports_end = file.imports_end;
         parser.declarations();
     }
+    parser.expand_places();
     parser.expand_persist();
     parser
 }
@@ -122,6 +132,8 @@ impl TokenStream for Lexer<'_> {
         Lexer::next(self, diagnostics)
     }
 }
+
+pub(crate) use place::PlaceType;
 
 type Parsed<T> = Result<T, Failed>;
 
@@ -154,6 +166,14 @@ struct Parser<'a, T> {
     synthetic: Option<Span>,
     tracks: Vec<tween::Target>,
     readers: Vec<optional::Reader>,
+    places: place::Places,
+    /// The functions of `track.ecs`, once a track needs them.
+    curves: Vec<Symbol>,
+    /// The private names of each file, by their text.
+    privates: HashMap<&'a str, Vec<private::Private>>,
+    /// The condition being read belongs to a system that runs per row.
+    watches_row: bool,
+    machines: machine::Machines,
     scenes: scene::Scenes,
     /// Meshes already built from this source, kept when it is parsed again.
     built: Vec<std::rc::Rc<crate::geometry::Custom>>,
@@ -189,6 +209,11 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             synthetic: None,
             tracks: Vec::new(),
             readers: Vec::new(),
+            places: Default::default(),
+            curves: Vec::new(),
+            privates: HashMap::default(),
+            watches_row: false,
+            machines: Default::default(),
             scenes: scene::Scenes::default(),
             built: Vec::new(),
         }
@@ -199,6 +224,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         let mut local_ui = None;
         while !self.at(Kind::Eof) {
             let start = self.current.start;
+            if self.private_word().is_err() {
+                self.recover_declaration();
+                continue;
+            }
             if self.at(Kind::Name)
                 && matches!(self.next.kind, Kind::Name | Kind::Quote)
                 && &self.source[self.current.span(self.file).range()] == "use"
@@ -220,6 +249,25 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 match self.scene_group() {
                     Ok(group) => self.scenes.groups.push(group),
                     Err(_) => self.recover_declaration(),
+                }
+            } else if self.at(Kind::After) {
+                if self.machine_timer().is_err() {
+                    self.recover_declaration();
+                }
+            } else if self.at(Kind::On)
+                && matches!(self.next.kind, Kind::Enter | Kind::Exit)
+                && [Kind::Name, Kind::Dot, Kind::Name, Kind::LParen]
+                    .into_iter()
+                    .enumerate()
+                    .all(|(index, kind)| self.ahead(index + 2) == kind)
+            {
+                self.bump();
+                let entering = self.bump().kind == Kind::Enter;
+                let hook = self
+                    .state_variant()
+                    .and_then(|(machine, variant)| self.machine_hook(machine, variant, entering));
+                if hook.is_err() {
+                    self.recover_declaration();
                 }
             } else if let Ok(kind) = self.declaration() {
                 let span = self.span_from(start);
@@ -437,6 +485,11 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     pub(super) fn intern(&mut self, token: Token) -> Name {
         let span = token.span(self.file);
         let text = &self.source[span.range()];
+        if !self.privates.is_empty()
+            && let Some(symbol) = self.private_symbol(text, span)
+        {
+            return Name { symbol, span };
+        }
         let symbol = *self.symbols.entry(text).or_insert_with_key(|_| {
             let symbol = Symbol::from_index(self.ast.symbols.len());
             self.ast.symbols.push(span);
@@ -471,7 +524,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             Kind::Mut => true,
             Kind::Name => {
                 matches!(self.next.kind, Kind::LBrace | Kind::Colon)
-                    || (self.word("mesh") || self.word("surface")) && self.next.kind == Kind::Name
+                    || (self.word("mesh") || self.word("surface") || self.word("machine") || self.word("track")) && self.next.kind == Kind::Name
             }
             kind => declaration_keyword(kind),
         }

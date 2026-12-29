@@ -5,18 +5,19 @@ use "./pedestrian_motion.ecs";
 // These are the tangent points of the two 3.2 m driveway turns.
 const DRIVE_IN: f32 = 16-4.85;
 const DRIVE_OUT: f32 = 16+4.85;
-enum ParkingStage { Road, Enter, Shop, Ready, Reverse, Yield, Merge }
+// A visitor can start inside the driveway, `skip` seconds after its entry.
+machine Parking { Road, Enter(skip: f32 = 0), Shop, Ready, Reverse, Yield, Merge }
 struct ParkingLot(road: entity = road_end, busy: entity = road_end, cars: [entity;2] = [road_end;2])
-struct ParkingTrip(shop: entity, bay: u32, stage: ParkingStage = ParkingStage.Road, since: f64 = 0)
+struct ParkingTrip(shop: entity, bay: u32)
 struct Visitor(bay: u32)
-query ParkingCars(id: entity, trip: ParkingTrip, t: Travel, lamps: Lamps, door: Signal)
+query ParkingCars(id: entity, trip: ParkingTrip, stage: Parking, t: Travel, lamps: Lamps, door: Signal)
 query ParkingStarts(id: entity, trip: ParkingTrip, t: Travel, v: Driver, rear: Rear)
 tag Parked()
 
 system ConnectParking in Startup after ConnectRoads {
     // Reserve the front of the southbound queue before general dispatch.
     // The other customer starts inside the driveway, clear of the street.
-    for id, &mut trip, &mut t, &mut v, &mut rear in ParkingStarts {
+    for id, trip, &mut t, &mut v, &mut rear in ParkingStarts {
         if let lot, district = trip.shop[ParkingLot,District] {
             lot.road = road_at(district.city,6,12,Dir.West);
             lot.cars[trip.bay] = id;
@@ -24,8 +25,7 @@ system ConnectParking in Startup after ConnectRoads {
             v.reaction = 5;
             if trip.bay == 0 {
                 lot.busy = id;
-                trip.stage = ParkingStage.Enter;
-                trip.since = -4;
+                transition id -> Parking.Enter {4};
             } else {
                 t.road = road_at(district.city,6,11,Dir.South);
                 t.s = 22;
@@ -44,65 +44,64 @@ inline fn door_open(t: f32) -> f32 { return pulse(0.25,1.04,2.36,3.01,t); }
 // separate bay and releases the aisle for the entire shopping trip.
 system SwitchParkingFleet when changed cars_enabled before Drive {
     for &mut p: Transform3d, Parked { p.scale = if cars_enabled { Vec3 {1,1,1} } else { Vec3 {} }; }
-    for &mut trip: ParkingTrip, &mut t: Travel, v: Driver, &mut rear: Rear,
+    for id: entity, trip: ParkingTrip, &mut t: Travel, v: Driver, &mut rear: Rear,
         &mut lamps: Lamps, &mut door: Signal, &mut p: Transform3d {
         p.scale = if cars_enabled { Vec3 {1,1,1} } else { Vec3 {} };
         if cars_enabled { continue; }
-        if let lot = trip.shop[ParkingLot] {
-            if trip.stage == ParkingStage.Merge {
-                if let lane = lot.road[RoadLane] { lane.pending = 0; }
-            }
-            lot.busy = road_end;
-        }
+        if let lot = trip.shop[ParkingLot] { lot.busy = road_end; }
         detach_driver(&mut t, &v, &mut rear);
-        trip.stage = ParkingStage.Ready;
-        trip.since = traffic_clock;
+        transition id -> Parking.Ready;
         door.value = 0;
         lamps = Lamps {};
     }
 }
 
+// The lane that a merging car reserves is free again.
+on exit Parking.Merge(id) {
+    if let trip = id[ParkingTrip] && let lot = trip.shop[ParkingLot] && let lane = lot.road[RoadLane] { lane.pending = 0; }
+}
+
 system ManageParking every DRIVE_PERIOD when cars_enabled after Drive {
-    for id, &mut trip, &mut t, &mut lamps, &mut door in ParkingCars {
+    for id, trip, stage, &mut t, &mut lamps, &mut door in ParkingCars {
         if let lot = trip.shop[ParkingLot] {
-            let age = (traffic_clock-trip.since) as f32;
-            let stage = trip.stage;
+            let age = stage.age.seconds() as f32;
             match stage {
                 Road => {
                     if t.road == lot.road && t.s >= DRIVE_IN && t.s < DRIVE_IN+0.14
                        && lot.busy == road_end && t.leader == road_end {
                         lot.busy = id;
-                        trip.stage = ParkingStage.Enter;
+                        transition id -> Parking.Enter {};
                         t.s = DRIVE_IN;
                         t.speed = 0;
                         t.accel = 0;
                         lamps.blink = 1;
                     }
                 }
-                Enter => {
+                Enter(e) => {
+                    let age = age+e.skip;
                     // Keep the rear in the road queue until the whole car
                     // clears the kerb. Drive publishes the transfer next tick.
                     if age >= 2.85 { t.road = road_end; lamps.blink = 0; }
                     if age >= 10 {
-                        trip.stage = ParkingStage.Shop;
+                        transition id -> Parking.Shop;
                         lot.busy = road_end;
                         lamps.brake = true;
                     }
                 }
                 Shop => {
                     door.value = max(door_open(age),door_open(VISIT_TIME-age));
-                    if age >= VISIT_TIME { trip.stage = ParkingStage.Ready; }
+                    if age >= VISIT_TIME { transition id -> Parking.Ready; }
                 }
                 Ready => {
                     if lot.busy == road_end {
                         lot.busy = id;
-                        trip.stage = ParkingStage.Reverse;
+                        transition id -> Parking.Reverse;
                         lamps.brake = false;
                     }
                 }
                 Reverse => {
                     if age >= 10 {
-                        trip.stage = ParkingStage.Yield;
+                        transition id -> Parking.Yield;
                         lamps.blink = 1;
                         lamps.brake = true;
                     }
@@ -113,24 +112,22 @@ system ManageParking every DRIVE_PERIOD when cars_enabled after Drive {
                         // including vehicles already committed upstream.
                         if lane.tail == road_end && lane.pending < 0.001 {
                             lane.pending = lane.length;
-                            trip.stage = ParkingStage.Merge;
+                            transition id -> Parking.Merge;
                             lamps.brake = false;
                         }
                     }
                 }
                 Merge => {
                     if age >= 3.4 {
-                        if let lane = lot.road[RoadLane] { lane.pending = 0; }
                         t.road = lot.road;
                         t.s = DRIVE_OUT;
                         t.speed = 1.65;
                         t.leader = road_end;
-                        trip.stage = ParkingStage.Road;
+                        transition id -> Parking.Road;
                         lot.busy = road_end;
                     }
                 }
             }
-            if trip.stage != stage { trip.since = traffic_clock; }
         }
     }
 }
@@ -145,10 +142,11 @@ fn aisle(start: f32, end: f32, z: f32, length: f32, u: f32, yaw: f32) -> DrivePo
     return DrivePose {start+dx*shape(Curve.Smooth,u),z+u*length,
                       yaw-atan2(dx*6*u*(1-u)/length,1)};
 }
-fn parking_pose(stage: ParkingStage, side: f32, t: f32) -> DrivePose {
+fn parking_pose(stage: Parking, side: f32, t: f32) -> DrivePose {
     let nose = (1-side)*90deg;
     match stage {
-        Enter => {
+        Enter(e) => {
+            let t = t+e.skip;
             if t < 2.3 {
                 let a = 90deg*t/2.3;
                 let sc = sin_cos(a);
@@ -191,10 +189,10 @@ fn parking_pose(stage: ParkingStage, side: f32, t: f32) -> DrivePose {
 }
 
 system PlaceParking in Animate when cars_enabled after PlaceVehicles {
-    for trip: ParkingTrip, &mut p: Transform3d {
-        if trip.stage == ParkingStage.Road { continue; }
-        let age = (time.elapsed.seconds()-trip.since) as f32;
-        let pose = parking_pose(trip.stage,bay_side(trip.bay),age);
+    for trip: ParkingTrip, stage: Parking, &mut p: Transform3d {
+        if stage == Parking.Road { continue; }
+        let age = stage.age.seconds() as f32;
+        let pose = parking_pose(stage,bay_side(trip.bay),age);
         p.position = Vec3 {pose.x,0.043-0.127*smoothstep(27.4,29.61,pose.z),176+pose.z};
         p.rotation = rotation_y(pose.yaw);
     }
@@ -204,10 +202,10 @@ system PlaceParking in Animate when cars_enabled after PlaceVehicles {
 // trip retraces the same path after collecting the order at the counter.
 system PlaceVisitors in Animate after PlacePedestrians {
     for v: Visitor, &mut p: Transform3d, &mut g: Gesture, &mut bag: Signal, lot: ParkingLot of ChildOf {
-        if let trip = lot.cars[v.bay][ParkingTrip] {
-            let age = (time.elapsed.seconds()-trip.since) as f32;
+        if let stage = lot.cars[v.bay][Parking] {
+            let age = stage.age.seconds() as f32;
             let t = min(age,VISIT_TIME-age);
-            if !pedestrians_enabled || !cars_enabled || trip.stage != ParkingStage.Shop || t < 0.94 {
+            if !pedestrians_enabled || !cars_enabled || stage != Parking.Shop || t < 0.94 {
                 p.scale = Vec3 {};
                 g.refresh = false;
                 continue;
@@ -262,6 +260,7 @@ prefab LotVisitor(const look: Look,bay: u32) : Person(look: look) {
 
 prefab VisitorCar(shop: entity,bay: u32,paint: Color) : Vehicle(size: 3.04,cruise: 6.1,power: 1.75) {
     ParkingTrip: {shop,bay}
+    Parking: Road
     BodySize: {3.04,1.3}
     Signal
     Cube { position: {0,0.31,0} scale: {2.98,0.18,1.27} color: #293644 }

@@ -11,7 +11,7 @@ struct Travel(road: entity, leader: entity, next: entity, lock: entity,
 struct Rear(road: entity, s: f32 = 0, speed: f32 = 0)
 struct Lamps(brake: bool = false, blink: i32 = 0)
 query Departures(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service, start: ?Departure, region: District of ChildOf)
-query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service, trip: ?ParkingTrip)
+query Drivers(t: Travel, v: Driver, lamps: Lamps, service: ?Service, trip: ?ParkingTrip, stage: ?Parking)
 query Transfers(id: entity, t: Travel, v: Driver, rear: Rear, service: ?Service)
 
 prefab Vehicle(size: f32, cruise: f32, power: f32) : Spatial {
@@ -329,10 +329,10 @@ system Drive every DRIVE_PERIOD {
         update_signals(second);
         next_signal = second + 1;
     }
-    for &mut t, v, &mut lamps, &mut service, trip in Drivers {
+    for &mut t, v, &mut lamps, &mut service, trip, stage in Drivers {
         if t.road == road_end { continue; }
-        if let visit = trip {
-            if visit.stage != ParkingStage.Road { continue; }
+        if let visit = stage {
+            if visit != Parking.Road { continue; }
         }
         if let lane, seg, signal = t.road[RoadLane, Segment, Signal] {
             let d = seg.dir;

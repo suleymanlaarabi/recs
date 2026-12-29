@@ -2,7 +2,7 @@ event Hit(target: entity, amount: u32, piercing: bool)
 event EnemyKilled(target: entity)
 event EnemyEscaped(target: entity)
 
-system Regenerate in Battle when Game.Playing after Wake {
+system Regenerate in Battle when Game.Playing after TickPoison {
     for &mut h: Health, &mut r: Regeneration {
         r.ticks += 1;
         if r.ticks == 10 {

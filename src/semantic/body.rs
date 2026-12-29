@@ -291,7 +291,7 @@ impl Checker<'_, '_> {
         entity_dispatch: bool,
         after: FlowId,
     ) -> Flow {
-        let value = self.owned(scrutinee, None, false);
+        let value = self.scrutinee(scrutinee);
         let ty = self.get(value).ty;
         self.scope.enter();
         let local = self.bind(
@@ -360,6 +360,26 @@ impl Checker<'_, '_> {
         self.patch(next, Flow::Jump(exit));
         self.scope.leave();
         Flow::Bind(local, value, first)
+    }
+
+    /// The value that the arms test. A machine gives its variant.
+    pub(super) fn scrutinee(&mut self, id: ExprId) -> ValueId {
+        if let Some(Type::Record(owner)) = self.place_type(id)
+            && let Some(state) = self.ast.machine_state
+            && let Some(&index) = self.members.get(&(owner, state))
+        {
+            let base = self.expression(id, None);
+            self.readable(base);
+            let span = self.get(base).span;
+            let ty = self.hir.fields[index as usize].ty;
+            let mutable = false;
+            let place = Place::Addressable {
+                mutable,
+                alias: false,
+            };
+            return self.value(span, ty, place, Operation::Field(base, FieldId(index)));
+        }
+        self.owned(id, None, false)
     }
 
     /// Resolve the patterns of each arm against the scrutinee type. Report
@@ -472,6 +492,47 @@ impl Checker<'_, '_> {
 
     /// `place += value` on a struct calls its `+` operator. The place is a
     /// path without effects, so reading it again observes the same value.
+    /// `s.value = x` where `s` is a `place T` calls the function that writes it.
+    fn assign_place(
+        &mut self,
+        span: Span,
+        target: ExprId,
+        op: Assign,
+        value: ExprId,
+        after: FlowId,
+    ) -> Option<Flow> {
+        let Expr::Member { base, field } = self.ast.expression(target).kind else {
+            return None;
+        };
+        if self.ast.places.is_empty() || self.spelling(field) != "value" {
+            return None;
+        }
+        let place = self.expression(base, None);
+        let ty = self.place_functions(self.get(place).ty)?;
+        let (get, set) = (self.find(ty.get)?, self.find(ty.set)?);
+        let element = self.result(get);
+        let value = if matches!(op, Assign::Set) {
+            self.owned(value, Some(element), true)
+        } else {
+            if !self.pure_place(base) {
+                self.error("E344", span, "a compound update needs a place in a plain variable or field");
+            }
+            let current = self.expression(target, None);
+            let binary = update_operator(op);
+            if matches!(element, Type::Record(_)) {
+                self.binary_operator(span, binary, current, value, None)
+            } else {
+                if !(if op.is_bitwise() { element.is_integer() } else { element.is_numeric() }) {
+                    self.error("E305", span, "this type has no such compound assignment");
+                }
+                let value = self.owned(value, Some(element), true);
+                self.value(span, element, Place::Owned, Operation::Binary(binary, current, value))
+            }
+        };
+        let call = self.call_operator(span, set, &[place, value]);
+        Some(Flow::Evaluate(call, after))
+    }
+
     fn record_update(
         &mut self,
         span: Span,
@@ -488,19 +549,7 @@ impl Checker<'_, '_> {
                 "a compound struct update needs a plain variable, field or global",
             );
         }
-        let binary = match op {
-            Assign::Add => Binary::Add,
-            Assign::Subtract => Binary::Subtract,
-            Assign::Multiply => Binary::Multiply,
-            Assign::Divide => Binary::Divide,
-            Assign::Remainder => Binary::Remainder,
-            Assign::BitAnd => Binary::BitAnd,
-            Assign::BitOr => Binary::BitOr,
-            Assign::BitXor => Binary::BitXor,
-            Assign::Shl => Binary::Shl,
-            Assign::Shr => Binary::Shr,
-            Assign::Set => unreachable!(),
-        };
+        let binary = update_operator(op);
         let current = self.expression(place, None);
         let result = self.binary_operator(span, binary, current, value, None);
         let (ty, actual) = (self.get(target).ty, self.get(result));
@@ -875,6 +924,13 @@ impl Checker<'_, '_> {
                 op,
                 value,
             } => {
+                if let Some(flow) = self.assign_place(span, place, op, value, after) {
+                    self.patch(at, flow);
+                    if scoped {
+                        self.scope.leave();
+                    }
+                    return;
+                }
                 let target = self.expression(place, None);
                 self.writable(target);
                 let ty = self.get(target).ty;
@@ -920,7 +976,7 @@ impl Checker<'_, '_> {
                 let yes = self.flow(span, Flow::End);
                 let no = alternative.map_or(after, |_| self.flow(span, Flow::End));
                 let branch = match condition {
-                    Condition::First { .. } | Condition::Chain(_) => {
+                    Condition::First { .. } | Condition::Chain(_) | Condition::View { .. } => {
                         self.scope.enter();
                         let outer = self.scope.changes.len();
                         let start = self.flow(span, Flow::End);
@@ -1432,5 +1488,22 @@ impl Checker<'_, '_> {
             matches!(kind, Decl::State { .. })
         })?;
         self.variant(state, variant).map(|index| (state, index))
+    }
+}
+
+/// The operator of `a op= b`.
+fn update_operator(op: Assign) -> Binary {
+    match op {
+        Assign::Add => Binary::Add,
+        Assign::Subtract => Binary::Subtract,
+        Assign::Multiply => Binary::Multiply,
+        Assign::Divide => Binary::Divide,
+        Assign::Remainder => Binary::Remainder,
+        Assign::BitAnd => Binary::BitAnd,
+        Assign::BitOr => Binary::BitOr,
+        Assign::BitXor => Binary::BitXor,
+        Assign::Shl => Binary::Shl,
+        Assign::Shr => Binary::Shr,
+        Assign::Set => unreachable!(),
     }
 }

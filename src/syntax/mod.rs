@@ -5,7 +5,7 @@ mod parser;
 
 pub use lexer::{Import, Kind as TokenKind, Token, imports, token_iter, tokens};
 pub(crate) use lexer::{escape, is_name};
-pub(crate) use parser::parse_selected;
+pub(crate) use parser::{PlaceType, parse_selected};
 pub use parser::{Scene, SceneAlias, SceneItem, SceneIteration, Scenes, parse, parse_compact, parse_partial};
 
 /// Source for the public built-in engine declarations.

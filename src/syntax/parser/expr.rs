@@ -89,6 +89,7 @@ impl<T: TokenStream> Parser<'_, T> {
     /// `first Query where condition by key`, or terms after `for`.
     fn search(&mut self, kind: SearchKind) -> Parsed<Expr> {
         self.bump();
+        let mark = self.tags();
         let (query, terms) = if self.eat(Kind::For) {
             let terms = self.pending(
                 |ast| &mut ast.terms,
@@ -108,6 +109,7 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             (Some(self.name()?), List::default())
         };
+        let from = self.ast.expressions.len();
         let filter = self.where_clause()?;
         let key = if self.word("by") {
             if kind != SearchKind::First {
@@ -122,7 +124,10 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             None
         };
+        let tags = self.take_tags(mark);
+        let filter = self.tag_filter(&tags, from, filter);
         let index = self.ast.searches.len() as u32;
+        self.search_tags(index, tags);
         self.ast.searches.push(Search {
             kind,
             query,
@@ -219,7 +224,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let base = self.primary(context)?;
-                return self.postfix(start, base, false);
+                return self.postfix(start, base, false, context.record);
             }
         };
         self.bump();
@@ -243,7 +248,9 @@ impl<T: TokenStream> Parser<'_, T> {
             let search = self.search(kind)?;
             return Ok(self.expression_node(start, search));
         }
+        let placed = self.place_word();
         let kind = match self.current.kind {
+            Kind::Name if placed => self.place_value(start)?,
             Kind::Name => {
                 let name = self.name()?;
                 if context.record && self.at(Kind::LBrace) {
@@ -394,10 +401,16 @@ impl<T: TokenStream> Parser<'_, T> {
             changed: false,
             pipe: true,
         })?;
-        self.postfix(start, base, true)
+        self.postfix(start, base, true, false)
     }
 
-    fn postfix(&mut self, start: u32, mut base: ExprId, group: bool) -> Parsed<ExprId> {
+    fn postfix(
+        &mut self,
+        start: u32,
+        mut base: ExprId,
+        group: bool,
+        record: bool,
+    ) -> Parsed<ExprId> {
         loop {
             let kind = match self.current.kind {
                 Kind::Dot if self.next.kind != Kind::Dot => {
@@ -451,6 +464,12 @@ impl<T: TokenStream> Parser<'_, T> {
             };
             base = self.expression_node(start, kind);
             base = self.presence_call(start, base);
+            if record
+                && self.at(Kind::LBrace)
+                && let Some(value) = self.variant_record(start, base)?
+            {
+                return Ok(value);
+            }
         }
     }
 
@@ -587,9 +606,21 @@ impl<T: TokenStream> Parser<'_, T> {
         let start = self.current.start;
         let name = self.name()?;
         let mut base = self.expression_node(start, Expr::Name(name));
+        let mut last = None;
         while self.eat(Kind::Dot) {
             let field = self.name()?;
+            last = Some(field);
             base = self.expression_node(start, Expr::Member { base, field });
+        }
+        // The number of elements is a value of its own: equal means no change.
+        if !self.partial && !self.watches_row && last.is_some_and(|field| self.is(field, "count")) {
+            let span = self.span_from(start);
+            let name = self.fresh(span);
+            self.ast.declarations.push(Node {
+                span,
+                kind: Decl::Derive { name, value: base },
+            });
+            return Ok(self.expression_node(start, Expr::Name(name)));
         }
         Ok(base)
     }

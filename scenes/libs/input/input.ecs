@@ -1,0 +1,56 @@
+use engine;
+
+// Up to four keys for one thing that the player does. The keys name the action:
+// two actions with the same keys are the same one.
+struct Action(key: u16 = 0, second: u16 = 0, third: u16 = 0, fourth: u16 = 0)
+// Four directions, for a move on a plane.
+struct Stick(left: Action, right: Action, down: Action, up: Action)
+
+// The actions that the player gave another key.
+struct Rebound(action: Action, key: u16)
+mut rebound: Buffer<Rebound> = [];
+
+private fn current(a: Action) -> Action {
+    for r in rebound { if r.action == a { return Action {r.key}; } }
+    return a;
+}
+// The first key of an action, to show it to the player.
+fn key_of(a: Action) -> u16 { return current(a).key; }
+// Another key for an action. It replaces all the keys of the action.
+fn rebind(a: Action, key: u16) {
+    for &mut r in rebound { if r.action == a { r.key = key; return; } }
+    rebound.push(Rebound {a, key});
+}
+fn reset_keys() { rebound.clear(); }
+// The key that goes down in this frame, or zero: for a screen that asks for a key.
+fn any_key() -> u16 {
+    for key in 4..232 { if key_pressed(key as u16) { return key as u16; } }
+    return 0;
+}
+
+fn held(a: Action) -> bool {
+    let k = current(a);
+    return key_down(k.key) || k.second != 0 && key_down(k.second) || k.third != 0 && key_down(k.third) || k.fourth != 0 && key_down(k.fourth);
+}
+fn pressed(a: Action) -> bool {
+    let k = current(a);
+    return key_pressed(k.key) || k.second != 0 && key_pressed(k.second) || k.third != 0 && key_pressed(k.third) || k.fourth != 0 && key_pressed(k.fourth);
+}
+fn released(a: Action) -> bool {
+    let k = current(a);
+    return key_released(k.key) || k.second != 0 && key_released(k.second) || k.third != 0 && key_released(k.third) || k.fourth != 0 && key_released(k.fourth);
+}
+// -1, 0 or 1 from two opposite actions.
+fn axis(minus: Action, plus: Action) -> f32 {
+    return (if held(plus) { 1.0 } else { 0.0 }) - (if held(minus) { 1.0 } else { 0.0 });
+}
+// The direction of a stick, at most one unit long.
+fn axis(s: Stick) -> Vec2 {
+    let v = Vec2 {axis(s.left, s.right), axis(s.down, s.up)};
+    return if v.x != 0 && v.y != 0 { v * 0.70710677 } else { v };
+}
+
+const ARROWS = Stick {Action {Key.Left}, Action {Key.Right}, Action {Key.Down}, Action {Key.Up}};
+// The keys around the left hand, on QWERTY and AZERTY keyboards alike: a key is a place.
+const WASD = Stick {Action {Key.A}, Action {Key.D}, Action {Key.S}, Action {Key.W}};
+const ARROWS_OR_WASD = Stick {Action {Key.Left, Key.A}, Action {Key.Right, Key.D}, Action {Key.Down, Key.S}, Action {Key.Up, Key.W}};

@@ -125,6 +125,7 @@ impl Collector<'_> {
                     "EaseIn",
                     "EaseOut",
                     "EaseInOut",
+                    "Smooth",
                     "Bounce",
                     "Elastic",
                     "Step",

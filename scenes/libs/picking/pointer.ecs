@@ -13,10 +13,10 @@ event PointerCancel(target: entity, window: entity, camera: entity, screen: Vec2
 
 struct PointerState(hover: RayHit, camera: entity, capture: RayHit, source: entity,
                     button: u16 = 0, origin: Vec2 = Vec2 {}, dragging: bool = false)
-query PointerWindows(id: entity, Window) {
+private query PointerWindows(id: entity, Window) {
     local state3d: PointerState = PointerState {RayHit {noPick,0},noPick,RayHit {noPick,0},noPick};
 }
-query PointerViews(win: entity, rect: (View, as cam))
+private query PointerViews(win: entity, rect: (View, as cam))
 
 fn pointerRay(pos: Vec2, size: WindowSize, rect: View, t: Transform3d, lens: Camera3d) -> RayHit {
     let w = size.pixel_width as f32;
@@ -90,7 +90,7 @@ fn pointerStep(win: entity, cam: entity, hit: RayHit, pos: Vec2, moved: bool, fo
     }
 }
 
-system PickPointer in Picking after IndexPicks {
+private system PickPointer in Picking after IndexPicks {
     if PointerEnter.subscribed || PointerLeave.subscribed || PointerMove.subscribed ||
         PointerDown.subscribed || PointerUp.subscribed || PointerClick.subscribed ||
         PointerDragStart.subscribed || PointerDrag.subscribed || PointerDragEnd.subscribed || PointerCancel.subscribed {

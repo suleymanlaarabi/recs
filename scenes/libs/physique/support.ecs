@@ -4,7 +4,7 @@
 // Unsupported or moving islands continue through the ordinary solver.
 mut phyNew = false;
 struct PhyLoad(above: u32 = 0, eligible: bool = false)
-mut phyQueue: Buffer<u32> = [];
+private mut phyQueue: Buffer<u32> = [];
 
 fn phyBalance() {
     let g = length(gravity);
@@ -65,16 +65,16 @@ fn phyBalance() {
     }
 }
 
-struct PhyPressure(base: f32 = 0, x: f32 = 0, y: f32 = 0, valid: bool = false)
-inline fn phyPressure(xx: f32, xy: f32, yy: f32, cx: f32, cy: f32, count: f32,
-                      weight: f32, mx: f32, my: f32) -> PhyPressure {
+private struct Pressure(base: f32 = 0, x: f32 = 0, y: f32 = 0, valid: bool = false)
+private inline fn phyPressure(xx: f32, xy: f32, yy: f32, cx: f32, cy: f32, count: f32,
+                      weight: f32, mx: f32, my: f32) -> Pressure {
     let det = xx*yy-xy*xy;
-    if weight <= 0 || det <= 0.000001*(xx+yy)*(xx+yy) { return PhyPressure {}; }
+    if weight <= 0 || det <= 0.000001*(xx+yy)*(xx+yy) { return Pressure {}; }
     let dx = mx-cx*weight;
     let dy = my-cy*weight;
     let x = (yy*dx-xy*dy)/det;
     let y = (xx*dy-xy*dx)/det;
-    return PhyPressure {weight/count-x*cx-y*cy,x,y,true};
+    return Pressure {weight/count-x*cx-y*cy,x,y,true};
 }
 
 // Both lever arms are frozen in the resting world frame. The sign follows
@@ -83,8 +83,8 @@ struct PhyState(count: u32 = 0, forward: bool = true, n: Vec3 = Vec3 {},
                 delta: Vec3 = Vec3 {}, points: [PhyCache; 4] = [PhyCache {}; 4])
 mut phyReference: Buffer<PhyState> = [];
 mut phyPending: Buffer<u32> = [];
-mut phyTrials: Buffer<PhyState> = [];
-mut phyTouched: Buffer<u32> = [];
+private mut trials: Buffer<PhyState> = [];
+private mut phyTouched: Buffer<u32> = [];
 mut phyGeneration: u64 = 0;
 mut phyVisits: u32 = 0;
 mut phyConstraints: u32 = 0;
@@ -92,12 +92,12 @@ mut phyConstraints: u32 = 0;
 // first gives every body all of its incoming loads in one visit. A plain
 // queue would test a low body again for each height that changed above it.
 // Leaves survive the row moves between an interrupted step and its repeat.
-struct PhyDrop(depth: f32, leaf: u32)
-mut phyWork: Buffer<PhyDrop> = [];
-inline fn phyAbove(a: PhyDrop, b: PhyDrop) -> bool {
+private struct PhyDrop(depth: f32, leaf: u32)
+private mut phyWork: Buffer<PhyDrop> = [];
+private inline fn phyAbove(a: PhyDrop, b: PhyDrop) -> bool {
     return a.depth < b.depth || (a.depth == b.depth && a.leaf < b.leaf);
 }
-fn phyTakeHighest() -> u32 {
+private fn takeHighest() -> u32 {
     let top = phyWork[0].leaf;
     let last = phyWork[phyWork.count-1];
     phyWork.truncate(phyWork.count-1);
@@ -114,31 +114,31 @@ fn phyTakeHighest() -> u32 {
     return top;
 }
 
-fn phyReadState(slot: u32) -> PhyState {
+private fn readState(slot: u32) -> PhyState {
     let pair = phyManifolds[slot].support;
     return PhyState {phyManifolds[slot].cached,pair.aRow == phyManifolds[slot].i,
         phyManifolds[slot].n,Bodies.previous[pair.aRow]-Bodies.previous[pair.bRow],phyManifolds[slot].cache};
 }
 fn phyStage(slot: u32, reaction: PhyState) {
     if phyPending[slot] == PHY_END {
-        phyPending[slot] = phyTrials.count;
-        phyTrials.push(reaction);
+        phyPending[slot] = trials.count;
+        trials.push(reaction);
         phyTouched.push(slot);
-    } else { phyTrials[phyPending[slot]] = reaction; }
+    } else { trials[phyPending[slot]] = reaction; }
 }
 fn phyFinishTrial(accept: bool) {
     mut k: u32 = 0;
     while k < phyTouched.count {
         let slot = phyTouched[k];
         if accept {
-            phyManifolds[slot].cached = phyTrials[k].count;
-            phyManifolds[slot].cache = phyTrials[k].points;
+            phyManifolds[slot].cached = trials[k].count;
+            phyManifolds[slot].cache = trials[k].points;
             phyManifolds[slot].prepared = false;
         }
         phyPending[slot] = PHY_END;
         k += 1;
     }
-    phyTrials.clear();
+    trials.clear();
     phyTouched.clear();
 }
 fn phyBeginWake() {
@@ -167,7 +167,7 @@ fn phyWake(i: u32) {
     phyInclude(i);
 }
 
-inline fn phyOther(slot: u32, i: u32) -> u32 {
+private inline fn phyOther(slot: u32, i: u32) -> u32 {
     return if phyManifolds[slot].i == i { phyManifolds[slot].j } else { phyManifolds[slot].i };
 }
 
@@ -195,8 +195,8 @@ inline fn phyReaction(i: u32, f: Vec3, t: Vec3) -> f32 {
     return dot(v,v)+dot(w,w)*dot(r,r);
 }
 
-struct PhyPatch(slot: u32, reaction: PhyState, released: u32 = 0)
-mut phyPatches: Buffer<PhyPatch> = [];
+private struct Patch(slot: u32, reaction: PhyState, released: u32 = 0)
+private mut phyPatches: Buffer<Patch> = [];
 fn phyCertify(i: u32, initial: bool) -> bool {
     let g = length(gravity);
     if g < 0.00001 { return false; }
@@ -237,7 +237,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
                 }
             }
             let pending = phyPending[slot];
-            let reaction = if pending == PHY_END { phyReadState(slot) } else { phyTrials[pending] };
+            let reaction = if pending == PHY_END { readState(slot) } else { trials[pending] };
             let load = phyWrench(reaction,phyManifolds[slot].i == i);
             force += load.v;
             torque += load.w;
@@ -263,7 +263,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
             count += 1;
             k += 1;
         }
-        phyPatches.push(PhyPatch {slot,patch});
+        phyPatches.push(Patch {slot,patch});
     }
     if count == 0 { return false; }
     center = center/count;
@@ -279,7 +279,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     // A sphere on a plane has a unique reaction through its center.
     // The wrench check below rejects any unbalanced rolling torque.
     let spherePoint = !initial && count == 1 && spatialShape(body.c) == SHAPE_SPHERE;
-    mut plane = if spherePoint { PhyPressure {weight,0,0,weight > 0} } else {
+    mut plane = if spherePoint { Pressure {weight,0,0,weight > 0} } else {
         phyPressure(xx,xy,yy,cx,cy,count,weight,dot(target,u),dot(target,v))
     };
     if !plane.valid { return false; }
@@ -400,7 +400,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
 // Within the retained compression and friction margins there is no
 // material redistribution. Sum against the same resting wrench every time,
 // including both old and new arms. A missing support bypasses this test.
-fn phyWithinReserve(i: u32) -> bool {
+private fn withinReserve(i: u32) -> bool {
     if Bodies.quiet[i] < 60 || Bodies.reserve[i] <= 0 { return false; }
     mut edge = Bodies.incident[i];
     mut f = Bodies.acceleration[i]/Bodies.inverseMass[i];
@@ -419,8 +419,8 @@ fn phyWithinReserve(i: u32) -> bool {
         if !Bodies.settled[j] && Bodies.inverseMass[j] > 0 { return false; }
         if below && old.count > 0 { supported = true; }
         let load = if pending != PHY_END {
-            phyWrench(phyTrials[pending],first)
-        } else { phyWrench(phyReadState(slot),first) };
+            phyWrench(trials[pending],first)
+        } else { phyWrench(readState(slot),first) };
         f += load.v;
         t += load.w;
     }
@@ -434,12 +434,12 @@ fn phyWakeLoads() -> bool {
     while phyWork.count > 0 {
         k += 1;
         if k & 31 == 0 && phyClock() > phyLimit { return false; }
-        let i = phyTree[phyTakeHighest()].row;
+        let i = phyTree[takeHighest()].row;
         if i == PHY_END { continue; }
         Bodies.queued[i] = 0;
         if !Bodies.settled[i] { continue; }
         phyVisits += 1;
-        if phyWithinReserve(i) { continue; }
+        if withinReserve(i) { continue; }
         if !phyCertify(i,false) {
             phyWake(i);
             // Remove obsolete compression from a falling column before
@@ -459,7 +459,7 @@ fn phyWakeLoads() -> bool {
                         phyManifolds[slot].cached = 0;
                         phyManifolds[slot].prepared = false;
                         let pending = phyPending[slot];
-                        if pending != PHY_END { phyTrials[pending].count = 0; }
+                        if pending != PHY_END { trials[pending].count = 0; }
                         phyEnqueue(j);
                     }
                 }
@@ -473,7 +473,7 @@ fn phyWakeLoads() -> bool {
 // A sleeping body with no stationary support cannot pass phyCertify.
 // Close this dependency at once so a whole unsupported column starts to
 // fall together. A second resting support must still get a pressure test.
-fn phyHasSupport(i: u32) -> bool {
+private fn hasSupport(i: u32) -> bool {
     mut edge = Bodies.incident[i];
     while edge != PHY_END {
         let slot = edge >> 1;
@@ -487,14 +487,14 @@ fn phyHasSupport(i: u32) -> bool {
 }
 
 // Velocity that the retained contact impulses give a body per substep.
-fn phyCarried(i: u32) -> Motion {
+private fn phyCarried(i: u32) -> Motion {
     mut f = Vec3 {};
     mut t = Vec3 {};
     mut edge = Bodies.incident[i];
     while edge != PHY_END {
         let slot = edge >> 1;
         edge = phyLinks[edge].next;
-        let load = phyWrench(phyReadState(slot),phyManifolds[slot].i == i);
+        let load = phyWrench(readState(slot),phyManifolds[slot].i == i);
         f += load.v;
         t += load.w;
     }
@@ -515,7 +515,7 @@ fn phyAdmit(last: bool) {
             let slot = edge >> 1;
             edge = phyLinks[edge].next;
             let j = phyOther(slot,phyAwake[k]);
-            if Bodies.settled[j] && !phyHasSupport(j) { phyWake(j); }
+            if Bodies.settled[j] && !hasSupport(j) { phyWake(j); }
         }
         k += 1;
     }

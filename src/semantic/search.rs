@@ -651,6 +651,34 @@ impl Checker<'_, '_> {
                 let value = self.expression(value, None);
                 self.found(binding, borrow, value, &mut at, no, outer);
             }
+            Condition::View {
+                binding,
+                borrow,
+                value,
+            } => {
+                let span = self.ast.expression(value).span;
+                let place = self.expression(value, None);
+                self.readable(place);
+                let ty = self.get(place).ty;
+                if ty != Type::Error && !self.repeatable(place) {
+                    self.error(
+                        "E306",
+                        span,
+                        "name the machine first with let or if let, then match it",
+                    );
+                }
+                let mutable = matches!(borrow, Some(PassMode::Exclusive));
+                if mutable
+                    && !matches!(self.get(place).place, Place::Addressable { mutable: true, .. })
+                {
+                    self.error("E306", binding.span, "an exclusive borrow needs writable data");
+                }
+                // The name has no storage: it reads and writes the place.
+                let local = self.bind(binding, U32, FIXED, Origin::Owned);
+                self.scope.views.insert(local, (place, mutable));
+                let zero = self.literal(binding.span, U32, Constant::Int(0));
+                self.step(span, &mut at, |next| Flow::Bind(local, zero, next));
+            }
             Condition::Group { source, bindings } => {
                 let span = self.ast.expression(source).span;
                 if self.initial != Initial::Runtime {

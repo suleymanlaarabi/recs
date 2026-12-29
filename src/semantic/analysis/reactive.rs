@@ -71,11 +71,20 @@ impl Pass<'_> {
                     EffectKind::Access(access, AccessMode::Read)
                         if self.is_buffer_access(access) =>
                     {
+                        if self.is_global_access(access) {
+                            // Any write to the table calculates again.
+                            self.out.dependencies.push(Dependency {
+                                calculation,
+                                effect: id,
+                                dynamic: false,
+                            });
+                            continue;
+                        }
                         self.diagnostics.push(self.witness(
                             Diagnostic::new(
                                 "E325",
                                 effect.span,
-                                "a derivation cannot track buffer or query-local contents",
+                                "a derivation tracks only the buffers of globals and groups",
                             ),
                             id,
                         ));

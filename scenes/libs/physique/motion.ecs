@@ -12,7 +12,7 @@ struct MoveTo(position: Vec3, rotation: Quat = Quat {})
 // included. A static body takes the pose once. A kinematic one follows it,
 // and jumps without pushing when it moves over two metres in one step.
 tag Attached()
-query PhyAttached(id: entity, Attached, body: RigidBody, collider: Collider)
+private query PhyAttached(id: entity, Attached, body: RigidBody, collider: Collider)
 prefab Solid(size: Vec3 = Vec3 {1,1,1}, kind: BodyType = BodyType.Static) : Spatial {
     Attached
     RigidBody: {kind: kind}
@@ -39,7 +39,7 @@ on enter PhyAttached(id) as PlaceAttached in Physics before StepPhysics {
 }
 
 // Writes only what changed. A body at its target costs one comparison.
-fn phyAim(b: &mut RigidBody, position: Vec3, rotation: Quat, dt: f32) {
+private fn aim(b: &mut RigidBody, position: Vec3, rotation: Quat, dt: f32) {
     let v = (position-b.position)/dt;
     mut w = Vec3 {};
     if !phySameRotation(rotation,b.rotation) {
@@ -75,8 +75,8 @@ prefab Character(at: Vec3, radius: f32 = 0.3, height: f32 = 1.8) : Spatial {
 }
 
 // Solid bodies near a character, gathered once per step.
-mut phyNear: Buffer<entity> = [];
-fn phyGather(id: entity, box: PhyBox, own: Collider, push: f32) {
+private mut phyNear: Buffer<entity> = [];
+private fn gather(id: entity, box: PhyBox, own: Collider, push: f32) {
     phyNear.clear();
     mut node = spatialRoots[BODY_TREE];
     mut lane: u32 = 0;
@@ -102,9 +102,9 @@ fn phyGather(id: entity, box: PhyBox, own: Collider, push: f32) {
         node = phyTree[node].parent;
     }
 }
-struct PhyGround(height: f32 = -1e30, id: entity = noGround)
+private struct Ground(height: f32 = -1e30, id: entity = noGround)
 // The highest surface under a point that is flat enough to stand on.
-fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut PhyGround) {
+private fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut Ground) {
     mut k: u32 = 0;
     while k < phyNear.count {
         let id = phyNear[k];
@@ -118,7 +118,7 @@ fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut PhyGround) {
         }
     }
 }
-fn phyWalk(id: entity, dt: f32) {
+private fn phyWalk(id: entity, dt: f32) {
     if let &mut c, &mut b, &own = id[CharacterController, RigidBody, Collider] {
         let half = spatialHalf(own);
         let radius = half.x;
@@ -137,7 +137,7 @@ fn phyWalk(id: entity, dt: f32) {
         if !c.grounded { c.fall += gravity.y*c.gravity_scale*dt; }
         let drop = c.fall*dt;
         let margin = Vec3 {abs(move.x)+radius,abs(drop)+c.step+0.05,abs(move.z)+radius};
-        phyGather(id,PhyBox {p-half-margin,p+half+margin},copy(own),c.push);
+        gather(id,PhyBox {p-half-margin,p+half+margin},copy(own),c.push);
         // Walls meet the capsule above step height. Short moves cannot skip
         // a thin one.
         let lift = min(c.step,half.y-radius);
@@ -178,7 +178,7 @@ fn phyWalk(id: entity, dt: f32) {
         // Probe the feet at five points, down to a step below on the ground.
         let feet = p.y-half.y;
         let snap = if c.grounded { c.step } else { max(0,-drop) };
-        mut ground = PhyGround {};
+        mut ground = Ground {};
         if c.fall <= 0 {
             let r = radius*0.6;
             let top = p.y-half.y+c.step;
@@ -201,21 +201,21 @@ fn phyWalk(id: entity, dt: f32) {
             p.y += drop;
         }
         let q = b.rotation;
-        phyAim(&mut b,p,q,dt);
+        aim(&mut b,p,q,dt);
     }
 }
 
-query PhyWalkers(id: entity, CharacterController, RigidBody, Collider)
+private query Walkers(id: entity, CharacterController, RigidBody, Collider)
 // Runs between two steps, when every body holds its published pose.
 fn phyDrive() {
     let dt = PHY_PERIOD.seconds() as f32*clamp(physicsSpeed,0.1,1);
-    for &mut b: RigidBody, to: MoveTo { phyAim(&mut b,to.position,phyUnit(to.rotation),dt); }
+    for &mut b: RigidBody, to: MoveTo { aim(&mut b,to.position,phyUnit(to.rotation),dt); }
     for id, &mut b, _ in PhyAttached {
         if b.kind != BodyType.Kinematic { continue; }
         let pose = world_pose(id);
         let d = pose.position-b.position;
         if dot(d,d) > 4 { b.position = pose.position; b.rotation = pose.rotation; }
-        phyAim(&mut b,pose.position,pose.rotation,dt);
+        aim(&mut b,pose.position,pose.rotation,dt);
     }
-    for id in PhyWalkers { phyWalk(id,dt); }
+    for id in Walkers { phyWalk(id,dt); }
 }

@@ -1,9 +1,9 @@
 // Contacts of capsules and cylinders with every shape. Each shape is a core
 // (box, point, segment or solid cylinder) grown by a round margin.
-inline fn phyMargin(c: Collider) -> f32 { return if c.flat { 0 } else { c.radius }; }
+private inline fn phyMargin(c: Collider) -> f32 { return if c.flat { 0 } else { c.radius }; }
 
 // Half the length of the shape along the unit vector `n`.
-fn phyReachAlong(p: Proxy, n: Vec3) -> f32 {
+private fn reachAlong(p: Proxy, n: Vec3) -> f32 {
     let shape = spatialShape(p.c);
     if shape == SHAPE_SPHERE { return p.c.radius; }
     let v = phyAbs(conj(p.q)*n);
@@ -13,7 +13,7 @@ fn phyReachAlong(p: Proxy, n: Vec3) -> f32 {
 }
 
 // Closest point of the core. Both points are relative to its centre.
-fn phyCoreClosest(p: Proxy, to: Vec3) -> Vec3 {
+private fn coreClosest(p: Proxy, to: Vec3) -> Vec3 {
     let shape = spatialShape(p.c);
     if shape == SHAPE_SPHERE { return Vec3 {}; }
     let h = p.c.half;
@@ -27,17 +27,17 @@ fn phyCoreClosest(p: Proxy, to: Vec3) -> Vec3 {
 
 // `n` points from the first shape to the second. The points on both cores are
 // relative to the first centre.
-struct PhySeparation(gap: f32 = -1e20, n: Vec3 = Vec3 {0,1,0}, p: Vec3 = Vec3 {}, q: Vec3 = Vec3 {})
-fn phyTry(s: &mut PhySeparation, a: Proxy, b: Proxy, d: Vec3, axis: Vec3, bias: f32) {
+private struct Separation(gap: f32 = -1e20, n: Vec3 = Vec3 {0,1,0}, p: Vec3 = Vec3 {}, q: Vec3 = Vec3 {})
+private fn try(s: &mut Separation, a: Proxy, b: Proxy, d: Vec3, axis: Vec3, bias: f32) {
     let l2 = dot(axis,axis);
     if l2 < 0.0001 { return; }
     let along = dot(d,axis);
     let n = axis*(phySign(along)/sqrt(l2));
-    let gap = dot(d,n)-phyReachAlong(a,n)-phyReachAlong(b,n);
+    let gap = dot(d,n)-reachAlong(a,n)-reachAlong(b,n);
     if gap > 0 || gap > s.gap+bias { s.gap = gap; s.n = n; }
 }
-fn phySeparate(a: Proxy, b: Proxy) -> PhySeparation {
-    mut s = PhySeparation {};
+fn phySeparate(a: Proxy, b: Proxy) -> Separation {
+    mut s = Separation {};
     let d = b.p-a.p;
     let x = spatialShape(a.c);
     let y = spatialShape(b.c);
@@ -45,8 +45,8 @@ fn phySeparate(a: Proxy, b: Proxy) -> PhySeparation {
     // keep one normal.
     mut k: u32 = 0;
     while k < 3 {
-        if x == SHAPE_BOX || (x == SHAPE_CYLINDER && k == 1) { phyTry(&mut s,a,b,d,a.q*phyBasis(k),0.0001); }
-        if y == SHAPE_BOX || (y == SHAPE_CYLINDER && k == 1) { phyTry(&mut s,a,b,d,b.q*phyBasis(k),0.0001); }
+        if x == SHAPE_BOX || (x == SHAPE_CYLINDER && k == 1) { try(&mut s,a,b,d,a.q*phyBasis(k),0.0001); }
+        if y == SHAPE_BOX || (y == SHAPE_CYLINDER && k == 1) { try(&mut s,a,b,d,b.q*phyBasis(k),0.0001); }
         if s.gap > 0 { return s; }
         k += 1;
     }
@@ -54,8 +54,8 @@ fn phySeparate(a: Proxy, b: Proxy) -> PhySeparation {
     s.q = d;
     mut turn: u32 = 0;
     while turn < 16 {
-        let p = phyCoreClosest(a,s.q);
-        let q = d+phyCoreClosest(b,p-d);
+        let p = coreClosest(a,s.q);
+        let q = d+coreClosest(b,p-d);
         let moved = q-s.q;
         s.p = p;
         s.q = q;
@@ -64,28 +64,28 @@ fn phySeparate(a: Proxy, b: Proxy) -> PhySeparation {
     }
     let between = s.q-s.p;
     if dot(between,between) > 1e-8 {
-        phyTry(&mut s,a,b,d,between*100,0.0005);
+        try(&mut s,a,b,d,between*100,0.0005);
         return s;
     }
     // Overlapping cores: edge pairs, then the way out of a round side.
     let ay = a.q*Vec3 {0,1,0};
     let by = b.q*Vec3 {0,1,0};
-    if x >= SHAPE_CAPSULE && y >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,cross(ay,by),0.0005); }
+    if x >= SHAPE_CAPSULE && y >= SHAPE_CAPSULE { try(&mut s,a,b,d,cross(ay,by),0.0005); }
     k = 0;
     while k < 3 {
-        if y == SHAPE_BOX { phyTry(&mut s,a,b,d,cross(ay,b.q*phyBasis(k)),0.0005); }
-        if x == SHAPE_BOX { phyTry(&mut s,a,b,d,cross(by,a.q*phyBasis(k)),0.0005); }
+        if y == SHAPE_BOX { try(&mut s,a,b,d,cross(ay,b.q*phyBasis(k)),0.0005); }
+        if x == SHAPE_BOX { try(&mut s,a,b,d,cross(by,a.q*phyBasis(k)),0.0005); }
         k += 1;
     }
-    if x >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,d-ay*dot(d,ay),0.0005); }
-    if y >= SHAPE_CAPSULE { phyTry(&mut s,a,b,d,d-by*dot(d,by),0.0005); }
-    if s.gap < -1e19 { phyTry(&mut s,a,b,d,Vec3 {0,1,0},0); }
+    if x >= SHAPE_CAPSULE { try(&mut s,a,b,d,d-ay*dot(d,ay),0.0005); }
+    if y >= SHAPE_CAPSULE { try(&mut s,a,b,d,d-by*dot(d,by),0.0005); }
+    if s.gap < -1e19 { try(&mut s,a,b,d,Vec3 {0,1,0},0); }
     return s;
 }
 
 // The part of a core that faces `n`: a point, a segment or a face.
-struct PhyOutline(points: [Vec3; 16] = [Vec3 {}; 16], count: u32 = 0, face: Vec3 = Vec3 {})
-fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
+private struct PhyOutline(points: [Vec3; 16] = [Vec3 {}; 16], count: u32 = 0, face: Vec3 = Vec3 {})
+private fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
     mut o = PhyOutline {face: n};
     let shape = spatialShape(p.c);
     let local = conj(p.q)*n;
@@ -129,7 +129,7 @@ fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
     o.count = 2;
     return o;
 }
-fn phyTrim(o: &mut PhyOutline, axis: Vec3, bound: f32) {
+private fn trim(o: &mut PhyOutline, axis: Vec3, bound: f32) {
     if o.count == 0 { return; }
     let from = copy(o);
     // The edge that closes a segment is the segment itself.
@@ -183,7 +183,7 @@ fn phyConvexPair(m: &mut PhyManifold, i: u32, j: u32) {
             mut side = if base.count == 2 { edge*-1 } else { cross(edge,base.face) };
             if dot(side,centre-base.points[k]) > 0 { side = side*-1; }
             side = normalize(side);
-            phyTrim(&mut o,side,dot(side,base.points[k]));
+            trim(&mut o,side,dot(side,base.points[k]));
             k += 1;
         }
         let slope = dot(n,base.face);

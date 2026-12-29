@@ -297,6 +297,16 @@ impl<T: TokenStream> Parser<'_, T> {
             let extra = self.ast.declarations.len() - original;
             self.ast.declarations[self.ast.engine_start..].rotate_right(extra);
             let moved = original - self.ast.engine_start;
+            for node in &mut self.ast.declarations {
+                if let Decl::Handler {
+                    trigger: Trigger::Membership { event, .. },
+                    ..
+                } = &mut node.kind
+                    && event.index() >= self.ast.engine_start
+                {
+                    *event = DeclId::from_index(event.index() + extra);
+                }
+            }
             #[cfg(feature = "native")]
             for (constructor, _) in &mut self.ast.spawn_constructors {
                 *constructor = DeclId::from_index(constructor.index() - moved);

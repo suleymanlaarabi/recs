@@ -1,5 +1,6 @@
 use ui;
 use physique;
+use input;
 use "./yard.ecs";
 
 const MUZZLE = Vec3 {0, 1.65, 12};
@@ -137,22 +138,21 @@ fn targetMouse() {
     if ray.direction.z < -0.001 { aim = ray.origin - ray.direction * (ray.origin.z / ray.direction.z); }
 }
 fn launchVelocity() -> Vec3 { return (aim - MUZZLE) / flightTime - gravity * (0.5 * flightTime); }
+const SLOW = Action {Key.LeftShift, Key.RightShift};
+const SWAP = Action {Key.LeftCtrl, Key.RightCtrl};
 system Controls {
     let dt = time.dt;
-    physicsSpeed = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 0.25 } else { 1 };
+    physicsSpeed = if held(SLOW) { 0.25 } else { 1 };
     reload = max(0, reload-dt * physicsSpeed);
     settle = max(0, settle-dt * physicsSpeed);
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.N) { rebuild(); }
     else if !finished && shots > 0 {
         targetMouse();
-        if key_pressed(Key.LeftCtrl) || key_pressed(Key.RightCtrl) { fast = !fast; }
-        if key_down(Key.Left) || key_down(Key.A) { aim.x -= dt * 7; }
-        if key_down(Key.Right) || key_down(Key.D) { aim.x += dt * 7; }
-        if key_down(Key.Up) || key_down(Key.W) { aim.y += dt * 7; }
-        if key_down(Key.Down) || key_down(Key.S) { aim.y -= dt * 7; }
-        aim.x = clamp(aim.x, -8, 8);
-        aim.y = clamp(aim.y, 0.45, 9);
+        if pressed(SWAP) { fast = !fast; }
+        let move = axis(ARROWS_OR_WASD) * (dt * 7);
+        aim.x = clamp(aim.x + move.x, -8, 8);
+        aim.y = clamp(aim.y + move.y, 0.45, 9);
         if reload <= 0 && (mouse_pressed(screen, MouseButton.Left) || key_pressed(Key.Space)) {
             spawn Shell(speed: launchVelocity(), light: fast) {};
             shots -= 1;

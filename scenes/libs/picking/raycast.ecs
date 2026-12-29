@@ -1,6 +1,6 @@
 noPick {}
 struct RayHit(target: entity, distance: f32, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
-fn pickIntersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
+private fn intersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
     let c = pickShape(id,t);
     let h = spatialHalf(c);
     if !c.enabled || min(h.x,min(h.y,h.z)) <= 0 { return; }
@@ -26,8 +26,8 @@ fn pickIntersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, star
     }
 }
 
-struct RayRange(lo: f32x4, hi: f32x4)
-inline fn pickRange(o: f32, d: f32, lo: f32x4, hi: f32x4) -> RayRange {
+private struct RayRange(lo: f32x4, hi: f32x4)
+private inline fn pickRange(o: f32, d: f32, lo: f32x4, hi: f32x4) -> RayRange {
     if d == 0 {
         let outside = max(lo-f32x4(o),f32x4(o)-hi);
         return RayRange {select(outside,f32x4(1),f32x4(-3e38)),select(outside,f32x4(-1),f32x4(3e38))};
@@ -37,8 +37,8 @@ inline fn pickRange(o: f32, d: f32, lo: f32x4, hi: f32x4) -> RayRange {
     let b = (hi-f32x4(o))*inv;
     return RayRange {min(a,b),max(a,b)};
 }
-struct RayVisit(node: u32, distance: f32)
-mut pickStack: Buffer<RayVisit> = [];
+private struct RayVisit(node: u32, distance: f32)
+private mut pickStack: Buffer<RayVisit> = [];
 
 fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: u64) -> RayHit {
     mut hit = RayHit {noPick,limit};
@@ -63,7 +63,7 @@ fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: 
             mut mask: u64 = 1;
             if let r = id[RenderLayers] { mask = r.mask; }
             if mask & layers == 0 { continue; }
-            if let t = id[Transform3d] { pickIntersect(id,copy(t),origin,d,start,&mut hit); }
+            if let t = id[Transform3d] { intersect(id,copy(t),origin,d,start,&mut hit); }
             continue;
         }
         let b = phyBranches[node];

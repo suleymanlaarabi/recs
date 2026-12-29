@@ -29,8 +29,7 @@ fn place_of_design() -> u32 {
 fn step_design(by: u32) { if save.count > 1 { open(save.at((place_of_design() + by) % save.count)); } }
 system Open in Startup { save.autosave(2s); open_any(); }
 on SaveCreated { fresh(false); wear_top(0); wear_bottom(0); let_go(); save.forget(); save.commit(); status = ""; }
-on SaveLoaded { bring_forward(); added_edits += 1; let_go(); save.forget(); status = ""; }
-on SaveRestored { added_edits += 1; }
+on SaveLoaded { bring_forward(); let_go(); save.forget(); status = ""; }
 on SaveCompleted { open_wanted(); }
 on SaveClosed { open_wanted(); }
 on SaveCopied { save.commit(); }

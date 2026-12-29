@@ -1,4 +1,5 @@
 use ui;
+use input;
 
 const HALF_WIDTH: f32 = 6.65;
 const CEILING: f32 = 4.1;
@@ -109,21 +110,20 @@ on exit Round.Playing {
     }
 }
 
+const LAUNCH = Action {Key.Space};
 system Quit {
     if key_pressed(Key.Escape) { stop; }
 }
 
 system Launch when Round.Ready {
-    if key_pressed(Key.Space) { transition Round.Playing; }
+    if pressed(LAUNCH) { transition Round.Playing; }
 }
 system Restart when Round.Finished after Launch {
-    if key_pressed(Key.Space) { transition Round.Ready; }
+    if pressed(LAUNCH) { transition Round.Ready; }
 }
 
 system Steer for (vel: Velocity, Paddle) after Restart {
-    vel.x = 0;
-    if key_down(Key.Left) || key_down(Key.A) { vel.x -= 10; }
-    if key_down(Key.Right) || key_down(Key.D) { vel.x += 10; }
+    vel.x = 10 * axis(ARROWS_OR_WASD.left, ARROWS_OR_WASD.right);
 }
 
 system Move in Physics for (pos: Position, vel: Velocity) {

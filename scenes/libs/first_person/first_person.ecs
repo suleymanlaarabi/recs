@@ -1,4 +1,5 @@
 use engine;
+use "../input/input.ecs";
 
 // Turns a camera of a Window with the mouse. The pointer looks around while
 // the left button is held, or always once `Window.relative_mouse` captures it.
@@ -6,7 +7,7 @@ use engine;
 // aim from the game.
 struct FirstPerson(yaw: f32 = 0, pitch: f32 = 0, sensitivity: f32 = 0.005, turn: f32 = 0,
                    limit: f32 = 1.5, enabled: bool = true)
-query LookViews(window: entity, input: WindowInput, w: Window, (View, as viewer))
+private query LookViews(window: entity, input: WindowInput, w: Window, (View, as viewer))
 
 system LookAround {
     for window, input, w, viewer in LookViews {
@@ -23,8 +24,8 @@ system LookAround {
                 }
                 if look.turn > 0 {
                     let step = look.turn * min(0.12, time.dt);
-                    yaw += (key_axis(Key.Right, Key.Left)) * step;
-                    pitch += (key_axis(Key.Down, Key.Up)) * step * 0.75;
+                    yaw += axis(ARROWS.right, ARROWS.left) * step;
+                    pitch += axis(ARROWS.down, ARROWS.up) * step * 0.75;
                 }
             }
             pitch = clamp(pitch, -look.limit, look.limit);
@@ -36,21 +37,17 @@ system LookAround {
     }
 }
 
-// -1, 0 or 1 from two opposite keys.
-inline fn key_axis(minus: u16, plus: u16) -> f32 {
-    return (if key_down(plus) { 1.0 } else { 0.0 }) - (if key_down(minus) { 1.0 } else { 0.0 });
-}
+private const WALK = Stick {Action {Key.A, Key.Q}, Action {Key.D}, Action {Key.S}, Action {Key.W, Key.Z}};
+private const RISE = Action {Key.Space};
+private const SINK = Action {Key.LeftCtrl, Key.RightCtrl};
 // Camera-local direction of WASD or ZQSD, at most one unit long.
 fn walk_input() -> Vec3 {
-    let x = clamp(key_axis(Key.A, Key.D) - (if key_down(Key.Q) { 1.0 } else { 0.0 }), -1, 1);
-    let z = clamp(key_axis(Key.W, Key.S) - (if key_down(Key.Z) { 1.0 } else { 0.0 }), -1, 1);
-    return Vec3 {x, 0, z} * (if x != 0 && z != 0 { 0.70710677 } else { 1 });
+    let v = axis(WALK);
+    return Vec3 {v.x, 0, -v.y};
 }
 // WASD with Space to rise and Ctrl to sink.
 fn fly_input() -> Vec3 {
-    let sink = key_down(Key.LeftCtrl) || key_down(Key.RightCtrl);
-    let v = Vec3 {key_axis(Key.A, Key.D),
-        (if key_down(Key.Space) { 1.0 } else { 0.0 }) - (if sink { 1.0 } else { 0.0 }), key_axis(Key.W, Key.S)};
+    let v = Vec3 {axis(WASD.left, WASD.right), axis(SINK, RISE), axis(WASD.up, WASD.down)};
     let l2 = dot(v, v);
     return if l2 > 1 { v / sqrt(l2) } else { v };
 }

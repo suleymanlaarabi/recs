@@ -676,6 +676,28 @@ inline const fn rotation_y(angle: f32) -> Quat {
     let half = sin_cos(angle * 0.5);
     return Quat {0, half.s, 0, half.c};
 }
+// The shortest way between two rotations.
+inline const fn lerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let side: f32 = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 { -t } else { t };
+    let q = Quat {a.x * (1 - t) + b.x * side, a.y * (1 - t) + b.y * side, a.z * (1 - t) + b.z * side, a.w * (1 - t) + b.w * side};
+    let n = 1 / sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return Quat {q.x * n, q.y * n, q.z * n, q.w * n};
+}
+// The GPU keeps colors linear and unrounded. These bodies answer for the CPU.
+inline const fn __linear(v: u8) -> f32 {
+    let c = v as f32 / 255;
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+inline const fn __coded(v: f32) -> u8 {
+    let a = sqrt(clamp(v, 0, 1));
+    let b = sqrt(a);
+    let c = sqrt(b);
+    return (clamp(0.585122381 * a + 0.783140355 * b - 0.368262736 * c, 0, 1) * 255 + 0.5) as u8;
+}
+const fn __color_lerp(a: Color, b: Color, t: f32) -> Color {
+    return Color {__coded(lerp(__linear(a.r), __linear(b.r), t)), __coded(lerp(__linear(a.g), __linear(b.g), t)), __coded(lerp(__linear(a.b), __linear(b.b), t))};
+}
+inline const fn lerp(a: Color, b: Color, t: f32) -> Color { return __color_lerp(a, b, t); }
 inline const fn distance(a: Vec3, b: Vec3) -> f32 { return length(b - a); }
 inline const fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { return a + (b - a) * t; }
 

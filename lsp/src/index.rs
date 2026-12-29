@@ -110,6 +110,9 @@ fn walk(
     imports: &[(&Path, u32)],
 ) -> Index {
     let mut walk = Walk::new(source, ast, hir, cursor);
+    if let Some(&(_, start)) = imports.first() {
+        walk.limit = start;
+    }
     walk.run();
     let mut ix = walk.ix;
     if let Some(&(_, start)) = imports.first() {
@@ -187,7 +190,11 @@ struct Walk<'a, 's> {
     hir: Option<&'a Hir>,
     ix: Index,
     local_types: HashMap<model::Span, Type>,
+    /// The declarations that the compiler adds for a machine, by name.
+    twins: HashMap<recs::syntax::ast::Symbol, DefId>,
     scope: Vec<LocalId>,
+    /// The first byte of the other files.
+    limit: u32,
     def: Option<DefId>,
     loops: u32,
     in_fn: bool,
@@ -268,7 +275,9 @@ impl<'a, 's> Walk<'a, 's> {
                 ..Index::default()
             },
             local_types,
+            twins: HashMap::new(),
             scope: Vec::new(),
+            limit: u32::MAX,
             def: None,
             loops: 0,
             in_fn: false,
@@ -335,7 +344,16 @@ impl<'a, 's> Walk<'a, 's> {
     /// A global name: resolved through the file's single namespace.
     fn global(&mut self, name: Name, want: Want, role: impl FnOnce(&Self) -> Role) -> Target {
         self.note(name, role);
-        let text = self.name_text(name);
+        let mut text = self.name_text(name);
+        let mut name = name;
+        // `place f32` is one name for the compiler.
+        if let Some(element) = text.strip_prefix("place ") {
+            if want != Want::Type || element.contains('.') {
+                return Target::Unresolved;
+            }
+            text = element.trim();
+            name.span.start = name.span.end - text.len() as u32;
+        }
         let target = match self.ix.lookup(text) {
             Some(def) => Target::Def(def),
             None => match want {
@@ -482,6 +500,9 @@ impl<'a, 's> Walk<'a, 's> {
                         .insert(id.index() as DefId, format!("{time:?} · {count} {unit}"));
                     (DefKind::Animation, Some(name))
                 }
+                Decl::Function { name, body, .. } if self.hook(name, node.span, body) => {
+                    (DefKind::Handler, None)
+                }
                 Decl::Function { name, .. } => (DefKind::Function, Some(name)),
                 Decl::Query { name, .. } => (DefKind::Query, Some(name)),
                 Decl::QueryLocal { name, .. } => (DefKind::Field, Some(name)),
@@ -495,7 +516,9 @@ impl<'a, 's> Walk<'a, 's> {
                 Decl::Projection { name, .. } => (DefKind::Projection, Some(name)),
             };
             let library = Some(node.span) == self.ast.engine_import()
-                || Some(node.span) == self.ast.persist_import();
+                || Some(node.span) == self.ast.persist_import()
+                || Some(node.span) == self.ast.template_anchor
+                || self.ast.hidden.contains(&id);
             let full = if library {
                 model::Span::default()
             } else {
@@ -564,10 +587,23 @@ impl<'a, 's> Walk<'a, 's> {
                     ..
                 }
             );
+            // A private name of another file cannot be reached from here.
+            let private = name.is_some_and(|name| {
+                self.ast.privates.contains(&name.symbol) && node.span.start >= self.limit
+            });
             if !name_text.is_empty()
+                && !private
+                && !self.ast.hidden.contains(&id)
                 && !matches!(node.kind, Decl::QueryLocal { .. })
                 && !operator
                 && !(library && name_text.starts_with("__engine_"))
+                && !(self.ast.machines.iter()).any(|machine| {
+                    name.is_some_and(|name| {
+                        machine.state.symbol == name.symbol
+                            || (machine.variants.iter())
+                                .any(|(_, payload)| payload.is_some_and(|p| p.symbol == name.symbol))
+                    })
+                })
                 && (!generated || name_text == "ChildOf")
             {
                 self.ix
@@ -579,6 +615,23 @@ impl<'a, 's> Walk<'a, 's> {
         // Members after all top-level declarations, so DefId == DeclId index.
         for index in 0..count {
             self.members(index);
+        }
+        for machine in &self.ast.machines {
+            let mut twins = vec![machine.state];
+            twins.extend(machine.variants.iter().filter_map(|(_, payload)| *payload));
+            for (id, node) in self.ast.declarations() {
+                if let Decl::Struct { name, .. } | Decl::Enum { name, .. } = node.kind
+                    && let Some(twin) = twins.iter().find(|twin| twin.symbol == name.symbol)
+                {
+                    self.twins.insert(twin.symbol, id.index() as DefId);
+                }
+            }
+            if let (Some(def), Some(&state)) = (
+                self.ix.lookup(self.name_text(machine.name)),
+                self.twins.get(&machine.state.symbol),
+            ) {
+                self.ix.machines.insert(def, state);
+            }
         }
         self.ix.surfaces = self.ast.surfaces().map(|id| id.index() as DefId).collect();
         if let Some((_, scenes)) = self.ast.editor_scenes() {
@@ -657,6 +710,9 @@ impl<'a, 's> Walk<'a, 's> {
             self.scene_items(&scenes.groups, self.text.len() as u32);
         }
         self.query_bindings();
+        for (machine, variant) in self.ast.machine_uses.clone() {
+            self.machine_variant(machine, variant);
+        }
         if self.cursor.is_none() {
             self.comment_folds();
             // Lookups binary-search references and folds in source order.
@@ -862,6 +918,20 @@ impl<'a, 's> Walk<'a, 's> {
         // Names being declared: only the cursor role matters.
         let decl_name = |w: &mut Self, name: Name, role: Role| w.note(name, |_| role);
         match node.kind {
+            Decl::Struct { name, .. }
+                if (self.ast.machines.iter()).any(|m| m.name.symbol == name.symbol) =>
+            {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+            }
+            Decl::Struct { name, fields } if self.twins.contains_key(&name.symbol) => {
+                self.field_decls(id, fields);
+            }
+            Decl::Enum { name, .. } if self.twins.contains_key(&name.symbol) => {
+                for member in self.ix.defs[id as usize].members.clone() {
+                    self.decl_ref(member);
+                }
+            }
             Decl::Struct { name, fields }
             | Decl::Relation { name, fields, .. }
             | Decl::Event { name, fields } => {
@@ -929,6 +999,21 @@ impl<'a, 's> Walk<'a, 's> {
                     self.scene_items(parts, scene.span.end);
                     self.in_mesh = false;
                 }
+            }
+            Decl::Function {
+                name, params, body, ..
+            } if self.hook(name, node.span, body) => {
+                let end = sp(self.ast.block(body).span).end;
+                for field in self.ast.fields(params).to_vec() {
+                    self.note(field.name, |_| Role::NewName);
+                    let ty = match self.twins.get(&field.ty.name.symbol) {
+                        Some(&def) => self.record_type(def),
+                        None => Type::Entity,
+                    };
+                    let scope = model::Span::new(field.name.span.end, end);
+                    self.declare_local(field.name, LocalKind::Event, scope, ty);
+                }
+                self.block(body);
             }
             Decl::Function {
                 name,
@@ -1057,6 +1142,36 @@ impl<'a, 's> Walk<'a, 's> {
                 }
             }
         }
+    }
+
+    /// Whether a function is the body of a hook or a timer of a machine.
+    fn hook(&self, name: Name, span: recs::source::Span, body: recs::syntax::ast::BlockId) -> bool {
+        let body = self.ast.block(body).span;
+        self.name_text(name) == "_" && body.start > span.start && body.end == span.end
+    }
+
+    /// `Trip.Home`, where the machine and its variant are written.
+    fn machine_variant(&mut self, machine: Name, variant: Name) {
+        let target = self.global(machine, Want::State, |_| Role::State);
+        let state = match target {
+            Target::Def(def) => self.ix.machines.get(&def).copied(),
+            _ => None,
+        };
+        self.note(variant, |_| Role::Variant { state });
+        let text = self.name_text(variant);
+        let target = state
+            .and_then(|state| self.ix.member(state, text))
+            .map_or(Target::Unresolved, Target::Def);
+        self.push(sp(variant.span), target, Access::Read, Want::Member);
+    }
+
+    /// The type of the payload of a variant.
+    fn payload(&self, variant: Name) -> Type {
+        (self.ast.machines.iter())
+            .flat_map(|machine| &machine.variants)
+            .find(|(name, _)| name.symbol == variant.symbol)
+            .and_then(|(_, payload)| self.twins.get(&(*payload)?.symbol))
+            .map_or(Type::Error, |&def| self.record_type(def))
     }
 
     fn function_params(&mut self, id: DefId, params: List<Field>, scope: model::Span) {
@@ -1524,7 +1639,7 @@ impl<'a, 's> Walk<'a, 's> {
     fn patterns(&mut self, patterns: recs::syntax::ast::List<Pattern>, ty: Type) {
         let owner = match ty {
             Type::Enum(id) if id.index() < self.ix.defs.len() => Some(id.index() as DefId),
-            _ => None,
+            _ => (self.ix.record(ty)).and_then(|record| self.ix.machines.get(&record).copied()),
         };
         for pattern in self.ast.patterns(patterns).to_vec() {
             match pattern {
@@ -2146,6 +2261,15 @@ impl<'a, 's> Walk<'a, 's> {
                 let ty = self.type_of(value);
                 self.declare_local(binding, LocalKind::Alias, after(binding.span), ty);
             }
+            Condition::View { binding, value, .. } => {
+                self.note(binding, |_| Role::NewName);
+                let ty = match self.ast.expression(value).kind {
+                    Expr::Member { field, .. } => self.payload(field),
+                    _ => Type::Error,
+                };
+                let local = self.declare_local(binding, LocalKind::Alias, after(binding.span), ty);
+                self.ix.locals[local as usize].ty = ty;
+            }
             Condition::First { names, search } => {
                 self.expr(search, Ctx::value(Type::Error));
                 let Expr::Search(index) = self.ast.expression(search).kind else {
@@ -2371,6 +2495,18 @@ impl<'a, 's> Walk<'a, 's> {
                     names.push(None);
                     continue;
                 }
+                Some(name) if self.name_text(name) == "__state" => {
+                    names.push(None);
+                    continue;
+                }
+                Some(name) if record.is_some_and(|r| self.ix.machines.contains_key(&r)) => {
+                    let payload = self.ix.record(self.payload(name));
+                    if let Expr::Record { fields, .. } = self.ast.expression(field.value).kind {
+                        self.record(self.ast.expression(field.value).span, fields, payload);
+                    }
+                    names.push(None);
+                    continue;
+                }
                 Some(name) => {
                     let used = used.clone();
                     self.note(name, |_| Role::RecordField { record, used });
@@ -2448,6 +2584,7 @@ impl<'a, 's> Walk<'a, 's> {
         }
         let node = *self.ast.expression(id);
         match node.kind {
+            Expr::Name(name) if self.name_text(name) == "_" => {}
             Expr::Name(name) => self.value_name(name, &ctx),
             Expr::Bool(_) | Expr::Number(_) => {}
             Expr::Search(index) => self.search(index, node.span),
@@ -2561,6 +2698,29 @@ impl<'a, 's> Walk<'a, 's> {
                 });
             }
             Expr::Call { callee, args } => self.call(node.span, callee, args, ctx),
+            Expr::Zero => {}
+            // What the compiler writes about a machine: the uses of its
+            // variants are listed apart.
+            Expr::Member { base, field } if self.name_text(field) == "__state" => {
+                if !self.hidden(base) {
+                    self.expr(base, ctx);
+                }
+            }
+            Expr::Member { base, .. } if self.hidden(base) => {
+                let name = self.slice(sp(node.span));
+                if let Some(local) = self.find_local(name) {
+                    self.push(sp(node.span), Target::Local(local), Access::Read, Want::Value);
+                }
+            }
+            Expr::Member { base, field }
+                if matches!(self.ast.expression(base).kind, Expr::Name(name)
+                    if self.twins.contains_key(&name.symbol)) =>
+            {
+                let Expr::Name(name) = self.ast.expression(base).kind else {
+                    unreachable!()
+                };
+                self.machine_variant(name, field);
+            }
             Expr::Member { base, field } => self.member(base, field, ctx),
             Expr::Access { base, key } => {
                 self.expr(base, Ctx::value(Type::Error));
@@ -2605,7 +2765,14 @@ impl<'a, 's> Walk<'a, 's> {
                 self.expr(target, Ctx::value(Type::Entity));
             }
             Expr::Record { ty, fields } => {
-                if self.slice(sp(node.span)).starts_with('#') {
+                let text = self.slice(sp(node.span));
+                if text.starts_with('#') {
+                    return;
+                }
+                if text.starts_with("place ") {
+                    if let [_, path] = self.ast.values(fields) {
+                        self.expr(path.value, Ctx::value(Type::Error));
+                    }
                     return;
                 }
                 let record = ty.and_then(|t| {
@@ -2658,6 +2825,11 @@ impl<'a, 's> Walk<'a, 's> {
                 self.expr(target, Ctx::value(Type::Entity));
             }
         }
+    }
+
+    /// Whether an expression is a name that only the compiler wrote.
+    fn hidden(&self, id: ExprId) -> bool {
+        matches!(self.ast.expression(id).kind, Expr::Name(name) if self.name_text(name) == "_")
     }
 
     fn value_name(&mut self, name: Name, ctx: &Ctx) {
@@ -2844,9 +3016,11 @@ impl<'a, 's> Walk<'a, 's> {
         if self.find_local(text).is_some() {
             return None;
         }
-        self.ix
-            .lookup(text)
-            .filter(|&d| matches!(self.ix.def(d).kind, DefKind::State | DefKind::Enum))
+        let def = self.ix.lookup(text)?;
+        if let Some(&state) = self.ix.machines.get(&def) {
+            return Some(state);
+        }
+        matches!(self.ix.def(def).kind, DefKind::State | DefKind::Enum).then_some(def)
     }
 
     fn member(&mut self, base: ExprId, field: Name, ctx: Ctx) {
@@ -2925,6 +3099,10 @@ impl<'a, 's> Walk<'a, 's> {
                 "since" => Target::Builtin(Builtin::Since),
                 _ => Target::Unresolved,
             }
+        } else if text == "value"
+            && matches!(base_ty, Type::Record(id) if self.ast.hidden.contains(&id))
+        {
+            return;
         } else if let Some(record) = self.ix.record(base_ty) {
             self.ix
                 .member(record, text)

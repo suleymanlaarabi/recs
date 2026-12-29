@@ -351,7 +351,7 @@ fn number_markdown(word: &str, number: recs::syntax::ast::Number) -> String {
         N::U16 => "u16",
         N::U32 => "u32",
         N::U64 => "u64",
-        N::Degrees | N::F32 => "f32",
+        N::Degrees | N::F32 | N::GeneratedF32(_) => "f32",
         N::F64 => "f64",
         N::GeneratedDuration(_)
         | N::Nanoseconds

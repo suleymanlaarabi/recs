@@ -53,7 +53,7 @@ const PHY_STEPS: u32 = 4;
 const PHY_REST_SPEED2: f32 = 0.0009; // 3 cm/s at the body extremities
 phase Physics every 16666667ns after Update
 // Advances a large step between two deadlines.
-phase PhysicsWork after Physics
+private phase PhysicsWork after Physics
 
 struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {},
              c: Collider = Collider {Vec3 {}}, extent: Vec3 = Vec3 {},
@@ -65,7 +65,7 @@ struct PhyFlags(fresh: bool = false, wasFixed: bool = false, resized: bool = fal
     moved: bool = false, edited: bool = false, refresh: bool = false,
     translated: bool = false, reinsert: bool = false)
 // Two bodies can meet when both products are nonzero.
-struct PhyFilter(layer: u32 = 0, mask: u32 = 0)
+private struct PhyFilter(layer: u32 = 0, mask: u32 = 0)
 inline fn phyMeet(a: PhyFilter, b: PhyFilter) -> bool { return (a.layer & b.mask) != 0 && (b.layer & a.mask) != 0; }
 query Bodies(id: entity, body: RigidBody, collider: Collider) {
     local inputRotation: Quat = Quat {};
@@ -113,7 +113,7 @@ inline fn phyProxy(i: u32) -> Proxy {
 }
 mut bodyCount: u32 = 0;
 mut phyRemoved: Buffer<entity> = [];
-mut phyAdded: Buffer<entity> = [];
+private mut phyAdded: Buffer<entity> = [];
 
 on leave Bodies(id) as PhysicsDeparture in Physics before PhysicsArrival {
     phyRemoved.push(id);
@@ -131,7 +131,7 @@ inline fn phySameRotation(a: Quat, b: Quat) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
 }
 
-fn phyInertia(c: Collider, inv: f32) -> Vec3 {
+private fn phyInertia(c: Collider, inv: f32) -> Vec3 {
     let h = spatialHalf(c);
     let shape = spatialShape(c);
     if shape == SHAPE_BOX {
@@ -156,8 +156,8 @@ fn phyInertia(c: Collider, inv: f32) -> Vec3 {
 }
 // RECS keeps a sparse change cursor per query. Even idle worlds observe
 // external impulses, teleports, collider edits and structural departures.
-query PhyBodyEdits(id: entity, body: changed RigidBody, collider: Collider)
-query PhyShapeEdits(id: entity, body: RigidBody, collider: changed Collider)
+private query BodyEdits(id: entity, body: changed RigidBody, collider: Collider)
+private query ShapeEdits(id: entity, body: RigidBody, collider: changed Collider)
 mut phyIdle = false;
 mut phyResting: Buffer<u32> = [];
 
@@ -181,63 +181,63 @@ fn phyExclude(i: u32) {
 
 // Dense, tick-local inputs. Each worker writes only its output fields.
 // Keep entity lookup and the change-tracked component writes in one pass.
-struct PhyInput(id: entity, row: u32, body: RigidBody, shape: Collider, inv: f32,
+private struct PhyInput(id: entity, row: u32, body: RigidBody, shape: Collider, inv: f32,
     sameInput: bool, shapeChanged: bool, q: Quat, extent: Vec3,
     motion: Motion = Motion {}, acceleration: Vec3 = Vec3 {})
-mut phyInputs: Buffer<PhyInput> = [];
-mut phyRunning = false;
-mut phyDeparted = false;
-mut phyGlobalWake = false;
-mut phyH: f32 = 0;
+private mut phyInputs: Buffer<PhyInput> = [];
+private mut phyRunning = false;
+private mut phyDeparted = false;
+private mut phyGlobalWake = false;
+private mut phyH: f32 = 0;
 
 // A step is a fixed list of stages. Nothing outside reads its state before
 // publication, so the result does not depend on when each stage runs.
-enum PhyStage { Bounds, Pairs, Compact, Candidates, Contacts, Replay, Connect, Unload, Rest, Settle, Solve,
+private enum Stage { Bounds, Pairs, Compact, Candidates, Contacts, Replay, Connect, Unload, Rest, Settle, Solve,
     Push, Move, Boundary, Wake, Admit, Keep, Done }
-mut phyPart = PhyStage.Done;
-mut phySubstep: u32 = 0;
+private mut phyPart = Stage.Done;
+private mut substep: u32 = 0;
 // Awake bodies plus constraints that one frame can take in a single piece.
-const PHY_WHOLE: u32 = 4096;
-mut phySpread = false;
-mut phyRepeated = false;
-mut phyCalm: u32 = 0;
+private const WHOLE: u32 = 4096;
+private mut phySpread = false;
+private mut phyRepeated = false;
+private mut calm: u32 = 0;
 
 // Stages fill frames up to 1/120 s. A step that needs more takes a larger
 // share of each frame. Simulation time never slows down.
-const PHY_FRAME: f32 = 0.0068;
-const PHY_LEAST: f32 = 0.0015;
+private const FRAME: f32 = 0.0068;
+private const LEAST: f32 = 0.0015;
 // Wall time in this frame after which no other stage starts.
 mut phyLimit: f32 = 1000;
 // Recent duration of each stage, in seconds.
-mut phyCost: [f32; 17] = [0.0; 17];
-mut phyTail: f32 = 0.002;
-mut phySpent: f32 = 0;
+private mut phyCost: [f32; 17] = [0.0; 17];
+private mut phyTail: f32 = 0.002;
+private mut phySpent: f32 = 0;
 
 inline fn phyClock() -> f32 { return time.spent.seconds() as f32; }
 
 // Long serial stages return false when they must continue later.
-fn phyRunStage() -> bool {
+private fn runStage() -> bool {
     let part = phyPart;
-    if part == PhyStage.Bounds { phyUpdateBounds(); phyPart = PhyStage.Pairs; }
-    else if part == PhyStage.Pairs { phyRefreshCandidates(phyDeparted); phyPart = PhyStage.Compact; }
-    else if part == PhyStage.Compact { if phySparse() { phyCompact(); } phyPart = PhyStage.Candidates; }
-    else if part == PhyStage.Candidates { phyAddCandidates(); phyPart = PhyStage.Contacts; }
-    else if part == PhyStage.Contacts { phyRefreshContacts(); phyPart = PhyStage.Replay; }
-    else if part == PhyStage.Replay { phyPublishContacts(phyDeparted); phyPart = PhyStage.Connect; }
-    else if part == PhyStage.Connect { phyIslands(); phyPart = PhyStage.Unload; }
-    else if part == PhyStage.Unload { if !phyWakeLoads() { return false; } phyPart = PhyStage.Rest; }
-    else if part == PhyStage.Rest { phyRest(); phyPart = PhyStage.Settle; }
-    else if part == PhyStage.Settle { if !phyWakeLoads() { return false; } phyPart = PhyStage.Solve; }
-    else if part == PhyStage.Solve { phySolve(); phySubstep = 0; phyPart = PhyStage.Push; }
-    else if part == PhyStage.Push { phyPush(phySubstep,phyH); phyPart = PhyStage.Move; }
-    else if part == PhyStage.Move { phyMove(phySubstep,phyH); phyPart = PhyStage.Boundary; }
-    else if part == PhyStage.Boundary { phyCheckBoundary(); phyPart = PhyStage.Wake; }
-    else if part == PhyStage.Wake { if !phyWakeLoads() { return false; } phyPart = PhyStage.Admit; }
-    else if part == PhyStage.Admit {
-        phyAdmit(phySubstep+1 == PHY_STEPS);
-        phySubstep += 1;
-        phyPart = if phySubstep == PHY_STEPS { PhyStage.Keep } else { PhyStage.Push };
-    } else { phyKeepImpulses(); phyPart = PhyStage.Done; }
+    if part == Stage.Bounds { phyUpdateBounds(); phyPart = Stage.Pairs; }
+    else if part == Stage.Pairs { phyRefreshCandidates(phyDeparted); phyPart = Stage.Compact; }
+    else if part == Stage.Compact { if phySparse() { phyCompact(); } phyPart = Stage.Candidates; }
+    else if part == Stage.Candidates { phyAddCandidates(); phyPart = Stage.Contacts; }
+    else if part == Stage.Contacts { phyRefreshContacts(); phyPart = Stage.Replay; }
+    else if part == Stage.Replay { phyPublishContacts(phyDeparted); phyPart = Stage.Connect; }
+    else if part == Stage.Connect { phyIslands(); phyPart = Stage.Unload; }
+    else if part == Stage.Unload { if !phyWakeLoads() { return false; } phyPart = Stage.Rest; }
+    else if part == Stage.Rest { phyRest(); phyPart = Stage.Settle; }
+    else if part == Stage.Settle { if !phyWakeLoads() { return false; } phyPart = Stage.Solve; }
+    else if part == Stage.Solve { phySolve(); substep = 0; phyPart = Stage.Push; }
+    else if part == Stage.Push { phyPush(substep,phyH); phyPart = Stage.Move; }
+    else if part == Stage.Move { phyMove(substep,phyH); phyPart = Stage.Boundary; }
+    else if part == Stage.Boundary { phyCheckBoundary(); phyPart = Stage.Wake; }
+    else if part == Stage.Wake { if !phyWakeLoads() { return false; } phyPart = Stage.Admit; }
+    else if part == Stage.Admit {
+        phyAdmit(substep+1 == PHY_STEPS);
+        substep += 1;
+        phyPart = if substep == PHY_STEPS { Stage.Keep } else { Stage.Push };
+    } else { phyKeepImpulses(); phyPart = Stage.Done; }
     return true;
 }
 
@@ -246,13 +246,13 @@ fn phyRun(limit: f32) {
     phyLimit = limit;
     mut now = phyClock();
     mut first = true;
-    while phyPart != PhyStage.Done {
+    while phyPart != Stage.Done {
         let part = phyPart;
         // Compaction is rare and long. No recent cost announces it.
         if !first && limit < 1 && (now + phyCost[part as u32] > limit
-            || part == PhyStage.Compact && phySpread && phySparse()) { break; }
+            || part == Stage.Compact && phySpread && phySparse()) { break; }
         first = false;
-        let whole = phyRunStage();
+        let whole = runStage();
         let next = phyClock();
         phyCost[part as u32] = max(next-now,phyCost[part as u32]*0.9);
         now = next;
@@ -261,16 +261,16 @@ fn phyRun(limit: f32) {
 }
 
 // Estimated time left in the running step.
-fn phyRemaining() -> f32 {
+private fn phyRemaining() -> f32 {
     let at = phyPart as u32;
-    let push = PhyStage.Push as u32;
-    let admit = PhyStage.Admit as u32;
+    let push = Stage.Push as u32;
+    let admit = Stage.Admit as u32;
     mut sum: f32 = 0;
     mut part: u32 = 0;
     while part < 17 {
         mut left: u32 = if part < at { 0 } else { 1 };
         if part >= push && part <= admit && at <= admit {
-            left = PHY_STEPS - (if at < push { 0u32 } else { phySubstep + (if part < at { 1u32 } else { 0u32 }) });
+            left = PHY_STEPS - (if at < push { 0u32 } else { substep + (if part < at { 1u32 } else { 0u32 }) });
         }
         sum += phyCost[part]*(left as f32);
         part += 1;
@@ -280,7 +280,7 @@ fn phyRemaining() -> f32 {
 
 // A departure moves dense rows under an unfinished step. Return its forces
 // to the bodies and compute it again from the unpublished components.
-fn phyRepeat() {
+private fn phyRepeat() {
     phyRepeated = true;
     phyFinishTrial(false);
     if PHY_TRACK { phyForgetPairs(); }
@@ -295,7 +295,7 @@ fn phyRepeat() {
     phyBegin();
     phyRepeated = false;
     // Repeated steps cost twice. Stop spreading while bodies keep leaving.
-    phyCalm = 60;
+    calm = 60;
 }
 
 system StepPhysics in Physics {
@@ -304,43 +304,43 @@ system StepPhysics in Physics {
         phyRun(1000);
         phyPublish();
     }
-    phyBroken = false;
+    broken = false;
     phyDrive();
     phyBegin();
-    if phyCalm > 0 { phyCalm -= 1; }
+    if calm > 0 { calm -= 1; }
     let work = phyAwake.count + phyConstraints;
-    phySpread = phyRunning && !phyNew && phyCalm == 0
-        && work > (if phySpread { PHY_WHOLE/2 } else { PHY_WHOLE });
+    phySpread = phyRunning && !phyNew && calm == 0
+        && work > (if phySpread { WHOLE/2 } else { WHOLE });
 }
 
 // Even a small step can wake thousands of bodies. It then continues later.
 system SolvePhysics in Physics after StepPhysics {
-    if !phySpread { phyRun(if phyCalm > 0 { 1000 } else { PHY_FRAME-phyTail }); }
+    if !phySpread { phyRun(if calm > 0 { 1000 } else { FRAME-phyTail }); }
 }
 
-mut phyBroken = false;
+private mut broken = false;
 on leave Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics {
-    if phyTracks(id) { phyBroken = true; }
+    if phyTracks(id) { broken = true; }
 }
 system ContinuePhysics in PhysicsWork {
     // Whatever follows this system in a frame must fit after it.
     let delta = time.dt;
     let tail = clamp(delta-phySpent,0,0.005);
     phyTail = max(tail,phyTail+(tail-phyTail)*0.1);
-    if !phyBroken && phyPart != PhyStage.Done {
+    if !broken && phyPart != Stage.Done {
         let now = phyClock();
         // Keep pace with the next deadline without filling early frames.
         let frame = clamp(delta,0.0042,0.0083);
         let left = max(frame,(PHY_PERIOD.seconds()-time.since(Physics).seconds()) as f32 - frame);
         let share = phyRemaining()*frame/left;
         // Run ahead while the frame has room, but never fall behind.
-        let ahead = min(now+share*1.6,PHY_FRAME-phyTail);
-        phyRun(now+max(PHY_LEAST,max(share,ahead-now)));
+        let ahead = min(now+share*1.6,FRAME-phyTail);
+        phyRun(now+max(LEAST,max(share,ahead-now)));
     }
     phySpent = phyClock();
 }
 
-fn phyBegin() {
+private fn phyBegin() {
     let dg = gravity - phyOldGravity;
     let dt = PHY_PERIOD.seconds() as f32 * clamp(physicsSpeed, 0.1, 1);
     let globalWake = dot(dg,dg) > 0 || dt != phyOldDt;
@@ -371,7 +371,7 @@ fn phyBegin() {
         }
     }
     phyAdded.clear();
-    for id, b, c in PhyBodyEdits {
+    for id, b, c in BodyEdits {
         let i = Bodies.index(id);
         if Bodies.active[i] != PHY_END { continue; }
         let d = Bodies.position[i] - b.position;
@@ -380,7 +380,7 @@ fn phyBegin() {
             || Bodies.dynamicMass[i] != (if b.kind == BodyType.Dynamic { b.mass } else { 0.0 })
             || Bodies.gravityScale[i] != b.gravity_scale { phyInclude(i); }
     }
-    for id, b, c in PhyShapeEdits {
+    for id, b, c in ShapeEdits {
         let i = Bodies.index(id);
         if !Bodies.ready[i] { phyInclude(i); continue; }
         let old = Bodies.shape[i];
@@ -451,11 +451,11 @@ fn phyBegin() {
                 b.impulse = Vec3 {};
             }
         }
-        if phyRunning { phyPrepareInputs(); phyPrepareBodies(); phyPart = PhyStage.Bounds; }
+        if phyRunning { prepareInputs(); prepareBodies(); phyPart = Stage.Bounds; }
     }
 }
 
-fn phyPrepareInputs() {
+private fn prepareInputs() {
     parallel for k in 0..phyInputs.count {
         let b = phyInputs[k].body;
         let inv = phyInputs[k].inv;
@@ -478,7 +478,7 @@ fn phyPrepareInputs() {
     }
 }
 
-fn phyPrepareBodies() {
+private fn prepareBodies() {
     // Dense rows are their own proof of exclusive writes. An indirect index
     // would need an atomic claim for every field.
     parallel for row in 0..bodyCount {
@@ -560,12 +560,12 @@ inline fn phySame(a: Vec3, b: Vec3) -> bool { return a.x == b.x && a.y == b.y &&
 
 // Publish both endpoints together. Presentation needs no contact data
 // and never looks up an interpolated pose in a mutable solver proxy.
-struct PhySnapshot(id: entity, previous: Vec3, current: Vec3, from: Quat, to: Quat)
-mut phyVisible: Buffer<PhySnapshot> = [];
-mut phyPublished = false;
+private struct Snapshot(id: entity, previous: Vec3, current: Vec3, from: Quat, to: Quat)
+private mut phyVisible: Buffer<Snapshot> = [];
+private mut phyPublished = false;
 
 // A field edited since the step began keeps the edit.
-fn phyPublish() {
+private fn phyPublish() {
     phyRunning = false;
     phyPublished = true;
     phyVisible.clear();
@@ -608,7 +608,7 @@ fn phyPublish() {
                     Quat {-q.x,-q.y,-q.z,-q.w}
                 } else { q };
                 if b.kind == BodyType.Kinematic { if let attached = id[Attached] { hidden = true; } }
-                if !hidden { phyVisible.push(PhySnapshot {id,previous,b.position,from,end}); }
+                if !hidden { phyVisible.push(Snapshot {id,previous,b.position,from,end}); }
             }
         }
         Bodies.lost[i] = false;
@@ -622,11 +622,11 @@ fn phyPublish() {
 }
 
 system PublishPhysics in Physics after SolvePhysics {
-    if phyRunning && phyPart == PhyStage.Done { phyPublish(); }
+    if phyRunning && phyPart == Stage.Done { phyPublish(); }
 }
 
 // Without a new result the last snapshot has already played to its end.
-mut phyHeld = false;
+private mut phyHeld = false;
 system SyncPhysics in Physics after PublishPhysics {
     phyHeld = !phyPublished;
     if phyHeld && !phyRunning { phyVisible.clear(); }

@@ -95,8 +95,6 @@ save Design {
     borders: Buffer<OldBorder> = [],
 }
 const DESIGN_VERSION: u32 = 2;
-// No system can watch the length of a buffer.
-mut added_edits: u32 = 0;
 
 // The points of an edge stay in order, whatever the settings ask.
 const APART: f32 = 0.5;
@@ -255,7 +253,6 @@ fn edge_of(edge: u32, side: f32) -> Curve {
 fn set_same_sides(same: bool) {
     if !same { Design.moved_right = Design.moved; Design.added_right.clear(); Design.added_right.append(&Design.added); }
     Design.same_sides = same;
-    added_edits += 1;
 }
 fn is_moved(first: u32) -> bool {
     for more in Design.added { if more.edge == first || more.edge == first + 1 { return true; } }
@@ -270,7 +267,6 @@ fn settle(first: u32) {
     for i in first * DOTS..(first + 2) * DOTS { Design.moved[i] = Vec2 {}; Design.moved_right[i] = Vec2 {}; }
     drop_added(&mut Design.added, first);
     drop_added(&mut Design.added_right, first);
-    added_edits += 1;
 }
 
 // A cut brings the settings that suit it, and keeps the colors.
@@ -350,7 +346,6 @@ fn fresh(whole: bool) {
     Design.one_piece = whole;
     Design.same_sides = true;
     take_all_off();
-    added_edits += 1;
 }
 // Chance chooses only between things that go together.
 mut chance: u32 = 0;

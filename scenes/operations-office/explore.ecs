@@ -4,10 +4,10 @@ mut captured = true;
 mut seated = false;
 mut saved = Transform3d {};
 
-mut released = true;
+mut enter_released = true;
 fn route_ui(record: &UiDispatch) -> UiResponse {
     if record.stage == UiStage.Target {
-        if !released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
+        if !enter_released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
             if let &field = record.target[FieldRef] {
                 if field.kind == FieldId.Editor {
                     emit DeskAction(field.desk,FieldId.Submit,0);
@@ -15,8 +15,8 @@ fn route_ui(record: &UiDispatch) -> UiResponse {
                 }
             }
         }
-        if record.kind == UiInputKind.Down { released = false; }
-        if released && (record.kind == UiInputKind.Text || record.kind == UiInputKind.KeyDown || record.kind == UiInputKind.Composition) {
+        if record.kind == UiInputKind.Down { enter_released = false; }
+        if enter_released && (record.kind == UiInputKind.Text || record.kind == UiInputKind.KeyDown || record.kind == UiInputKind.Composition) {
             return UiResponse {true,true};
         }
     }
@@ -69,7 +69,7 @@ system Explore after LookAround {
         let input = window_input(office);
         let click = mouse_pressed(office,MouseButton.Left);
         if key_pressed(office,Key.Escape) {
-            released = true;
+            enter_released = true;
             captured = !captured;
             if seated {
                 t.position = saved.position;
@@ -80,7 +80,7 @@ system Explore after LookAround {
             hint = if captured { WALK } else { "Click a screen    ·    Right click to walk" };
         } else if !seated && input.focused {
             if !captured {
-                if mouse_pressed(office,MouseButton.Right) { captured = true; released = true; hint = WALK; }
+                if mouse_pressed(office,MouseButton.Right) { captured = true; enter_released = true; hint = WALK; }
             } else {
                 let v = walk_input();
                 if dot(v,v) > 0 {

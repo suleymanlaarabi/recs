@@ -117,9 +117,7 @@ system BuildScene in Startup {
     rebuild();
 }
 
-inline fn shift_down() -> bool {
-    return key_down(Key.LeftShift) || key_down(Key.RightShift);
-}
+const FAST = Action {Key.LeftShift, Key.RightShift};
 
 system FlyAndShoot after LookAround {
     let dt = time.dt;
@@ -129,7 +127,7 @@ system FlyAndShoot after LookAround {
     if key_pressed(Key.N) { rebuild(); }
 
     if let pose, &look = camera[Transform3d, FirstPerson] {
-        let speed = 8 * dt * (if shift_down() { 3 } else { 1 });
+        let speed = 8 * dt * (if held(FAST) { 3 } else { 1 });
         // Use the heading from this frame, even when looking straight down.
         pose.position += rotation_y(look.yaw) * fly_input() * speed;
 

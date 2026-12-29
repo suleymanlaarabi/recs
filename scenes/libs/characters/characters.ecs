@@ -111,7 +111,7 @@ prefab Figure(const look: Look) : Spatial {
 
 // `beat` advances with the distance walked. A figure stands at zero `swing`.
 struct Stride(beat: f32 = 0, swing: f32 = 0.56, sitting: bool = false)
-query StrideBones(bone: Bone, t: Transform3d, s: Stride of BoneOf)
+private query StrideBones(bone: Bone, t: Transform3d, s: Stride of BoneOf)
 system PoseStrides {
     for bone, &mut t, s in StrideBones {
         let swing = sin(s.beat)*s.swing*bone.side;

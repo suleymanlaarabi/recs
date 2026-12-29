@@ -111,5 +111,7 @@ on Franchise {
     for &mut t: Dining { t = Dining {t.number}; }
     for &mut c: Conveyor { c = Conveyor {kind: c.kind, recipe: c.recipe}; }
     for &mut o: Order { o = Order {slot: o.slot}; }
-    for &mut g: Guest, &mut n: Navigator { if g.ticket >= 0 { goHome(&mut g,&mut n); } }
+    for id: entity, g: Guest, trip: Trip, &mut n: Navigator {
+        match trip { Waiting | Ordering | Table | Eating => { goHome(id,g,&mut n); } _ => {} }
+    }
 }

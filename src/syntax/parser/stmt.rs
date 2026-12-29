@@ -116,11 +116,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     let condition = if search {
                         self.first_condition(vec![(name, None)], value)
                     } else {
-                        Condition::Let {
-                            binding: name,
-                            borrow: None,
-                            value,
-                        }
+                        self.let_value(name, None, value)
                     };
                     self.unless(condition)?
                 } else {
@@ -229,17 +225,17 @@ impl<T: TokenStream> Parser<'_, T> {
                     args: self.arguments()?,
                 }
             }
-            Kind::Transition => {
-                self.bump();
-                let (state, variant) = self.state_variant()?;
-                Stmt::Transition { state, variant }
-            }
+            Kind::Transition => self.transition()?,
             Kind::Despawn => {
                 self.bump();
                 Stmt::Despawn(self.expr()?)
             }
             _ => {
+                let start = self.current.start;
                 let target = self.expr()?;
+                if self.at(Kind::For) {
+                    return self.lease(start, target);
+                }
                 let op = match self.current.kind {
                     Kind::Equal => Assign::Set,
                     Kind::PlusEq => Assign::Add,
@@ -252,7 +248,10 @@ impl<T: TokenStream> Parser<'_, T> {
                     Kind::CaretEq => Assign::BitXor,
                     Kind::ShlEq => Assign::Shl,
                     Kind::ShrEq => Assign::Shr,
-                    _ => return Ok(Stmt::Expr(target)),
+                    _ => {
+                        let ordering = self.ordering(target)?;
+                        return Ok(ordering.unwrap_or(Stmt::Expr(target)));
+                    }
                 };
                 self.bump();
                 Stmt::Assign {
@@ -267,7 +266,8 @@ impl<T: TokenStream> Parser<'_, T> {
     /// `match value { A | B => statement, C => { block } _ => { block } }`.
     /// A comma ends an arm written as one statement and is optional after a block.
     fn match_stmt(&mut self, binding: Name) -> Parsed<Stmt> {
-        let scrutinee = self.header_expr(false)?;
+        let mut scrutinee = self.header_expr(false)?;
+        let mut machine = false;
         self.require(Kind::LBrace, "expected { before the match arms")?;
         let mark = self.ast.arms.mark();
         while !self.eat(Kind::RBrace) {
@@ -276,8 +276,14 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             let start = self.current.start;
             let patterns = self.ast.patterns.mark();
+            let mut payload = None;
             loop {
-                let pattern = self.pattern()?;
+                let mut pattern = self.pattern()?;
+                if let Some((variant, binding, borrow)) = self.payload_pattern(pattern) {
+                    pattern = Pattern::Variant(variant);
+                    payload = Some((variant, binding, borrow));
+                    machine = true;
+                }
                 self.ast.patterns.push(pattern);
                 if !self.eat(Kind::Pipe) {
                     break;
@@ -298,12 +304,35 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 self.single_block(at, statement)
             };
+            let body = if let Some((variant, binding, borrow)) = payload {
+                let value = self.machine_field(scrutinee, Some(variant));
+                let condition = Condition::View {
+                    binding,
+                    borrow,
+                    value,
+                };
+                let part = self.ast.conditions.store([condition]);
+                let statement = self.statement_node(
+                    start,
+                    Stmt::If {
+                        condition: Condition::Chain(part),
+                        body,
+                        alternative: None,
+                    },
+                );
+                self.single_block(start, statement)
+            } else {
+                body
+            };
             let span = self.span_from(start);
             self.ast.arms.push(Arm {
                 span,
                 patterns,
                 body,
             });
+        }
+        if machine {
+            scrutinee = self.machine_field(scrutinee, None);
         }
         Ok(Stmt::Match {
             entity_dispatch: false,
@@ -315,7 +344,8 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// `match value { A | B => x, _ => y }`. Commas separate the arms.
     pub(super) fn match_expr(&mut self, start: u32) -> Parsed<ExprId> {
-        let scrutinee = self.header_expr(false)?;
+        let mut scrutinee = self.header_expr(false)?;
+        let mut machine = false;
         self.require(Kind::LBrace, "expected { before the match arms")?;
         let mark = self.ast.value_arms.mark();
         while !self.eat(Kind::RBrace) {
@@ -324,8 +354,14 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             let arm_start = self.current.start;
             let patterns = self.ast.patterns.mark();
+            let mut payload = None;
             loop {
-                let pattern = self.pattern()?;
+                let mut pattern = self.pattern()?;
+                if let Some((variant, binding, _)) = self.payload_pattern(pattern) {
+                    pattern = Pattern::Variant(variant);
+                    payload = Some((variant, binding));
+                    machine = true;
+                }
                 self.ast.patterns.push(pattern);
                 if !self.eat(Kind::Pipe) {
                     break;
@@ -333,7 +369,11 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             let patterns = self.ast.patterns.finish(patterns);
             self.require(Kind::FatArrow, "expected => after the patterns")?;
+            let from = self.ast.expressions.len();
             let value = self.expr()?;
+            if let Some((variant, binding)) = payload {
+                self.place_payload(from, binding, scrutinee, variant);
+            }
             if !self.at(Kind::RBrace) {
                 self.require(Kind::Comma, "expected , after the arm")?;
             }
@@ -345,6 +385,9 @@ impl<T: TokenStream> Parser<'_, T> {
             });
         }
         let arms = self.ast.value_arms.finish(mark);
+        if machine {
+            scrutinee = self.machine_field(scrutinee, None);
+        }
         Ok(self.expression_node(start, Expr::Match { scrutinee, arms }))
     }
 
@@ -379,38 +422,76 @@ impl<T: TokenStream> Parser<'_, T> {
             return Ok(self.first_condition(names, search));
         }
         if let [(binding, borrow)] = names[..] {
-            return Ok(Condition::Let {
-                binding,
-                borrow,
-                value: self.condition_value()?,
-            });
+            let value = self.condition_value()?;
+            return Ok(self.let_value(binding, borrow, value));
         }
         let source = self.group_source()?;
         self.require(Kind::LBracket, "expected [ before the component names")?;
         let mut bindings = Vec::with_capacity(names.len());
+        let mut tags = Vec::new();
         for (i, (name, borrow)) in names.into_iter().enumerate() {
             if i != 0 {
                 self.require(Kind::Comma, "expected one component per binding")?;
             }
+            let component = self.name()?;
+            let name = if self.eat(Kind::Dot) {
+                let variant = self.name()?;
+                tags.push(self.tag(component, variant, Some(name), borrow));
+                tags[tags.len() - 1].hidden
+            } else {
+                name
+            };
             bindings.push(GroupBinding {
                 name,
                 borrow,
-                component: self.name()?,
+                component,
             });
         }
         self.require(Kind::RBracket, "expected ] after one component per binding")?;
-        Ok(Condition::Group {
+        let group = Condition::Group {
             source,
             bindings: self.ast.groups.store(bindings),
-        })
+        };
+        Ok(self.tagged_parts(group, &tags))
+    }
+
+    /// `let name = value`: an optional access, of a component or a variant.
+    fn let_value(
+        &mut self,
+        binding: Name,
+        borrow: Option<PassMode>,
+        value: ExprId,
+    ) -> Condition {
+        self.tagged_condition(binding, borrow, value)
+            .unwrap_or(Condition::Let {
+                binding,
+                borrow,
+                value,
+            })
+    }
+
+    /// `first`, then the tests of the variants, then their names.
+    fn tagged_parts(&mut self, first: Condition, tags: &[machine::Tagged]) -> Condition {
+        if tags.is_empty() {
+            return first;
+        }
+        let mut parts = vec![first];
+        for tagged in tags {
+            parts.push(Condition::Value(self.tag_test(tagged)));
+        }
+        for tagged in tags {
+            parts.extend(self.tag_view(tagged));
+        }
+        Condition::Chain(self.ast.conditions.store(parts))
     }
 
     fn first_condition(
         &mut self,
-        names: Vec<(Name, Option<PassMode>)>,
+        mut names: Vec<(Name, Option<PassMode>)>,
         search: ExprId,
     ) -> Condition {
-        Condition::First {
+        let views = self.found_tags(search, &mut names);
+        let first = Condition::First {
             names: self
                 .ast
                 .terms
@@ -422,7 +503,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     selector: Selector::Name(name),
                 })),
             search,
+        };
+        if views.is_empty() {
+            return first;
         }
+        Condition::Chain(self.ast.conditions.store(std::iter::once(first).chain(views)))
     }
 
     /// The condition of an `if`: a value, or a chain that binds names.
@@ -513,6 +598,7 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn for_stmt(&mut self) -> Parsed<Stmt> {
+        let mark = self.tags();
         let terms = self.separated(
             ListEnd::LoopBindings,
             false,
@@ -571,8 +657,12 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             None
         };
+        let from = self.ast.expressions.len();
         let filter = self.where_clause()?;
+        let tags = self.take_tags(mark);
+        let filter = self.tag_filter(&tags, from, filter);
         let body = self.block()?;
+        let body = self.tag_body(&tags, body);
         Ok(Stmt::For {
             terms,
             query,

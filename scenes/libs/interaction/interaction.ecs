@@ -56,6 +56,6 @@ prefab UsePin(height: f32, color: Color = #ffca36) : Spatial {
         Cube { rotation: {0, 0, side*40deg} position: {-side*0.092, 0, 0} scale: {0.092, 0.34, 0.075} color: color NoShadowCast }
     }
 }
-system FloatPins for (pin: Pin, t: Transform3d, v: Visible) {
+private system FloatPins for (pin: Pin, t: Transform3d, v: Visible) {
     if v.shown { t.position.y = pin.height + 0.06*sin(time_fraction(1)*360deg); }
 }

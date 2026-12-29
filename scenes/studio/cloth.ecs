@@ -518,7 +518,7 @@ fn limb_cut(limb: &Limb, legs: bool) -> MeshData {
     return out;
 }
 
-system CutTop when changed (Design.top, Design.gap, Design.around, Design.side, Design.arch, Design.one_piece, Design.bottom, Design.front, Design.between, Design.strip, Design.moved, Design.moved_right, added_edits) after Refit {
+system CutTop when changed (Design.top, Design.gap, Design.around, Design.side, Design.arch, Design.one_piece, Design.bottom, Design.front, Design.between, Design.strip, Design.moved, Design.moved_right, Design.added, Design.added_right) after Refit {
     let whole = Design.one_piece;
     let lower = if whole { BOTTOM_LOWER } else { TOP_LOWER };
     top_piece.upper = edge_of(TOP_UPPER, 1);
@@ -527,7 +527,7 @@ system CutTop when changed (Design.top, Design.gap, Design.around, Design.side, 
     top_piece.right_lower = edge_of(lower, -1);
     cut(&mut top_piece, whole);
 }
-system CutBottom when changed (Design.bottom, Design.front, Design.between, Design.strip, Design.open_sides, Design.dip, Design.one_piece, Design.moved, Design.moved_right, added_edits) after Refit {
+system CutBottom when changed (Design.bottom, Design.front, Design.between, Design.strip, Design.open_sides, Design.dip, Design.one_piece, Design.moved, Design.moved_right, Design.added, Design.added_right) after Refit {
     bottom_piece.upper = edge_of(BOTTOM_UPPER, 1);
     bottom_piece.lower = edge_of(BOTTOM_LOWER, 1);
     bottom_piece.right_upper = edge_of(BOTTOM_UPPER, -1);

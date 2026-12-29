@@ -10,15 +10,15 @@ query PickTargets(id: entity, Pickable, Transform3d) {
 mut pickLeaves: Buffer<u32> = [];
 // Membership exit has no query row. Chain stable leaves by owner so a
 // single despawn never has to scan the entire scene.
-mut pickBuckets: Buffer<u32> = [];
+private mut pickBuckets: Buffer<u32> = [];
 
-fn pickLink(node: u32) {
+private fn pickLink(node: u32) {
     let bucket = hash(spatialOwner[node]) % pickBuckets.count;
     phyTree[node].head = pickBuckets[bucket];
     pickBuckets[bucket] = node;
 }
 
-fn pickRelease(node: u32) {
+private fn pickRelease(node: u32) {
     let bucket = hash(spatialOwner[node]) % pickBuckets.count;
     mut link = pickBuckets[bucket];
     if link == node { pickBuckets[bucket] = phyTree[node].head; }
@@ -36,14 +36,14 @@ fn pickRelease(node: u32) {
     phyFree.push(node);
 }
 
-fn pickScaled(v: Vec3, scale: Vec3) -> Vec3 {
+private fn scaled(v: Vec3, scale: Vec3) -> Vec3 {
     return Vec3 {v.x*scale.x,v.y*scale.y,v.z*scale.z};
 }
 
 fn pickShape(id: entity, t: Transform3d) -> Collider {
     if let c = id[Collider] { return copy(c); }
     let b = mesh_bounds(id);
-    return cuboid(phyAbs(pickScaled(b.max-b.min,t.scale)));
+    return cuboid(phyAbs(scaled(b.max-b.min,t.scale)));
 }
 
 // The center of the shape: a collider surrounds the entity's origin, a mesh
@@ -51,10 +51,10 @@ fn pickShape(id: entity, t: Transform3d) -> Collider {
 fn pickCenter(id: entity, t: Transform3d) -> Vec3 {
     if let c = id[Collider] { return t.position; }
     let b = mesh_bounds(id);
-    return t.position + phyUnit(t.rotation)*pickScaled((b.min+b.max)*0.5,t.scale);
+    return t.position + phyUnit(t.rotation)*scaled((b.min+b.max)*0.5,t.scale);
 }
 
-fn pickSync(id: entity) {
+private fn sync(id: entity) {
     let i = PickTargets.index(id);
     if i == PHY_END { return; }
     if let t = id[Transform3d] {
@@ -109,14 +109,14 @@ on leave PickTargets(id) as PickRemoved in Picking before PickAdded {
         }
     }
 }
-on enter PickTargets(id) as PickAdded in Picking before IndexPicks { pickSync(id); }
-on SpatialBodyChanged(e) in Picking before IndexPicks { pickSync(e.target); }
-query PickColliders(id: entity, Pickable, Collider, Transform3d)
-on leave PickColliders(id) in Picking before IndexPicks { pickSync(id); }
-mut pickInitial = true;
+on enter PickTargets(id) as PickAdded in Picking before IndexPicks { sync(id); }
+on SpatialBodyChanged(e) in Picking before IndexPicks { sync(e.target); }
+private query Colliders(id: entity, Pickable, Collider, Transform3d)
+on leave Colliders(id) in Picking before IndexPicks { sync(id); }
+private mut pickInitial = true;
 system IndexPicks in Picking {
     // Initial membership already supplied every transform and collider.
-    for id: entity, Pickable, t: changed Transform3d { if !pickInitial { pickSync(id); } }
-    for id: entity, Pickable, c: changed Collider { if !pickInitial { pickSync(id); } }
+    for id: entity, Pickable, t: changed Transform3d { if !pickInitial { sync(id); } }
+    for id: entity, Pickable, c: changed Collider { if !pickInitial { sync(id); } }
     pickInitial = false;
 }

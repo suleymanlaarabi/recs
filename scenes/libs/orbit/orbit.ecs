@@ -7,7 +7,7 @@ struct Orbit(target: Vec3 = Vec3 {}, yaw: f32 = 0, pitch: f32 = 0.3, distance: f
              near: f32 = 0.5, far: f32 = 50, low: f32 = -1.5, high: f32 = 1.5,
              // Moves the target to the right on screen, in distances.
              aside: f32 = 0, locked: bool = false)
-query OrbitViews(window: entity, input: WindowInput, Window, (View, as viewer))
+private query OrbitViews(window: entity, input: WindowInput, Window, (View, as viewer))
 
 system OrbitCamera {
     for window, input, viewer in OrbitViews {

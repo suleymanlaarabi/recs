@@ -8,26 +8,33 @@ tag Ropes()
 tag Latch()
 struct Payload(inbound: bool)
 
+// One half of the cycle. The boom takes the barge load, comes back empty, then reloads.
+track Boom(cycle: 50s) -> f32 { 5s: 0, 12s: -1 ease Smooth, 19s: -1, 29s: 1 ease Smooth, 36s: 1, 43s: 0 ease Smooth }
+track Lift(cycle: 50s) -> f32 {
+    1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2, 16.2s: 0 ease Smooth,
+    32.6s: 0, 35.8s: 5.2 ease Smooth, 43.2s: 5.2, 47s: 0 ease Smooth
+}
+// The hook rises above the load that it left.
+track Release(cycle: 50s) -> f32 { 16.7s: 0, 18.9s: 4 ease Smooth, 29.3s: 4, 32.1s: 0 ease Smooth }
+
 system TransferCargo in Animate {
     let clock = (time.elapsed.seconds()%100) as f32;
     for &mut p: Transform3d, &mut h: Hoist {
         let local = (clock+h.offset)%100;
         let t = local%50;
         let unload = smoothstep(5, 12, t);
-        let empty = smoothstep(19, 29, t);
         let reload = smoothstep(36, 43, t);
         // The second half of the cycle mirrors the first between the pads.
         let back = local >= 50;
-        let pad = -unload+2*empty-reload;
+        let pad = Boom(t);
         h.pad = if back { -pad } else { pad };
         h.inbound = if back { -1+reload } else { -unload };
         h.outbound = if back { unload } else { 1-reload };
         let travel = (unload+reload)%1;
         p.rotation = rotation_y(h.pad*90deg);
         h.reach = 9-2*abs(h.pad);
-        h.lift = 5.2*(smoothstep(1, 4.8, t)-smoothstep(12.4, 16.2, t)
-                      +smoothstep(32.6, 35.8, t)-smoothstep(43.2, 47, t));
-        h.hook = h.lift+4*(smoothstep(16.7, 18.9, t)-smoothstep(29.3, 32.1, t));
+        h.lift = Lift(t);
+        h.hook = h.lift+Release(t);
         let swing = sin_cos(travel*720deg);
         h.sway = 0.19*swing.s*4*travel*(1-travel);
     }

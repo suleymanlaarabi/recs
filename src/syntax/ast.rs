@@ -421,6 +421,15 @@ pub(crate) struct Surface {
     pub paint: DeclId,
 }
 
+/// A declared `machine`: the component `name`, the enum of its variants and one
+/// struct for each payload.
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub name: Name,
+    pub state: Name,
+    pub variants: Vec<(Name, Option<Name>)>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GroupBinding {
     pub name: Name,
@@ -436,6 +445,13 @@ pub enum Condition {
     },
     Value(ExprId),
     Let {
+        binding: Name,
+        borrow: Option<PassMode>,
+        value: ExprId,
+    },
+    /// A name for a place that is always there: the payload of a variant, once
+    /// the variant is known.
+    View {
         binding: Name,
         borrow: Option<PassMode>,
         value: ExprId,
@@ -584,6 +600,8 @@ pub enum Number {
     Integer,
     Generated(u32),
     GeneratedDuration(u64),
+    /// The bits of an `f32`.
+    GeneratedF32(u32),
     /// A scene loop variable. Its value is that of the first instance.
     Iteration {
         slot: u16,
@@ -750,6 +768,9 @@ pub enum Expr {
     Extent(u32),
     /// `any Query where ...`, an index in `Ast::searches`.
     Search(u32),
+    /// The empty value of the expected type: the payload of the variants that
+    /// a machine is not in.
+    Zero,
     /// `match value { A | B => x, _ => y }` produces the value of the first
     /// matching arm. The scrutinee is a plain variable, field or global.
     Match {
@@ -878,6 +899,20 @@ pub struct Ast<'source> {
     pub(crate) tweens: Vec<Tween>,
     pub(crate) curves: Vec<[f64; 3]>,
     pub(crate) surfaces: Vec<Surface>,
+    pub machines: Vec<Machine>,
+    /// Where diagnostics about the functions of machines and timers point.
+    pub template_anchor: Option<Span>,
+    /// The names that only their file can use.
+    pub privates: std::collections::HashSet<Symbol>,
+    /// The types `place T`, and the names their values use for them.
+    pub(crate) places: Vec<super::parser::PlaceType>,
+    pub place_aliases: Vec<(Symbol, Symbol)>,
+    /// Declarations with the span of what asked for them, which an editor skips.
+    pub hidden: std::collections::HashSet<DeclId>,
+    /// Each variant that the program names, after its machine.
+    pub machine_uses: Vec<(Name, Name)>,
+    /// The field that holds the variant of a machine, when there is one.
+    pub(crate) machine_state: Option<Symbol>,
     /// The surfaces of mesh parts, by number, with their values.
     pub(crate) materials: Vec<(usize, crate::semantic::Data)>,
     pub(crate) scene_values: std::collections::HashMap<ExprId, Span>,
@@ -951,7 +986,7 @@ impl Ast<'_> {
 
     pub(crate) fn diagnostic_span(&self, source: &Source<'_>, span: Span) -> Span {
         if span.file == super::engine::file(source.id()) {
-            self.engine.or(self.persist_import).unwrap_or(span)
+            (self.engine.or(self.persist_import).or(self.template_anchor)).unwrap_or(span)
         } else {
             span
         }

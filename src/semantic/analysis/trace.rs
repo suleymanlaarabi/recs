@@ -447,11 +447,11 @@ impl Pass<'_> {
                 for &source in slice(&self.hir.operands, sources.clone()) {
                     let site = Site::Value(source);
                     if let Some(access) = self.path(source) {
-                        if self.is_buffer_access(access) {
+                        if self.is_buffer_access(access) && !self.is_global_access(access) {
                             self.diagnostics.push(Diagnostic::new(
                                 "E327",
                                 self.span(site),
-                                "buffer and query-local changes cannot be observed",
+                                "only the buffers of globals and groups can be watched",
                             ));
                         } else {
                             self.direct(owner, EffectKind::Observe(access), site);
@@ -660,6 +660,12 @@ impl Pass<'_> {
             root: self.world_root(entity, key),
             fields: FieldPath::Whole,
         })
+    }
+
+    /// Whether a path starts at a global of the program.
+    pub(super) fn is_global_access(&self, access: AccessId) -> bool {
+        matches!(self.out.accesses[access.index()].root, AccessRoot::Global(id)
+            if matches!(self.kind(id), DeclarationKind::Global { .. }))
     }
 
     pub(super) fn is_buffer_access(&self, access: AccessId) -> bool {

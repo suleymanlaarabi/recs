@@ -8,11 +8,11 @@ struct PhyHistory(a: entity, b: entity, normal: Vec3, speed: f32, touching: bool
 mut phyHistory: Buffer<PhyHistory> = [];
 struct PhyNotification(contact: PhyHistory, slot: u32, i: u32, j: u32, started: bool)
 mut phyNotifications: Buffer<PhyNotification> = [];
-mut phyEnded: Buffer<PhyHistory> = [];
+private mut ended: Buffer<PhyHistory> = [];
 
 fn phyEnd(slot: u32) {
     if !phyHistory[slot].touching { return; }
-    if CollisionEnded.subscribed { phyEnded.push(phyHistory[slot]); }
+    if CollisionEnded.subscribed { ended.push(phyHistory[slot]); }
     phyHistory[slot].touching = false;
 }
 
@@ -27,7 +27,7 @@ fn phyForgetPairs() {
     phyNotifications.clear();
 }
 
-inline fn phyPairAwake(i: u32, j: u32) -> bool {
+private inline fn pairAwake(i: u32, j: u32) -> bool {
     // A stationary support must not keep a sleeping dynamic body active.
     let a = Bodies.inverseMass[i] > 0;
     let b = Bodies.inverseMass[j] > 0;
@@ -38,12 +38,12 @@ inline fn phyPairAwake(i: u32, j: u32) -> bool {
 // Island sleep is final only after every support has been visited.
 fn phyFinishPairs() {
     mut k: u32 = 0;
-    while k < phyEnded.count {
-        let p = phyEnded[k];
+    while k < ended.count {
+        let p = ended[k];
         emit CollisionEnded(p.a,p.b,p.normal,p.speed);
         k += 1;
     }
-    phyEnded.clear();
+    ended.clear();
     k = 0;
     while k < phyNotifications.count {
         let item = phyNotifications[k];
@@ -51,7 +51,7 @@ fn phyFinishPairs() {
         if item.started { emit CollisionStarted(p.a,p.b,p.normal,p.speed); }
         if CollisionStayed.subscribed {
             if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { phyIdle = false; }
-            if !item.started && phyPairAwake(item.i,item.j) {
+            if !item.started && pairAwake(item.i,item.j) {
                 emit CollisionStayed(p.a,p.b,p.normal,p.speed);
             }
         }

@@ -106,7 +106,7 @@ on Activate(a) as ClickDesk {
     if let &f = a.target[FieldRef] { emit DeskAction(f.desk,f.kind,f.slotNo); }
 }
 on EditRequested(a) as TypeDesk {
-    if !released {
+    if !enter_released {
         if let &f = a.target[FieldRef] {
             let d = f.desk;
             if let q = d[Queue] { q.search = copy(a.value); }

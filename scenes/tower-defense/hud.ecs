@@ -8,6 +8,10 @@ fn instruction() -> string {
 }
 struct Inspection(visible: bool = false, name: string = "", health: string = "", armor: string = "",
                   regen: string = "", immune: string = "", poison: string = "", slow: string = "", stun: string = "")
+fn effect(name: string, left: duration) -> string {
+    let tenths = (left.seconds() * 10) as i32;
+    return if tenths > 0 { "{name}   {tenths / 10}.{tenths % 10}s" } else { "" };
+}
 fn inspect(id: entity) -> Inspection {
     mut info = Inspection {};
     if let &h, &s = id[Health, Species] {
@@ -17,9 +21,9 @@ fn inspect(id: entity) -> Inspection {
         if let &a = id[Armor] { info.armor = "Armor   {a.reduction}"; }
         if let &r = id[Regeneration] { info.regen = "Regeneration   +{r.amount}/s"; }
         if let immune = id[StunImmune] { info.immune = "StunImmune"; }
-        if let &p = id[Poisoned] { info.poison = "Poisoned   {p.left / 10}.{p.left % 10}s"; }
-        if let &v = id[Slowed] { info.slow = "Slowed   {v.left / 10}.{v.left % 10}s"; }
-        if let &v = id[Stunned] { info.stun = "Stunned   {v.left / 10}.{v.left % 10}s"; }
+        info.poison = effect("Poisoned", id.left(Poisoned));
+        info.slow = effect("Slowed", id.left(Slowed));
+        info.stun = effect("Stunned", id.left(Stunned));
     }
     return info;
 }

@@ -979,6 +979,10 @@ impl Collector<'_> {
         self.keyword("mut", "mut ${1:name} = ${2:0};", 955);
         self.keyword("const", "const ${1:NAME}: ${2:f32} = ${3:0};", 950);
         self.keyword("state", "state ${1:Name} {\n\t${2:Variant},\n}", 945);
+        self.keyword("machine", "machine ${1:Name} {\n\t${2:Variant},\n}", 944);
+        self.keyword("track", "track ${1:Name}(cycle: ${2:10s}) -> ${3:f32} {\n\t${4:0s: 0, 1s: 1 ease Smooth}\n}", 943);
+        self.keyword("private", "private ", 943);
+        self.keyword("after", "after ${1:2s} in ${2:Machine.Variant}(${3:id}) {\n\t$0\n}", 943);
         self.keyword("relation", "relation ${1:Name}()", 940);
         self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
         self.keyword("mesh", "mesh ${1:Name} {\n\t$0\n}", 932);

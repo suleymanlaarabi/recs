@@ -61,13 +61,13 @@ inline fn spatialExtent(q: Quat, c: Collider) -> Vec3 {
 
 // Stable node indices survive query swap-removals. Only leaves have a row.
 struct PhyBox(lo: Vec3 = Vec3 {}, hi: Vec3 = Vec3 {})
-struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
+private struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
                lane: u32 = 0, count: u32 = 0, height: u32 = 0,
                row: u32 = PHY_END, root: u32 = PHY_END, member: u32 = PHY_END, dirty: bool = false, head: u32 = PHY_END)
 mut phyTree: Buffer<PhyNode> = [];
 // One vector per slab, four children tested together. The parent lane
 // makes removal and bottom-up refits independent of sibling searches.
-struct PhyBranch(child: [u32; 4] = [PHY_END; 4],
+private struct PhyBranch(child: [u32; 4] = [PHY_END; 4],
     lx: f32x4 = f32x4(0), ly: f32x4 = f32x4(0), lz: f32x4 = f32x4(0),
     hx: f32x4 = f32x4(0), hy: f32x4 = f32x4(0), hz: f32x4 = f32x4(0))
 mut phyBranches: Buffer<PhyBranch> = [];
@@ -81,11 +81,11 @@ query SpatialBodies(id: entity, RigidBody, Collider) {
 }
 event SpatialBodyChanged(target: entity)
 
-inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
+private inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
     return PhyBox {Vec3 {min(a.lo.x,b.lo.x), min(a.lo.y,b.lo.y), min(a.lo.z,b.lo.z)},
                    Vec3 {max(a.hi.x,b.hi.x), max(a.hi.y,b.hi.y), max(a.hi.z,b.hi.z)}};
 }
-inline fn phyArea(a: PhyBox) -> f32 {
+private inline fn phyArea(a: PhyBox) -> f32 {
     let d = a.hi - a.lo;
     return d.x*d.y + d.y*d.z + d.z*d.x;
 }
@@ -93,7 +93,7 @@ inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
     return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
         && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
 }
-inline fn phySlab(branch: &mut PhyBranch, lane: u32, box: PhyBox) {
+private inline fn phySlab(branch: &mut PhyBranch, lane: u32, box: PhyBox) {
     branch.lx[lane] = box.lo.x;
     branch.ly[lane] = box.lo.y;
     branch.lz[lane] = box.lo.z;
@@ -101,13 +101,13 @@ inline fn phySlab(branch: &mut PhyBranch, lane: u32, box: PhyBox) {
     branch.hy[lane] = box.hi.y;
     branch.hz[lane] = box.hi.z;
 }
-fn phyAttach(parent: u32, lane: u32, child: u32) {
+private fn phyAttach(parent: u32, lane: u32, child: u32) {
     phyBranches[parent].child[lane] = child;
     phySlab(&mut phyBranches[parent],lane,phyTree[child].box);
     phyTree[child].parent = parent;
     phyTree[child].lane = lane;
 }
-fn spatialReplace(tree: u32, old: u32, child: u32) {
+private fn spatialReplace(tree: u32, old: u32, child: u32) {
     let parent = phyTree[old].parent;
     if parent == PHY_END {
         spatialRoots[tree] = child;
@@ -117,7 +117,7 @@ fn spatialReplace(tree: u32, old: u32, child: u32) {
 // Area-first insertion keeps neighbouring leaves together. Lift the
 // tallest grandchild when sorted insertions would form a long chain.
 // The two exchanged subtrees keep their node identities and leaf links.
-fn phyBalanceBranch(parent: u32) {
+private fn phyBalanceBranch(parent: u32) {
     mut high: u32 = 0;
     mut low: u32 = 0;
     mut lane: u32 = 1;
@@ -155,7 +155,7 @@ fn phyBalanceBranch(parent: u32) {
     phyRefitBranch(child);
 }
 
-fn phyRefitBranch(k: u32) -> bool {
+private fn phyRefitBranch(k: u32) -> bool {
     let first = phyBranches[k].child[0];
     mut box = phyTree[first].box;
     mut height = phyTree[first].height;
@@ -175,7 +175,7 @@ fn phyRefitBranch(k: u32) -> bool {
     if parent != PHY_END { phySlab(&mut phyBranches[parent],phyTree[k].lane,box); }
     return true;
 }
-fn phyRefit(start: u32) {
+private fn phyRefit(start: u32) {
     mut k = start;
     while k != PHY_END {
         phyBalanceBranch(k);
@@ -255,20 +255,20 @@ fn phyInsert(tree: u32, i: u32, box: PhyBox) {
 // curve and join neighbours four by four, one parallel pass per level.
 struct PhyKey(code: u64 = 0, leaf: u32 = PHY_END)
 mut phyKeys: Buffer<PhyKey> = [];
-mut phySorted: Buffer<PhyKey> = [];
-mut phyDigits: Buffer<u32> = [];
+private mut phySorted: Buffer<PhyKey> = [];
+private mut phyDigits: Buffer<u32> = [];
 // Every level in turn, from the sorted leaves up to the root.
-mut phyLevels: Buffer<u32> = [];
-mut phyLarge: Buffer<u32> = [];
+private mut phyLevels: Buffer<u32> = [];
+private mut phyLarge: Buffer<u32> = [];
 
-inline fn phySpread16(v: u64) -> u64 {
+private inline fn phySpread16(v: u64) -> u64 {
     mut x = (v | (v << 16u64)) & 4278190335u64;
     x = (x | (x << 8u64)) & 1031043870735u64;
     x = (x | (x << 4u64)) & 13403570319555u64;
     return (x | (x << 2u64)) & 40210710958665u64;
 }
 
-fn phySortKeys() {
+private fn phySortKeys() {
     mut shift: u64 = 0;
     while shift < 48 {
         phyDigits.clear();
@@ -411,8 +411,8 @@ inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {
 }
 
 // Both crossings of a line with a shape in its own frame. `near > far` misses.
-struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
-inline fn spatialSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
+private struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
+private inline fn spatialSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
     if d == 0 {
         if abs(o) > h { span.near = 1; span.far = -1; }
         return;

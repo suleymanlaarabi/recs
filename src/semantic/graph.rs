@@ -261,6 +261,7 @@ impl Item {
             Condition::Group { source: expr, .. }
             | Condition::Value(expr)
             | Condition::Let { value: expr, .. }
+            | Condition::View { value: expr, .. }
             | Condition::First { search: expr, .. } => pending.push(Self::Expr(expr)),
             Condition::Chain(parts) => {
                 for &part in ast.conditions(parts) {

@@ -508,6 +508,8 @@ pub struct Index {
     pub meshes: HashMap<DefId, String>,
     /// Components declared by `surface`, which the parts of a mesh take too.
     pub surfaces: std::collections::HashSet<DefId>,
+    /// The enum that holds the variants of each machine.
+    pub machines: HashMap<DefId, DefId>,
     pub snapshots: std::collections::HashSet<DefId>,
     pub const_functions: std::collections::HashSet<DefId>,
     pub defs: Vec<Def>,

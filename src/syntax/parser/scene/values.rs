@@ -26,7 +26,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .push(Diagnostic::new("E209", span, message));
     }
 
-    pub(super) fn is(&self, name: Name, text: &str) -> bool {
+    pub(in crate::syntax::parser) fn is(&self, name: Name, text: &str) -> bool {
         self.symbols.get(text) == Some(&name.symbol)
     }
 

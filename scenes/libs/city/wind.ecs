@@ -6,10 +6,10 @@ mut wind_heading: f32 = 54deg;
 // Plume drift, filtered over the lifetime of a plume.
 mut breeze = Vec2 {0.6, 0.4};
 struct WindDriven(exposure: f32 = 1)
-query Plumes(source: ParticleEmitter, draft: WindDriven)
+private query Plumes(source: ParticleEmitter, draft: WindDriven)
 
 // Assign independent chimney profiles once, without per-frame random state.
-system PrimeChimneys in Startup {
+private system PrimeChimneys in Startup {
     for i, &mut source, &mut draft in Plumes {
         let variant = rand01(i + 1);
         let heat = fract(variant * 7.37);
@@ -28,7 +28,7 @@ system PrimeChimneys in Startup {
     }
 }
 
-system SeaBreeze every 100ms {
+private system SeaBreeze every 100ms {
     wind_heading = 54deg + 32deg * sin(time_fraction(137) * 360deg);
     wind_speed = 6 + 4.1 * sin(time_fraction(39) * 360deg)
                    + 1.4 * sin(time_fraction(6.7) * 360deg);
@@ -42,11 +42,11 @@ system SeaBreeze every 100ms {
 
 // A rotor eases its spin rate toward the wind. The kit turns it.
 struct Rotor(gain: f32, response: f32)
-query Rotors(spin: Spin, drive: Rotor)
-tag Nacelle()
-query Nacelles(p: Transform3d, Nacelle)
-mut bearing_angle: f32 = 54deg;
-system SpinRotors in Animate {
+private query Rotors(spin: Spin, drive: Rotor)
+private tag Nacelle()
+private query Nacelles(p: Transform3d, Nacelle)
+private mut bearing_angle: f32 = 54deg;
+private system SpinRotors in Animate {
     let dt = time.dt;
     bearing_angle += (wind_heading - bearing_angle) * min(1, dt * 0.4);
     let yaw = rotation_y(bearing_angle + 180deg);

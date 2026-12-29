@@ -951,7 +951,10 @@ mod optimizations;
 mod commands;
 mod relations;
 mod frictions;
+mod libraries;
+mod machines;
 mod search;
+mod watches;
 
 pub(super) const PRINT_EFFECTS: &str = r#"
 struct Label(text: string)

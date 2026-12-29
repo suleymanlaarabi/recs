@@ -13,7 +13,7 @@ pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {
         Number::U16 => int(false, 16),
         Number::U32 => int(false, 32),
         Number::U64 => int(false, 64),
-        Number::F32 | Number::Degrees => Type::Float { bits: 32 },
+        Number::F32 | Number::GeneratedF32(_) | Number::Degrees => Type::Float { bits: 32 },
         Number::F64 => F64,
         _ => Type::Duration,
     }
@@ -34,6 +34,11 @@ pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
 }
 
 pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
+    if let Number::GeneratedF32(bits) = number {
+        let value = f32::from_bits(bits);
+        return (ty == Type::Float { bits: 32 })
+            .then_some(Constant::F32(if negative { -value } else { value }));
+    }
     if let Number::GeneratedDuration(nanos) = number {
         return (!negative && ty == Type::Duration).then_some(Constant::Duration(nanos));
     }

@@ -6,8 +6,8 @@ const CABIN_INTERVAL: f64 = 6;
 const BOARD_TIME: f32 = 1.6;
 const WHEEL_PERIOD: f64 = 12 * CABIN_INTERVAL;
 const RIM_RADIUS: f32 = 8.5;
-const STRUT: Color = #fff0cb;
-const RAMP: Color = #eeaa62;
+private const STRUT: Color = #fff0cb;
+private const RAMP: Color = #eeaa62;
 
 fn wheel_angle(now: f64) -> f32 {
     let cycle = now % WHEEL_PERIOD;
@@ -15,8 +15,8 @@ fn wheel_angle(now: f64) -> f32 {
     let advance = amount(Range {BOARD_TIME, CABIN_INTERVAL as f32, Curve.Ease}, (cycle % CABIN_INTERVAL) as f32);
     return 30deg * ((cycle / CABIN_INTERVAL) as i32 as f32 + advance);
 }
-struct WheelMotion(direction: f32)
-system TurnWheel in Animate {
+private struct WheelMotion(direction: f32)
+private system TurnWheel in Animate {
     let angle = wheel_angle(time.elapsed.seconds());
     for m: WheelMotion, &mut p: Transform3d {
         p.rotation = rotation_euler(0,0,m.direction*angle);

@@ -1,0 +1,25 @@
+// The curves of `track`: from 0 to 1 while x goes from 0 to 1.
+inline fn __in(x: f32) -> f32 { return x * x; }
+inline fn __out(x: f32) -> f32 { return x * (2 - x); }
+inline fn __both(x: f32) -> f32 { return if x < 0.5 { 2 * x * x } else { 1 - 2 * (1 - x) * (1 - x) }; }
+inline fn __elastic(x: f32) -> f32 {
+    // 2 to the power -10x: a short series of its 16th root, squared four times.
+    let u = x * -0.43321699;
+    mut fade = 1 + u * (1 + u * (0.5 + u * (0.16666667 + u * (0.041666668 + u * 0.008333334))));
+    fade *= fade;
+    fade *= fade;
+    fade *= fade;
+    fade *= fade;
+    return 1 - fade * cos(1200deg * x);
+}
+inline fn __bounce(x: f32) -> f32 {
+    let hop: f32 = if x < 0.36363637 { 0 } else if x < 0.72727275 { 0.54545456 } else if x < 0.90909094 { 0.8181818 } else { 0.95454544 };
+    let floor: f32 = if x < 0.36363637 { 0 } else if x < 0.72727275 { 0.75 } else if x < 0.90909094 { 0.9375 } else { 0.984375 };
+    let from = x - hop;
+    return 7.5625 * from * from + floor;
+}
+inline fn __cubic(x: f32, a: f32, b: f32, c: f32) -> f32 { return x * (a + x * (b + x * c)); }
+// The place in a cycle, for a time in seconds.
+inline fn __turn(t: f32, cycle: f32) -> f32 { return t - floor(t / cycle) * cycle; }
+inline fn __long_turn(t: duration, cycle: duration) -> f32 { return (t % cycle).seconds() as f32; }
+inline fn __long(t: duration) -> f32 { return t.seconds() as f32; }

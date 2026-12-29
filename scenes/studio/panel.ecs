@@ -47,10 +47,10 @@ const HOLE_NAMES: [string; 5] = ["Circle", "Drop", "Diamond", "Heart", "Slit"];
 const LINE_NAMES: [string; 5] = ["Ribbon", "String", "Chain", "Rings", "Beads"];
 prefab PinTool(const n: u32) : Kind { label: PIN_NAMES[n] selected: bind tool == Tool.Pin && tool_kind == n on Activate { take(Tool.Pin, n); } }
 prefab HoleTool(const n: u32) : Kind { label: HOLE_NAMES[n] selected: bind tool == Tool.Hole && tool_kind == n on Activate { take(Tool.Hole, n); } }
-fn is_pin(n: u32) -> bool { if let p = picked[Pin] { return p.kind as u32 == n; } return false; }
 fn is_hole(n: u32) -> bool { if let h = picked[Hole] { return h.shape as u32 == n; } return false; }
 fn is_line(n: u32) -> bool { if let l = picked[Line] { return !like_edges() && l.size > 0 && l.kind as u32 == n; } return false; }
 fn like_edges() -> bool { if let b = picked[Border] { return !b.own; } return false; }
+fn is_pin(n: u32) -> bool { if let p = picked[Pin] { return p.kind as u32 == n; } return false; }
 prefab PinButton(const n: u32) : Kind { label: PIN_NAMES[n] selected: bind is_pin(n) on Activate { if let &mut p = picked[Pin] { p.kind = n as PinKind; p.size = PIN_SIZE[n]; } } }
 prefab HoleButton(const n: u32) : Kind { label: HOLE_NAMES[n] selected: bind is_hole(n) on Activate { if let &mut h = picked[Hole] { h.shape = n as HoleShape; } } }
 prefab LineButton(const n: u32) : Kind {

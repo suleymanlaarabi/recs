@@ -1,7 +1,7 @@
 use super::search::agrees;
 use super::*;
 
-fn refused(text: &str, code: &str, help: &str) {
+pub(super) fn refused(text: &str, code: &str, help: &str) {
     let source = source(text);
     let Err(errors) = crate::lower(&source) else {
         panic!("accepted: {text}");

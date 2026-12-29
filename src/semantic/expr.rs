@@ -288,7 +288,7 @@ impl Checker<'_, '_> {
                 "a match value needs a plain variable, field or global; bind it with let first",
             );
         }
-        let first = self.owned(scrutinee, None, false);
+        let first = self.scrutinee(scrutinee);
         let ty = self.get(first).ty;
         let arms = self.ast.value_arms(arms).to_vec();
         if arms.is_empty() {
@@ -320,7 +320,7 @@ impl Checker<'_, '_> {
             for &pattern in patterns {
                 let read = match first.take() {
                     Some(read) => read,
-                    None => self.owned(scrutinee, None, false),
+                    None => self.scrutinee(scrutinee),
                 };
                 let pattern_span = self.get(pattern).span;
                 let equal = self.value(
@@ -562,6 +562,12 @@ impl Checker<'_, '_> {
             }
             Expr::Search(_) => unreachable!("read by `expression`"),
             Expr::Extent(index) => return self.extent(span, index),
+            Expr::Zero => {
+                return match expected {
+                    Some(ty) if ty != Type::Error => self.zero(span, ty),
+                    _ => self.bad(span),
+                };
+            }
             Expr::Repeat { value, count } => {
                 return self.array_repeat(span, value, count, expected);
             }
@@ -653,7 +659,14 @@ impl Checker<'_, '_> {
                 let values: Vec<_> = ast
                     .args(sources)
                     .iter()
-                    .map(|&source| self.owned(source, None, false))
+                    .map(|&source| {
+                        // A buffer is watched where it is.
+                        let value = self.typed(source, None);
+                        if !matches!(self.get(value).ty, Type::Buffer(_)) {
+                            self.check_owned(value);
+                        }
+                        value
+                    })
                     .collect();
                 (
                     Type::Bool,
@@ -900,6 +913,15 @@ impl Checker<'_, '_> {
             return self.bad(span);
         };
         self.call_operator(span, id, &[left, right])
+    }
+
+    /// The functions of `place T`, when this is its type.
+    pub(super) fn place_functions(&self, ty: Type) -> Option<crate::syntax::PlaceType> {
+        let Type::Record(owner) = ty else {
+            return None;
+        };
+        (self.ast.places.iter().copied())
+            .find(|place| self.symbols[place.name.symbol.index()] == Some(owner))
     }
 
     /// Operands are read by value, as arguments are.
@@ -1349,6 +1371,18 @@ impl Checker<'_, '_> {
                 );
                 return self.index_value(name.span, base, |_, _| value);
             }
+            if let Some(&(place, mutable)) = self.scope.views.get(&local) {
+                self.hir.values[value.index()].span = self.get(place).span;
+                let item = self.repeated(place);
+                self.hir.values[item.index()].span = name.span;
+                if !mutable && let Place::Addressable { alias, .. } = self.get(item).place {
+                    self.hir.values[item.index()].place = Place::Addressable {
+                        mutable: false,
+                        alias,
+                    };
+                }
+                return item;
+            }
             if let Some(&(base, mutable)) = self.scope.elements.get(&local) {
                 // The name's span belongs to the element alone: editors read types
                 // from spans.
@@ -1418,11 +1452,7 @@ impl Checker<'_, '_> {
             };
             return self.value(name.span, ty, place, Operation::Global(id));
         }
-        self.error(
-            "E302",
-            name.span,
-            format!("unknown name `{}`", self.spelling(name)),
-        );
+        self.unknown_name(name);
         self.bad(name.span)
     }
 
@@ -1597,10 +1627,96 @@ impl Checker<'_, '_> {
             };
             return self.value(span, ty, place, Operation::Field(base, FieldId(index)));
         }
+        if self.spelling(field) == "value"
+            && let Some(ty) = self.place_functions(ty)
+            && let Some(get) = self.find(ty.get)
+        {
+            return self.call_operator(span, get, &[base]);
+        }
+        if self.spelling(field) == "age"
+            && let Type::Record(owner) = ty
+            && self.ast.machine_state.is_some_and(|state| self.members.contains_key(&(owner, state)))
+        {
+            return self.machine_age(span, base, owner);
+        }
         if ty != Type::Error {
             self.error("E308", field.span, "unknown field on this value");
         }
         self.bad(span)
+    }
+
+    /// `trip.age`: the time since the machine is in its variant.
+    fn machine_age(&mut self, span: Span, base: ValueId, owner: DeclId) -> ValueId {
+        // The variant is followed by the time of entry.
+        let since = FieldId(self.hir.declarations[owner.index()].fields.start + 1);
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        let place = Place::Addressable {
+            mutable: false,
+            alias: false,
+        };
+        let since = self.value(span, Type::Duration, place, Operation::Field(base, since));
+        let [now, limit] = [(); 2].map(|()| {
+            self.value(
+                span,
+                Type::Duration,
+                Place::Owned,
+                Operation::Time {
+                    elapsed: true,
+                    since: None,
+                },
+            )
+        });
+        let operands = self.operands([since, limit]);
+        // A variant that has not started yet has no age.
+        let start = self.value(
+            span,
+            Type::Duration,
+            Place::Owned,
+            Operation::Builtin(Builtin::Min, operands),
+        );
+        self.value(
+            span,
+            Type::Duration,
+            Place::Owned,
+            Operation::Binary(Binary::Subtract, now, start),
+        )
+    }
+
+    /// The empty value of a type.
+    fn zero(&mut self, span: Span, ty: Type) -> ValueId {
+        let operation = match ty {
+            Type::Bool => Operation::Literal(Constant::Bool(false)),
+            Type::Float { bits: 32 } => Operation::Literal(Constant::F32(0.0)),
+            Type::Float { .. } => Operation::Literal(Constant::F64(0.0)),
+            Type::Duration => Operation::Literal(Constant::Duration(0)),
+            Type::Int { .. } | Type::Enum(_) | Type::Entity => {
+                Operation::Literal(Constant::Int(0))
+            }
+            Type::Record(owner) => {
+                let fields = self.hir.declarations[owner.index()].fields.clone();
+                let values: Vec<_> = fields
+                    .map(|index| {
+                        let ty = self.hir.fields[index as usize].ty;
+                        (FieldId(index), self.zero(span, ty))
+                    })
+                    .collect();
+                let start = self.hir.record_fields.len() as u32;
+                self.hir.record_fields.extend(values);
+                Operation::Record(start..self.hir.record_fields.len() as u32)
+            }
+            Type::Array(id) => {
+                let element = self.hir.arrays[id.index()].element;
+                Operation::Repeat(self.zero(span, element))
+            }
+            _ => {
+                let label = self.type_label(ty).into_owned();
+                self.error("E304", span, format!("a variant cannot hold {label}"));
+                return self.bad(span);
+            }
+        };
+        self.value(span, ty, Place::Owned, operation)
     }
 
     /// `time.dt`: the seconds that one run of this body covers.
@@ -1908,7 +2024,7 @@ impl Checker<'_, '_> {
 
     /// The type of a path of variables, fields and elements, without effects.
     /// `remove` is a command on an entity and a method of a buffer.
-    fn place_type(&self, id: ExprId) -> Option<Type> {
+    pub(super) fn place_type(&self, id: ExprId) -> Option<Type> {
         match self.ast.expression(id).kind {
             Expr::Group(inner) => self.place_type(inner),
             Expr::Name(name) => match self.scope.get(name.symbol) {
@@ -1963,7 +2079,7 @@ impl Checker<'_, '_> {
     }
 
     /// The same place in a new expression.
-    fn repeated(&mut self, id: ValueId) -> ValueId {
+    pub(super) fn repeated(&mut self, id: ValueId) -> ValueId {
         let mut value = self.get(id).clone();
         value.operation = match value.operation {
             Operation::Field(base, field) => Operation::Field(self.repeated(base), field),

@@ -156,7 +156,7 @@ window : Window {
                         }
                         BorderSlider(bind: picked[Line].size) { label: "Border width" unit: "mm" min: 0 max: 30 step: 0.5 }
                         BorderSlider(bind: picked[Border].frill.x) { label: "Ruffles" unit: "mm" min: -60 max: 60 step: 1 }
-                        BorderSlider(bind: picked[Border].frill.y) { label: "Wave" unit: "mm" min: 4 max: 60 step: 1 shown: bind has_ruffles() }
+                        BorderSlider(bind: picked[Border].frill.y) { label: "Wave" unit: "mm" min: 4 max: 60 step: 1 shown: bind (picked[Border].frill.x ?? 0) != 0 }
                     }
                     Group { shown: bind pick != Pick.None
                         Caption { value: "Color" }

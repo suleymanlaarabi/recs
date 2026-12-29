@@ -269,5 +269,4 @@ fn pour_clip(c: &Clip, bottom: bool) {
     for i in 0..DOTS * 2 { Design.moved[first * DOTS + i] = c.moved[i]; Design.moved_right[first * DOTS + i] = if c.same { c.moved[i] } else { c.moved_right[i] }; }
     for a in c.added { Design.added.push(a); if c.same && !Design.same_sides { Design.added_right.push(a); } }
     if !c.same { for a in c.added_right { Design.added_right.push(a); } }
-    added_edits += 1;
 }

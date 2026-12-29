@@ -9,7 +9,7 @@ pub(super) enum FieldContext {
 }
 
 #[derive(Clone, Copy)]
-enum ScheduleContext {
+pub(super) enum ScheduleContext {
     Phase,
     System,
     Event,
@@ -23,6 +23,12 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         if self.word("mesh") && self.next.kind == Kind::Name {
             return self.mesh_declaration();
+        }
+        if self.word("machine") && self.next.kind == Kind::Name {
+            return self.machine_declaration();
+        }
+        if self.word("track") && self.next.kind == Kind::Name {
+            return self.track_declaration();
         }
         if self.word("surface") && self.next.kind == Kind::Name {
             return self.surface_declaration();
@@ -287,6 +293,9 @@ impl<T: TokenStream> Parser<'_, T> {
             |p| {
                 let constant = matches!(context, FieldContext::Prefab) && p.eat(Kind::Const);
                 let name = p.name()?;
+                if matches!(context, FieldContext::Parameters | FieldContext::Prefab) {
+                    p.not_private(name);
+                }
                 p.require(Kind::Colon, "expected : between the name and its type")?;
                 let ty = p.type_ref(matches!(context, FieldContext::Parameters))?;
                 let default = if matches!(context, FieldContext::Fields | FieldContext::Prefab)
@@ -339,7 +348,11 @@ impl<T: TokenStream> Parser<'_, T> {
             });
         }
         let is_buffer = self.source.get(self.current.span(self.file).range()) == Some("Buffer");
-        let name = self.name()?;
+        let name = if self.place_word() {
+            self.place_ref(start)?
+        } else {
+            self.name()?
+        };
         if is_buffer && self.eat(Kind::Less) {
             let inner = self.type_ref(false)?;
             if inner.buffer {
@@ -382,12 +395,14 @@ impl<T: TokenStream> Parser<'_, T> {
         )
     }
 
-    /// `values`: a pair target can be computed, once before the rows are read.
+    /// `values`: a pair target can be computed, once before the rows are read,
+    /// and a component can be a variant.
     pub(super) fn query_term(&mut self, values: bool) -> Parsed<QueryTerm> {
         let start = self.current.start;
         let borrow = self.binding_borrow();
         let binding = if self.at(Kind::Name) && self.next.kind == Kind::Colon {
             let name = self.name()?;
+            self.not_private(name);
             self.bump();
             Some(name)
         } else {
@@ -436,6 +451,26 @@ impl<T: TokenStream> Parser<'_, T> {
             Selector::Pair { relation, target }
         } else {
             let name = self.name()?;
+            if self.at(Kind::Dot) {
+                if !values || filter != Filter::Required {
+                    return self.error(
+                        "E207",
+                        "a variant is only a plain term of a loop or a search",
+                        "take the machine, then test it: where trip == Trip.Home",
+                    );
+                }
+                self.bump();
+                let variant = self.name()?;
+                let tagged = self.tag(name, variant, binding, borrow);
+                self.keep_tag(tagged);
+                return Ok(QueryTerm {
+                    span: self.span_from(start),
+                    binding: Some(tagged.hidden),
+                    borrow,
+                    filter,
+                    selector: Selector::Name(name),
+                });
+            }
             if self.word("of") {
                 self.bump();
                 let mut relation = self.name()?;
@@ -626,7 +661,7 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    fn schedule(&mut self, context: ScheduleContext) -> Parsed<Schedule> {
+    pub(super) fn schedule(&mut self, context: ScheduleContext) -> Parsed<Schedule> {
         let mut schedule = Schedule::default();
         if matches!(context, ScheduleContext::System | ScheduleContext::Event) && self.eat(Kind::In)
         {
@@ -644,6 +679,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if matches!(context, ScheduleContext::System | ScheduleContext::Event)
             && self.eat(Kind::When)
         {
+            self.watches_row = schedule.query.is_some();
             schedule.condition =
                 Some(self.header_expr(matches!(context, ScheduleContext::System))?);
         }

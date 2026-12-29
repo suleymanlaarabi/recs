@@ -19,6 +19,9 @@
 (prefab_declaration name: (type_identifier) @type)
 (mesh_declaration name: (type_identifier) @type)
 (state_declaration name: (type_identifier) @enum)
+(machine_declaration name: (type_identifier) @enum)
+(track_declaration name: (identifier) @function)
+(track_ease (identifier) @constant)
 (phase_declaration name: (type_identifier) @namespace)
 (entity_declaration name: (identifier) @constant)
 (global_declaration kind: "const" name: (identifier) @constant)
@@ -31,6 +34,8 @@
 (entity_handler binding: (identifier) @variable.parameter)
 (parameter name: (identifier) @variable.parameter)
 (prefab_parameter name: (identifier) @variable.parameter)
+(hook_names (identifier) @variable.parameter)
+(payload_pattern name: (identifier) @variable.parameter)
 (loop_bindings binding: (identifier) @variable.parameter)
 (query_term binding: (identifier) @variable.parameter)
 (term_pair target: (identifier) @variable.parameter)
@@ -96,11 +101,11 @@
 
 [
   "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "surface" "fn" "inline" "query"
-  "state" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
+  "state" "machine" "track" "private" "place" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 
 [
-  "in" "for" "where" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind"
+  "in" "for" "where" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind" "ease" "cycle"
 ] @keyword
 
 [
