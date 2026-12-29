@@ -28,6 +28,10 @@ impl Model for Actor {
     fn respond(&mut self, request: &Request, _: &AtomicBool) -> Result<Answer, Failure> {
         let mut script = self.0.lock().unwrap();
         let size = request.instructions.len() + Value::from(request.input.to_vec()).to_string().len() + Value::from(request.tools.to_vec()).to_string().len();
+        // A picture has a fixed price, whatever its bytes.
+        let text = Value::from(request.input.to_vec()).to_string();
+        let pictures: usize = text.split("data:image/png;base64,").skip(1).map(|data| data.find('"').unwrap_or(0)).sum();
+        let size = size - pictures;
         assert!(size / 3 < 31_000, "{size} bytes were sent");
         loop {
             let item = match script.pop_front().expect("the script is over") {

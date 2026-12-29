@@ -43,6 +43,9 @@ One binary, `forge`:
 | `forge [GAME]` | Opens the app |
 | `forge chat GAME` | The same session in the terminal |
 | `forge do GAME "request" --json` | One request without interaction, for tests and the benchmark |
+| `forge trace GAME [N]` | Where the time of the last request went, or of the Nth from the end. `--json`: one line per request |
+| `forge replay GAME [N]` | The same request again on a copy, with its recorded answers: no model, no cost |
+| `forge bench [CASE...] [--runs N] [--against results.json]` | The cases of `agent/bench/` with the real model, from the root of the repository |
 | `forge login`, `forge logout` | Account |
 
 The three interfaces drive the same `Session` and receive the same events.
@@ -121,13 +124,24 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 
 | Failure | Behavior |
 | --- | --- |
-| Network, `503`, broken stream | Retry after 1, 4, 15 and 60 s, then pause the task |
+| Broken connection or stream | Retry after 0.2, 0.5, 1, 2, 4, 8 and 15 s, then pause the task. A connection has 10 s, the headers 30 s, a silent stream 120 s |
+| `503`, overload | Retry after 1, 4, 15 and 60 s, then pause the task |
 | `429` plan limit, also inside a stream | Pause, save, show the usage page and a Resume button |
 | `401` | One refresh, then sign-in |
 | `403` not eligible | Explain which plans qualify |
 | Anything else | Pause with the message. Never drop the draft |
 
 Forge never switches to another payment path. The game source, the request and the images are sent to OpenAI; the first launch says so.
+
+### Traces
+
+Each request leaves a folder in `.forge/traces/`, the latest 30 are kept. It never holds a token.
+
+- `trace.jsonl` — every call to the model, every try on the network (token, headers, first text, longest silence, reason of the failure, wait), every tool, every run of `recs`, the gate.
+- `NNN-request.json`, `NNN-answer.json` — what was sent and answered, with the pictures as files beside.
+- `start/` — the game before the request, without its assets.
+
+A bench judges a new game with scenarios that the model never sees. Its games, traces and `results.json` stay in `target/forge-bench/`. It uses the plan of the account. A change of a tool or of the gate is measured with `forge replay`, a change of a prompt with `forge bench --against`.
 
 ## 5. Context
 
@@ -187,4 +201,4 @@ At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/
 - **Works** — sign-in, planner, worker, gate, review, app, player, export, `scenes/libs/arcade`, three templates.
 - **Measured with `gpt-6.1-terra`** — a whole game of two tasks and a review takes about three minutes and 110k to 150k input tokens (partly cached), 6k to 7k output. The first playable version is ready in 60 to 110 s. Before these changes: 343 s and 391k for a poorer game.
 - **Not measured with the model** — the maze template, `Track` and the new icons, added after the last runs.
-- **Next** — section 13: `agent/bench/`, AppImage, license.
+- **Next** — a first `forge bench` as a reference, then one call for the plan and the work of a small request if the numbers ask for it. AppImage, license.
