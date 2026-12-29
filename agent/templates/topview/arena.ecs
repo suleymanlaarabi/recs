@@ -1,0 +1,17 @@
+// The ground and its border
+use engine;
+
+const HALF: f32 = 5;
+
+prefab Arena : Spatial {
+    Cube { position: {0, -0.2, 0} scale: {HALF * 2, 0.4, HALF * 2} color: #3d5a80 }
+    for side in [-1, 1] {
+        Cube { position: {side * (HALF + 0.15), 0.1, 0} scale: {0.3, 1, HALF * 2 + 0.8} color: #98c1d9 }
+        Cube { position: {0, 0.05, side * (HALF + 0.15)} scale: {HALF * 2, 0.9, 0.3} color: #98c1d9 }
+    }
+}
+// Keep a position inside the border.
+fn inside(p: Vec3, radius: f32) -> Vec3 {
+    let edge = HALF - radius;
+    return Vec3 {clamp(p.x, -edge, edge), p.y, clamp(p.z, -edge, edge)};
+}

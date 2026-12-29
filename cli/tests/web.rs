@@ -36,7 +36,7 @@ fn matches_linux(name: &str, source: &str, code: i32, expected: &str) {
     let fixture = Fixture::new(name, source);
     let arguments = ["--ticks", "4", "--tick-period", "4ms"];
     for opt in ["-O1", "-O3"] {
-        for flags in [&[opt, "-o", "game"][..], &[opt, "--target=web"]] {
+        for flags in [&[opt, "-o", "game"][..], &[opt, "--target=web", "-o", "game.js"]] {
             let built = fixture.build(flags);
             assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         }
@@ -95,7 +95,7 @@ fn the_host_loop_waits_without_blocking_the_page() {
         "wait",
         "mut n: u32 = 0;\nsystem Beat every 50ms { n += 1; println(\"beat {n}\"); }\n",
     );
-    assert!(fixture.build(&["-O1", "--target=web"]).status.success());
+    assert!(fixture.build(&["-O1", "--target=web", "-o", "game.js"]).status.success());
     // The timer only fires if the program gives control back.
     let script = "setTimeout(() => process.exit(7), 1000); require('./game.js')";
     let output = run(Command::new("node").args(["-e", script]), &fixture.0);
@@ -104,8 +104,23 @@ fn the_host_loop_waits_without_blocking_the_page() {
 }
 
 #[test]
+fn a_scene_builds_into_one_page() {
+    let fixture = Fixture::new("scene", include_str!("../../examples/cube-demo.ecs"));
+    for opt in ["-O1", "-O3"] {
+        let built = fixture.build(&[opt, "--target=web"]);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let page = fs::read_to_string(fixture.0.join("game.html")).unwrap();
+        assert!(page.contains("<canvas id=canvas"));
+        fs::remove_file(fixture.0.join("game.html")).unwrap();
+        // Everything is inside the page.
+        let files = fs::read_dir(&fixture.0).unwrap().count();
+        assert_eq!(files, 1);
+    }
+}
+
+#[test]
 fn services_without_a_web_runtime_are_rejected() {
-    let fixture = Fixture::new("engine", include_str!("../../examples/cube-demo.ecs"));
+    let fixture = Fixture::new("engine", include_str!("../../examples/dodge.ecs"));
     let output = fixture.build(&["--target=web"]);
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);

@@ -49,7 +49,7 @@ Animate the root `Spatial` to move a whole assembly in one write. Writing an equ
 
 ## Surfaces (z-fighting)
 
-Two faces that share a plane, face the same way and overlap flicker as torn triangles. This is the most common defect in generated scenes. A scene change is finished only when `tools/recs-surfaces.py` reports no visible conflict that you introduced.
+Two faces that share a plane, face the same way and overlap flicker as torn triangles. This is the most common defect in generated scenes. A scene change is finished only when `recs surfaces` reports no visible conflict that you introduced.
 
 - **Stacked parts never share a side.** A worktop, lid, cap or sill on a base must overhang it or sit inside it by at least 1 cm on *all four* sides. Compare `position ± scale/2` on X, Y and Z, not only on the side you look at.
 - **Stacked parts touch, they do not interpenetrate.** Start the top part where the base ends: `top.y - top.h/2 == base.y + base.h/2`. Faces that touch back to back are safe.

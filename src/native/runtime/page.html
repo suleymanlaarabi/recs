@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RECS</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden }
+canvas { display: block; width: 100vw; height: 100vh; outline: none }
+#error { position: fixed; inset: 0 0 auto; margin: 0; padding: 1em; color: #fff; background: #a00; white-space: pre-wrap }
+#error:empty { display: none }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<pre id="error"></pre>
+<script>
+var Module = {
+    canvas: document.getElementById("canvas"),
+    printErr: text => {
+        console.error(text);
+        document.getElementById("error").append(text + "\n");
+    },
+};
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

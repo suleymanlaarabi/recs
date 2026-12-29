@@ -100,6 +100,21 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
     program.link_generated("inspector.ecs", &text)
 }
 
+/// The name of the first window of the program, and the edit that gives it one.
+#[allow(clippy::type_complexity)]
+pub(super) fn window<'a>(
+    hir: &Hir,
+    source: &Source<'a>,
+) -> Option<(&'a str, Option<(Range<usize>, &'static str)>)> {
+    let fields = HashMap::new();
+    let (name, edit) = Writer { hir, source, fields }.window()?;
+    // The text belongs to the source, which outlives the writer.
+    let at = name.as_ptr() as usize;
+    let text = source.text();
+    let start = at.wrapping_sub(text.as_ptr() as usize);
+    Some((text.get(start..start + name.len()).unwrap_or("__insp_screen"), edit))
+}
+
 struct Writer<'a> {
     hir: &'a Hir,
     source: &'a Source<'a>,

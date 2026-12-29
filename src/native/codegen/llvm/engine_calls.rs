@@ -524,6 +524,10 @@ impl Gen<'_> {
                 let v = self.call("ui_aimed", &[call.value(self, 0)]);
                 self.ret(Some(v));
             }
+            "__engine_ui_command" => {
+                let v = self.call("ui_command", &[]);
+                self.ret(Some(v));
+            }
             "__engine_ui_prevent" => {
                 self.call("ui_prevent", &[]);
             }

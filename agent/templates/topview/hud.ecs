@@ -1,0 +1,10 @@
+// Score in a corner. Reads the game, never changes it
+use ui;
+
+prefab Hud : Root {
+    background: #00000000 padding: 20
+    Row { gap: 8 align: Center
+        Icon { name: IconName.Coins width: 28 height: 28 color: #ffd166 }
+        Heading { value: bind "{score}" color: #ffffff }
+    }
+}

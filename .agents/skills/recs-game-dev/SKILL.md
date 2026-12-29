@@ -41,7 +41,8 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 - `--input` steps are `TICK:ACTION` or `FIRST-LAST:ACTION`, separated by spaces. Ticks start at 1. Actions: a key (`Space`, `Left`, `A`, `LeftShift`), `MouseLeft`/`MouseMiddle`/`MouseRight` with an optional `@X,Y`, `Move@X,Y`, `Look@DX,DY` (each tick), `Wheel@DY` (each tick). Positions are logical window pixels. They reach gameplay and UI alike.
 - `--state A,B` prints components, tags, states and globals at `Shutdown`: at most 20 rows and the total per component. Name only what you need. Prefer it to a screenshot for positions, scores and counts.
 - `--screenshot` draws only the frame after the last tick. Change `--ticks` to see another moment. The same command always replays the same run.
-- After any geometry change: `python3 tools/recs-surfaces.py game.ecs [--ticks N] [--near X,Z]`, and fix every visible conflict you introduced. Search the printed `position:` and `scale:` in the source. For parts unlocked during play, run it on a temporary module that imports the game and unlocks them.
+- After any geometry change: `recs surfaces game.ecs [--ticks N] [--near X,Z]`, and fix every visible conflict you introduced. Search the printed `position:` and `scale:` in the source. For parts unlocked during play, run it on a temporary module that imports the game and unlocks them.
+- Keep a behavior with a scenario: `recs play game.ecs tests/name.play`. `agent/cards/scenarios.md` shows the format. The other files of `agent/cards/` are short compiled examples, one per subject.
 - Slow game: `recs run game.ecs -O3 --profile profile.json`, `recs build game.ecs -O3 --explain explain.json`, `recs check --emit=hir`.
 - Deliver with `recs build game.ecs -O3 -o game`.
 

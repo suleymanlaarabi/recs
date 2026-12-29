@@ -46,11 +46,14 @@ fn main() {
     let web = out.join("web");
     fs::create_dir_all(&web).unwrap();
     if let Some(sysroot) = emscripten_sysroot() {
-        core(&runtime, &web, &Platform { sysroot: Some(sysroot), ..WEB });
+        let platform = Platform { sysroot: Some(sysroot), ..WEB };
+        core(&runtime, &web, &platform);
+        engine_web(&runtime, &web, &platform);
     } else {
         println!("cargo:warning=web target unavailable: emcc was not found");
         fs::write(web.join("librecs.a"), b"").unwrap();
         fs::write(web.join("librecs.native.a"), b"").unwrap();
+        (0..8).for_each(|variant| empty_engine(&web, variant));
     }
 
     let audio = out.join("libaudio.a");
@@ -86,13 +89,11 @@ fn main() {
             scope.spawn(move || {
                 let library = out.join(format!("libengine{variant}.a"));
                 let Some(flags) = flags else {
-                    fs::write(&library, b"").unwrap();
-                    fs::write(native_library(&library), b"").unwrap();
-                    fs::write(library.with_extension("hot.bc"), b"").unwrap();
+                    empty_engine(out, variant);
                     return;
                 };
                 let source = out.join(format!("engine{variant}.c"));
-                fs::write(&source, engine_source(runtime, variant)).unwrap();
+                fs::write(&source, engine_source(runtime, variant, false)).unwrap();
                 let object = out.join(format!("engine{variant}.o"));
                 let mut args = flags.clone();
                 args.push(format!("-I{}", runtime.canonicalize().unwrap().display()));
@@ -128,16 +129,80 @@ fn core(runtime: &Path, out: &Path, platform: &Platform) {
     publish(&out.join("librecs.a"), &objects, platform);
 }
 
+/// A variant that this compiler cannot link.
+fn empty_engine(out: &Path, variant: u8) {
+    let library = out.join(format!("libengine{variant}.a"));
+    fs::write(&library, b"").unwrap();
+    fs::write(native_library(&library), b"").unwrap();
+    fs::write(library.with_extension("hot.bc"), b"").unwrap();
+}
+
+/// The variants without UI, over WebGPU. The first build downloads the SDL and
+/// WebGPU ports of Emscripten.
+fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
+    let ports = emcc(&["-sMEMORY64=1", "--use-port=sdl3", "--use-port=emdawnwebgpu", "--cflags"]);
+    // The renderer names formats and states as Vulkan does. Its headers sit
+    // next to those of the system libc, which must stay hidden.
+    let headers = out.join("headers");
+    fs::create_dir_all(&headers).unwrap();
+    let mut found = true;
+    for name in ["vulkan", "vk_video"] {
+        let _ = fs::remove_file(headers.join(name));
+        let system = Path::new("/usr/include").join(name);
+        found &= system.is_dir() && std::os::unix::fs::symlink(system, headers.join(name)).is_ok();
+    }
+    let (true, Some(ports)) = (found, ports) else {
+        println!("cargo:warning=web engine unavailable: it needs the Vulkan headers and Emscripten ports");
+        (0..8).for_each(|variant| empty_engine(out, variant));
+        return;
+    };
+    let mut flags = vec![
+        format!("-I{}", runtime.canonicalize().unwrap().display()),
+        format!("-I{}", headers.display()),
+    ];
+    let mut words = ports.split_ascii_whitespace();
+    while let Some(word) = words.next() {
+        if word == "-isystem" || word == "-I" {
+            flags.extend([word.to_owned(), words.next().unwrap().to_owned()]);
+        } else if word.starts_with("-I") || word.starts_with("-isystem") {
+            flags.push(word.to_owned());
+        }
+    }
+    thread::scope(|scope| {
+        for variant in 0..8u8 {
+            if variant & 4 != 0 {
+                empty_engine(out, variant);
+                continue;
+            }
+            let flags = &flags;
+            scope.spawn(move || {
+                let source = out.join(format!("engine{variant}.c"));
+                fs::write(&source, engine_source(runtime, variant, true)).unwrap();
+                let object = out.join(format!("engine{variant}.o"));
+                compile(&source, &object, flags, platform);
+                // Clang inlines some hot functions here: fast builds link the engine whole.
+                let library = out.join(format!("libengine{variant}.a"));
+                publish(&library, &[object], platform);
+                fs::write(library.with_extension("hot.bc"), b"").unwrap();
+            });
+        }
+    });
+}
+
+/// The output of `emcc`. The Arch package only extends the PATH of new login shells.
+fn emcc(arguments: &[&str]) -> Option<String> {
+    ["emcc", "/usr/lib/emscripten/emcc"].iter().find_map(|emcc| {
+        let output = Command::new(emcc).args(arguments).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    })
+}
+
 /// The headers of Emscripten, which `emcc` prepares in its cache.
 fn emscripten_sysroot() -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=PATH");
-    // The Arch package only extends the PATH of new login shells.
-    ["emcc", "/usr/lib/emscripten/emcc"].iter().find_map(|emcc| {
-        let output = Command::new(emcc).args(["-sMEMORY64=1", "--cflags"]).output().ok()?;
-        String::from_utf8_lossy(&output.stdout)
-            .split_ascii_whitespace()
-            .find_map(|flag| flag.strip_prefix("--sysroot=").map(PathBuf::from))
-    })
+    emcc(&["-sMEMORY64=1", "--cflags"])?
+        .split_ascii_whitespace()
+        .find_map(|flag| flag.strip_prefix("--sysroot=").map(PathBuf::from))
 }
 
 fn pkg_config(args: &[&str]) -> Option<Vec<String>> {
@@ -258,7 +323,7 @@ fn native_library(library: &Path) -> PathBuf {
 /// The engine translation unit of one variant, in the order of the former
 /// per-program composition. Bit 0 selects the bloom item layout, bit 1 the
 /// compact motion layout and bit 2 the UI.
-fn engine_source(runtime: &Path, variant: u8) -> String {
+fn engine_source(runtime: &Path, variant: u8, web: bool) -> String {
     let read = |name: &str| fs::read_to_string(runtime.join(name)).unwrap();
     // Point diagnostics at the runtime sources.
     let push = |out: &mut String, name: &str, file: &str, piece: &str| {
@@ -289,8 +354,13 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
         whole(&mut out, "ui_api.c");
     }
     out.push_str("#include <SDL3/SDL.h>\n#include <float.h>\n");
-    whole(&mut out, "engine_gpu.c");
-    for section in read("engine_shaders.inc").split("/* shader ").skip(1) {
+    let (gpu, shaders) = if web {
+        ("engine_gpu_web.c", "engine_shaders_web.inc")
+    } else {
+        ("engine_gpu.c", "engine_shaders.inc")
+    };
+    whole(&mut out, gpu);
+    for section in read(shaders).split("/* shader ").skip(1) {
         let (flags, code) = section.split_once(" */\n").unwrap();
         let (_, stride) = flags.split_once(' ').unwrap();
         let stride: u8 = stride.split(' ').next().unwrap().parse().unwrap();
@@ -325,6 +395,7 @@ fn engine_source(runtime: &Path, variant: u8) -> String {
             "ui_input.c",
             "ui_widgets.c",
             "ui_editor.c",
+            "engine_control.c",
             "ui_rows.c",
             "ui_access.c",
         ] {

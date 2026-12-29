@@ -1,0 +1,211 @@
+//! Code decides when a task is done. A failure returns its cause to the
+//! worker, a success is ready to enter the game.
+use crate::draft::Draft;
+use crate::items::Kind;
+use crate::model::{Effort, Failure, Model, Request, Usage};
+use crate::plan::{Task, broken_contract};
+use crate::rules;
+use crate::sandbox::{Folder, Run, Sandbox, TEST};
+use crate::tools::run;
+use crate::worker::{changed, diagnostics, picture};
+use crate::world::{ENTRY, World};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+pub enum Verdict {
+    Accepted { images: Vec<Vec<u8>>, warnings: Vec<String> },
+    Refused(String),
+    Stop(Failure),
+}
+
+pub struct Gate<'a> {
+    pub sandbox: &'a Sandbox,
+    pub draft: &'a Draft,
+    pub task: &'a Task,
+    pub allowed: &'a BTreeSet<String>,
+    pub stop: &'a AtomicBool,
+    pub usage: &'a mut Usage,
+    /// Refusals of each image sentence so far.
+    pub images: &'a mut HashMap<String, usize>,
+    /// The user judges an image that the model refused twice.
+    pub ask: &'a mut dyn FnMut(&str, &[u8]) -> bool,
+}
+
+/// Play several scenarios, as many at once as the computer bears. Gives the text of each failure.
+pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<Vec<(String, String)>, String> {
+    let next = AtomicUsize::new(0);
+    let failed = Mutex::new(Vec::new());
+    let threads = sandbox.together().min(names.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let text = match run::play(sandbox, root, name, &[], stop) {
+                        Ok(played) if played.passed() => continue,
+                        Ok(played) => played.text(),
+                        Err(why) => why,
+                    };
+                    failed.lock().unwrap().push((name.clone(), text));
+                }
+            });
+        }
+    });
+    if stop.load(Ordering::Relaxed) {
+        return Err("stopped".into());
+    }
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
+    Ok(failed)
+}
+
+/// Time of the systems in a run of 10 s, per tick, in microseconds.
+fn speed(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Result<f64, String> {
+    let folder = Folder::new()?;
+    let entry = root.join(ENTRY);
+    let entry = entry.to_str().ok_or("the path of the game is not valid text")?;
+    let args = ["run", entry, "-O3", "--ticks", "625", "--tick-period", "16ms", "--profile", "/out/profile.json"];
+    let output = sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop)?;
+    if output.late {
+        return Err("a run of 10 s of the game did not end within a minute".into());
+    }
+    if !output.ok {
+        return Err(format!("the game stops during a run of 10 s:\n{}", crate::context::cut(output.stderr.trim(), 900)));
+    }
+    let profile = std::fs::read(folder.0.join("profile.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let series = profile.as_ref().and_then(|profile| profile["stages"].as_object()).into_iter().flatten();
+    let total: f64 = series
+        .filter(|(stage, _)| *stage != "startup" && *stage != "shutdown")
+        .flat_map(|(_, stage)| stage["series"].as_array().into_iter().flatten())
+        .filter(|entry| entry["kind"] == "invocation")
+        .filter_map(|entry| entry["exclusive"]["total_ns"].as_f64())
+        .sum();
+    Ok(total / 625.0 / 1000.0)
+}
+
+impl Gate<'_> {
+    pub fn judge(&mut self, model: &mut dyn Model) -> Verdict {
+        match self.steps(model) {
+            Ok((images, warnings)) => Verdict::Accepted { images, warnings },
+            Err(Ok(why)) if why == "stopped" => Verdict::Stop(Failure::Cancelled),
+            Err(Ok(why)) => Verdict::Refused(why),
+            Err(Err(failure)) => Verdict::Stop(failure),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn steps(&mut self, model: &mut dyn Model) -> Result<(Vec<Vec<u8>>, Vec<String>), Result<String, Failure>> {
+        let no = |why: String| Err(Ok(why));
+        let root = self.draft.root.clone();
+        let world = World::load(&root);
+        if !world.ok() {
+            return no(format!("the game does not compile:\n{}", diagnostics(&world, 5)));
+        }
+        let broken: Vec<_> = rules::fresh(&world, self.allowed).into_iter().map(|found| found.text).collect();
+        if !broken.is_empty() {
+            return no(format!("the architecture is broken:\n{}", broken.join("\n")));
+        }
+        if let Some(why) = broken_contract(&world, self.task) {
+            return no(why);
+        }
+        // The files of the tests belong to the planner.
+        for (name, text) in &self.task.scenarios {
+            self.draft.write(&format!("tests/{name}.play"), Some(text)).map_err(|e| Ok(e.to_string()))?;
+        }
+        let mine: Vec<_> = self.task.scenarios.iter().map(|(name, _)| name.clone()).collect();
+        let failed = play_all(self.sandbox, &root, &mine, self.stop).map_err(Ok)?;
+        if let Some((name, text)) = failed.first() {
+            return no(format!("scenario `{name}` fails:\n{text}"));
+        }
+        let earlier: Vec<_> = run::scenarios(&root).into_iter().filter(|name| !mine.contains(name)).collect();
+        let failed = play_all(self.sandbox, &root, &earlier, self.stop).map_err(Ok)?;
+        if let Some((name, text)) = failed.first() {
+            // A scenario that the game already failed is not the fault of the task.
+            let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
+            if !old {
+                return no(format!("the change breaks the earlier scenario `{name}`:\n{text}"));
+            }
+        }
+        let touched = changed(self.draft, &world);
+        let geometry = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| {
+            matches!(world.decls[id].item.kind, Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const)
+        });
+        if geometry {
+            let after = run::surfaces(self.sandbox, &root, self.stop).map_err(Ok)?;
+            let count = |report: &Value| report["visible"].as_array().map_or(0, Vec::len);
+            if count(&after) > 0 {
+                let before = run::surfaces(self.sandbox, &self.draft.game, self.stop).unwrap_or(Value::Null);
+                let known: BTreeSet<_> = before["visible"].as_array().into_iter().flatten().map(Value::to_string).collect();
+                let new: Vec<_> = after["visible"].as_array().into_iter().flatten().map(Value::to_string).filter(|c| !known.contains(c)).collect();
+                if count(&after) > count(&before) {
+                    let list: Vec<_> = new.iter().take(4).map(|conflict| crate::context::cut(conflict, 400)).collect();
+                    return no(format!(
+                        "{} faces share a plane and flicker. One part must overhang the other, or stand 5 mm proud:\n{}",
+                        count(&after) - count(&before), list.join("\n")
+                    ));
+                }
+            }
+        }
+        let mut images = Vec::new();
+        for name in &mine {
+            let played = run::play(self.sandbox, &root, name, &[], self.stop).map_err(Ok)?;
+            for (sentence, png) in played.images {
+                let (seen, why) = self.look(model, &sentence, &png).map_err(Err)?;
+                if !seen {
+                    let refusals = self.images.entry(sentence.clone()).or_insert(0);
+                    *refusals += 1;
+                    if *refusals < 2 {
+                        return no(format!("the image of `{name}` does not show \"{sentence}\": {why}"));
+                    }
+                    if !(self.ask)(&sentence, &png) {
+                        return no(format!("the user looked at the image of `{name}`: \"{sentence}\" is not true"));
+                    }
+                }
+                images.push(png);
+            }
+        }
+        let mut warnings = Vec::new();
+        let now = speed(self.sandbox, &root, self.stop).map_err(Ok)?;
+        if let Ok(old) = speed(self.sandbox, &self.draft.game, self.stop) {
+            // Small games change by a few microseconds without meaning.
+            if now > old * 1.2 && now - old > 200.0 {
+                warnings.push(format!("the systems of the game take {:.1} ms per tick, it was {:.1} ms", now / 1000.0, old / 1000.0));
+            }
+        }
+        if images.is_empty() {
+            images.extend(self.photo());
+        }
+        Ok((images, warnings))
+    }
+
+    /// One picture of the new state, for the history.
+    fn photo(&self) -> Option<Vec<u8>> {
+        let folder = Folder::new().ok()?;
+        let entry = self.draft.root.join(ENTRY);
+        let args = ["run", entry.to_str()?, "-O1", "--ticks", "60", "--tick-period", "16ms", "--screenshot", "/out/photo.png"];
+        self.sandbox.output(&Run { root: &self.draft.root, out: Some(&folder.0), window: None }, &args, TEST, self.stop).ok()?;
+        run::shrink(&std::fs::read(folder.0.join("photo.png")).ok()?, 512).ok()
+    }
+
+    /// A separate look, by a call that never saw the code.
+    fn look(&mut self, model: &mut dyn Model, sentence: &str, png: &[u8]) -> Result<(bool, String), Failure> {
+        let schema = json!({"type": "object", "additionalProperties": false, "required": ["seen", "why"],
+            "properties": {"seen": {"type": "boolean"}, "why": {"type": "string"}}});
+        let question = format!("Is this sentence true in the picture? \"{sentence}\"");
+        let input = [json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": question}, picture(png)]})];
+        let request = Request {
+            instructions: "You look at one picture of a video game and check one sentence. Answer only from what is visible. `why` says in one short sentence what you see instead when it is not true.",
+            input: &input,
+            tools: &[],
+            effort: Effort::Medium,
+            schema: Some(("look", &schema)),
+        };
+        let answer = model.respond(&request, self.stop)?;
+        *self.usage += answer.usage;
+        let text = answer.text();
+        let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+        Ok((value["seen"] == true, value["why"].as_str().unwrap_or(&text).to_owned()))
+    }
+}

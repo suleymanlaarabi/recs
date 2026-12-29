@@ -1,0 +1,22 @@
+// The player: walk, look and jump
+use physique;
+use first_person;
+
+// Metres per second
+const SPEED: f32 = 5;
+const JUMP: f32 = 5;
+
+body : Character(at: {0, 0.9, 6}, radius: 0.3, height: 1.8) {
+    eye : Camera3d { FirstPerson position: {0, 0.75, 0} }
+}
+system Walk when Game.Playing after LookAround {
+    if let &look = body.eye[FirstPerson] {
+        if let c = body[CharacterController] {
+            c.walk = rotation_y(look.yaw) * walk_input() * SPEED;
+            if key_pressed(Key.Space) && c.grounded { c.jump = JUMP; }
+        }
+    }
+}
+on enter Game.Playing as PlacePlayer {
+    if let b = body[RigidBody] { b.position = Vec3 {0, 0.9, 6}; }
+}

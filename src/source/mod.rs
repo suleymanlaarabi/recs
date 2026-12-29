@@ -234,6 +234,49 @@ pub fn render_diagnostics(
     Ok(())
 }
 
+/// Diagnostics for tools. Offsets are bytes of the named file.
+pub fn diagnostics_json(source: &Source<'_>, diagnostics: &[Diagnostic]) -> serde_json::Value {
+    let place = |span: Span| {
+        if span.file != source.id {
+            return serde_json::Value::Null;
+        }
+        let at = floor_boundary(source.text, span.start as usize);
+        let end = floor_boundary(source.text, span.end as usize).max(at);
+        let line_start = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = source.text[at..].find('\n').map_or(source.text.len(), |i| at + i);
+        let line = source.text[..at].bytes().filter(|&b| b == b'\n').count();
+        let (file, number) = source.location(line_start, line);
+        let index = source.files.partition_point(|file| file.start <= at);
+        let start = index.checked_sub(1).map_or(0, |i| source.files[i].start);
+        serde_json::json!({
+            "file": file,
+            "line": number,
+            "column": source.text[line_start..at].chars().count() + 1,
+            "start": at - start,
+            "end": end - start,
+            "text": source.text[line_start..line_end].trim_end(),
+        })
+    };
+    diagnostics
+        .iter()
+        .map(|d| {
+            let notes: Vec<_> = d
+                .notes
+                .iter()
+                .map(|note| serde_json::json!({"message": note.message, "at": place(note.span)}))
+                .collect();
+            serde_json::json!({
+                "code": d.code,
+                "warning": d.code.starts_with('W'),
+                "message": d.message,
+                "at": place(d.primary),
+                "notes": notes,
+                "help": d.help,
+            })
+        })
+        .collect()
+}
+
 fn render_label(
     out: &mut impl Write,
     source: &Source<'_>,

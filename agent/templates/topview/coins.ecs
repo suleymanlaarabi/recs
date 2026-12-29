@@ -1,0 +1,39 @@
+// Coins and the score they give
+use engine;
+
+const GOAL: u32 = 10;
+// Distance between the player and a coin that is taken
+const REACH: f32 = 0.8;
+// Room between a coin and the border
+const MARGIN: f32 = 1;
+
+tag Coin()
+event Collected(coin: entity)
+mut score: u32 = 0;
+
+prefab CoinPiece(at: Vec3) : Cylinder {
+    RoundPiece Coin
+    position: at rotation: {90deg, 0, 0} scale: {0.6, 0.1, 0.6} color: #ffd166
+}
+fn place(n: u32) -> Vec3 {
+    let room = HALF - MARGIN;
+    return Vec3 {(rand01(n * 2) * 2 - 1) * room, 0.5, (rand01(n * 2 + 1) * 2 - 1) * room};
+}
+
+on enter Game.Playing as FirstCoin after ClearRound {
+    score = 0;
+    spawn CoinPiece(at: Vec3 {3, 0.5, 0}) {};
+}
+system Collect for (id: entity, coin: Transform3d, Coin) when Game.Playing after Move {
+    for &p: Transform3d, Player {
+        if distance(p.position, coin.position) < REACH { emit Collected(id); }
+    }
+}
+on Collected(e) as Score {
+    despawn e.coin;
+    score += 1;
+    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }
+}
+system Spin for (t: Transform3d, Coin) {
+    t.rotation = rotation_y(time.elapsed.seconds() as f32 * 2) * rotation_euler(90deg, 0, 0);
+}

@@ -1,0 +1,25 @@
+[package]
+name = "forge"
+version = "0.1.0"
+edition = "2024"
+description = "Desktop app that builds RECS games with an AI agent"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge"
+path = "src/main.rs"
+
+[dependencies]
+recs = { default-features = false, path = ".." }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+png = "0.18"
+libc = "0.2"
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }

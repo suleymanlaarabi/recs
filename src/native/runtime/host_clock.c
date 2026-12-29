@@ -37,6 +37,9 @@ RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals);
 #define RECS_TEST_BEFORE_SLEEP() ((void)0)
 #endif
 
+// The time that a tool held the program still.
+RECS_API uint64_t recs_paused;
+
 RECS_API uint64_t recs_now(void)
 {
     struct timespec time;
@@ -44,7 +47,7 @@ RECS_API uint64_t recs_now(void)
     if (clock_gettime(CLOCK_MONOTONIC, &time) || time.tv_sec < 0
         || __builtin_mul_overflow((uint64_t)time.tv_sec, UINT64_C(1000000000), &seconds))
         recs_host_error("cannot read monotonic clock");
-    return recs_clock_add(seconds, (uint64_t)time.tv_nsec);
+    return recs_clock_add(seconds, (uint64_t)time.tv_nsec) - recs_paused;
 }
 
 #ifdef __wasm__

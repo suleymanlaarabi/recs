@@ -1,0 +1,17 @@
+[game]
+id = "forge.firstperson"
+
+[dependencies]
+characters = "libs/characters/characters.ecs"
+city = "libs/city/city.ecs"
+curve = "libs/curve/curve.ecs"
+first_person = "libs/first_person/first_person.ecs"
+handles = "libs/handles/handles.ecs"
+input = "libs/input/input.ecs"
+interaction = "libs/interaction/interaction.ecs"
+navigation = "libs/navigation/navigation.ecs"
+orbit = "libs/orbit/orbit.ecs"
+path = "libs/path/path.ecs"
+physique = "libs/physique/physique.ecs"
+picking = "libs/picking/picking.ecs"
+spatial = "libs/spatial/spatial.ecs"

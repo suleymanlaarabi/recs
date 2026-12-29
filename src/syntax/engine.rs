@@ -75,6 +75,7 @@ pub(crate) fn native_function(name: &str) -> Option<&'static str> {
         "__engine_ui_inspect",
         "__engine_ui_aim",
         "__engine_ui_aimed",
+        "__engine_ui_command",
         "__engine_ui_scroll",
         "__engine_ui_prevent",
         "__engine_ui_step",

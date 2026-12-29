@@ -762,6 +762,7 @@ impl Gen<'_> {
             ("ui_inspect_input", VOID, vec![BOOL, BOOL, U8]),
             ("ui_aim", VOID, vec![U64, F32, F32]),
             ("ui_aimed", U32, vec![U32]),
+            ("ui_command", U32, vec![]),
             ("ui_prevent", VOID, vec![]),
             ("ui_next", BOOL, vec![]),
             ("ui_current", action, vec![]),

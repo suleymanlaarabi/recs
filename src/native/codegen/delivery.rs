@@ -14,7 +14,7 @@ pub enum Artifact {
 impl Artifact {
     pub fn destination(self, input: &Path, target: Target) -> PathBuf {
         match self {
-            Self::Executable if target == Target::Web => input.with_extension("js"),
+            Self::Executable if target == Target::Web => input.with_extension("html"),
             Self::Executable if input.extension().is_some_and(|ext| ext == "ecs") => {
                 input.with_extension("")
             }
@@ -131,7 +131,7 @@ pub fn publish_explained_unit(
 fn publish(
     inputs: &[impl AsRef<Path>],
     destination: &Path,
-    unit: llvm::Unit,
+    mut unit: llvm::Unit,
     runtime: &llvm::Runtime,
     explain: Option<&str>,
 ) -> Result<Option<String>, BuildError> {
@@ -147,6 +147,8 @@ fn publish(
     check()?;
     let stage = Stage::new(&parent.canonicalize()?)?;
     let inline = unit.inline.clone();
+    // A web program is a page, or the script of one.
+    unit.script = destination.extension().is_some_and(|extension| extension == "js");
     let llvm::Staged {
         path: staged,
         partitions,

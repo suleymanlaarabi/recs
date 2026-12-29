@@ -1,0 +1,22 @@
+words: input, key, keyboard, keys, press, move, axis, arrows, jump, mouse, click, controls
+# Keyboard and mouse
+
+```ecs
+use input;
+const FIRE = Action {Key.Space, Key.Enter};
+tag Ship()
+mut shots: u32 = 0;
+screen : Window { cam : Camera3d { position: {0, 9, 6} look_at: {0, 0, 0} } }
+ship : Cube { Ship }
+system Steer for (t: Transform3d, Ship) {
+    let way = axis(ARROWS_OR_WASD);
+    t.position += Vec3 {way.x, 0, -way.y} * (5 * time.dt);
+}
+system Shoot { if pressed(FIRE) || mouse_pressed(screen, MouseButton.Left) { shots += 1; } }
+```
+
+- `axis(stick)` gives a `Vec2` at most one long, `y` up: the screen forward is `-z`.
+- `held(a)`, `pressed(a)`, `released(a)` for an `Action`. Directly: `key_down(Key.A)`, `key_pressed`, `key_released`.
+- `Key`: `A`..`Z`, `Digit0`..`Digit9`, `Up Down Left Right Space Enter Escape Tab LeftShift LeftCtrl`.
+- `window_input(screen)` has `x y dx dy focused`, in logical pixels.
+- With a UI in front, use `scene_pressed(screen, MouseButton.Left)`: controls keep their own clicks.

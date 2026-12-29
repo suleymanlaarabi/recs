@@ -1,0 +1,11 @@
+// Window, camera, light and assembly
+use engine;
+use "./game.ecs";
+use "./player.ecs";
+
+screen : Window {
+    title: "Game" size: {1280, 720} clear: #1d3557
+    camera : Camera3d { position: {0, 4, 9} look_at: {0, 0.5, 0} }
+}
+sun : Spatial { DirectionalLight: {ambient: 0.5, shadows: true} rotation: {-50deg, 30deg, 0} }
+ground : Cube { position: {0, -0.25, 0} scale: {12, 0.5, 12} color: #457b9d }

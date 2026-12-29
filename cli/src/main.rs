@@ -1,4 +1,6 @@
 mod persist_cli;
+mod play;
+mod surfaces;
 use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
 use std::num::NonZeroU32;
@@ -8,10 +10,10 @@ use std::process::ExitCode;
 
 use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization, Target};
 
-use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
+use recs::source::{Diagnostic, FileId, Program, Source, diagnostics_json, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario> [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -26,8 +28,17 @@ const RUNTIME: native::Runtime = native::Runtime {
     },
     hot: recs_runtime::HOT_ENGINE,
     web: native::WebRuntime {
-        bitcode: recs_runtime::WEB_CORE,
-        native: recs_runtime::WEB_NATIVE_CORE,
+        bitcode: native::Archives {
+            core: recs_runtime::WEB_CORE,
+            audio: &[],
+            engine: recs_runtime::WEB_ENGINE,
+        },
+        native: native::Archives {
+            core: recs_runtime::WEB_NATIVE_CORE,
+            audio: &[],
+            engine: recs_runtime::WEB_NATIVE_ENGINE,
+        },
+        hot: recs_runtime::WEB_HOT_ENGINE,
     },
 };
 
@@ -58,6 +69,7 @@ enum Emit {
     Ast,
     Hir,
     Meshes,
+    Json,
 }
 
 enum Action {
@@ -66,6 +78,8 @@ enum Action {
         name: Option<OsString>,
         sheet: Option<OsString>,
     },
+    Play(play::Options),
+    Surfaces(surfaces::Options),
     Build {
         destination: Option<OsString>,
         artifact: Artifact,
@@ -77,6 +91,8 @@ enum Action {
         report: Option<OsString>,
         state: Option<OsString>,
         inspect: bool,
+        control: Option<u32>,
+        given: Option<OsString>,
     },
 }
 
@@ -93,6 +109,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 Some(flag) if flag == "--emit=ast" => Some(Emit::Ast),
                 Some(flag) if flag == "--emit=hir" => Some(Emit::Hir),
                 Some(flag) if flag == "--emit=meshes" => Some(Emit::Meshes),
+                Some(flag) if flag == "--json" => Some(Emit::Json),
                 _ => return None,
             };
             if args.next().is_some() {
@@ -113,6 +130,8 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             }
             Action::Mesh { name, sheet }
         }
+        "play" => Action::Play(play::Options::parse(args)?),
+        "surfaces" => Action::Surfaces(surfaces::Options::parse(args)?),
         mode @ ("build" | "run") => {
             let run = mode == "run";
             let mut runtime_args = Vec::new();
@@ -125,6 +144,8 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut report = None;
             let mut state = None;
             let mut inspect = false;
+            let mut control = None;
+            let mut given = None;
             let mut screenshot = false;
             let mut input = false;
             let mut artifact = None;
@@ -172,6 +193,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         runtime_args.push(args.next()?);
                     }
                     "--inspect" if run && !inspect => inspect = true,
+                    "--given" if run && given.is_none() => given = Some(args.next()?),
+                    "--control" if run && control.is_none() => {
+                        control = Some(args.next()?.to_str()?.parse().ok()?)
+                    }
                     "--state" if run && state.is_none() => state = Some(args.next()?),
                     "--screenshot" if run && !screenshot => {
                         screenshot = true;
@@ -205,6 +230,8 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 report,
                 state,
                 inspect,
+                control,
+                given,
             }
         }
         _ => return None,
@@ -228,9 +255,34 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         .then(|| native::Runner::start(RUNTIME))
         .transpose()
         .map_err(|error| eprintln!("{error}"))?;
+    if let Action::Play(options) = &action {
+        return play::play(Path::new(&path), options);
+    }
+    if let Action::Surfaces(options) = &action {
+        return surfaces::surfaces(Path::new(&path), options);
+    }
+    if matches!(action, Action::Check(Some(Emit::Json))) {
+        return Ok(check_json(Path::new(&path)));
+    }
     let mut program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
     if let Action::Build { inspect: true, .. } = &action {
         recs::inspect::panel(&mut program).map_err(|error| eprintln!("{error}"))?;
+    }
+    if let Action::Build { given: Some(file), .. } = &action {
+        // The state that a scenario prepares, without its checks.
+        std::fs::read_to_string(file)
+            .map_err(|error| error.to_string())
+            .and_then(|text| recs::inspect::Scenario::parse(&text))
+            .and_then(|mut scenario| {
+                scenario.expect.clear();
+                recs::inspect::stage(&mut program, &scenario, false)
+            })
+            .map_err(|error| eprintln!("{}: {error}", file.to_string_lossy()))?;
+    }
+    if let Action::Build { control: Some(fd), .. } = &action {
+        recs::inspect::control(&mut program).map_err(|error| eprintln!("{error}"))?;
+        // Read by the game. No other thread runs yet.
+        unsafe { std::env::set_var("RECS_CONTROL", fd.to_string()) };
     }
     if let Action::Build {
         state: Some(names), ..
@@ -266,7 +318,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
     }
     let source = program.source(FILE);
     match action {
-        Action::Mesh { .. } => unreachable!("handled above"),
+        Action::Mesh { .. } | Action::Play(_) | Action::Surfaces(_) => unreachable!("handled above"),
         Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
             destination,
@@ -279,6 +331,8 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             report: report_path,
             state: _,
             inspect: _,
+            control: _,
+            given: _,
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| failure(&source, error);
@@ -375,6 +429,66 @@ fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
         dump("HIR", |out| hir.dump(out, source))?;
     }
     Ok(())
+}
+
+/// One object on the standard output. The status is 1 when an error remains.
+fn check_json(path: &Path) -> u8 {
+    let (errors, warnings) = match Program::load(path) {
+        Err(message) => (serde_json::json!([{"code": "E003", "message": message.trim_end()}]), None),
+        Ok(program) => {
+            let source = program.source(FILE);
+            match lower_compact(&source) {
+                Ok(hir) => (serde_json::json!([]), Some(diagnostics_json(&source, &hir.warnings))),
+                Err(diagnostics) => (diagnostics_json(&source, &diagnostics), None),
+            }
+        }
+    };
+    let ok = errors.as_array().is_some_and(Vec::is_empty);
+    println!("{}", serde_json::json!({"ok": ok, "errors": errors, "warnings": warnings.unwrap_or_default()}));
+    u8::from(!ok)
+}
+
+/// Build a program in a private folder, for commands that run it several times.
+fn build_in(folder: &Path, program: &Program) -> Result<std::path::PathBuf, CompileError> {
+    let unit = native::compile_with_diagnostics(
+        &program.source(FILE),
+        Target::Linux,
+        None,
+        None,
+        Artifact::Executable,
+        Optimization::O1,
+        Diagnostics::None,
+    )?;
+    let game = folder.join("game");
+    // The folder is new, so the program cannot alias a source.
+    let sources: [&Path; 0] = [];
+    native::publish_unit(&sources, &game, unit, &RUNTIME)
+        .map_err(|error| CompileError::Defect(error.to_string()))?;
+    Ok(game)
+}
+
+/// A folder removed when the command ends.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new() -> io::Result<Self> {
+        let mut number = 0u32;
+        loop {
+            let name = format!("recs-{}-{number}", std::process::id());
+            let path = std::env::temp_dir().canonicalize()?.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn dump(

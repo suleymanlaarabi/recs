@@ -102,8 +102,19 @@ pub fn compile_with_diagnostics(
 
 /// Reject the services that have no web runtime.
 fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), CompileError> {
+    use crate::ir::Engine;
+    let graphics = module.engine_graphics;
+    let ui = module.engine.is_some_and(|engine| engine.host_work[Engine::UI].is_some());
+    // Each effect is accepted once its web version has been checked.
+    let effects = module.engine_effects & !Engine::VISIBLE;
     let missing = [
-        (module.engine_graphics, "windows, input and rendering"),
+        (graphics && ui, "UI"),
+        (graphics && effects & Engine::SHADOWS != 0, "shadows"),
+        (graphics && effects != 0, "this visual effect"),
+        (graphics && !module.avatar_models.is_empty(), "avatars"),
+        (graphics && module.engine_dynamic, "dynamic meshes"),
+        (graphics && !module.surfaces.table.is_empty(), "surfaces"),
+        (graphics && !module.textures.is_empty(), "textures"),
         (module.uses_audio(), "audio"),
         (!module.persist.api.is_empty(), "persistent storage"),
         (matches!(artifact, Artifact::Object), "--emit=obj"),

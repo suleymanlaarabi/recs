@@ -1,5 +1,10 @@
-"""Regenerate the Vulkan SPIR-V embedded in the native compiler."""
+"""Regenerate the shaders embedded in the native compiler: SPIR-V for Vulkan and
+WGSL for WebGPU, from the same sources. WGSL needs `naga` (cargo install
+naga-cli) and spirv-opt."""
 import pathlib
+import re
+import concurrent.futures
+import os
 import struct
 import subprocess
 import tempfile
@@ -15,7 +20,99 @@ def compile(output, source, *flags, **defines):
     subprocess.run(["spirv-val", output], check=True)
 
 
+# Bindings of the WGSL modules, read by engine_gpu_web.c.
+READ, WRITE, UNIFORM, FILTERED, FETCHED, INTEGER, DEPTH, SAMPLER, COMPARISON = range(9)
+CONSTANTS, SAMPLERS = 31, 32
+# Images that shaders read texel by texel: their formats cannot be filtered.
+UNFILTERED = {"depth", "depths", "scene_depth", "cell_depth"}
+
+
+def patch_spirv(path):
+    """Number samplers after images, and allow reads of write-only buffers."""
+    words = list(struct.unpack(f"<{path.stat().st_size // 4}I", path.read_bytes()))
+    out, at, samplers, pointers, variables, names = words[:5], 5, set(), {}, {}, {}
+    instructions = []
+    while at < len(words):
+        size = words[at] >> 16
+        instructions.append(words[at:at + size])
+        at += size
+    for word in instructions:
+        op = word[0] & 0xffff
+        if op == 26:
+            samplers.add(word[1])
+        elif op == 32:
+            pointers[word[1]] = word[3]
+        elif op == 59:
+            variables[word[2]] = word[1]
+    for word in instructions:
+        op = word[0] & 0xffff
+        if (op == 71 and word[2] == 25) or (op == 72 and word[3] == 25):
+            continue
+        if op == 71 and word[2] == 33 and pointers.get(variables.get(word[1])) in samplers:
+            word[3] += SAMPLERS
+        out += word
+    path.write_bytes(struct.pack(f"<{len(out)}I", *out))
+
+
+def wgsl(folder, source, **defines):
+    spirv, text = folder / "web.spv", folder / "web.wgsl"
+    compile(spirv, source, WEB=1, **defines)
+    # naga cannot follow a shadow map through a parameter, so inline first.
+    subprocess.run(["spirv-opt", "--inline-entry-points-exhaustive", "--eliminate-dead-functions",
+                    "--split-combined-image-sampler", spirv, "-o", spirv],
+                   check=True, stderr=subprocess.DEVNULL)
+    patch_spirv(spirv)
+    result = subprocess.run([os.environ.get("NAGA", "naga"), "--keep-coordinate-space", spirv, text],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f"{source} {defines}: {result.stdout}{result.stderr}")
+    # Draw constants travel in a uniform buffer.
+    code = re.sub(r"var<(immediate|push_constant)>", f"@group(0) @binding({CONSTANTS}) var<uniform>", text.read_text())
+    code = "diagnostic(off, derivative_uniformity);\n" + code
+    bindings = []
+    for binding, space, name, kind in re.findall(
+            r"@group\(0\) @binding\((\d+)\)\s*var(<[^>]*>)?\s*(\w+): ([^;]+);", code):
+        if space:
+            use = UNIFORM if "uniform" in space else WRITE if "write" in space else READ
+        elif kind.startswith("sampler"):
+            use = COMPARISON if "comparison" in kind else SAMPLER
+        else:
+            use = (DEPTH if "depth" in kind else INTEGER if "u32" in kind
+                   else FETCHED if name.rstrip("_") in UNFILTERED else FILTERED)
+        bindings.append(int(binding) | use << 8)
+    return code, sorted(bindings)
+
+
+def emit_web(lines, folder, module, source, **defines):
+    """The binding count, the bindings, the length of the text and the text."""
+    code, bindings = wgsl(folder, source, **defines)
+    data = code.encode()
+    data += b"\0" * (4 - len(data) % 4)
+    words = [len(bindings), *bindings, len(code.encode()), *struct.unpack(f"<{len(data) // 4}I", data)]
+    lines.append(f"static const uint32_t {module}[] = {{")
+    lines.extend("    " + ", ".join(f"0x{word:08x}" for word in words[i:i + 8]) + "," for i in range(0, len(words), 8))
+    lines.extend(["};", ""])
+
+
 def emit(lines, folder, module, source, **defines):
+    # The compiler runs in parallel. `finish` keeps the order of the calls.
+    lines.append((module, source, defines))
+
+
+def finish(lines, web):
+    def build(item):
+        out = []
+        if isinstance(item, str):
+            return [item]
+        module, source, defines = item
+        with tempfile.TemporaryDirectory() as temporary:
+            (emit_web if web else emit_vulkan)(out, pathlib.Path(temporary), module, source, **defines)
+        return out
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        return [line for part in pool.map(build, lines) for line in part]
+
+
+def emit_vulkan(lines, folder, module, source, **defines):
     output = folder / "shader.spv"
     compile(output, source, "-Os", **defines)
     words = [f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", output.read_bytes())]
@@ -109,13 +206,14 @@ with tempfile.TemporaryDirectory() as temporary:
         emit(lines, folder, f"eng_{name}_frag", "engine_post.frag",
              BLUR=int(name == "blur"), COMPOSE=int(name == "compose"))
 
-(ROOT / "engine_shaders.inc").write_text("\n".join(lines).rstrip() + "\n")
+for name, web in ("engine_shaders.inc", False), ("engine_shaders_web.inc", True):
+    (ROOT / name).write_text("\n".join(finish(lines, web)).rstrip() + "\n")
 
 lines = ["/* Generated by build-engine-shaders.py. */"]
 with tempfile.TemporaryDirectory() as temporary:
     for stage in ("vert", "frag"):
         emit(lines, pathlib.Path(temporary), f"ui_{stage}", f"ui.{stage}")
-(ROOT / "ui_shaders.inc").write_text("\n".join(lines))
+(ROOT / "ui_shaders.inc").write_text("\n".join(finish(lines, False)))
 
 # The compiler completes these with the surfaces of a program. It reads names,
 # so they are not optimized.

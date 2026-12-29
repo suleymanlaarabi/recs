@@ -13,8 +13,17 @@ pub(super) const RUNTIME: Runtime = Runtime {
     },
     hot: recs_runtime::HOT_ENGINE,
     web: WebRuntime {
-        bitcode: recs_runtime::WEB_CORE,
-        native: recs_runtime::WEB_NATIVE_CORE,
+        bitcode: Archives {
+            core: recs_runtime::WEB_CORE,
+            audio: &[],
+            engine: recs_runtime::WEB_ENGINE,
+        },
+        native: Archives {
+            core: recs_runtime::WEB_NATIVE_CORE,
+            audio: &[],
+            engine: recs_runtime::WEB_NATIVE_ENGINE,
+        },
+        hot: recs_runtime::WEB_HOT_ENGINE,
     },
 };
 
@@ -572,6 +581,7 @@ fn link_diagnostic_preserves_lld_output() {
     let error = artifact::link(
         &stage,
         Target::Linux,
+        false,
         &[b"\x7fELF".to_vec()],
         false,
         &[],

@@ -423,7 +423,7 @@ static void eng_open_video(void)
     }
     if (!eng_virtual) {
         gpu_open();
-        gpu.readable = eng_screenshot != NULL;
+        gpu.readable = eng_screenshot || getenv("RECS_CONTROL");
     }
 }
 
@@ -3942,7 +3942,7 @@ static void eng_recreate_device(void)
     eng_retrying = true;
     eng_release_device();
     gpu_open();
-    gpu.readable = eng_screenshot != NULL;
+    gpu.readable = eng_screenshot || getenv("RECS_CONTROL");
     for (size_t i = 0; i < eng_screen_count; ++i)
         eng_claim_screen(&eng_screens[i], eng_find_window(eng_screens[i].id)->native);
     eng_due |= 268u;
@@ -4111,6 +4111,19 @@ static void eng_render_packet(void)
 
 #include "engine_replay.c"
 
+// A live window can have no image ready yet.
+static bool eng_draw_capture(void)
+{
+    for (unsigned i = 0; i < 100 && !eng_pixels.buffer; ++i) {
+        eng_capturing = true;
+        eng_render_frame();
+        eng_capturing = false;
+        gpu_check(vkDeviceWaitIdle(gpu.device), "cannot finish the captured frame");
+        if (!eng_pixels.buffer) SDL_Delay(5);
+    }
+    return eng_pixels.buffer != NULL;
+}
+
 // Draw the state after the last tick and write it as a PNG.
 ENG_API void eng_capture(void)
 {
@@ -4122,10 +4135,7 @@ ENG_API void eng_capture(void)
         eng_error("no open Window to capture");
     if (!SDL_SavePNG)
         eng_error("--screenshot needs SDL 3.4 or later");
-    eng_capturing = true;
-    eng_render_frame();
-    eng_capturing = false;
-    if (!eng_pixels.buffer)
+    if (!eng_draw_capture())
         eng_error("cannot draw the captured Window");
     gpu_check(vkDeviceWaitIdle(gpu.device), "cannot finish the captured frame");
     const bool bgr = gpu.surface_format == VK_FORMAT_B8G8R8A8_SRGB || gpu.surface_format == VK_FORMAT_B8G8R8A8_UNORM;

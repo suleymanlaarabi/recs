@@ -1,0 +1,250 @@
+//! The account and the model against a local server that plays each failure.
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use forge::auth::{Auth, AuthError, Endpoints, session_file};
+use forge::model::{Client, Effort, Failure, Model, Request, SECOND};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+type Log = Arc<Mutex<Vec<(String, String)>>>;
+static GO: AtomicBool = AtomicBool::new(false);
+
+/// Answers in order; the last one repeats.
+fn serve(answers: Vec<(u16, String)>) -> (String, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let log = Log::default();
+    let seen = log.clone();
+    let mut answers: VecDeque<_> = answers.into();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            reader.read_line(&mut head).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.len() <= 2 {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            seen.lock().unwrap().push((head, String::from_utf8(body).unwrap()));
+            let (status, text) =
+                if answers.len() > 1 { answers.pop_front().unwrap() } else { answers[0].clone() };
+            write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+                .unwrap();
+        }
+    });
+    (url, log)
+}
+
+fn folder(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("forge-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn ends(accounts: &str, api: &str) -> Endpoints {
+    Endpoints { accounts: accounts.into(), api: api.into() }
+}
+
+fn signed(name: &str, accounts: &str, api: &str, expires: u64) -> Auth {
+    let folder = folder(name);
+    let state = json!({"client_id": "oaiapp_1", "host_id": "h", "access_token": "old", "refresh_token": "r1",
+        "expires_at": expires});
+    std::fs::write(session_file(&folder), state.to_string()).unwrap();
+    Auth::new(folder, ends(accounts, api))
+}
+
+const LATER: u64 = 99_999_999_999;
+
+fn models() -> (u16, String) {
+    (200, json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "list"}]}).to_string())
+}
+
+fn stream(events: &[Value]) -> (u16, String) {
+    (200, events.iter().map(|e| format!("event: x\ndata: {e}\n\n")).collect())
+}
+
+fn done() -> (u16, String) {
+    stream(&[
+        json!({"type": "response.output_item.done", "item": {"type": "reasoning", "encrypted_content": "e"}}),
+        json!({"type": "response.output_item.done", "item": {"type": "function_call", "namespace": "game",
+            "call_id": "c", "name": "view", "arguments": "{\"names\":[\"a\"]}"}}),
+        json!({"type": "response.completed", "response": {"usage": {"input_tokens": 100,
+            "input_tokens_details": {"cached_tokens": 60}, "output_tokens": 7}}}),
+    ])
+}
+
+fn ask(client: &mut Client) -> Result<forge::model::Answer, Failure> {
+    let tools = [json!({"name": "view", "description": "", "parameters": {}})];
+    let input = [json!({"type": "message", "role": "user", "content": "x"})];
+    client.respond(&Request { instructions: "i", input: &input, tools: &tools, effort: Effort::Low, schema: None }, &GO)
+}
+
+fn client(name: &str, answers: Vec<(u16, String)>) -> (Client, Log) {
+    let mut all = vec![models()];
+    all.extend(answers);
+    let (api, log) = serve(all);
+    let (accounts, _) = serve(vec![(200, json!({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}).to_string())]);
+    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api)).unwrap();
+    client.delays = vec![Duration::from_millis(1); 4];
+    (client, log)
+}
+
+fn error(status: u16, code: &str) -> (u16, String) {
+    (status, json!({"error": {"code": code, "message": "m", "param": "reasoning.effort"}}).to_string())
+}
+
+#[test]
+fn an_answer_gives_its_calls_and_its_usage() {
+    let (mut client, log) = client("answer", vec![done()]);
+    let answer = ask(&mut client).unwrap();
+    assert_eq!(answer.items.len(), 2);
+    assert_eq!(answer.calls()[0].name, "view");
+    assert_eq!((answer.usage.input, answer.usage.cached, answer.usage.output), (100, 60, 7));
+    let body: Value = serde_json::from_str(&log.lock().unwrap()[1].1).unwrap();
+    assert_eq!(body["store"], false);
+    assert_eq!(body["tools"][0]["name"], "game");
+    assert!(body.get("max_output_tokens").is_none());
+}
+
+#[test]
+fn each_failure_has_its_behavior() {
+    let (mut c, log) = client("retry", vec![error(503, "subscription_sharing_usage_unavailable"), (200, "data: {}\n".into()), done()]);
+    assert!(ask(&mut c).is_ok());
+    assert_eq!(log.lock().unwrap().len(), 4);
+
+    let (mut c, log) = client("down", vec![(503, String::new())]);
+    assert!(matches!(ask(&mut c), Err(Failure::Network(_))));
+    assert_eq!(log.lock().unwrap().len(), 6);
+
+    let limit = "subscription_sharing_usage_limit_exceeded";
+    let (mut c, _) = client("limit", vec![error(429, limit)]);
+    assert_eq!(ask(&mut c).unwrap_err(), Failure::PlanLimit);
+    let failed = json!({"type": "response.failed", "response": {"error": {"code": limit}}});
+    let (mut c, _) = client("limit-inside", vec![stream(&[failed])]);
+    assert_eq!(ask(&mut c).unwrap_err(), Failure::PlanLimit);
+
+    let (mut c, _) = client("eligible", vec![error(403, "subscription_sharing_user_not_eligible")]);
+    assert_eq!(ask(&mut c).unwrap_err(), Failure::NotEligible);
+
+    let (mut c, _) = client("renewed", vec![error(401, "subscription_sharing_invalid_user"), done()]);
+    assert!(ask(&mut c).is_ok());
+    let (mut c, _) = client("refused", vec![error(401, "subscription_sharing_invalid_user")]);
+    assert_eq!(ask(&mut c).unwrap_err(), Failure::SignIn);
+
+    let (mut c, log) = client("effort", vec![error(400, "subscription_sharing_unsupported_capability"), done()]);
+    assert!(ask(&mut c).is_ok());
+    let body: Value = serde_json::from_str(&log.lock().unwrap()[2].1).unwrap();
+    assert!(body.get("reasoning").is_none());
+
+    let long = json!({"type": "response.output_text.delta", "delta": "x".repeat(30_000)});
+    let (mut c, _) = client("long", vec![stream(&[long])]);
+    assert_eq!(ask(&mut c).unwrap_err(), Failure::TooLong);
+}
+
+#[test]
+fn another_model_replaces_a_missing_one() {
+    let (api, _) = serve(vec![(200, json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "hide"},
+        {"slug": "gpt-6.1-sol", "visibility": "list"}]}).to_string())]);
+    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api)).unwrap();
+    assert_eq!(client.name(), SECOND);
+}
+
+#[test]
+fn tokens_are_renewed_once_and_a_dead_session_asks_to_sign_in() {
+    let (accounts, log) = serve(vec![(200, json!({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}).to_string())]);
+    let auth = signed("renew", &accounts, "", 0);
+    std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(|| assert_eq!(auth.token(None).unwrap(), "new")))));
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert!(log.lock().unwrap()[0].1.contains("refresh_token=r1"));
+
+    let (accounts, _) = serve(vec![(400, json!({"error": "invalid_grant"}).to_string())]);
+    let auth = signed("dead", &accounts, "", 0);
+    assert_eq!(auth.token(None), Err(AuthError::SignIn));
+    assert!(!auth.signed_in());
+}
+
+/// Plays the browser: answers the callback like ChatGPT does.
+fn browser(url: &str, answer: impl FnOnce(&str) -> String) -> String {
+    let field = |name: &str| {
+        let start = url.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        url[start..].split('&').next().unwrap().to_owned()
+    };
+    let port = field("redirect_uri").split("%3A").nth(2).unwrap().split("%2F").next().unwrap().to_owned();
+    let query = answer(&field("state"));
+    std::thread::spawn(move || {
+        // A stranger first: it must change nothing.
+        for query in ["state=wrong&code=evil".to_owned(), query] {
+            let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            write!(stream, "GET /auth/callback?{query} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let _ = stream.read_to_string(&mut String::new());
+        }
+    });
+    field("nonce")
+}
+
+#[test]
+fn sign_in_registers_the_application_then_keeps_it() {
+    // The nonce is known only once the browser opens: the server answers late.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let accounts = format!("http://{}", listener.local_addr().unwrap());
+    let nonce = Arc::new(Mutex::new(String::new()));
+    let seen = Log::default();
+    let (known, log) = (nonce.clone(), seen.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut data = vec![0; 8192];
+            let mut n = 0;
+            while !String::from_utf8_lossy(&data[..n]).contains("client_id") {
+                n += stream.read(&mut data[n..]).unwrap();
+            }
+            log.lock().unwrap().push((String::new(), String::from_utf8_lossy(&data[..n]).into_owned()));
+            let claims = json!({"iss": "https://auth.openai.com", "aud": "oaiapp_9", "exp": LATER,
+                "nonce": *known.lock().unwrap(), "email": "a@b.c", "sub": "s"});
+            let id = format!("h.{}.s", B64.encode(claims.to_string()));
+            let text = json!({"access_token": "a", "refresh_token": "r", "id_token": id, "expires_in": 3600,
+                "scope": "openid chatgpt.tokens.use.direct"}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+        }
+    });
+    let folder = folder("login");
+    let auth = Auth::new(folder.clone(), ends(&accounts, ""));
+    let refused = auth.login(|url| drop(browser(url, |s| format!("state={s}&error=access_denied"))), &GO);
+    assert_eq!(refused, Err(AuthError::Denied));
+    auth.login(
+        |url| {
+            assert!(url.contains("client_id=dynamic_agent_client") && url.contains("agent_name_hint=RECS%20Forge"));
+            *nonce.lock().unwrap() = browser(url, |s| format!("code=c&state={s}&client_id=oaiapp_9"));
+        },
+        &GO,
+    )
+    .unwrap();
+    assert!(seen.lock().unwrap()[0].1.contains("client_id=oaiapp_9"));
+    assert_eq!(auth.account().as_deref(), Some("a@b.c"));
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(std::fs::metadata(session_file(&folder)).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(auth.logout().unwrap() && !auth.signed_in());
+    auth.login(
+        |url| {
+            assert!(url.contains("client_id=oaiapp_9") && !url.contains("agent_name_hint"));
+            *nonce.lock().unwrap() = browser(url, |s| format!("code=c&state={s}"));
+        },
+        &GO,
+    )
+    .unwrap();
+}

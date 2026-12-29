@@ -1,0 +1,18 @@
+// The place to explore: ground, walls and crates that stop the player
+use physique;
+
+const HALF: f32 = 10;
+
+prefab Block(at: Vec3, size: Vec3) : Cube {
+    position: at scale: size
+    Solid(size: size) {}
+}
+prefab Room : Spatial {
+    Block(at: Vec3 {0, -0.5, 0}, size: Vec3 {HALF * 2, 1, HALF * 2}) { color: #588157 }
+    for side in [-1, 1] {
+        Block(at: Vec3 {side * (HALF + 0.25), 1.5, 0}, size: Vec3 {0.5, 3.2, HALF * 2 + 1.2}) { color: #dad7cd }
+        Block(at: Vec3 {0, 1.45, side * (HALF + 0.25)}, size: Vec3 {HALF * 2, 3, 0.5}) { color: #cbc7b8 }
+    }
+    Block(at: Vec3 {4, 0.6, -3}, size: Vec3 {1.2, 1.2, 1.2}) { color: #a3b18a }
+    Block(at: Vec3 {-5, 0.9, 2}, size: Vec3 {2, 1.8, 1}) { color: #a3b18a }
+}

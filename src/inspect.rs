@@ -1,9 +1,15 @@
 //! `recs run --state`: a generated `Shutdown` system prints the selected state.
 //! It uses ordinary queries, so storage and scheduling need no special case.
+mod control;
 mod editor;
 mod mesh;
+mod play;
+mod surfaces;
+pub use control::control;
 pub use editor::panel;
 pub use mesh::{meshes, triangles};
+pub use play::{Expectation, Image, Scenario, stage};
+pub use surfaces::{Conflict, Conflicts, conflicts, probe};
 
 use crate::source::{FileId, Program, Source, render_diagnostics};
 use crate::syntax::ast::{Ast, Decl, Name, TypeRef};

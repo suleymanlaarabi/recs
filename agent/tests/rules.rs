@@ -1,0 +1,81 @@
+//! One refusal per rule, on the smallest game that breaks it.
+use forge::rules::{fresh, keys, numbers, violations};
+use forge::world::World;
+
+fn world(name: &str, files: &[(&str, &str)]) -> World {
+    let path = std::env::temp_dir().join(format!("forge-rules-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    for (file, text) in files {
+        std::fs::write(path.join(file), text).unwrap();
+    }
+    let world = World::load(&path);
+    assert!(world.ok(), "{name}: {:?}", world.errors);
+    world
+}
+
+const LINKS: &str = "use \"./game.ecs\";\nuse \"./coins.ecs\";\nuse \"./hud.ecs\";\n";
+const GAME: &str = "state Game { Playing, Over }\n";
+const COINS: &str = "mut score: u32 = 0;\nevent Lost()\non enter Game.Playing as ResetScore { score = 0; }\nfn gain() { score += 1; }\n";
+const HUD: &str = "derive label = \"{score}\";\n";
+
+fn rules(name: &str, main: &str, coins: &str, hud: &str) -> Vec<String> {
+    let world = world(name, &[("main.ecs", &format!("{LINKS}{main}")), ("game.ecs", GAME), ("coins.ecs", &format!("{COINS}{coins}")), ("hud.ecs", &format!("{HUD}{hud}"))]);
+    violations(&world).into_iter().map(|found| found.key).collect()
+}
+
+#[test]
+fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
+    let long = format!("fn long() {{ {} }}\n", "score += 1;\n".repeat(70));
+    let big = format!("// {}\n", "x".repeat(13_000));
+    std::thread::scope(|scope| {
+        for (name, main, coins, hud, expected) in [
+            ("clean", "", "", "system Beep { emit Lost(); }\n", None),
+            ("big", "", &*big, "", Some("R1 coins")),
+            ("long", "", &*long, "", Some("R1 coins.long")),
+            ("phase", "phase Late after Update\n", "system Tick in Late { score += 1; }\n", "", None),
+            ("hud", "", "", "system Cheat { score += 1; }\n", Some("R4 hud.Cheat coins.score")),
+            ("hudcall", "", "", "system Cheat { gain(); }\n", Some("R4 hud.Cheat coins.gain")),
+            ("hudstate", "", "", "system Cheat { transition Game.Over; }\n", Some("R4 hud.Cheat game.Game")),
+            ("reset", "", "", "on enter Game.Over as Wipe { score = 0; }\n", Some("R3 hud.Wipe coins.score")),
+            ("main", "mut speed: u32 = 0;\n", "", "", Some("R6 main.speed")),
+            ("depends", "const TOP: u32 = 9;\n", "fn top() -> u32 { return TOP; }\n", "", Some("R6 coins.top main.TOP")),
+            ("cycle", "", "", "", None),
+            ("order", "", "system A { score += 1; }\nsystem B { let x = score; }\n", "", Some("R9 coins.A coins.B")),
+            ("ordered", "", "system A { score += 1; }\nsystem B after A { let x = score; }\n", "", None),
+            ("unnamed", "", "on enter Game.Over { score = 1; }\n", "", Some("R10 coins.on enter Game.Over")),
+        ] {
+            scope.spawn(move || {
+                let found = rules(name, main, coins, hud);
+                match expected {
+                    None => assert!(found.is_empty(), "{name}: {found:?}"),
+                    Some(key) => assert!(found.iter().any(|f| f == key), "{name}: {found:?}"),
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_module_that_writes_the_data_of_another_is_refused_only_once_it_is_new() {
+    let files = |extra: &str| {
+        [
+            ("main.ecs", "use \"./a.ecs\";\nuse \"./b.ecs\";\n".to_owned()),
+            ("a.ecs", "use \"./b.ecs\";\nmut gold: u32 = 0;\n".to_owned()),
+            ("b.ecs", format!("use \"./a.ecs\";\nsystem Steal {{ gold += 37; }}\n{extra}")),
+        ]
+    };
+    let load = |name: &str, extra: &str| {
+        let files = files(extra);
+        world(name, &files.each_ref().map(|(name, text)| (*name, &**text)))
+    };
+    let old = load("old", "");
+    let before = keys(&old);
+    assert!(before.contains("R2 b.Steal a.gold") && before.contains("R7 a+b"), "{before:?}");
+    assert_eq!(numbers(&old, "b.Steal"), ["37"]);
+    assert!(fresh(&old, &before).is_empty());
+    let new = load("new", "system Again after Steal { gold += 1; }\n");
+    let found: Vec<_> = fresh(&new, &before).into_iter().map(|f| f.text).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("R2: `b.Again` writes `a.gold`, which belongs to `a`"), "{found:?}");
+}

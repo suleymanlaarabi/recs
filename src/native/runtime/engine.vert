@@ -1,6 +1,10 @@
 #version 450
 #if LOCAL && !BOX
+#ifdef WEB
+#define gl_DrawIDARB draw_index
+#else
 #extension GL_ARB_shader_draw_parameters : require
+#endif
 #endif
 
 struct Item {
@@ -40,6 +44,9 @@ layout(push_constant) uniform Draw {
     uint side;
     // The least width of an outline, for one unit of depth.
     float least;
+#ifdef WEB
+    uint draw_index; // WebGPU does not number the draws of a call.
+#endif
 };
 
 #if SURFACE && !BOX
@@ -56,17 +63,23 @@ const vec3 corners[7] = vec3[](vec3(1,1,-1), vec3(-1,1,1), vec3(1,-1,1), vec3(1,
                                vec3(1,-1,-1), vec3(-1,1,-1), vec3(-1,-1,1));
 #endif
 
+// WebGPU wants the interpolation that the fragment shader reads.
+#if defined(WEB) && BOX
+#define FACE flat
+#else
+#define FACE
+#endif
 #if CACHE
 layout(location=0) flat out uint row;
-layout(location=1) out vec3 face_normal;
+layout(location=1) FACE out vec3 face_normal;
 #if !BOX
 layout(location=2) out vec4 paint;
 #endif
 #elif !DEPTH
-layout(location = 0) out vec3 lit_color;
+layout(location = 0) FACE out vec3 lit_color;
 #if LOCAL || SHADOW || SURFACE
 layout(location = 1) out vec3 world_position;
-layout(location = 2) out vec3 world_normal;
+layout(location = 2) FACE out vec3 world_normal;
 #endif
 #if SURFACE
 layout(location = 5) flat out uint material; // Row of the table of materials, or zero.

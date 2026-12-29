@@ -1,0 +1,15 @@
+// Window, camera, light and assembly
+use engine;
+use "./game.ecs";
+use "./arena.ecs";
+use "./player.ecs";
+use "./coins.ecs";
+use "./hud.ecs";
+
+screen : Window {
+    title: "Coins" size: {960, 720} clear: #14213d
+    camera : Camera3d { position: {0, 13, 8} look_at: {0, 0, 0} }
+    hud : Hud {}
+}
+sun : Spatial { DirectionalLight: {ambient: 0.5, shadows: true} rotation: {-55deg, 30deg, 0} }
+arena : Arena {}

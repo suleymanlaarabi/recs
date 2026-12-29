@@ -16,6 +16,11 @@ layout(binding = 0, std430) readonly buffer Requests { Request requests[]; };
 layout(binding = 1, std430) readonly buffer Models { vec4 models[]; };
 layout(binding = 2, std430) readonly buffer Clips { uvec2 clips[]; };
 layout(binding = 3, std430) buffer Bones { vec4 bones[]; };
+#ifdef WEB
+#define OUTER(v) mat3((v) * (v).x, (v) * (v).y, (v) * (v).z)
+#else
+#define OUTER(v) outerProduct(v, v)
+#endif
 layout(push_constant) uniform Constants { uint count; };
 
 const uint BONES = 52, MODEL_BONES = 56, FRAME = BONES + 1, POSE_ROWS = 190;
@@ -312,7 +317,7 @@ void main() {
         vec3 place = places[i];
         vec4 q = turns[i];
         vec4 s = i == 53 || i == 55 ? squash[(i - 53) / 2] : vec4(0);
-        mat3 stretch = mat3(1.0 + 0.45 * s.w) - 1.45 * s.w * outerProduct(s.xyz, s.xyz);
+        mat3 stretch = mat3(1.0 + 0.45 * s.w) - 1.45 * s.w * OUTER(s.xyz);
         vec3 x = rotate(r.rotation, r.scale * rotate(q, stretch[0]));
         vec3 y = rotate(r.rotation, r.scale * rotate(q, stretch[1]));
         vec3 z = rotate(r.rotation, r.scale * rotate(q, stretch[2]));

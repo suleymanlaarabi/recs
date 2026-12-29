@@ -1,0 +1,6 @@
+scenario "The arrows move the player"
+requirement "The player moves with the keyboard"
+step 16ms
+input 5-30:Right
+at 40 expect any for t: Transform3d, Player where t.position.x > 1
+end 40
