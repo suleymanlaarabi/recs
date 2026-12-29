@@ -1,5 +1,9 @@
 // Change tracking runtime, linked by programs with a `changed` query.
+#ifdef __wasm__
+#include <wasm_simd128.h>
+#else
 #include <immintrin.h>
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -104,6 +108,21 @@ RECS_API void recs_open_changes(recs_changed_column *column, uint32_t count, con
     recs_link_lane(column, 0);
 }
 
+#ifdef __wasm__
+static uint64_t recs_take_pending(uint8_t *rows)
+{
+    const v128_t zero = wasm_i8x16_const_splat(0);
+    uint64_t taken = 0;
+    for (unsigned at = 0; at < 64; at += 16) {
+        const v128_t part = wasm_v128_load(rows + at);
+        if (!wasm_v128_any_true(part))
+            continue;
+        taken |= (uint64_t)wasm_i8x16_bitmask(wasm_i8x16_gt(part, zero)) << at;
+        wasm_v128_store(rows + at, zero);
+    }
+    return taken;
+}
+#else
 static uint64_t recs_take_pending(uint8_t *rows)
 {
     const __m256i zero = _mm256_setzero_si256();
@@ -117,6 +136,7 @@ static uint64_t recs_take_pending(uint8_t *rows)
     _mm256_storeu_si256((__m256i *)(rows + 32), zero);
     return (uint64_t)b << 32 | a;
 }
+#endif
 
 // Expose pending rows to every reader. Returns the number of rows.
 RECS_API uint64_t recs_publish_change_rows(void)

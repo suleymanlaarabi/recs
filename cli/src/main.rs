@@ -6,12 +6,12 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
+use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization, Target};
 
 use recs::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -25,6 +25,10 @@ const RUNTIME: native::Runtime = native::Runtime {
         engine: recs_runtime::NATIVE_ENGINE,
     },
     hot: recs_runtime::HOT_ENGINE,
+    web: native::WebRuntime {
+        bitcode: recs_runtime::WEB_CORE,
+        native: recs_runtime::WEB_NATIVE_CORE,
+    },
 };
 
 #[global_allocator]
@@ -65,6 +69,7 @@ enum Action {
     Build {
         destination: Option<OsString>,
         artifact: Artifact,
+        target: Target,
         optimization: Optimization,
         max_catch_up: Option<NonZeroU32>,
         max_transition_waves: Option<NonZeroU32>,
@@ -123,6 +128,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             let mut screenshot = false;
             let mut input = false;
             let mut artifact = None;
+            let mut target = None;
             let mut optimization = None;
             while let Some(flag) = args.next() {
                 match flag.to_str()? {
@@ -146,6 +152,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         artifact = Some(Artifact::LlvmIr)
                     }
                     "--emit=obj" if !run && artifact.is_none() => artifact = Some(Artifact::Object),
+                    "--target=web" if !run && target.is_none() => target = Some(Target::Web),
                     "-O0" if optimization.is_none() => optimization = Some(Optimization::O0),
                     "-O1" if optimization.is_none() => optimization = Some(Optimization::O1),
                     "-O3" if optimization.is_none() => optimization = Some(Optimization::O3),
@@ -190,6 +197,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             Action::Build {
                 destination,
                 artifact: artifact.unwrap_or_default(),
+                target: target.unwrap_or_default(),
                 optimization: optimization.unwrap_or(Optimization::O3),
                 max_catch_up,
                 max_transition_waves,
@@ -243,6 +251,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         let source = stage.source(FILE);
         let unit = native::compile_with_diagnostics(
             &source,
+            Target::Linux,
             None,
             None,
             Artifact::Executable,
@@ -262,6 +271,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         Action::Build {
             destination,
             artifact,
+            target,
             optimization,
             max_catch_up,
             max_transition_waves,
@@ -274,7 +284,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             let diagnostic = |error| failure(&source, error);
             let destination = run
                 .is_none()
-                .then(|| destination.map_or_else(|| artifact.destination(input), Into::into));
+                .then(|| destination.map_or_else(|| artifact.destination(input, target), Into::into));
             let report = report_path
                 .map(|path| {
                     native::Report::new(program.paths(), Path::new(&path), destination.as_deref())
@@ -284,6 +294,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             if let (Some(runner), Some(arguments)) = (runner, run) {
                 let unit = native::compile_with_diagnostics(
                     &source,
+                    target,
                     max_catch_up,
                     max_transition_waves,
                     Artifact::Executable,
@@ -315,6 +326,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                 let destination = destination.unwrap();
                 let unit = native::compile_with_diagnostics(
                     &source,
+                    target,
                     max_catch_up,
                     max_transition_waves,
                     artifact,

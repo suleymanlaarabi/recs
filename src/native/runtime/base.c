@@ -1,12 +1,13 @@
 #ifndef RECS_API
 #define RECS_API static
 #endif
-#if !defined(__STDC_IEC_559__) || defined(__FAST_MATH__)
+// Clang does not define the macro for WebAssembly, whose floats are IEEE.
+#if !(defined(__STDC_IEC_559__) || defined(__wasm__)) || defined(__FAST_MATH__)
 #error "RECS requires IEEE floating-point semantics"
 #endif
 
 _Static_assert(CHAR_BIT == 8 && sizeof(void *) == 8 && sizeof(size_t) == 8,
-    "Linux x86-64 ABI required");
+    "64-bit ABI required");
 _Static_assert(sizeof(bool) == 1 && _Alignof(bool) == 1, "bool layout");
 _Static_assert(sizeof(int8_t) == 1 && _Alignof(int8_t) == 1
     && sizeof(uint8_t) == 1 && _Alignof(uint8_t) == 1, "8-bit integer layout");

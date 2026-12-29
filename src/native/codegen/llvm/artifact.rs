@@ -1,5 +1,5 @@
 //! Select the runtime archives of a program and link its ELF objects.
-use super::super::{Optimization, Stage};
+use super::super::{Optimization, Stage, delivery::Target};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,6 +12,8 @@ pub enum LinkError {
     Link(std::process::Output),
     /// The engine variant or its system libraries are missing.
     Engine(String),
+    /// The compiler was built without the web runtime.
+    Web,
 }
 
 impl fmt::Display for LinkError {
@@ -35,6 +37,10 @@ impl fmt::Display for LinkError {
                 }
                 Ok(())
             }
+            Self::Web => write!(
+                out,
+                "error[N028] — the web target needs emscripten: install it and rebuild the compiler"
+            ),
             Self::Engine(packages) => write!(
                 out,
                 "error[N028] — the engine needs {packages}: install it and rebuild the compiler"
@@ -53,6 +59,14 @@ pub struct Runtime {
     /// The engine functions missing from `native`, as bitcode. They are
     /// optimized with the program at every level.
     pub hot: [&'static [u8]; 8],
+    pub web: WebRuntime,
+}
+
+/// The core for web programs. Empty when Emscripten was missing.
+#[derive(Clone, Copy)]
+pub struct WebRuntime {
+    pub bitcode: &'static [u8],
+    pub native: &'static [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +93,22 @@ pub(super) struct Requirements {
 }
 
 impl Requirements {
+    pub fn web(runtime: &Runtime, opt: Optimization) -> Result<Self, LinkError> {
+        if runtime.web.bitcode.is_empty() {
+            return Err(LinkError::Web);
+        }
+        Ok(Self {
+            archives: vec![runtime.web.bitcode],
+            native: if opt == Optimization::O3 {
+                Vec::new()
+            } else {
+                vec![runtime.web.native]
+            },
+            hot: &[],
+            packages: Vec::new(),
+        })
+    }
+
     pub fn new(
         runtime: &Runtime,
         engine: Option<&super::engine::EngineLink>,
@@ -150,8 +180,21 @@ impl Requirements {
     }
 }
 
+/// The Arch package only extends the PATH of new login shells.
+fn emcc() -> &'static str {
+    const PACKAGE: &str = "/usr/lib/emscripten/emcc";
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("emcc").is_file()));
+    if !on_path && std::path::Path::new(PACKAGE).is_file() {
+        PACKAGE
+    } else {
+        "emcc"
+    }
+}
+
 pub(super) fn link(
     stage: &Stage,
+    target: Target,
     objects: &[Vec<u8>],
     data: bool,
     runtime: &[&[u8]],
@@ -160,12 +203,26 @@ pub(super) fn link(
 ) -> Result<PathBuf, LinkError> {
     let dir = &stage.0;
     let (driver, name) = match output {
+        Output::Executable if target == Target::Web => (emcc(), "game.js"),
         Output::Executable => ("clang", "game"),
         Output::Relocatable => ("ld.lld", "combined.o"),
     };
     let mut command = Command::new(driver);
     command.current_dir(dir);
     match output {
+        // One file that Node and browsers can load.
+        Output::Executable if target == Target::Web => command.args([
+            "-sMEMORY64=1",
+            // Lets the host loop wait without blocking the page.
+            "-sJSPI=1",
+            "-O2",
+            "-sSINGLE_FILE=1",
+            // Base64 survives pages that do not declare UTF-8.
+            "-sSINGLE_FILE_BINARY_ENCODE=0",
+            "-sEXIT_RUNTIME=1",
+            "-sALLOW_MEMORY_GROWTH=1",
+            "-sSTACK_SIZE=8MB",
+        ]),
         Output::Executable => command.args([
             "--target=x86_64-pc-linux-gnu",
             "-fuse-ld=lld",

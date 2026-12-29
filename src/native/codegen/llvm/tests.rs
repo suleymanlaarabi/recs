@@ -12,6 +12,10 @@ pub(super) const RUNTIME: Runtime = Runtime {
         engine: recs_runtime::NATIVE_ENGINE,
     },
     hot: recs_runtime::HOT_ENGINE,
+    web: WebRuntime {
+        bitcode: recs_runtime::WEB_CORE,
+        native: recs_runtime::WEB_NATIVE_CORE,
+    },
 };
 
 fn executable(
@@ -23,6 +27,7 @@ fn executable(
     emit(
         source,
         module,
+        Target::Linux,
         catch_up,
         Artifact::Executable,
         opt,
@@ -402,6 +407,7 @@ fn inspection_and_standalone_relocatable() {
         emit(
             &source,
             module,
+            Target::Linux,
             limit,
             Artifact::Object,
             Optimization::O3,
@@ -446,7 +452,7 @@ app : Window {
 "#;
     let source = Source::new(FileId(0), "fixture.ecs", text).unwrap();
     with_program(&source, None, None, |verified, _| {
-        let mut object = Object::new(Optimization::O0).unwrap();
+        let mut object = Object::new(Optimization::O0, Target::Linux).unwrap();
         object
             .check_layouts(verified.module())
             .map_err(CompileError::Defect)
@@ -565,6 +571,7 @@ fn link_diagnostic_preserves_lld_output() {
     let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
     let error = artifact::link(
         &stage,
+        Target::Linux,
         &[b"\x7fELF".to_vec()],
         false,
         &[],

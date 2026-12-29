@@ -16,6 +16,9 @@
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
+#ifdef __wasm__
+#include <emscripten.h>
+#endif
 
 #define RECS_API __attribute__((visibility("hidden")))
 
@@ -55,7 +58,8 @@ _Static_assert(sizeof(recs_options) == 40 && offsetof(recs_options, report_lag) 
 _Static_assert(sizeof(recs_timer) == 48 && offsetof(recs_timer, site) == 40, "timer");
 _Static_assert(sizeof(recs_deadlines) == 16, "deadlines");
 _Static_assert(sizeof(recs_event_queue) == 32, "event queue");
-_Static_assert(sizeof(sigset_t) == 128, "signal set");
+// Generated code reserves 128 bytes.
+_Static_assert(sizeof(sigset_t) <= 128, "signal set");
 
 #include "row_observation_writes.c"
 RECS_API void recs_sort_notices(recs_row_notices *log)

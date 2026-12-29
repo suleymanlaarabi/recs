@@ -17,10 +17,10 @@ use crate::source::{Source, Span};
 use stage::Stage;
 
 pub use delivery::{
-    Artifact, BuildError, Optimization, Report, publish_explained_unit, publish_unit,
+    Artifact, BuildError, Optimization, Report, Target, publish_explained_unit, publish_unit,
 };
 pub(super) use llvm::emit;
-pub use llvm::{Archives, Runtime, Unit};
+pub use llvm::{Archives, Runtime, Unit, WebRuntime};
 
 pub use runner::Runner;
 

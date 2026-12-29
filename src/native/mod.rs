@@ -27,7 +27,7 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Unit,
+    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Target, Unit, WebRuntime,
     publish_explained_unit, publish_unit,
 };
 
@@ -63,6 +63,7 @@ pub fn compile_for(
 ) -> Result<Unit, CompileError> {
     compile_with_diagnostics(
         source,
+        Target::Linux,
         catch_up,
         waves,
         artifact,
@@ -80,6 +81,7 @@ pub enum Diagnostics {
 
 pub fn compile_with_diagnostics(
     source: &Source<'_>,
+    target: Target,
     catch_up: Option<std::num::NonZeroU32>,
     waves: Option<std::num::NonZeroU32>,
     artifact: Artifact,
@@ -89,10 +91,31 @@ pub fn compile_with_diagnostics(
     let mut warnings = Vec::new();
     let unit = with_program(source, catch_up, waves, |verified, limit| {
         warnings = verified.module().warnings.to_vec();
-        codegen::emit(source, verified, limit, artifact, optimization, diagnostics)
+        if target == Target::Web {
+            check_web(verified.module(), artifact)?;
+        }
+        codegen::emit(source, verified, target, limit, artifact, optimization, diagnostics)
             .map_err(CompileError::Defect)
     })?;
     Ok(unit.with_warnings(warnings))
+}
+
+/// Reject the services that have no web runtime.
+fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), CompileError> {
+    let missing = [
+        (module.engine_graphics, "windows, input and rendering"),
+        (module.uses_audio(), "audio"),
+        (!module.persist.api.is_empty(), "persistent storage"),
+        (matches!(artifact, Artifact::Object), "--emit=obj"),
+    ];
+    match missing.iter().find(|(used, _)| *used) {
+        Some((_, service)) => Err(CompileError::Unsupported(vec![Diagnostic::new(
+            "N029",
+            crate::source::Span { file: crate::source::FileId(0), start: 0, end: 0 },
+            format!("the web target does not support {service} yet"),
+        )])),
+        None => Ok(()),
+    }
 }
 
 fn with_program<T>(

@@ -12,14 +12,47 @@ pub enum Artifact {
 }
 
 impl Artifact {
-    pub fn destination(self, input: &Path) -> PathBuf {
+    pub fn destination(self, input: &Path, target: Target) -> PathBuf {
         match self {
+            Self::Executable if target == Target::Web => input.with_extension("js"),
             Self::Executable if input.extension().is_some_and(|ext| ext == "ecs") => {
                 input.with_extension("")
             }
             Self::Executable => input.to_owned(),
             Self::LlvmIr => input.with_extension("ll"),
             Self::Object => input.with_extension("o"),
+        }
+    }
+}
+
+/// The machine and system a program is compiled for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Linux,
+    /// 64-bit WebAssembly with the C ABI and libc of Emscripten.
+    Web,
+}
+
+impl Target {
+    pub(super) fn triple(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Linux => c"x86_64-pc-linux-gnu",
+            Self::Web => c"wasm64-unknown-emscripten",
+        }
+    }
+
+    pub(super) fn cpu(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Linux => c"x86-64-v3",
+            Self::Web => c"generic",
+        }
+    }
+
+    pub(super) fn features(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Linux => c"",
+            Self::Web => c"+simd128",
         }
     }
 }

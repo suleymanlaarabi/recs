@@ -5,13 +5,30 @@ use std::{
     thread,
 };
 
-const FLAGS: [&str; 12] = [
-    "--target=x86_64-pc-linux-gnu",
-    "-march=x86-64-v3",
+struct Platform {
+    machine: &'static [&'static str],
+    pic: &'static [&'static str],
+    sysroot: Option<PathBuf>,
+}
+
+const LINUX: Platform = Platform {
+    machine: &["--target=x86_64-pc-linux-gnu", "-march=x86-64-v3"],
+    pic: &["-fPIC"],
+    sysroot: None,
+};
+
+/// Built by the same clang as the rest: the compiler merges this bitcode, and
+/// the LLVM of Emscripten can be newer than its own.
+const WEB: Platform = Platform {
+    machine: &["--target=wasm64-unknown-emscripten", "-msimd128"],
+    pic: &[],
+    sysroot: None,
+};
+
+const FLAGS: [&str; 9] = [
     "-std=c11",
     "-O3",
     "-flto=thin",
-    "-fPIC",
     "-fvisibility=hidden",
     "-ffunction-sections",
     "-fdata-sections",
@@ -24,66 +41,25 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let runtime = PathBuf::from("../src/native/runtime");
     println!("cargo:rerun-if-changed={}", runtime.display());
-    compile(&runtime.join("core.c"), &out.join("core.o"), &[]);
-    compile(&runtime.join("tween_unit.c"), &out.join("tween.o"), &[]);
-    compile(
-        &runtime.join("transition_unit.c"),
-        &out.join("edges.o"),
-        &[],
-    );
-    compile(
-        &runtime.join("transition_unit.c"),
-        &out.join("tracked_edges.o"),
-        &["-DRECS_MIGRATING_CHANGES".into()],
-    );
-    compile(&runtime.join("change_unit.c"), &out.join("changes.o"), &[]);
-    compile(&runtime.join("batch_unit.c"), &out.join("batches.o"), &[]);
-    compile(&runtime.join("profile.c"), &out.join("profile.o"), &[]);
-    compile(&runtime.join("workers.c"), &out.join("workers.o"), &[]);
-    compile(
-        &runtime.join("mesh_query.c"),
-        &out.join("mesh_query.o"),
-        &[],
-    );
-    compile(
-        &runtime.join("mesh_tools.c"),
-        &out.join("mesh_tools.o"),
-        &[],
-    );
-    compile(&runtime.join("texture.c"), &out.join("texture.o"), &[]);
-    for unit in ["toml", "storage"] {
-        compile(
-            &runtime.join(format!("persist/{unit}.c")),
-            &out.join(format!("persist_{unit}.o")),
-            &[],
-        );
+    core(&runtime, &out, &LINUX);
+    // Web programs link with Emscripten. Without it the archive stays empty.
+    let web = out.join("web");
+    fs::create_dir_all(&web).unwrap();
+    if let Some(sysroot) = emscripten_sysroot() {
+        core(&runtime, &web, &Platform { sysroot: Some(sysroot), ..WEB });
+    } else {
+        println!("cargo:warning=web target unavailable: emcc was not found");
+        fs::write(web.join("librecs.a"), b"").unwrap();
+        fs::write(web.join("librecs.native.a"), b"").unwrap();
     }
-    publish(
-        &out.join("librecs.a"),
-        &[
-            out.join("core.o"),
-            out.join("tween.o"),
-            out.join("edges.o"),
-            out.join("tracked_edges.o"),
-            out.join("changes.o"),
-            out.join("batches.o"),
-            out.join("profile.o"),
-            out.join("workers.o"),
-            out.join("mesh_query.o"),
-            out.join("mesh_tools.o"),
-            out.join("texture.o"),
-            out.join("persist_toml.o"),
-            out.join("persist_storage.o"),
-        ],
-    );
 
     let audio = out.join("libaudio.a");
     if let Some(flags) = pkg_config(&["--cflags", "sdl3 >= 3.2"]) {
         let object = out.join("audio.o");
-        compile(&runtime.join("audio.c"), &object, &flags);
+        compile(&runtime.join("audio.c"), &object, &flags, &LINUX);
         let spatial = out.join("audio_spatial.o");
-        compile(&runtime.join("audio_spatial.c"), &spatial, &flags);
-        publish(&audio, &[object, spatial]);
+        compile(&runtime.join("audio_spatial.c"), &spatial, &flags, &LINUX);
+        publish(&audio, &[object, spatial], &LINUX);
     } else {
         fs::write(&audio, b"").unwrap();
         fs::write(native_library(&audio), b"").unwrap();
@@ -120,11 +96,48 @@ fn main() {
                 let object = out.join(format!("engine{variant}.o"));
                 let mut args = flags.clone();
                 args.push(format!("-I{}", runtime.canonicalize().unwrap().display()));
-                compile(&source, &object, &args);
+                compile(&source, &object, &args, &LINUX);
                 publish_engine(&library, &object);
             });
         }
     });
+}
+
+/// The units every program can use, whatever its engine.
+fn core(runtime: &Path, out: &Path, platform: &Platform) {
+    let units: [(&str, &str, &[String]); 13] = [
+        ("core.c", "core.o", &[]),
+        ("tween_unit.c", "tween.o", &[]),
+        ("transition_unit.c", "edges.o", &[]),
+        ("transition_unit.c", "tracked_edges.o", &["-DRECS_MIGRATING_CHANGES".into()]),
+        ("change_unit.c", "changes.o", &[]),
+        ("batch_unit.c", "batches.o", &[]),
+        ("profile.c", "profile.o", &[]),
+        ("workers.c", "workers.o", &[]),
+        ("mesh_query.c", "mesh_query.o", &[]),
+        ("mesh_tools.c", "mesh_tools.o", &[]),
+        ("texture.c", "texture.o", &[]),
+        ("persist/toml.c", "persist_toml.o", &[]),
+        ("persist/storage.c", "persist_storage.o", &[]),
+    ];
+    let objects = units.map(|(source, object, extra)| {
+        let object = out.join(object);
+        compile(&runtime.join(source), &object, extra, platform);
+        object
+    });
+    publish(&out.join("librecs.a"), &objects, platform);
+}
+
+/// The headers of Emscripten, which `emcc` prepares in its cache.
+fn emscripten_sysroot() -> Option<PathBuf> {
+    println!("cargo:rerun-if-env-changed=PATH");
+    // The Arch package only extends the PATH of new login shells.
+    ["emcc", "/usr/lib/emscripten/emcc"].iter().find_map(|emcc| {
+        let output = Command::new(emcc).args(["-sMEMORY64=1", "--cflags"]).output().ok()?;
+        String::from_utf8_lossy(&output.stdout)
+            .split_ascii_whitespace()
+            .find_map(|flag| flag.strip_prefix("--sysroot=").map(PathBuf::from))
+    })
 }
 
 fn pkg_config(args: &[&str]) -> Option<Vec<String>> {
@@ -144,9 +157,12 @@ fn pkg_config(args: &[&str]) -> Option<Vec<String>> {
     )
 }
 
-fn compile(source: &Path, object: &Path, extra: &[String]) {
+fn compile(source: &Path, object: &Path, extra: &[String], platform: &Platform) {
     let status = Command::new("clang")
+        .args(platform.machine)
         .args(FLAGS)
+        .args(platform.pic)
+        .args(platform.sysroot.iter().map(|path| format!("--sysroot={}", path.display())))
         .args(extra)
         .arg("-c")
         .arg(source)
@@ -200,17 +216,17 @@ fn publish_engine(library: &Path, object: &Path) {
     extract(&library.with_extension("hot.bc"), false);
     let rest = object.with_extension("rest.o");
     extract(&rest, true);
-    publish_native(library, &[rest]);
+    publish_native(library, &[rest], &LINUX);
 }
 
 /// Archive bitcode for whole-program builds, and the machine code of the same
 /// objects for fast builds.
-fn publish(library: &Path, objects: &[PathBuf]) {
+fn publish(library: &Path, objects: &[PathBuf], platform: &Platform) {
     archive(library, objects);
-    publish_native(library, objects);
+    publish_native(library, objects, platform);
 }
 
-fn publish_native(library: &Path, objects: &[PathBuf]) {
+fn publish_native(library: &Path, objects: &[PathBuf], platform: &Platform) {
     let native: Vec<_> = objects
         .iter()
         .map(|object| object.with_extension("native.o"))
@@ -219,8 +235,9 @@ fn publish_native(library: &Path, objects: &[PathBuf]) {
         for (object, native) in objects.iter().zip(&native) {
             scope.spawn(move || {
                 let status = Command::new("clang")
-                    .args(["--target=x86_64-pc-linux-gnu", "-march=x86-64-v3", "-O3"])
-                    .args(["-fPIC", "-ffunction-sections", "-fdata-sections"])
+                    .args(platform.machine)
+                    .args(platform.pic)
+                    .args(["-O3", "-ffunction-sections", "-fdata-sections"])
                     .args(["-x", "ir", "-c"])
                     .arg(object)
                     .arg("-o")

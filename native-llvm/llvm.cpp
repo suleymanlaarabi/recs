@@ -144,6 +144,9 @@ void merge_hot(Module &module, StringRef bytes, StringSet<> &kept)
     if (Linker::linkModules(module, std::move(part))) throw Failure{"cannot merge the engine"};
 }
 
+// The function the C startup code calls.
+bool entry(StringRef name) { return name == "main" || name == "__main_argc_argv"; }
+
 std::unique_ptr<TargetMachine> machine(const Triple &triple, unsigned level)
 {
     std::string error;
@@ -151,8 +154,10 @@ std::unique_ptr<TargetMachine> machine(const Triple &triple, unsigned level)
     if (!target) throw Failure{error};
     TargetOptions options;
     options.FunctionSections = options.DataSections = true;
+    // The same CPU and features as `Target` in the compiler.
+    const bool web = triple.isWasm();
     return std::unique_ptr<TargetMachine>(target->createTargetMachine(
-        triple, "x86-64-v3", "", options, Reloc::PIC_, CodeModel::Small,
+        triple, web ? "generic" : "x86-64-v3", web ? "+simd128" : "", options, web ? Reloc::Static : Reloc::PIC_, CodeModel::Small,
         level == 0   ? CodeGenOptLevel::None
         : level == 1 ? CodeGenOptLevel::Less
                      : CodeGenOptLevel::Aggressive));
@@ -376,7 +381,7 @@ void select(Module &module, const Plan &plan, unsigned part)
             else cast<Function>(value).deleteBody();
             value.setLinkage(GlobalValue::ExternalLinkage);
         }
-        if (value.getName() != "main") value.setVisibility(GlobalValue::HiddenVisibility);
+        if (!entry(value.getName())) value.setVisibility(GlobalValue::HiddenVisibility);
         value.setDSOLocal(true);
     }
     for (GlobalVariable *list : lists) list->eraseFromParent();
@@ -443,9 +448,9 @@ extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, siz
         for (size_t i = 0; i < count; ++i)
             merge(module, StringRef(archives[i].data, archives[i].size), level == 3, kept);
         if (hot.size) merge_hot(module, StringRef(hot.data, hot.size), kept);
-        if (module.getPICLevel() == PICLevel::NotPIC) module.setPICLevel(PICLevel::BigPIC);
+        if (!module.getTargetTriple().isWasm() && module.getPICLevel() == PICLevel::NotPIC) module.setPICLevel(PICLevel::BigPIC);
         for (GlobalValue &value : module.global_values())
-            if (!value.isDeclaration() && !value.hasAppendingLinkage() && value.getName() != "main") {
+            if (!value.isDeclaration() && !value.hasAppendingLinkage() && !entry(value.getName())) {
                 const bool shared = kept.contains(value.getName());
                 value.setLinkage(shared ? GlobalValue::ExternalLinkage : GlobalValue::InternalLinkage);
                 value.setVisibility(shared ? GlobalValue::HiddenVisibility : GlobalValue::DefaultVisibility);

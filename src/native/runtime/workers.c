@@ -3,7 +3,10 @@
 // run jobs at the same time. Workers serve every lane.
 #define _GNU_SOURCE
 #include <limits.h>
+#ifndef __wasm__
 #include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -12,13 +15,39 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #include <time.h>
 
 extern __attribute__((cold, noreturn)) void recs_fail(
     const char *code, const char *location, const char *message);
 
+typedef void (*recs_range_kernel)(uint32_t, uint32_t, void *);
+
+#ifdef __wasm__
+// Web programs have one thread. Partitions and nested loops keep their checks.
+enum { fast_threads = 0 };
+static bool in_worker;
+
+static inline void cpu_pause(void) {}
+
+static unsigned ensure_workers(unsigned parts)
+{
+    (void)parts;
+    return 1;
+}
+
+void recs_parallel_range(
+    recs_range_kernel body, uint32_t start, uint32_t end, uint32_t grain, void *ctx)
+{
+    (void)grain;
+    if (end <= start)
+        return;
+    const bool nested = in_worker;
+    in_worker = true;
+    body(start, end, ctx);
+    in_worker = nested;
+}
+#else
 enum {
     LIMIT = 16,
     OPEN = 16,
@@ -27,8 +56,6 @@ enum {
     SPIN_ITERS = 128,
     LANES = 2,
 };
-
-typedef void (*recs_range_kernel)(uint32_t, uint32_t, void *);
 
 static _Atomic unsigned threads;
 static unsigned available;
@@ -308,6 +335,7 @@ void recs_parallel_range(
         rem = atomic_load_explicit(&job->remaining, memory_order_acquire);
     }
 }
+#endif
 
 // Per-slot (generation, iteration) atomic stamps for safe indirect indexing in
 // `parallel for`. Same iteration hits the relaxed-load fast path; another

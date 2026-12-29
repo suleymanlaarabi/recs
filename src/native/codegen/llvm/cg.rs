@@ -2,7 +2,7 @@
 //! variables, places, labels, structured control flow and the usual
 //! arithmetic conversions. Code is built directly in the module. No text is
 //! produced or parsed.
-use super::{EMPTY, Gen, Object, Value};
+use super::{EMPTY, Gen, Object, Target, Value};
 use llvm_sys::{
     LLVMIntPredicate::*, LLVMLinkage, LLVMRealPredicate::*, core::*, prelude::*, target::*,
 };
@@ -714,8 +714,8 @@ impl Gen<'_> {
         v
     }
 
-    /// SysV x86-64 classification of an aggregate of at most 16 bytes.
-    /// None selects memory.
+    /// Registers of an aggregate of at most 16 bytes: SysV on x86-64, the C ABI
+    /// on WebAssembly. None selects memory.
     fn classify(&self, ty: Ty) -> Option<Parts> {
         let size = self.size_of(ty);
         if size > 16 || size == 0 {
@@ -723,6 +723,20 @@ impl Gen<'_> {
         }
         let mut leaves = Vec::new();
         self.leaves(ty, 0, &mut leaves);
+        if self.o.target == Target::Web {
+            // Only a record around one scalar travels as that scalar.
+            let [(0, leaf)] = leaves[..] else {
+                return None;
+            };
+            let raw = unsafe {
+                match leaf {
+                    Leaf::F64 => LLVMDoubleTypeInContext(self.o.context),
+                    Leaf::F32 => LLVMFloatTypeInContext(self.o.context),
+                    Leaf::Int => self.o.int(8 * size as u32),
+                }
+            };
+            return Some(vec![(0, raw)]);
+        }
         let mut parts = Vec::new();
         for word in 0..size.div_ceil(8) {
             let low = word * 8;
