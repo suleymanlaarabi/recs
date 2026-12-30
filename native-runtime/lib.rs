@@ -45,10 +45,6 @@ pub const HOT_ENGINE: [&[u8]; 8] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/libengine7.hot.bc")),
 ];
 
-/// Only used by the compiler's instrumented runtime tests.
-#[doc(hidden)]
-pub const PROBE_DIRECTORY: &str = env!("OUT_DIR");
-
 /// The core for web programs, as bitcode and as machine code. Both are empty
 /// when Emscripten was missing.
 pub const WEB_CORE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/librecs.a"));

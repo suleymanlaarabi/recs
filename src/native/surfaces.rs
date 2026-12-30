@@ -43,7 +43,7 @@ macro_rules! shaders {
         )
     };
     ($kind:literal, $name:literal) => {
-        include_bytes!(concat!("runtime/surfaces/", $kind, $name, ".spv")).as_slice()
+        include_bytes!(concat!("runtime/generated/surfaces/", $kind, $name, ".spv")).as_slice()
     };
 }
 const KINDS: [([&[u8]; 6], [&[u8]; 8]); 2] = [shaders!("mesh"), shaders!("box")];
@@ -132,7 +132,7 @@ fn offsets(hir: &Hir, layouts: &Layouts, color: DeclId, ty: Type, at: u64, out: 
             let mut words = Vec::new();
             let _ = surface::words(hir, color, ty, &mut words);
             for (index, word) in words.into_iter().enumerate() {
-                // The cases of `eng_paint` in engine_packet.c.
+                // The cases of `eng_paint` in engine/packet.c.
                 let kind = match word {
                     Word::Plain => 0,
                     Word::Small { bytes, signed } => u32::from(bytes) + 2 * u32::from(signed),

@@ -20,7 +20,7 @@ pub(super) struct EngineLink {
     pub ui: bool,
 }
 
-// eng_scene.ui bits, matching engine_unit.h.
+// eng_scene.ui bits, matching engine/unit.h.
 const UI_FLAGS: [&str; 14] = [
     "CONTROL",
     "WIDGETS",
@@ -192,7 +192,7 @@ impl Gen<'_> {
                 ("surfaces_sheer", BOOL),
             ],
         );
-        // engine_api.c asserts the same layouts.
+        // engine/api.c asserts the same layouts.
         assert_eq!(self.size_of(program), 280, "eng_program layout");
         assert_eq!(self.size_of(set), 280, "eng_set layout");
         assert_eq!(self.size_of(run), 40, "eng_mesh_run layout");
@@ -563,7 +563,7 @@ impl Gen<'_> {
             ],
         );
         self.struct_ty("ui_range", &[("slot", U32), ("first", U32), ("count", U32)]);
-        // ui_api.c asserts the same layouts.
+        // ui/api.c asserts the same layouts.
         for (ty, size, name) in [
             (style, 688, "ui_style"),
             (theme, 7672, "ui_theme"),
@@ -990,7 +990,7 @@ impl Gen<'_> {
         };
         let variants = self.module.enum_variants[names.index()].clone();
         let variants = &self.module.variant_names[variants.start as usize..variants.end as usize];
-        for (tag, icon) in include_str!("../../runtime/ui_icons.inc")
+        for (tag, icon) in include_str!("../../runtime/generated/ui_icons.inc")
             .split("/* icon ")
             .skip(1)
             .enumerate()
@@ -1200,7 +1200,7 @@ impl Gen<'_> {
             }
         };
         let table = field.index() as u32 - self.module.records[data.index()].start;
-        // One bit for the renderer, one for the index of `mesh_query.c`.
+        // One bit for the renderer, one for the index of `meshes/query.c`.
         (table < 9).then_some((root, 0x10001 << table))
     }
 
@@ -1493,7 +1493,7 @@ impl Gen<'_> {
                     g.clear_dirty(Engine::PAINT.into());
                 });
             }
-            // The section numbers of engine_packet.c. Surfaces follow both
+            // The section numbers of engine/packet.c. Surfaces follow both
             // their own changes and a full mesh pass, which flat programs use
             // for every transform write.
             for (flags, work, section) in [

@@ -373,6 +373,31 @@ fn link_diagnostic_preserves_lld_output() {
     assert!(!stage.0.join("game").exists());
 }
 
+/// The engine as one text, so that a probe can edit any function.
+fn engine_text(folder: &std::path::Path, name: &str) -> String {
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native/runtime");
+    let near = folder.join(name);
+    let file = if runtime.join(&near).exists() {
+        near
+    } else {
+        name.into()
+    };
+    let mut out = format!("// file {name}\n");
+    for line in std::fs::read_to_string(runtime.join(&file))
+        .unwrap()
+        .lines()
+    {
+        match line.strip_prefix("#include \"") {
+            Some(name) => out += &engine_text(file.parent().unwrap(), name.trim_end_matches('"')),
+            None => {
+                out += line;
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 /// Link an unchanged LLVM game object against an instrumented engine.
 pub(in crate::native) fn engine_probe(
     text: &str,
@@ -407,13 +432,12 @@ pub(in crate::native) fn engine_probe(
     let dir = &stage.0;
     fs::write(dir.join("game.o"), fixture_object(object).unwrap()).unwrap();
     fs::write(dir.join("librecs.a"), recs_runtime::CORE).unwrap();
-    let file = Path::new(recs_runtime::PROBE_DIRECTORY).join(format!("engine{}.c", engine.variant));
-    let code = fs::read_to_string(file).unwrap();
+    let code = engine_text(Path::new("engine"), "engine.c");
     // Probe the replayed state of every frame, before the next tick prints.
     let marker = "static void eng_render_packet(void)\n{";
     assert!(code.contains(marker));
     let code = code.replace(marker, &format!("{marker}\n    /* probe */"));
-    let replay = "#include \"engine_replay.c\"\n";
+    let replay = "// file replay.c\n";
     assert!(code.contains(replay));
     let wait = "#define eng_submit_packet() (eng_submit_packet(), eng_wait_renderer())\n";
     let code = code.replace(replay, &format!("{wait}{replay}"));
@@ -442,6 +466,9 @@ pub(in crate::native) fn engine_probe(
             "-ffp-contract=off",
             "-O1",
             "-fuse-ld=lld",
+            &format!("-DENG_BLOOM_LAYOUT={}", engine.variant & 1),
+            &format!("-DENG_COMPACT={}", (engine.variant >> 1) & 1),
+            &format!("-DENG_UI={}", (engine.variant >> 2) & 1),
             "game.o",
             "engine.c",
             "librecs.a",

@@ -1,9 +1,13 @@
+//! Compiles the C runtime into the archives that `lib.rs` embeds.
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
     thread,
 };
+
+/// Includes that cross a folder of the runtime start here.
+const RUNTIME: &str = "../src/native/runtime";
 
 struct Platform {
     machine: &'static [&'static str],
@@ -39,9 +43,9 @@ const FLAGS: [&str; 9] = [
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let runtime = PathBuf::from("../src/native/runtime");
+    let runtime = Path::new(RUNTIME);
     println!("cargo:rerun-if-changed={}", runtime.display());
-    core(&runtime, &out, &LINUX);
+    core(runtime, &out, &LINUX);
     // Web programs link with Emscripten. Without it the archive stays empty.
     let web = out.join("web");
     fs::create_dir_all(&web).unwrap();
@@ -50,8 +54,8 @@ fn main() {
             sysroot: Some(sysroot),
             ..WEB
         };
-        core(&runtime, &web, &platform);
-        engine_web(&runtime, &web, &platform);
+        core(runtime, &web, &platform);
+        engine_web(runtime, &web, &platform);
     } else {
         println!("cargo:warning=web target unavailable: emcc was not found");
         fs::write(web.join("librecs.a"), b"").unwrap();
@@ -62,9 +66,9 @@ fn main() {
     let audio = out.join("libaudio.a");
     if let Some(flags) = pkg_config(&["--cflags", "sdl3 >= 3.2"]) {
         let object = out.join("audio.o");
-        compile(&runtime.join("audio.c"), &object, &flags, &LINUX);
+        compile(&runtime.join("audio/audio.c"), &object, &flags, &LINUX);
         let spatial = out.join("audio_spatial.o");
-        compile(&runtime.join("audio_spatial.c"), &spatial, &flags, &LINUX);
+        compile(&runtime.join("audio/spatial.c"), &spatial, &flags, &LINUX);
         publish(&audio, &[object, spatial], &LINUX);
     } else {
         fs::write(&audio, b"").unwrap();
@@ -87,7 +91,7 @@ fn main() {
     ]);
     thread::scope(|scope| {
         for variant in 0..8u8 {
-            let (out, runtime) = (&out, &runtime);
+            let out = &out;
             let flags = if variant & 4 != 0 { &ui } else { &graphics };
             scope.spawn(move || {
                 let library = out.join(format!("libengine{variant}.a"));
@@ -95,12 +99,9 @@ fn main() {
                     empty_engine(out, variant);
                     return;
                 };
-                let source = out.join(format!("engine{variant}.c"));
-                fs::write(&source, engine_source(runtime, variant, false)).unwrap();
                 let object = out.join(format!("engine{variant}.o"));
-                let mut args = flags.clone();
-                args.push(format!("-I{}", runtime.canonicalize().unwrap().display()));
-                compile(&source, &object, &args, &LINUX);
+                let args = [flags.as_slice(), &engine_layout(variant)].concat();
+                compile(&runtime.join("engine/engine.c"), &object, &args, &LINUX);
                 publish_engine(&library, &object);
             });
         }
@@ -110,21 +111,21 @@ fn main() {
 /// The units every program can use, whatever its engine.
 fn core(runtime: &Path, out: &Path, platform: &Platform) {
     let units: [(&str, &str, &[String]); 13] = [
-        ("core.c", "core.o", &[]),
-        ("tween_unit.c", "tween.o", &[]),
-        ("transition_unit.c", "edges.o", &[]),
+        ("core/core.c", "core.o", &[]),
+        ("core/tween_unit.c", "tween.o", &[]),
+        ("core/transition_unit.c", "edges.o", &[]),
         (
-            "transition_unit.c",
+            "core/transition_unit.c",
             "tracked_edges.o",
             &["-DRECS_MIGRATING_CHANGES".into()],
         ),
-        ("change_unit.c", "changes.o", &[]),
-        ("batch_unit.c", "batches.o", &[]),
-        ("profile.c", "profile.o", &[]),
-        ("workers.c", "workers.o", &[]),
-        ("mesh_query.c", "mesh_query.o", &[]),
-        ("mesh_tools.c", "mesh_tools.o", &[]),
-        ("texture.c", "texture.o", &[]),
+        ("core/change_unit.c", "changes.o", &[]),
+        ("core/batch_unit.c", "batches.o", &[]),
+        ("core/profile.c", "profile.o", &[]),
+        ("core/workers.c", "workers.o", &[]),
+        ("meshes/query.c", "mesh_query.o", &[]),
+        ("meshes/tools.c", "mesh_tools.o", &[]),
+        ("core/texture.c", "texture.o", &[]),
         ("persist/toml.c", "persist_toml.o", &[]),
         ("persist/storage.c", "persist_storage.o", &[]),
     ];
@@ -170,10 +171,7 @@ fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
         (0..8).for_each(|variant| empty_engine(out, variant));
         return;
     };
-    let mut flags = vec![
-        format!("-I{}", runtime.canonicalize().unwrap().display()),
-        format!("-I{}", headers.display()),
-    ];
+    let mut flags = vec![format!("-I{}", headers.display())];
     let mut words = ports.split_ascii_whitespace();
     while let Some(word) = words.next() {
         if word == "-isystem" || word == "-I" {
@@ -190,10 +188,9 @@ fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
             }
             let flags = &flags;
             scope.spawn(move || {
-                let source = out.join(format!("engine{variant}.c"));
-                fs::write(&source, engine_source(runtime, variant, true)).unwrap();
                 let object = out.join(format!("engine{variant}.o"));
-                compile(&source, &object, flags, platform);
+                let args = [flags.as_slice(), &engine_layout(variant)].concat();
+                compile(&runtime.join("engine/engine.c"), &object, &args, platform);
                 // Clang inlines some hot functions here: fast builds link the engine whole.
                 let library = out.join(format!("libengine{variant}.a"));
                 publish(&library, &[object], platform);
@@ -252,6 +249,7 @@ fn compile(source: &Path, object: &Path, extra: &[String], platform: &Platform) 
                 .iter()
                 .map(|path| format!("--sysroot={}", path.display())),
         )
+        .args(["-I", RUNTIME])
         .args(extra)
         .arg("-c")
         .arg(source)
@@ -347,109 +345,12 @@ fn native_library(library: &Path) -> PathBuf {
     library.with_extension("native.a")
 }
 
-/// The engine translation unit of one variant, in the order of the former
-/// per-program composition. Bit 0 selects the bloom item layout, bit 1 the
-/// compact motion layout and bit 2 the UI.
-fn engine_source(runtime: &Path, variant: u8, web: bool) -> String {
-    let read = |name: &str| fs::read_to_string(runtime.join(name)).unwrap();
-    // Point diagnostics at the runtime sources.
-    let push = |out: &mut String, name: &str, file: &str, piece: &str| {
-        let offset = piece.as_ptr() as usize - file.as_ptr() as usize;
-        let line = file[..offset].matches('\n').count() + 1;
-        out.push_str(&format!(
-            "#line {line} \"{}\"\n",
-            runtime.join(name).display()
-        ));
-        out.push_str(piece);
-        if !piece.ends_with('\n') {
-            out.push('\n');
-        }
-    };
-    let whole = |out: &mut String, name: &str| {
-        let file = read(name);
-        push(out, name, &file, &file);
-    };
-    let (bloom, compact, ui) = (variant & 1, (variant >> 1) & 1, (variant >> 2) & 1);
-    let mut out = format!(
-        "#define _POSIX_C_SOURCE 200809L\n#define RECS_SPLIT_ENGINE\n\
-         #define ENG_BLOOM_LAYOUT {bloom}\n#define ENG_COMPACT {compact}\n#define ENG_UI {ui}\n\
-         #include \"engine_unit.h\"\n"
-    );
-    whole(&mut out, "engine_math.c");
-    whole(&mut out, "engine_api.c");
-    if ui != 0 {
-        whole(&mut out, "ui_api.c");
-    }
-    out.push_str("#include <SDL3/SDL.h>\n#include <float.h>\n");
-    let (gpu, shaders) = if web {
-        ("engine_gpu_web.c", "engine_shaders_web.inc")
-    } else {
-        ("engine_gpu.c", "engine_shaders.inc")
-    };
-    whole(&mut out, gpu);
-    for section in read(shaders).split("/* shader ").skip(1) {
-        let (flags, code) = section.split_once(" */\n").unwrap();
-        let (_, stride) = flags.split_once(' ').unwrap();
-        let stride: u8 = stride.split(' ').next().unwrap().parse().unwrap();
-        if stride == 2 || stride == bloom {
-            out.push_str(code);
-        }
-    }
-    if ui != 0 {
-        whole(&mut out, "ui_shaders.inc");
-    }
-    let engine = read("engine.c");
-    let (before, after) = engine
-        .split_once("/* Engine lighting and bloom implementation. */")
-        .unwrap();
-    push(&mut out, "engine.c", &engine, before);
-    whole(&mut out, "engine_avatars.c");
-    whole(&mut out, "engine_simplify.c");
-    whole(&mut out, "engine_dynamic.c");
-    let effects = read("engine_effects.c");
-    let (lighting, bloom_pass) = effects.split_once("/* Surface rendering. */").unwrap();
-    let (before, after_cache) = lighting.split_once("/* Persistent geometry. */").unwrap();
-    push(&mut out, "engine_effects.c", &effects, before);
-    whole(&mut out, "engine_cache.c");
-    push(&mut out, "engine_effects.c", &effects, after_cache);
-    whole(&mut out, "engine_surfaces.c");
-    push(&mut out, "engine_effects.c", &effects, bloom_pass);
-    let (scene, present) = after.split_once("/* UI overlay */").unwrap();
-    push(&mut out, "engine.c", &engine, scene);
-    if ui != 0 {
-        for name in [
-            "ui.c",
-            "ui_input.c",
-            "ui_widgets.c",
-            "ui_editor.c",
-            "engine_control.c",
-            "ui_rows.c",
-            "ui_access.c",
-        ] {
-            whole(&mut out, name);
-        }
-        ui_icons(&mut out, &read("ui_icons.inc"), &read("lucide.LICENSE"));
-        whole(&mut out, "ui_gpu.c");
-    }
-    push(&mut out, "engine.c", &engine, present);
-    out
-}
-
-/// Every catalog icon. Tags follow `IconName`, whose tag zero is `None`.
-fn ui_icons(out: &mut String, catalog: &str, license: &str) {
-    out.push_str("static const char ui_lucide_license[] __attribute__((used, retain)) = \"");
-    for byte in license.bytes() {
-        out.push_str(&format!("\\x{byte:02x}"));
-    }
-    out.push_str(
-        "\";\nstatic void ui_icon_path(cairo_t *cr, uint8_t name)\n{\n    switch (name) {\n",
-    );
-    for (tag, icon) in catalog.split("/* icon ").skip(1).enumerate() {
-        let (name, path) = icon.split_once(" */\n").unwrap();
-        out.push_str(&format!(
-            "    case {}: /* {name} */\n{path}        break;\n",
-            tag + 1
-        ));
-    }
-    out.push_str("    }\n}\n");
+/// The layouts that select one variant of `engine/engine.c`. Bit 0 selects the
+/// bloom item layout, bit 1 the compact motion layout and bit 2 the UI.
+fn engine_layout(variant: u8) -> [String; 3] {
+    [
+        format!("-DENG_BLOOM_LAYOUT={}", variant & 1),
+        format!("-DENG_COMPACT={}", (variant >> 1) & 1),
+        format!("-DENG_UI={}", (variant >> 2) & 1),
+    ]
 }

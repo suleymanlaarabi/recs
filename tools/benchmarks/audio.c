@@ -1,10 +1,10 @@
-// clang -O3 -march=x86-64-v3 tools/benchmarks/audio.c $(pkg-config --cflags --libs sdl3) -lm -pthread -o /tmp/recs-audio-probe
+// clang -O3 -march=x86-64-v3 -Isrc/native/runtime tools/benchmarks/audio.c $(pkg-config --cflags --libs sdl3) -lm -pthread -o /tmp/recs-audio-probe
 #include <assert.h>
 #include <inttypes.h>
 #include <time.h>
 
-#include "../../src/native/runtime/audio.c"
-#include "../../src/native/runtime/audio_spatial.c"
+#include "../../src/native/runtime/audio/audio.c"
+#include "../../src/native/runtime/audio/spatial.c"
 
 const audio_clip recs_audio_clips[] = {{0, 4, 2}, {8, 4, 1}};
 const int16_t recs_audio_pcm[] = {

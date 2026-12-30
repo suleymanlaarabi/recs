@@ -219,7 +219,7 @@ pub(super) fn link(
     if target == Target::Web && !script {
         fs::write(
             dir.join("page.html"),
-            include_str!("../../runtime/page.html"),
+            include_str!("../../runtime/engine/page.html"),
         )
         .map_err(LinkError::Stage)?;
         command.arg("--shell-file=page.html");

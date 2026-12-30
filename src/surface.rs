@@ -1,6 +1,6 @@
 //! Translate the surfaces of a program to SPIR-V.
 //!
-//! The fragment shaders in `native/runtime/surfaces` hold a stub `recs_shade`.
+//! The fragment shaders in `native/runtime/generated/surfaces` hold a stub `recs_shade`.
 //! Its body becomes a switch over the surfaces of the program, whose functions
 //! are appended to the module. The semantic pass translates once to report what
 //! the GPU cannot run, the native backend once per shader variant.
@@ -118,7 +118,7 @@ pub(crate) struct Shader {
 }
 
 /// Any template tells whether the surfaces can run.
-pub(crate) const PLAIN: &[u8] = include_bytes!("native/runtime/surfaces/mesh_0.spv");
+pub(crate) const PLAIN: &[u8] = include_bytes!("native/runtime/generated/surfaces/mesh_0.spv");
 
 pub(crate) fn translate(
     hir: &Hir,
@@ -1680,7 +1680,7 @@ Cube { All: {} }
                 let name = format!("{kind}_{mask}.spv");
                 let template = std::fs::read(
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("src/native/runtime/surfaces")
+                        .join("src/native/runtime/generated/surfaces")
                         .join(&name),
                 )
                 .unwrap();

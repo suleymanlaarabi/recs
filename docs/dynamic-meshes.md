@@ -12,10 +12,10 @@ A program writes points and faces in ordinary buffers of a component. The engine
 
 6. **Shapes and entities are separate in the renderer.** `eng_dynamic` holds the tables of one `MeshData`, `eng_placed` one entity that draws it. `eng_finish_dynamics` joins them after each pass of the surfaces. A draw takes the entities of one shape, level and side of the faces.
 7. **Blocks are boxes around 1,024 faces**, joined from the boxes of the pages of points they use. They are tested in the axes of the mesh, only for entities that cross the edge of a view.
-8. **Levels keep the vertices and have their own faces** (`engine_simplify.c`). Points of one cell of a grid become the one nearest to their mean. Every face keeps its order of points, so a closed surface stays closed. A thread reads the tables of the renderer: `eng_cancel_levels` waits for it before a write. Runs that write an image wait for the thread, so an image is always the same.
-9. **One compute shader bends points** (`engine_deform.comp`). It writes ordinary vertices, one buffer per posed entity, so every pass keeps its pipelines. It runs only for poses or shapes that changed. Bounds come from the sphere of points that follow each bone.
+8. **Levels keep the vertices and have their own faces** (`engine/simplify.c`). Points of one cell of a grid become the one nearest to their mean. Every face keeps its order of points, so a closed surface stays closed. A thread reads the tables of the renderer: `eng_cancel_levels` waits for it before a write. Runs that write an image wait for the thread, so an image is always the same.
+9. **One compute shader bends points** (`shaders/deform.comp`). It writes ordinary vertices, one buffer per posed entity, so every pass keeps its pipelines. It runs only for poses or shapes that changed. Bounds come from the sphere of points that follow each bone.
 
-Key places: `src/native/runtime/engine_dynamic.c`, `src/native/runtime/engine_simplify.c`, `src/native/runtime/mesh_query.c`, `Checker::check_component_buffers` in `src/semantic/body.rs`, `cli/tests/dynamic_meshes.rs`, `examples/dynamic-mesh.ecs`.
+Key places: `src/native/runtime/engine/dynamic.c`, `src/native/runtime/engine/simplify.c`, `src/native/runtime/meshes/query.c`, `Checker::check_component_buffers` in `src/semantic/body.rs`, `cli/tests/dynamic_meshes.rs`, `examples/dynamic-mesh.ecs`.
 
 ## Steps
 

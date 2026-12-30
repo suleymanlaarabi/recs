@@ -23,11 +23,11 @@ Record the workload, build or commit, before/after result, and pending item in t
 
 ## Simulation and render threads
 
-The main thread reads input, simulates and records what changed in a packet (`engine_packet.c`). The render thread replays the packet, propagates transforms, culls and submits Vulkan commands (`engine_replay.c`). There are two packets, so the simulation waits when the renderer falls behind, and no packet is dropped because each one holds only changes. Code after the handover must not read ECS memory. Both threads share the worker pool, with one lane each.
+The main thread reads input, simulates and records what changed in a packet (`engine/packet.c`). The render thread replays the packet, propagates transforms, culls and submits Vulkan commands (`engine/replay.c`). There are two packets, so the simulation waits when the renderer falls behind, and no packet is dropped because each one holds only changes. Code after the handover must not read ECS memory. Both threads share the worker pool, with one lane each.
 
 A job wakes only the workers it needs, and an idle worker spins for a few microseconds before it sleeps. Measured on 2026-12-26 without a window, a spin of 128 pauses instead of 2,048 took Port Soleil from 393 to about 255 µs of CPU per tick and the pyramid benchmark from 11.8 to 6.2 s, with no loss of wall time.
 
-A graphics program runs at the pace of its slowest part: simulation, render thread or GPU. Build a copy of the compiler with `#define ENG_STATS 1` at the top of `src/native/runtime/engine_unit.h` to print the time of each thread and render pass, on the CPU and the GPU, and run the scene with `--ticks N --screenshot out.png`. Measure one scene at a time on mains power. A laptop on battery lowers its clocks.
+A graphics program runs at the pace of its slowest part: simulation, render thread or GPU. Build a copy of the compiler with `#define ENG_STATS 1` at the top of `src/native/runtime/engine/unit.h` to print the time of each thread and render pass, on the CPU and the GPU, and run the scene with `--ticks N --screenshot out.png`. Measure one scene at a time on mains power. A laptop on battery lowers its clocks.
 
 ## Cold build time
 

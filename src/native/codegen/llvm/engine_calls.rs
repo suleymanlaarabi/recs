@@ -177,7 +177,7 @@ impl Gen<'_> {
         self.table_global(TEXTURES, U32, &bytes, true);
     }
 
-    /// Read a picture on the CPU, see `texture.c`.
+    /// Read a picture on the CPU, see `core/texture.c`.
     fn texel(&mut self, call: &Call<'_>) {
         self.textures();
         let ty = self.rty(call.result);
@@ -212,7 +212,7 @@ impl Gen<'_> {
         self.ret(Some(result));
     }
 
-    /// Read an embedded `MeshFile`, see `mesh_query.c`.
+    /// Read an embedded `MeshFile`, see `meshes/query.c`.
     fn mesh_file(&mut self, call: &Call<'_>) {
         const NAME: &str = "recs_mesh_files";
         if !self.has_global(NAME) {
@@ -250,7 +250,7 @@ impl Gen<'_> {
         }
     }
 
-    /// Questions about the points and faces of a `MeshData`, see `mesh_query.c`.
+    /// Questions about the points and faces of a `MeshData`, see `meshes/query.c`.
     fn mesh_query(&mut self, call: &Call<'_>) {
         let data = self.addr(call.args[0].0);
         let mut args = vec![self.cast(data, PVOID)];
@@ -300,7 +300,7 @@ impl Gen<'_> {
         }
     }
 
-    /// Changes of the shape of a `MeshData`, see `mesh_tools.c`. Records and
+    /// Changes of the shape of a `MeshData`, see `meshes/tools.c`. Records and
     /// tables go by address.
     fn mesh_tool(&mut self, call: &Call<'_>) {
         let (name, types): (&str, &[Ty]) = match call.name {

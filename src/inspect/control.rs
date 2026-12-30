@@ -1,5 +1,5 @@
 //! `recs run --control FD`: a tool pauses, steps and captures the game, and
-//! asks which entity the user clicks. `engine_control.c` reads its commands.
+//! asks which entity the user clicks. `engine/control.c` reads its commands.
 //! The answer names the declarations that created the entity, so each entity of
 //! the program carries a tag for its prefab or its place in the scene.
 use super::{Printer, editor};

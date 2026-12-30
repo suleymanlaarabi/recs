@@ -33,7 +33,7 @@ path.swap_remove(at);                    // constant time
 
 ## 2. Runtime: mesh tools
 
-New file `src/native/runtime/mesh_tools.c`, linked only when used, like `mesh_query.c`.
+New file `src/native/runtime/meshes/tools.c`, linked only when used, like `meshes/query.c`.
 
 | Call | Effect |
 | --- | --- |
@@ -72,7 +72,7 @@ Sliders are free on the GPU. Sewing needs the bent shape on the CPU:
 torso = mesh_bake(&rest, &figure_pose);   // sliders, bones at rest
 ```
 
-- `mesh_bake` uses the formula of `engine_deform.comp`. A test compares both.
+- `mesh_bake` uses the formula of `shaders/deform.comp`. A test compares both.
 - Measured at `-O3` with the profiler on, for each step of a slider of the first studio, which had its sliders in the file: 1.4 ms to bake 18,483 points and cut the torso, then about 3.6 ms to sew both pieces and 1.7 ms for cords, charms and handles.
 - During a drag of a slider the cloth is sewn again every frame. No second system of cloth sliders is needed.
 
