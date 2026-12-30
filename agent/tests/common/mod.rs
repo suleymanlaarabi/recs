@@ -66,10 +66,16 @@ impl Model for Actor {
     }
 }
 
+/// The small game that the tests and the benches change.
+pub fn coins(path: &std::path::Path) {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/coins");
+    forge::bench::start(path, Some(&from)).unwrap();
+}
+
 pub fn game(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("forge-session-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    forge::game::create(&path, "topview", "Test").unwrap();
+    coins(&path);
     path
 }
 

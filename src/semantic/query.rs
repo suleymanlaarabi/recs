@@ -26,6 +26,7 @@ impl Checker<'_, '_> {
         // Names a loop binds: visible bindings and lookups.
         let mut slots = 0u32;
         for term in list {
+            let term = &self.plain_term(*term);
             let mut target_name = None;
             let (selector, ty, mutable, key) = match term.selector {
                 Selector::Lookup {
@@ -168,9 +169,6 @@ impl Checker<'_, '_> {
                         continue;
                     };
                     let kind = self.ast.declaration(id).kind;
-                    if term.binding.is_some() && matches!(kind, Decl::Tag { .. }) {
-                        self.error("E314", term.span, "a tag has no data binding: write the tag alone, without a name before it");
-                    }
                     (
                         Match::Component(id),
                         Type::Record(id),

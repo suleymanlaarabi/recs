@@ -8,7 +8,7 @@ use crate::model::{Effort, Failure, Model, Request, Usage};
 use crate::plan::{Task, user};
 use crate::rules;
 use crate::sandbox::Sandbox;
-use crate::tools::{edit, read, run};
+use crate::tools::{edit, film, read, run};
 use crate::world::World;
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -48,13 +48,10 @@ pub fn instructions() -> &'static str {
             }
         }
         out += "\n# The module that every game starts with\n";
-        for (name, text) in crate::files::TEMPLATES {
-            // The pack holds the other modules when the task changes them. `arcade` shows a window.
-            if let Some(name) = name.strip_prefix("topview/").filter(|name| *name == "game.ecs") {
-                let lines = text.lines().filter(|line| !line.starts_with("use ")).collect::<Vec<_>>().join("\n");
-                out += &format!("\n```ecs\n// module {}\n{}\n```\n", name.trim_end_matches(".ecs"), lines.trim());
-            }
-        }
+        // The pack holds the other modules when the task changes them.
+        let text = crate::files::TEMPLATE.iter().find(|(name, _)| *name == "game.ecs").map_or("", |(_, text)| text);
+        let lines = text.lines().filter(|line| !line.starts_with("use ")).collect::<Vec<_>>().join("\n");
+        out += &format!("\n```ecs\n// module game\n{}\n```\n", lines.trim());
         out
     })
 }
@@ -83,10 +80,10 @@ pub fn tools() -> &'static [Value] {
             tool("map", "Interface of the game, or of one module", json!({"module": maybe("a module, or null for the game")})),
             tool("view", "Source of declarations and signatures of what they use. Also shows engine names", json!({"names": names("module.name, or an engine name")})),
             tool("uses", "Who reads, writes, emits, handles, spawns or orders a name", json!({"name": text("module.name, or an engine component")})),
-            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also see the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the whole task: the summary, as for finish. Forge checks everything and ends the task. Else null"), "look": {
-                "type": ["object", "null"], "additionalProperties": false, "required": ["tick", "input"], "properties": {"tick": {"type": "integer"}, "input": {"type": "string"}}}})),
+            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also play the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the whole task: the summary, as for finish. Forge checks everything and ends the task. Else null"), "look": {
+                "type": ["object", "null"], "additionalProperties": false, "required": ["ticks", "input"], "properties": {"ticks": {"type": "integer"}, "input": {"type": "string"}}}})),
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
-            tool("look", "See the game after a tick of 16 ms, played with an input", json!({"tick": {"type": "integer"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
+            tool("look", "Play the game from its start: three pictures, and the course of its values", json!({"ticks": {"type": "integer", "description": "length in ticks of 16 ms, up to 5600: enough to meet the change"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
             tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !ALWAYS.contains(name)).collect::<Vec<_>>()}})),
             tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code")})),
@@ -178,6 +175,9 @@ pub enum Fault {
     Test,
     Refused,
 }
+
+/// The answer of a tool, with its pictures and their titles.
+type Seen = (String, Vec<(String, Vec<u8>)>);
 
 /// What an action gave, for the interface.
 #[derive(Clone, Debug, Default)]
@@ -447,8 +447,8 @@ impl Attempt<'_> {
                 let arguments = call.arguments.clone().unwrap_or(Value::Null);
                 (self.show)(&call.name, &arguments);
                 let start = std::time::Instant::now();
-                let (text, mut image);
-                image = None;
+                let (text, mut pictures);
+                pictures = Vec::new();
                 state.sight = Sight::default();
                 let key = (call.name.clone(), arguments.to_string());
                 match (&call.arguments, state.seen.get(&key)) {
@@ -476,7 +476,7 @@ impl Attempt<'_> {
                         }
                     }
                     _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(&call.name, &arguments, &mut state)) {
-                        Ok((answer, picture)) => (text, image) = (answer, picture),
+                        Ok((answer, seen)) => (text, pictures) = (answer, seen),
                         Err(why) if why == "stopped" => return End::Stop(Failure::Cancelled),
                         Err(why) => {
                             state.sight.fault.get_or_insert(Fault::Refused);
@@ -486,11 +486,11 @@ impl Attempt<'_> {
                 }
                 (self.note)(json!({"answer": cut(&text, 1200), "seconds": start.elapsed().as_secs_f32()}));
                 let good = state.sight.fault.is_none();
-                (self.shown)(Sight { text: text.clone(), image: image.clone(), ..std::mem::take(&mut state.sight) });
+                (self.shown)(Sight { text: text.clone(), image: pictures.last().map(|(_, png)| png.clone()), ..std::mem::take(&mut state.sight) });
                 if call.name != "edit" {
                     state.seen.insert(key, text.clone());
                 }
-                size += estimate(&text) + if image.is_some() { 800 } else { 0 };
+                size += estimate(&text) + 800 * pictures.len();
                 // The edit that says it completes the task needs no other answer.
                 let summary = squeeze(arguments["done"].as_str().unwrap_or(""));
                 let mut text = text;
@@ -504,9 +504,8 @@ impl Attempt<'_> {
                         Verdict::Refused(why) => text += &format!("\nnot done yet: {why}"),
                     }
                 }
-                let output = match image {
-                    None => json!(text),
-                    Some(png) => json!([{"type": "input_text", "text": text}, picture(&png)]),
+                let output = if pictures.is_empty() { json!(text) } else {
+                    json!(film::Film { text, pictures }.content())
                 };
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
             }
@@ -524,7 +523,7 @@ impl Attempt<'_> {
         }
     }
 
-    fn call(&mut self, name: &str, arguments: &Value, state: &mut Loop) -> Result<(String, Option<Vec<u8>>), String> {
+    fn call(&mut self, name: &str, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
         let list = |name: &str| -> Vec<String> {
             arguments[name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
         };
@@ -533,7 +532,7 @@ impl Attempt<'_> {
         state.still += usize::from(matches!(name, "edit" | "play" | "look" | "mesh"));
         let world = &state.world;
         match name {
-            "map" => Ok((read::map(world, arguments["module"].as_str(), &self.task.scope())?, None)),
+            "map" => Ok((read::map(world, arguments["module"].as_str(), &self.task.scope())?, Vec::new())),
             "view" => {
                 let (tests, names): (Vec<_>, Vec<_>) = list("names").into_iter().partition(|name| name.starts_with("tests."));
                 let mut out = String::new();
@@ -546,22 +545,22 @@ impl Attempt<'_> {
                 if !names.is_empty() || tests.is_empty() {
                     out += &read::view(world, &names)?;
                 }
-                Ok((out, None))
+                Ok((out, Vec::new()))
             }
-            "uses" => Ok((read::uses(world, &word("name"))?, None)),
-            "doc" => Ok((read::doc(&word("topic"))?, None)),
-            "mesh" => run::mesh(self.sandbox, &self.draft.root, &word("name"), self.stop),
+            "uses" => Ok((read::uses(world, &word("name"))?, Vec::new())),
+            "doc" => Ok((read::doc(&word("topic"))?, Vec::new())),
+            "mesh" => run::mesh(self.sandbox, &self.draft.root, &word("name"), self.stop).map(|(text, image)| (text, image.map(|png| (String::new(), png)).into_iter().collect())),
             "look" => {
                 if !world.errors.is_empty() {
                     state.sight.fault = Some(Fault::Build);
-                    return Err(format!("the game does not compile\n{}", diagnostics(world, 5)));
+                    return Err(format!("the game does not compile\n{}", diagnostics(world, 12)));
                 }
-                run::look(self.sandbox, &self.draft.root, arguments["tick"].as_u64().unwrap_or(60), &word("input"), self.stop)
+                self.look(arguments, state)
             }
             "play" => {
                 if !world.errors.is_empty() {
                     state.sight.fault = Some(Fault::Build);
-                    return Err(format!("the game does not compile\n{}", diagnostics(world, 5)));
+                    return Err(format!("the game does not compile\n{}", diagnostics(world, 12)));
                 }
                 let scenario = word("scenario").trim_end_matches(".play").to_owned();
                 let played = run::play(self.sandbox, &self.draft.root, &scenario, &list("state"), self.stop)?;
@@ -571,7 +570,7 @@ impl Attempt<'_> {
                     state.still = 0;
                 }
                 state.sight.fault = (!played.passed()).then_some(Fault::Test);
-                Ok((played.text(), None))
+                Ok((played.text(), Vec::new()))
             }
             "edit" => {
                 let result = self.edit(arguments, state);
@@ -581,20 +580,33 @@ impl Attempt<'_> {
                 let mut text = result?;
                 let look = &arguments["look"];
                 if look.is_null() || !state.world.errors.is_empty() {
-                    return Ok((text, None));
+                    return Ok((text, Vec::new()));
                 }
-                let (seen, image) = run::look(self.sandbox, &self.draft.root, look["tick"].as_u64().unwrap_or(60), look["input"].as_str().unwrap_or(""), self.stop)?;
+                let (seen, pictures) = self.look(look, state)?;
                 text += &seen;
-                Ok((text, image))
+                Ok((text, pictures))
             }
             other => Err(format!("there is no tool `{other}`")),
         }
     }
 
+    /// The game played for a while, as the player meets it.
+    fn look(&self, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
+        let input = arguments["input"].as_str().unwrap_or("");
+        // What an input started must have the time to happen.
+        let last = input.split_whitespace().filter_map(|step| step.split(':').next()?.split('-').next_back()?.parse::<u64>().ok()).max().unwrap_or(0);
+        let ticks = arguments["ticks"].as_u64().unwrap_or(0).max(last + 60).max(240);
+        let film = film::film(self.sandbox, &self.draft.root, &state.world, input, ticks, film::FEW, self.stop)?;
+        if film.text.contains(film::STOPPED) {
+            state.sight.fault = Some(Fault::Test);
+        }
+        Ok((film.text, film.pictures))
+    }
+
     fn edit(&mut self, arguments: &Value, state: &mut Loop) -> Result<String, String> {
         let operations = arguments["operations"].as_array().ok_or("operations must be a list")?;
         let (tests, operations): (Vec<_>, Vec<_>) = operations.iter().cloned().partition(|operation| {
-            operation["op"] == "test" || operation["op"] != "put" && operation["address"].as_str().is_some_and(|name| name.starts_with("tests."))
+            operation["op"] == "test" || operation["module"] == "tests" || operation["op"] != "put" && operation["address"].as_str().is_some_and(|name| name.starts_with("tests."))
         });
         let before = self.draft.files().unwrap_or_default();
         let mut wrong = Vec::new();
@@ -603,8 +615,7 @@ impl Attempt<'_> {
                 wrong.push(why);
             }
         }
-        let new: BTreeSet<_> = self.task.new_modules.iter().cloned().collect();
-        let mut change = match edit::apply(&state.world, &operations, &new) {
+        let mut change = match edit::apply(&state.world, &operations) {
             Ok(change) => change,
             // Scenarios alone are an edit too.
             Err(_) if operations.is_empty() && wrong.len() < tests.len() => edit::Change::default(),
@@ -669,11 +680,15 @@ impl Attempt<'_> {
             if failed.is_empty() && !names.is_empty() {
                 out += "every scenario passes\n";
             }
+            let idle: Vec<_> = rules::idle(&world).into_iter().filter(|found| !self.allowed.contains(&found.key)).map(|found| found.text).collect();
+            if !idle.is_empty() && arguments["done"].is_null() {
+                out += &format!("not connected yet: {}\n", idle.join("; "));
+            }
         } else {
             if world.errors.len() < state.errors {
                 state.still = 0;
             }
-            let text = diagnostics(&world, 5);
+            let text = diagnostics(&world, 12);
             self.repeat(state, &text);
             state.sight.fault = Some(Fault::Build);
             out += &format!("the draft is kept, send only the wrong declarations again:\n{text}");
@@ -687,7 +702,7 @@ impl Attempt<'_> {
         state.world = world;
         state.hash = self.draft.hash();
         state.seen.clear();
-        Ok(context::limit(out, 1_900, "view"))
+        Ok(context::limit(out, 2_600, "view"))
     }
 
     /// Write or delete a scenario of this task.

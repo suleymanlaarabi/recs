@@ -99,7 +99,9 @@ pub fn violations(world: &World) -> Vec<Violation> {
                     );
                 }
             }
-            let assembly = !item.kind.runs()
+            // What runs once at the start is assembly too: the style of the panels.
+            let once = item.kind == Kind::System && head.contains(" in Startup");
+            let assembly = once || !item.kind.runs()
                 && !matches!(item.kind, Kind::Struct | Kind::Tag | Kind::Relation | Kind::Event | Kind::Global | Kind::Handler | Kind::Machine);
             if name == "main" && !assembly {
                 add(
@@ -129,7 +131,150 @@ pub fn fresh(world: &World, before: &BTreeSet<String>) -> Vec<Violation> {
 }
 
 pub fn keys(world: &World) -> BTreeSet<String> {
-    violations(world).into_iter().map(|found| found.key).collect()
+    violations(world).into_iter().chain(idle(world)).map(|found| found.key).collect()
+}
+
+/// A word of the game, with what stands around it.
+struct Mention {
+    decl: usize,
+    before: String,
+    after: String,
+}
+
+/// What exists and does nothing: an event that nobody emits, a choice that
+/// nothing makes, a value that nothing reads. The compiler accepts it, and the
+/// player never meets it.
+pub fn idle(world: &World) -> Vec<Violation> {
+    let mut words: BTreeMap<String, Vec<Mention>> = BTreeMap::new();
+    for (_, module) in world.own() {
+        for id in module.items.clone().filter(|&id| world.decls[id].item.kind != Kind::Import) {
+            let code = &module.text[world.decls[id].item.span.clone()];
+            let Ok(source) = Source::new(FileId(0), "", code) else { continue };
+            let tokens = tokens(&source);
+            let text = |i: usize| code.get(tokens[i].start as usize..tokens[i].end as usize).unwrap_or("");
+            for i in 0..tokens.len() {
+                match tokens[i].kind {
+                    TokenKind::Eof => {}
+                    // "Score {score}" reads `score`.
+                    _ if text(i).starts_with('"') => for word in text(i).split(|c: char| !c.is_alphanumeric() && c != '_') {
+                        words.entry(word.into()).or_default().push(Mention { decl: id, before: String::new(), after: String::new() });
+                    },
+                    TokenKind::Name => {
+                        let before = (i.saturating_sub(4)..i).map(text).collect::<Vec<_>>().join(" ");
+                        let after = (i + 1..tokens.len().min(i + 5)).map(text).collect::<Vec<_>>().join(" ");
+                        words.entry(text(i).into()).or_default().push(Mention { decl: id, before, after });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // A scenario may look at a value or call a function that only it needs.
+    let mut tests = String::new();
+    for name in crate::tools::run::scenarios(&world.root) {
+        tests += &std::fs::read_to_string(world.root.join("tests").join(format!("{name}.play"))).unwrap_or_default();
+    }
+    let tested = |name: &str| tests.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
+    let none = Vec::new();
+    let mut out = Vec::new();
+    for (_, module) in world.own() {
+        for id in module.items.clone() {
+            let item = &world.decls[id].item;
+            let name = &*item.name;
+            let all = words.get(name).unwrap_or(&none);
+            let others: Vec<_> = all.iter().filter(|mention| mention.decl != id).collect();
+            let mut add = |what: String| {
+                out.push(Violation { key: format!("idle {}.{what}", module.name), text: format!("{}: {what}", module.name) });
+            };
+            match item.kind {
+                Kind::Event => {
+                    let sent = others.iter().any(|mention| mention.before.ends_with("emit"));
+                    let heard = others.iter().any(|mention| mention.before.ends_with("on"));
+                    match (sent, heard) {
+                        (false, _) => add(format!("nothing emits `{name}`")),
+                        (_, false) if !tested(name) => add(format!("nothing handles `{name}`")),
+                        _ => {}
+                    }
+                }
+                Kind::Global => {
+                    let written = |mention: &&Mention| ["= ", "+ =", "- =", "+=", "-=", "*="].iter().any(|sign| mention.after.starts_with(sign)) && !mention.after.starts_with("= =");
+                    if !tested(name) && others.iter().all(|mention| written(mention)) {
+                        add(format!("nothing reads `{name}`"));
+                    }
+                }
+                Kind::Tag => {
+                    let given = others.iter().any(|mention| {
+                        let user = &world.decls[mention.decl].item;
+                        !user.kind.runs() && user.kind != Kind::Query || ["add (", "spawn", "{", "( ("].iter().any(|word| mention.before.contains(word))
+                    });
+                    if !given {
+                        add(format!("nothing has the tag `{name}`"));
+                    }
+                }
+                Kind::Enum | Kind::State | Kind::Machine => {
+                    if others.is_empty() {
+                        add(format!("nothing uses `{name}`"));
+                        continue;
+                    }
+                    let whole = all.iter().any(|mention| mention.before.ends_with(" in") || mention.before.ends_with(" as"));
+                    if item.kind == Kind::Enum && whole {
+                        continue;
+                    }
+                    let body = &module.text[item.head.end..item.span.end];
+                    for (index, variant) in variants(body).into_iter().enumerate() {
+                        if item.kind != Kind::Enum && index == 0 || tested(&variant) {
+                            continue;
+                        }
+                        let path = format!(". {variant}");
+                        let mut uses = all.iter().filter(|mention| mention.after == path || mention.after.starts_with(&format!("{path} ")));
+                        let made = if item.kind == Kind::Enum {
+                            uses.any(|mention| {
+                                let rest = mention.after[path.len()..].trim_start();
+                                let compared = |text: &str| ["==", "!=", "= =", "! ="].iter().any(|sign| text.starts_with(sign) || text.ends_with(sign));
+                                !compared(&mention.before) && !compared(rest) && !rest.starts_with("=>") && !rest.starts_with("= >")
+                            })
+                        } else {
+                            uses.any(|mention| mention.before.ends_with("transition") || mention.before.ends_with('>') || mention.before.ends_with(':'))
+                        };
+                        if !made {
+                            add(format!("the game never reaches `{name}.{variant}`"));
+                        }
+                    }
+                }
+                Kind::Prefab | Kind::Mesh | Kind::Function | Kind::Const | Kind::Struct | Kind::Relation | Kind::Query | Kind::Derive | Kind::Track | Kind::Animation | Kind::Surface => {
+                    if others.is_empty() && !tested(name) && !name.starts_with("operator ") {
+                        add(format!("nothing uses `{name}`"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The names in the body of an enum, a state or a machine.
+fn variants(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0;
+    let Ok(source) = Source::new(FileId(0), "", body) else { return out };
+    let mut fresh = false;
+    for token in tokens(&source) {
+        match token.kind {
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                depth += 1;
+                fresh = depth == 1;
+            }
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+            TokenKind::Comma if depth == 1 => fresh = true,
+            TokenKind::Name if depth == 1 && fresh => {
+                fresh = false;
+                out.extend(body.get(token.start as usize..token.end as usize).map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Pairs of modules of the game that import each other, directly or not.

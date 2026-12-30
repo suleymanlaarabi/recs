@@ -25,6 +25,7 @@ use super::lexer::{Kind, Lexer, Token};
 pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run_files(source, false);
     parser.append_engine();
+    parser.expand_rounding();
     parser.expand_optional();
     parser.expand_machines();
     parser.expand_scenes();
@@ -50,6 +51,7 @@ pub(crate) fn parse_selected<'a>(
         parser.splits = splits;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
+        parser.expand_rounding();
         parser.expand_optional();
         parser.expand_machines();
     parser.expand_scenes();
@@ -79,6 +81,7 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let mut parser = run_files(source, true);
     let source_count = parser.ast.declarations.len();
     parser.append_engine();
+    parser.expand_rounding();
     parser.expand_optional();
     parser.expand_machines();
     let original_scenes = parser.expand_scenes();
@@ -178,6 +181,8 @@ struct Parser<'a, T> {
     depth: u16,
     partial: bool,
     compact: bool,
+    /// The `where` of the rows of a system.
+    row_guard: Option<ExprId>,
     expanded_ranges: Vec<Span>,
     splits: HashMap<Span, Vec<u32>>,
     new_splits: Vec<(Span, u32)>,
@@ -221,6 +226,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             depth: 0,
             partial: false,
             compact: false,
+            row_guard: None,
             expanded_ranges: Vec::new(),
             splits: HashMap::default(),
             new_splits: Vec::new(),
@@ -241,6 +247,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         let mut local_engine = None;
         let mut local_ui = None;
         while !self.at(Kind::Eof) {
+            // `struct Speed(value: f32);`: this end of line means nothing here.
+            if self.eat(Kind::Semicolon) {
+                continue;
+            }
             let start = self.current.start;
             if self.private_word().is_err() {
                 self.recover_declaration();

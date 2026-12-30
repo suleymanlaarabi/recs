@@ -29,7 +29,8 @@ pub fn drive(session: &Session, request: &str, mut show: impl FnMut(&Event)) -> 
 
 pub struct Case {
     pub name: String,
-    pub template: String,
+    /// The game that the request changes: a folder of the bench, or none for a new game.
+    pub start: Option<PathBuf>,
     pub request: String,
     /// The game must change. A question must not change it.
     pub work: bool,
@@ -53,13 +54,23 @@ pub fn cases(folder: &Path) -> Result<Vec<Case>, String> {
             tests.push((name.clone(), text));
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        Ok(Case { name, template: text("template")?, request: text("request")?, work: value["work"] != false, tests })
+        Ok(Case { name, start: value["start"].as_str().map(|start| folder.join(start)), request: text("request")?, work: value["work"] != false, tests })
     }).collect()
+}
+
+/// A new game with the modules and the scenarios of `from` over it.
+pub fn start(game: &Path, from: Option<&Path>) -> Result<(), String> {
+    crate::game::create(game, "Bench")?;
+    let bad = |e: std::io::Error| format!("cannot copy the game: {e}");
+    for (name, bytes) in from.map(crate::draft::read_game).transpose().map_err(bad)?.unwrap_or_default() {
+        crate::draft::write(&game.join(name), &bytes).map_err(bad)?;
+    }
+    Ok(())
 }
 
 /// One case on a new game, which stays in `game` with its trace.
 pub fn measure(case: &Case, game: &Path, connect: Connect) -> Result<Value, String> {
-    crate::game::create(game, &case.template, "Bench")?;
+    start(game, case.start.as_deref())?;
     let session = Session::open(game, connect, true, || {})?;
     let mut why = Vec::new();
     let mut attempts = 0;

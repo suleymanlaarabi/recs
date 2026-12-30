@@ -1,5 +1,5 @@
-//! From a request to requirements and tasks. The model
-//! proposes; code refuses a plan that does not compile or forgets a wish.
+//! From a request to requirements and tasks, and from a played game to its next
+//! step. The model proposes; code refuses a plan that does not compile or forgets a wish.
 use crate::cards;
 use crate::context::{self, cut};
 use crate::draft::{Draft, History};
@@ -37,46 +37,20 @@ pub struct Plan {
 
 /// How the design of a whole game starts.
 pub const WHOLE: &str = "Promise: ";
-const DESIGN: [&str; 11] = ["promise", "choice", "rules", "growth", "content", "arc", "balance", "place", "signature", "screens", "feedback"];
-/// What a whole game holds at least. The planner says when the user wants a tiny one.
-const CONTENT: usize = 10;
-const FAMILIES: usize = 2;
-const SCREENS: usize = 4;
+const DESIGN: [&str; 8] = ["promise", "controls", "rules", "tension", "path", "look", "signature", "interface"];
+/// Steps of a whole game: its core, then what playing it asks for.
+pub const STEPS: usize = 4;
 
-/// One line of a design: a sentence, or the fields of an element.
-fn row(value: &Value) -> String {
-    match value.as_object() {
-        Some(fields) => ["family", "name", "when", "plays", "shows"].iter().filter_map(|name| fields.get(*name)?.as_str()).collect::<Vec<_>>().join(" | "),
-        None => text(value),
-    }
-}
-
-/// What a design of a whole game lacks. A model left alone announces three
-/// things to meet and one line of interface.
+/// What a design of a whole game lacks.
 fn poor(design: &Value) -> Vec<String> {
-    let list = |name: &str| design[name].as_array().map_or(&[][..], Vec::as_slice);
-    if text(&design["promise"]).trim().is_empty() || design["tiny"] == true {
+    if text(&design["promise"]).trim().is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let content = list("content");
-    let families: BTreeSet<_> = content.iter().map(|line| text(&line["family"]).to_lowercase()).collect();
-    if content.len() < CONTENT || families.len() < FAMILIES {
-        out.push(format!("`content` has {} elements in {} families: {CONTENT} at least, in {FAMILIES} families at least, each with its own way to play", content.len(), families.len()));
-    }
-    let same: BTreeSet<_> = content.iter().map(|line| text(&line["plays"]).to_lowercase()).collect();
-    if same.len() < content.len() {
-        out.push("two elements of `content` play the same: change one".into());
-    }
-    if list("screens").len() < SCREENS {
-        out.push(format!("`screens` has {} entries: {SCREENS} at least, with the start, the play and the end", list("screens").len()));
-    }
-    for name in ["choice", "growth", "balance"] {
-        if text(&design[name]).trim().is_empty() {
-            out.push(format!("`{name}` is empty"));
-        }
-    }
-    out
+    let empty = |name: &str| match &design[name] {
+        Value::Array(list) => list.is_empty(),
+        other => text(other).trim().is_empty(),
+    };
+    DESIGN.iter().filter(|name| empty(name)).map(|name| format!("`{name}` of the design is empty")).collect()
 }
 
 /// The fields of a design, as one text for every task.
@@ -86,12 +60,12 @@ fn design(value: &Value) -> String {
     }
     let mut out = Vec::new();
     for name in DESIGN {
-        let text = match &value[name] {
-            Value::Array(list) => list.iter().map(|line| format!("\n- {}", row(line))).collect(),
+        let shown = match &value[name] {
+            Value::Array(list) => list.iter().map(|line| format!("\n- {}", text(line))).collect(),
             other => text(other),
         };
-        if !text.trim().is_empty() {
-            out.push(format!("{}{}: {text}", name[..1].to_uppercase(), &name[1..]));
+        if !shown.trim().is_empty() {
+            out.push(format!("{}{}: {shown}", name[..1].to_uppercase(), &name[1..]));
         }
     }
     out.join("\n")
@@ -138,6 +112,11 @@ impl Task {
 }
 
 impl Plan {
+    /// A new game, built step by step. Else a change, whose tasks are all known.
+    pub fn whole(&self) -> bool {
+        self.tasks.first().is_some_and(|task| task.design.starts_with(WHOLE))
+    }
+
     pub fn read(value: &Value) -> Self {
         let questions = value["questions"].as_array().into_iter().flatten();
         let mut plan = Self {
@@ -200,10 +179,8 @@ fn schema() -> Value {
         "kind": {"type": "string", "enum": ["work", "answer"]},
         "takes": list(&object(json!({"idea": string, "odds": {"type": "number"}}))),
         "design": object(json!({
-            "tiny": {"type": "boolean"}, "promise": string, "choice": string, "rules": list(&string), "growth": string,
-            "content": list(&object(json!({"family": string, "name": string, "plays": string}))), "arc": string,
-            "balance": string, "place": string, "signature": list(&string),
-            "screens": list(&object(json!({"name": string, "when": string, "shows": string}))), "feedback": string,
+            "promise": string, "controls": string, "rules": list(&string), "tension": string, "path": string,
+            "look": string, "signature": list(&string), "interface": string,
         })),
         "reply": string, "requirements": list(&string),
         "questions": list(&object(json!({"question": string, "default": string}))),
@@ -213,16 +190,16 @@ fn schema() -> Value {
 
 fn instructions() -> String {
     let card = |name| cards::find(name).map_or("", |card| card.text);
-    [include_str!("prompt/planner.md"), include_str!("prompt/architecture.md"), card("design"), card("kit"), card("arcade")].join("\n")
+    [include_str!("prompt/planner.md"), include_str!("prompt/architecture.md"), card("kit"), card("arcade")].join("\n")
 }
 
 pub fn user(text: &str) -> Value {
     json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
 }
 
-/// Times that the playtester may play, with a few players each time.
+/// Times that the director may play, with a few players each time.
 const ROUNDS: usize = 2;
-const PLAYERS: usize = 4;
+const PLAYERS: usize = 3;
 /// Ticks of a run without a player: 45 s.
 const IDLE: u64 = 2_800;
 
@@ -337,7 +314,12 @@ impl Planner<'_> {
             if value.is_null() {
                 last = "the answer is not the JSON of the schema".into();
             } else {
-                let plan = Plan::read(&value);
+                let mut plan = Plan::read(&value);
+                // The rest of a whole game comes from playing its first step.
+                if plan.whole() {
+                    plan.tasks.truncate(1);
+                    plan.tasks[0].requirements = (0..plan.requirements.len()).collect();
+                }
                 if value["kind"] == "answer" && plan.tasks.is_empty() {
                     return Ok(Ok(Plan { requirements: Vec::new(), ..plan }));
                 }
@@ -398,27 +380,29 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Play the finished game, and say what still keeps it from being good.
-    /// `corrected`: what an earlier review asked for, and is now to verify.
-    pub fn review(&mut self, request: &str, design: &str, corrected: &str) -> Result<Option<Task>, Failure> {
+    /// Play the game as it is, and choose its next step: what to repair, and the
+    /// one thing that improves it most. `left` counts the steps that remain,
+    /// this one included. None when the game is good.
+    pub fn direct(&mut self, request: &str, tasks: &[Task], left: usize) -> Result<Option<Task>, Failure> {
         let world = World::load(&self.draft.root);
-        let earlier = if corrected.is_empty() { String::new() } else {
-            format!("# Second review\n\nThe corrections below were made. Verify them, and what they may have damaged. Report only what is still wrong or became wrong; empty when the game is good enough to give.\n\n{corrected}\n\n")
-        };
+        let design = &tasks[0].design;
+        let done: Vec<_> = tasks.iter().enumerate().map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 1_500))).collect();
+        let last = if left == 1 { "This is the last step: repair and finish, add nothing new. Everything must be readable, and the game must start, end and start again." } else { "" };
         let mut message = user(&format!(
-            "{}{earlier}# Request\n\n{request}\n\n# Design\n\n{design}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
-            situation(&self.draft.game, &world), film::numbers(&world)
+            "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n# Steps that remain, this one included: {left}\n\n{last}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
+            situation(&self.draft.game, &world), done.join("\n"), film::numbers(&world)
         ));
-        let show = |input: &str, ticks: u64| film::film(self.sandbox, &self.draft.root, &world, input, ticks, self.stop);
-        let idle = show("", IDLE).map_err(broken)?;
+        let show = |input: &str, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, input, ticks, pictures, self.stop);
+        let idle = show("", IDLE, film::FEW).map_err(broken)?;
         message["content"].as_array_mut().unwrap().extend(idle.content());
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
-            "title": string, "defects": list(&string), "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
+            "good": {"type": "boolean"}, "title": string, "repairs": list(&string), "next": string,
+            "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
         let run = object(json!({
-            "player": {"type": "string", "description": "who plays, in three words: always the same tool, uses every rule"},
+            "player": {"type": "string", "description": "who plays, in three words"},
             "input": {"type": "string", "description": "every step of the run: 5-60:Right 40:Space 50:MouseLeft@640,300 80-120:Move@700,200"},
             "ticks": {"type": "integer", "description": "length of the run in ticks of 16 ms, at most 5600"},
         }));
@@ -426,21 +410,20 @@ impl Planner<'_> {
             "type": "function", "name": "play", "description": "Play runs from the start of the game, one per player, and see them. They run together: send every player at once",
             "parameters": object(json!({"runs": list(&run)})),
         })];
-        let card = |name| cards::find(name).map_or("", |card| card.text);
-        let instructions = [include_str!("prompt/reviewer.md"), card("design")].join("\n");
+        let instructions = include_str!("prompt/director.md");
         let mut input = vec![message];
         let mut rounds = 0;
         let value = loop {
             let tools: &[Value] = if rounds < ROUNDS { &play } else { &[] };
-            let request = Request { instructions: &instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("review", &schema)) };
+            let request = Request { instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("step", &schema)) };
             let (answer, value) = self.send(&request)?;
             let calls = answer.calls();
             if calls.is_empty() {
                 break value;
             }
             input.extend(answer.items);
+            rounds += 1;
             for call in calls {
-                rounds += 1;
                 let output = match call.arguments {
                     _ if rounds > ROUNDS => json!("no run is left: give your judgement"),
                     Err(why) => json!(why),
@@ -450,7 +433,7 @@ impl Planner<'_> {
                         let films: Vec<_> = std::thread::scope(|scope| {
                             let threads: Vec<_> = runs.iter().map(|run| scope.spawn(|| {
                                 crate::trace::follow(trace.clone());
-                                show(run["input"].as_str().unwrap_or(""), run["ticks"].as_u64().unwrap_or(IDLE))
+                                show(run["input"].as_str().unwrap_or(""), run["ticks"].as_u64().unwrap_or(IDLE), film::SOME)
                             })).collect();
                             threads.into_iter().map(|thread| thread.join().unwrap()).collect()
                         });
@@ -469,21 +452,25 @@ impl Planner<'_> {
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
             }
         };
-        (self.note)(json!({"review": value}));
-        let defects = strings(&value["defects"]);
-        if defects.is_empty() {
+        (self.note)(json!({"step": value}));
+        let (repairs, next) = (strings(&value["repairs"]), text(&value["next"]));
+        let next = if left == 1 { String::new() } else { next.trim().to_owned() };
+        if value["good"] == true && repairs.is_empty() || repairs.is_empty() && next.is_empty() {
             return Ok(None);
         }
-        let known = |name: &String| world.module(name).is_some_and(|index| world.modules[index].own);
-        let mut modules: Vec<_> = strings(&value["modules"]).into_iter().filter(known).collect();
-        if modules.is_empty() {
-            modules = world.own().map(|(_, module)| module.name.clone()).collect();
+        let mut goal = String::new();
+        if !repairs.is_empty() {
+            goal += &format!("Someone played the game. Repair first what they met:\n- {}\n", repairs.join("\n- "));
         }
-        modules.truncate(6);
-        Ok(Some(Task {
-            title: text(&value["title"]),
-            goal: format!("The game works. Correct what a playtester noticed. Refuse what contradicts the design:\n- {}", defects.join("\n- ")),
-            modules, cards: strings(&value["cards"]), design: design.into(), ..Task::default()
-        }))
+        if !next.is_empty() {
+            goal += &format!("Then the next step of the game:\n{next}\n");
+        }
+        // Words of the design are not names of modules.
+        let named: Vec<_> = strings(&value["modules"]).into_iter().filter(|name| edit::identifier(name)).take(6).collect();
+        let (mut modules, new_modules): (Vec<_>, Vec<_>) = named.into_iter().partition(|name| world.module(name).is_some());
+        if modules.is_empty() {
+            modules = world.own().map(|(_, module)| module.name.clone()).take(6).collect();
+        }
+        Ok(Some(Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), ..Task::default() }))
     }
 }

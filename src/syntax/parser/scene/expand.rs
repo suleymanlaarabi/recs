@@ -1485,7 +1485,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     && !(scope.parent.is_none()
                         && (expansion.constructor.is_some() || explicit_parent))
                 {
-                    self.issue(span, "a UI root must be a direct child of a Window or Camera3d");
+                    self.issue(span, "a UI root covers the view: write it directly in the Window or Camera3d, beside the other roots and never inside one");
                 } else if !root
                     && (scope.parent.is_some()
                         || expansion.constructor.is_none() && !explicit_parent)

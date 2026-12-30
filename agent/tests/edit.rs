@@ -3,7 +3,6 @@ use forge::items::Kind;
 use forge::tools::edit::apply;
 use forge::world::World;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -37,7 +36,7 @@ fn putting_back_every_declaration_changes_no_byte() {
                     }
                     let once = |ids: &[usize]| {
                         let code: String = ids.iter().map(|&id| format!("{}\n", world.code(id))).collect();
-                        let change = apply(&world, &[json!({"op": "put", "module": module.name, "code": code})], &BTreeSet::new());
+                        let change = apply(&world, &[json!({"op": "put", "module": module.name, "code": code})]);
                         let change = change.unwrap_or_else(|e| panic!("{}: {e}", world.modules[index].path.display()));
                         assert!(change.files.is_empty(), "{:?}", change.put);
                     };
@@ -70,14 +69,12 @@ fn put(module: &str, code: &str) -> Value {
 fn declarations_find_their_place() {
     let world = small("place");
     assert!(world.ok(), "{:?}", world.errors);
-    let new = BTreeSet::from(["b".to_owned()]);
     let change = apply(
         &world,
         &[
             put("a", "const MORE: u32 = 2;\nfn more() -> u32 { return score + MORE; }"),
             put("b", "system Peek { let x = hidden; }"),
         ],
-        &new,
     )
     .unwrap();
     assert_eq!(
@@ -88,11 +85,11 @@ fn declarations_find_their_place() {
     assert_eq!(change.files["b"].as_deref(), Some("system Peek { let x = hidden; }\n"));
     assert!(change.files["main"].as_deref().unwrap().starts_with("use engine;\nuse \"./a.ecs\";\nuse \"./b.ecs\";\n\n// The state"));
 
-    let change = apply(&world, &[json!({"op": "delete", "address": "a.Count"}), put("main", "system Count { score += 2; }")], &new).unwrap();
+    let change = apply(&world, &[json!({"op": "delete", "address": "a.Count"}), put("main", "system Count { score += 2; }")]).unwrap();
     assert!(!change.files["a"].as_deref().unwrap().contains("Count"));
     assert!(change.files["main"].as_deref().unwrap().ends_with("Cube { scale: 2 }\n\nsystem Count { score += 2; }\n"));
     let all = ["GAIN", "hidden", "score", "Count"].map(|name| json!({"op": "delete", "address": format!("a.{name}")}));
-    let change = apply(&world, &all, &new).unwrap();
+    let change = apply(&world, &all).unwrap();
     assert_eq!(change.files["a"], None);
     assert!(change.files["main"].as_deref().unwrap().starts_with("use engine;\n\n// The state"));
 }
@@ -103,7 +100,6 @@ fn every_refusal_says_what_to_do() {
     for (operation, expected) in [
         (put("a", "system X {"), "does not end at line 1"),
         (put("a", "// nothing"), "no declaration"),
-        (put("zone", "tag T()"), "the plan does not create it"),
         (put("../x", "tag T()"), "is not a module name"),
         (put("a", "state Game { One, Two }"), "exists as `main.Game`"),
         (put("a", "on enter Game.Over { score = 0; }"), "R10: name the handler"),
@@ -114,11 +110,10 @@ fn every_refusal_says_what_to_do() {
         (json!({"op": "replace_in", "address": "a.Count", "old": "nope", "new": ""}), "is not in"),
         (json!({"op": "replace_in", "address": "a.Count", "old": "o", "new": ""}), "times in"),
         (json!({"op": "replace_in", "address": "a.Count", "old": "}", "new": ""}), "does not end"),
-        (json!({"op": "replace_in", "address": "a.Count", "old": "}", "new": "} tag T()"}), "would split"),
         (json!({"op": "move"}), "unknown op"),
         (json!({"op": "put", "module": "a"}), "needs `code`"),
     ] {
-        let error = apply(&world, &[operation.clone()], &BTreeSet::new()).unwrap_err();
+        let error = apply(&world, &[operation.clone()]).unwrap_err();
         assert!(error.contains(expected), "{operation}: {error}");
     }
 }

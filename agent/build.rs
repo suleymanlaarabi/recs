@@ -1,4 +1,4 @@
-//! Embed the cards, the starting games and the libraries.
+//! Embed the cards, the start of a game and the libraries.
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -20,7 +20,7 @@ fn main() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let root = Path::new(&root);
     let mut code = String::new();
-    for (name, folder) in [("CARDS", "cards"), ("TEMPLATES", "templates"), ("LIBRARIES", "../scenes/libs")] {
+    for (name, folder) in [("CARDS", "cards"), ("TEMPLATE", "template"), ("LIBRARIES", "../scenes/libs")] {
         let folder = root.join(folder);
         let mut files = Vec::new();
         walk(&folder, &folder, &mut files);

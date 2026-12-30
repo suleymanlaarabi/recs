@@ -11,8 +11,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-const PICTURES: usize = 6;
+/// Pictures for who judges the whole game, and for who looks at a change.
+pub const MANY: usize = 6;
+pub const SOME: usize = 4;
+pub const FEW: usize = 3;
 const MOMENTS: u64 = 10;
+/// What a film says when the game died.
+pub const STOPPED: &str = "THE GAME STOPPED";
 /// How often a run is looked at to find when a state changes, and how long
 /// after the change its picture is taken: what appears for a moment is seen.
 const PROBES: u64 = 160;
@@ -31,7 +36,9 @@ impl Film {
     pub fn content(&self) -> Vec<Value> {
         let mut out = vec![json!({"type": "input_text", "text": self.text})];
         for (tick, png) in &self.pictures {
-            out.push(json!({"type": "input_text", "text": tick}));
+            if !tick.is_empty() {
+                out.push(json!({"type": "input_text", "text": tick}));
+            }
             out.push(picture(png));
         }
         out
@@ -96,7 +103,7 @@ fn head(input: &str) -> String {
 
 /// The ticks to photograph: the start, just after a state changes, and the
 /// rest of the run at regular distances.
-fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u64, stop: &AtomicBool) -> Result<Vec<u64>, String> {
+fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Vec<u64>, String> {
     let states: Vec<_> = plain.iter().filter(|name| name.contains('.')).collect();
     let probes: Vec<_> = (1..=PROBES).map(|n| (ticks * n / PROBES).max(1)).collect();
     let mut out = BTreeSet::from([AFTER.min(ticks), ticks]);
@@ -114,10 +121,10 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u
         let checks: Vec<_> = played.report["expectations"].as_array().into_iter().flatten().map(|check| check["passed"] == true).collect();
         let rows: Vec<_> = checks.chunks(states.len()).collect();
         let changes = rows.windows(2).zip(&probes[1..]).filter(|(pair, _)| pair[0] != pair[1]).map(|(_, tick)| (tick + AFTER).min(ticks));
-        out.extend(changes.take(PICTURES - 3));
+        out.extend(changes.take(pictures - 2));
     }
     let mut part = 2;
-    while out.len() < PICTURES && part < 6 {
+    while out.len() < pictures && part < 6 {
         out.insert((ticks * (part - 1) / part).max(1));
         part += 1;
     }
@@ -125,11 +132,11 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u
 }
 
 /// Play `ticks` of the game with an input and tell what happened.
-pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, stop: &AtomicBool) -> Result<Film, String> {
+pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
     let (plain, counts) = values(world);
     let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
-    let shown = turns(sandbox, root, &plain, input, ticks, stop)?;
+    let shown = turns(sandbox, root, &plain, input, ticks, pictures, stop)?;
     let moments: Vec<_> = (1..=MOMENTS).map(|n| ticks * n / MOMENTS).collect();
     let mut last = String::new();
     // A query without a count costs the counts, not the run.
@@ -184,7 +191,7 @@ fn table(report: &Value, names: &[String], moments: &[u64]) -> String {
         out += &if same { format!("{name}: always {}\n", course[0]) } else { format!("{name}: {}\n", course.join(" ")) };
     }
     if let Some(error) = report["runtime_error"].as_str() {
-        out += &format!("THE GAME STOPPED: {}\n", cut(error, 600));
+        out += &format!("{STOPPED}: {}\n", cut(error, 600));
     }
     out
 }

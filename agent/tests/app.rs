@@ -177,7 +177,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
     ];
     let (mut screen, script) = Screen::new(&home, Lang::Fr, steps);
     screen.see("Se connecter");
-    screen.see("Vue de dessus");
+    screen.see("Ton idée");
     screen.shot("home-empty");
     screen.open(&game);
     screen.see("Demande");
@@ -335,7 +335,7 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     std::fs::write(game.join("coins.ecs"), code + "system Bad when score == 0 { score -= 1; }\n").unwrap();
     let mut long = good();
     long["questions"] = json!([{"question": "How many points?", "default": "three"}]);
-    for title in ["Second task", "Third task"] {
+    for title in ["Second task", "Fourth task", "Fifth task", "Third task"] {
         let mut task = long["tasks"][0].clone();
         task["title"] = json!(title);
         task["goal"] = json!(format!("{title} in detail"));

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
 const USAGE: &str = "Usage: forge [GAME]                        open the app
-       forge new GAME [topview|firstperson|empty] create a game
+       forge new GAME                      create a game
        forge chat GAME                     work on a game in the terminal
        forge do GAME \"request\" [--json]    one request, without questions
        forge trace GAME [N | --json]       where the time of a request went: the last, or the Nth from the end
@@ -32,8 +32,7 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["login"] => login(),
         ["logout"] => logout(),
-        ["new", game] => forge::game::create(Path::new(game), "empty", &title(game)),
-        ["new", game, template] => forge::game::create(Path::new(game), template, &title(game)),
+        ["new", game] => forge::game::create(Path::new(game), &title(game)),
         ["chat", game] => chat(Path::new(game)),
         ["do", game, request] => once(Path::new(game), request, false),
         ["do", game, request, "--json"] | ["do", game, "--json", request] => once(Path::new(game), request, true),

@@ -119,29 +119,6 @@ pub fn steps(input: &str) -> String {
     input.split_whitespace().map(step).collect::<Vec<_>>().join(" ")
 }
 
-/// A picture of the game after `tick`, played with `input`.
-pub fn look(sandbox: &Sandbox, root: &Path, tick: u64, input: &str, stop: &AtomicBool) -> Result<(String, Option<Vec<u8>>), String> {
-    let folder = Folder::new()?;
-    let entry = root.join(crate::world::ENTRY);
-    let ticks = tick.clamp(1, 4000).to_string();
-    // A key without ticks is held from the start.
-    let input: Vec<_> = steps(input).split_whitespace().map(|step| if step.contains(':') { step.into() } else { format!("1-{ticks}:{step}") }).collect();
-    let input = input.join(" ");
-    let mut args = vec!["run", text(&entry)?, "-O1", "--ticks", &ticks, "--tick-period", "16ms", "--screenshot", "/out/look.png"];
-    if !input.is_empty() {
-        args.extend(["--input", &input]);
-    }
-    let output = sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop)?;
-    let image = std::fs::read(folder.0.join("look.png")).ok().map(|bytes| shrink(&bytes, WIDTH)).transpose()?;
-    Ok(match (output.ok, image) {
-        (true, Some(image)) => (format!("the game after tick {ticks}"), Some(image)),
-        _ => {
-            let why: Vec<_> = output.stderr.lines().filter(|line| !line.starts_with("ALSA lib")).collect();
-            (format!("the game stopped:\n{}", cut(why.join("\n").trim(), 900)), None)
-        }
-    })
-}
-
 /// Names of the scenarios of a game.
 pub fn scenarios(root: &Path) -> Vec<String> {
     let mut out: Vec<_> = std::fs::read_dir(root.join("tests"))

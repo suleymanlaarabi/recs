@@ -175,7 +175,10 @@ impl Checker<'_, '_> {
             value.place,
             Place::Optional { .. } | Place::Reference { .. }
         ) {
-            self.error("E306", value.span, "expected a present value");
+            self.diagnostics.push(
+                Diagnostic::new("E306", value.span, "expected a present value")
+                    .help("the entity may lack it: `if let x = id[Comp] { x.field = ...; }` to write, `id[Comp].field ?? 0` to read"),
+            );
         }
     }
 
@@ -401,9 +404,19 @@ impl Checker<'_, '_> {
                 otherwise,
             } => {
                 let left = self.owned(condition, Some(Type::Bool), false);
+                // `if a { 0 } else { speed }`: the other branch types the number.
+                let typed = expected.is_none()
+                    && match (self.contextual_number(then), self.contextual_number(otherwise)) {
+                        (Some(_), None) => true,
+                        (Some(Number::Decimal), _) | (None, _) => false,
+                        (_, other) => other == Some(Number::Decimal),
+                    };
+                let early = typed.then(|| self.owned(otherwise, None, true));
+                let expected = early.map(|id| self.get(id).ty).or(expected);
                 let right = self.owned(then, expected, true);
                 let ty = self.get(right).ty;
-                let otherwise = self.owned(otherwise, expected.or(Some(ty)), true);
+                let otherwise =
+                    early.unwrap_or_else(|| self.owned(otherwise, expected.or(Some(ty)), true));
                 (
                     ty,
                     Place::Owned,
@@ -1639,8 +1652,14 @@ impl Checker<'_, '_> {
         {
             return self.machine_age(span, base, owner);
         }
-        if ty != Type::Error {
-            self.error("E308", field.span, "unknown field on this value");
+        if ty == Type::Entity {
+            self.diagnostics.push(
+                Diagnostic::new("E308", field.span, "an entity has no fields")
+                    .help("its data is in components: `if let t = id[Transform3d] { t.scale = ...; }`"),
+            );
+        } else if ty != Type::Error {
+            let owner = self.type_label(ty).into_owned();
+            self.error("E308", field.span, format!("`{owner}` has no field `{}`", self.spelling(field)));
         }
         self.bad(span)
     }
@@ -1780,6 +1799,17 @@ impl Checker<'_, '_> {
         (self.scope.get(name.symbol)).is_some_and(|local| self.scope.counters.contains(&local))
     }
 
+    /// Whether an expression only holds number literals and loop counters.
+    fn is_scalar(&self, id: ExprId) -> bool {
+        match self.ast.expression(id).kind {
+            Expr::Number(_) => true,
+            Expr::Name(name) => self.counts(name),
+            Expr::Group(inner) | Expr::Unary { arg: inner, .. } => self.is_scalar(inner),
+            Expr::Binary { left, right, .. } => self.is_scalar(left) && self.is_scalar(right),
+            _ => false,
+        }
+    }
+
     /// Whether an expression is known to be a float before it is typed.
     fn is_float(&self, id: ExprId) -> bool {
         let float = |name: Name| matches!(self.spelling(name), "f32" | "f64");
@@ -1866,8 +1896,8 @@ impl Checker<'_, '_> {
     fn scale_argument(&mut self, span: Span, function: DeclId, arg: ExprId) -> ValueId {
         let scalar = Type::Float { bits: 32 };
         let vector = self.result(function);
-        // Only a number literal needs the scalar type as context.
-        let expected = self.contextual_number(arg).map(|_| scalar);
+        // Only numbers and counters need the scalar type as context.
+        let expected = (self.contextual_number(arg).is_some() || self.is_scalar(arg)).then_some(scalar);
         let value = self.expression(arg, expected);
         if self.get(value).ty == vector {
             return value;

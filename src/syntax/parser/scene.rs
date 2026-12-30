@@ -433,7 +433,11 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 if p.eat(Kind::On) {
                     let event = p.name()?;
-                    let binding = if p.eat(Kind::LParen) {
+                    let binding = if p.at(Kind::LParen) && p.next.kind == Kind::RParen {
+                        p.bump();
+                        p.bump();
+                        None
+                    } else if p.eat(Kind::LParen) {
                         let name = p.name()?;
                         p.require(Kind::RParen, "expected ) after the event binding")?;
                         Some(name)

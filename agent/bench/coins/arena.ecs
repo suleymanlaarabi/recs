@@ -4,7 +4,9 @@ use arcade;
 const HALF: f32 = 7;
 
 prefab Arena : Spatial {
-    World(theme: Theme.Meadow, half: Vec2 {HALF, HALF}) {}
+    Sky {}
+    FlatGround(color: #5da552) {}
+    Cube { position: {0, 0.01, 0} scale: {HALF * 2, 0.04, HALF * 2} color: #7cc86a }
 }
 // Keep a position inside the border.
 fn inside(p: Vec3, radius: f32) -> Vec3 {

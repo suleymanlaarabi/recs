@@ -739,6 +739,9 @@ static void ui_font_overlay(ui_font *font, ui_font local)
         font->language = local.language;
     if (local.direction)
         font->direction = local.direction;
+    // A large text whose lines have no height of their own must not overlap.
+    if (ui_nn(local.size) && !ui_nn(local.height))
+        font->height = fmaxf(font->height, local.size * 1.25f);
 }
 
 static void ui_paint_override(ui_node *n, ui_state state)
@@ -1238,6 +1241,9 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
                            ? ui_clamp(t, 0, width - c->margin[0], width)
                            : -1;
         ui_extent m = ui_measure(child, width, height, forced);
+        // Without a width, a box takes that of its content, up to the room it has: its text wraps.
+        if (a == 1 && forced < 0 && width >= 0 && c->automatic && !ratio && m.v[0] + c->margin[0] > width)
+            m = ui_measure(child, width, height, ui_clamp(t, 0, fmaxf(0, width - c->margin[0]), width));
         c->base = ui_nn(ui_resolve(t->item.basis, limit[a], m.v[a]));
         c->main = ui_clamp(t, a, c->base, limit[a]);
         c->cross = m.v[b];
@@ -1339,6 +1345,9 @@ static ui_extent ui_flow(ui_node *n, float width, float height, bool place)
                 measure_height = -1;
             }
             ui_extent m = ui_measure(child, width, measure_height, -1);
+            float room = width - ui_sum(0, t->space.margin) - ui_nn(ui_resolve(t->pos.left, width, 0)) - ui_nn(ui_resolve(t->pos.right, width, 0));
+            if (width >= 0 && t->widget.kind != UI_WIDGET_SELECT_POPUP && ui_size_for(t, 0, width) < 0 && !(t->dim.ratio > 0) && m.v[0] > room)
+                m = ui_measure(child, width, measure_height, ui_clamp(t, 0, fmaxf(0, room), width));
             float at[2];
             for (int j = 0; j < 2; j++) {
                 float start = ui_resolve(j ? t->pos.top : t->pos.left, limit[j], NAN);

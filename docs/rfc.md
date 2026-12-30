@@ -56,7 +56,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
   - `PI` and `TAU` (`use engine;`): `f32` constants.
   - `sin(x)`, `cos(x)`, `atan2(y, x)` (matching `f32`/`f64`, radians, `atan2` in `[-π, π]`; const-eval vs native may differ in last bits).
   - `min(a, b)`, `max(a, b)`, `abs(x)` (min signed int overflows), `clamp(x, lo, hi)` (`lo` if `x < lo`, else `hi` if `x > hi`, else `x`; NaN passes through): preserve operand type.
-  - `sqrt(x)`, `floor(x)`, `fract(x)` (`x - floor(x)`): preserve float type.
+  - `sqrt(x)`, `floor(x)`, `fract(x)` (`x - floor(x)`): preserve float type. `round(x)` is `floor(x + 0.5)`, `ceil(x)` is `-floor(-x)`, unless the program declares a function of this name.
   - `hash(u32 | entity) -> u32`: for `entity`, first fold `index ^ (gen * 0x9e3779b1)`; then xorshift 16, wrapping `* 0x7feb352d`, xorshift 15, wrapping `* 0x846ca68b`, xorshift 16.
   - `rand01(seed: u32) -> f32`: high 23 bits of `hash(seed)` * `2^-23` in `[0, 1)`.
   - `copy(x)`: independent deep copy (incl. strings). Plain aliases copy implicitly when passed/stored by value; string-owning aliases require explicit `copy`.
@@ -227,7 +227,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Pure, inferred owned comparable type (strings by content, structs by fields, floats bitwise; no borrows/cycles). Stabilizes at pub only if observed; unchanged result suppresses wakeup. Projection aliases (`&` or `e[Proj]`) always read current value (`copy(p)` snapshots).
   - `when changed x` / `when changed (a, b)`: runs once initially, then <= 1x per pass (or due deadline). Pending flags merge and persist while state guard is inactive. Compile error (`E327`) if the reaction, or any handler/hook it can trigger, may change a source: a write to the same field, adding/removing the same component or relation, despawning a source row, spawning into a scanned query, or a transition of an observed state. Entities the compiler cannot tell apart count as the same one. Never moves producers (`before`/`after` determines old vs new observation).
   - A buffer can be watched like a value: `when changed cords`, `when changed Design.added`. Any operation that may change its elements or their number notifies, a write to an element only when the value is different, and a `parallel for` that writes the buffer notifies once whatever it wrote. `when changed cords.count` runs only when the number is different. A `derive` or a `bind` can read the buffer, also through a function, and is computed again when it changes. This holds for the buffers of globals and groups; one in a component is refused (`E327`, `E325`): watch a field beside it.
-  - Per-entity system: `system S for (bindings) [when changed row[.field]]` runs per eligible row as one batch; new/re-entering rows run once; inactive rows keep invalidation.
+  - Per-entity system: `system S for (bindings) [when changed row[.field]]` runs per eligible row as one batch; new/re-entering rows run once; inactive rows keep invalidation. `for (bindings) where cond` leaves the rows where `cond` is false.
 
 ## 7. States, Time, Events, Phases & Scheduling
 
@@ -265,7 +265,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Published after structural commands & transitions. Unordered producers -> unspecified batch order.
   - `when` evaluated at publication for whole batch (captured before guards; guards run in event-decl then handler-decl order; reached guard acknowledges `changed` queries even if false; guard writes immediate, guard commands/transitions/emits publish together after all captured batches route).
   - Within batch: events run sequentially (writes visible to next event; structural/transitions/emits wait for batch end; no interleaving). Handler emits form new batches (no recursion, no event count cap).
-  - Omit the event binding with `on E { ... }` when the handler needs no payload.
+  - Omit the event binding with `on E { ... }` or `on E() { ... }` when the handler needs no payload.
   - Consumer queues share ref-counted typed batch; no consumers -> no buffer (arg effects/errors preserved). `E.subscribed` = compile-time `bool` (true if any handler exists, incl. filtered/entity-scoped).
   - **Pair filters** (first 2 fields are `entity`): `on Impact([hit,] a: CompA, b: CompB)`. Checked against published membership at `emit` (dead handles skipped). Distinct matches delivered forward then reverse (equal filters: forward only; identical handles: max once/sub). Filtered batches follow ordinary batches for guards.
   - **Entity-scoped** (event has `target: entity`): `on Hit[(hit)] { ... }` inside entity/prefab (`self` = target; prefab handlers before instance handlers; decl order; static targets compile-time match, shared templates use a private tag or a private record when capturing parameters; prefab handlers can read their own prefab parameters by value as initialized per instance, independent of later component writes; scene loop variables remain out of scope; scheduling clauses top-level only).

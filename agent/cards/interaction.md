@@ -1,4 +1,4 @@
-words: interaction, Interactable, Interact, focus, door, lever, use, open, carry, take, talk, shop
+words: interaction, Interactable, Interact, focus, door, lever, use, open, carry, take, talk
 # Acting on objects: "press E"
 
 ```ecs

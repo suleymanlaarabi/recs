@@ -1,29 +1,27 @@
-words: use ui, hud, HUD, Root, Row, Column, Text, Heading, Icon, Progress, score, display, timer, counter
+words: use ui, hud, HUD, Root, Row, Column, Text, Heading, Icon, Progress, display, timer, counter
 # HUD
 
-A HUD reads the game and never changes it: its controls emit events. Start with the panels of `arcade`. This page is for what they do not give.
+A HUD reads the game and never changes it: its controls emit events. This page is for what the panels of `arcade` do not give.
 
 ```ecs
 use ui;
-mut score: u32 = 0;
-mut energy: f32 = 80;
+mut warmth: f32 = 80;
 state Match { Playing, Over }
 mut seconds: u32 = 90;
 derive clock = "{seconds / 60}:{seconds % 60}";
 prefab Hud : Root {
     background: #00000000 padding: 20 hit: Children justify: SpaceBetween
     Row { justify: SpaceBetween
-        Row { gap: 8 align: Center Icon { name: IconName.Coins width: 28 height: 28 color: #ffd166 } Heading { value: bind "{score}" color: #ffffff } }
-        Text { value: bind clock color: #ffffff size: 22 }
+        Text { value: bind clock color: #f3e9d8 size: 22 weight: 700 }
+        Row { gap: 8 align: Center Icon { name: IconName.Flame width: 24 height: 24 color: #e76f51 } Progress { value: bind warmth max: 100 width: 220 } }
     }
-    Progress { value: bind energy max: 100 width: 220 }
-    Row { justify: Center shown: bind Match.Over Heading { value: "Space" color: #ffffff } }
+    Column { align: Center shown: bind Match.Over Text { value: "One long sentence that says what happened." color: #f3e9d8 size: 26 width: 640 } }
 }
 screen : Window { cam : Camera3d { position: {0, 2, 8} } hud : Hud {} }
 ```
 
 - A `derive` cannot read `time`: a system counts the seconds.
 - `shown: bind cond` hides an element and frees its place.
-- Icons: `Coins Clock Flame Package Pizza Hand Check X MapPin Zap Sun Moon CirclePause CirclePlay RotateCcw UserRound Lightbulb Crosshair ArrowUp`.
-- Layout: `Row Column Root` with `gap padding justify align width height position: Absolute top right bottom left`.
+- Icons: `Clock Flame Package Hand Check X MapPin Zap Sun Moon CirclePause CirclePlay RotateCcw UserRound Lightbulb Crosshair ArrowUp`.
+- Layout: `Row Column Root` with `gap padding justify align width height position: Absolute top right bottom left`. A `Text` with a `width` wraps.
 - `hit: Children` lets the mouse through a layer and keeps its buttons. `hit: None` also turns off everything inside.

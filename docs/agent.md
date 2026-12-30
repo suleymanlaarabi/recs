@@ -65,7 +65,7 @@ Other models and providers, parallel writers, plugins, MCP, vector search, fine-
 | A compile and test loop solves 54 of 56 Idris exercises against 22, with more iterations allowed ([2602.11481](https://arxiv.org/html/2602.11481)) | Precise diagnostics before long prompts |
 | Edits by function name hit the wrong duplicate in 12.7% of cases ([2609.11957](https://arxiv.org/html/2609.11957)) | Qualified addresses, ambiguity is an error |
 | Asked for one idea, a model gives the most common one. Asking for several with their probability raises diversity 1.6 to 2.1 times ([2510.01171](https://arxiv.org/html/2510.01171v2)) | Four takes with their odds, and Forge draws which one is developed |
-| Feedback from an agent that plays finds dead controls and ends that never come, which reading the code misses ([2605.28258](https://arxiv.org/html/2605.28258)) | The review plays the game before it judges |
+| Feedback from an agent that plays finds dead controls and ends that never come, which reading the code misses ([2605.28258](https://arxiv.org/html/2605.28258)) | The game is played before its next step is chosen |
 | Omissions are 56% of the problems of a GPT model building games. Executable checks agree with humans at 92.6%, a video judge at 78.4% ([2609.33678](https://arxiv.org/html/2609.33678v2)) | One scenario per requirement, written before the code, replayed without input |
 
 No study covers a small model, an unknown language and this whole design together, and parts of the papers were read as summaries. With strong models a harness mostly changes tokens, not success ([2610.04433](https://arxiv.org/html/2610.04433)). The release criteria of section 13 are therefore measured on our own benchmark.
@@ -80,7 +80,7 @@ agent/                 crate `forge`: library and binary
   src/world.rs         Program, AST, HIR and effects of a game
   src/address.rs       module.name -> declaration
   src/context.rs       Map, pack, budgets
-  src/plan.rs          Planner, richness of a design, review
+  src/plan.rs          Planner, and the director that plays the game
   src/worker.rs        Task loop, breakers, handoff
   src/gate.rs          Completion gate
   src/rules.rs         Architecture
@@ -90,8 +90,8 @@ agent/                 crate `forge`: library and binary
   src/app/             GPUI: home, conversation, side panels, design system
   fonts/               Fonts inside the binary, with their licenses
   cards/               Doc cards
-  templates/           Starting games
-  bench/               Requests and hidden scenarios
+  template/            The start of a game: a window, a camera, a light
+  bench/               Requests, hidden scenarios, the small game they change
 ```
 
 `world.rs` uses the compiler as a library without its `native` feature, as `lsp/` does. `Program` links all files with their offsets and `hir.analysis` holds every read, write and event. Native builds and runs start the `recs` binary in the sandbox.
@@ -195,15 +195,24 @@ At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/
 
 No genre has a recipe: the same fields hold a puzzle, a shop or a shooter.
 
-- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has fixed fields: promise, choice, rules that act on each other, growth, content, arc, balance, place and camera, objects drawn for this game, screens, feedback.
-- Code refuses a poor design: under ten elements of content in two families, two elements that play the same, under four screens, no growth. `tiny` skips it when the user asked for a prototype.
-- The tasks follow one order: playable core, systems, then all the content as rows of tables with the balance and the screens.
+- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has eight short fields: promise, controls, rules that act on each other, tension, path, look, signature objects, interface. Code only refuses an empty one: a quota of elements or screens makes long plans of thin content.
+- The plan of a whole game holds one task, the smallest version that is pleasant to play from its start to an end.
 - The design is in the pack of every task and stays in `design.md` of the game. Later requests read it.
-- `scenes/libs/kit` holds the rules to combine, `scenes/libs/arcade` the look. Both cards are in the prefix. Ready arenas are a page that the worker asks for, because an example in the prefix makes every game look like it.
+- `scenes/libs/kit` holds the rules to combine, `scenes/libs/arcade` the camera, the effects and the panels. `skin` gives the panels the style of the game. No library, card, prompt or start aims at a genre: what an example shows ends up in every game.
 
-### Review
+### Build, play, next step
 
-A game of two tasks or more is played before it is judged. `src/tools/film.rs` runs it with a scripted input and gives up to six pictures and the course of every public variable, state and query count. Pictures are taken at the start, just after a state changes, then regularly. The reviewer receives a run of 45 s without a player and the constants of the game, then sends several players at once: one that repeats the same option, one that plays well, one that tries every control. It has two rounds. What it finds is one more task, and a second review verifies that task.
+After each step of a whole game, a director plays it and chooses the next one, four steps at most (`STEPS`, `Planner::direct`). `src/tools/film.rs` runs the game with a scripted input and gives a few pictures and the course of every public variable, state and query count. Pictures are taken at the start, just after a state changes, then regularly. The director receives a run of 45 s without a player and the constants of the game, then sends several players at once, twice at most. It answers with repairs and one addition, or says that the game is good, which ends the work. The last step only repairs.
+
+The worker sees the game the same way: `look` plays an input for a while and gives three pictures with the course of the values.
+
+### Fewer answers
+
+An answer of the model costs more than any check, so code repairs or groups what it can.
+
+- `edit` reads `game.score` as `score`, adds a missing last `;`, ignores white space in `replace_in` and creates a module that does not exist.
+- The errors of one stage of the compiler hide those of the next one. `World::load` leaves the wrong declarations out and compiles the rest again, so all errors come in one answer.
+- `rules::idle` finds what the player never meets: an event that nothing emits or handles, a variant that nothing produces, a value that nothing reads, a declaration that nothing uses. An edit mentions it, and the gate refuses it once.
 
 ### Scenarios of earlier work
 
@@ -217,7 +226,6 @@ A task may change or delete an earlier scenario that it contradicts. A scenario 
 
 - `src/app/theme.json` holds every color, `src/app/theme.rs` the fonts, the spacing and the shared pieces. Screens take colors from the theme and use the components of GPUI Kit. A new color goes in the theme, never in a screen.
 - Palette: neutral graphite surfaces, a white main action, blue only for selection, focus and links. Green, red and yellow only mean done, failed and paused. Text in Instrument Sans, code in JetBrains Mono.
-- `previews/` holds the pictures of the templates, rendered by `recs run --screenshot`.
 - An action is an icon with its name and shortcut in a tooltip. Only the main action of a place has a text.
 - Files and folders are chosen in the dialog of the desktop.
 - `src/app/steps.rs` shows the work while it happens: the plan only in the status line, with the titles of its tasks as they arrive, then one phase for each task, with a row for each thought and each action, its result and its time. A click opens the code, the answer or the picture. Good work folds, failed work stays open. The thoughts are the reasoning summaries of the service (`summary: auto`), often only titles, and an account without them works too. `Event::Live` carries them and never goes in the journal.
@@ -227,7 +235,5 @@ A task may change or delete an earlier scenario that it contradicts. A scenario 
 
 ### Handoff
 
-- **Works** — sign-in, planner, worker, gate, review, app, player, export, `scenes/libs/arcade`, three templates.
-- **Measured with `gpt-6.1-terra`** — a whole game of two tasks and a review takes about three minutes and 110k to 150k input tokens (partly cached), 6k to 7k output. The first playable version is ready in 60 to 110 s. Before these changes: 343 s and 391k for a poorer game.
-- **Not measured with the model** — the maze template, `Track` and the new icons, added after the last runs.
+- **Works** — sign-in, planner, worker, gate, director, app, player, export, `scenes/libs/arcade`.
 - **Next** — a first `forge bench` as a reference, then one call for the plan and the work of a small request if the numbers ask for it. AppImage, license.

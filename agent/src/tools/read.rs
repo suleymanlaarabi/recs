@@ -31,6 +31,7 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
                 let source = world.module(name).map(|index| context::module_source(world, index)).unwrap_or_default();
                 if source.len() < 2_000 * BYTES { source } else { context::map_module(world, name)? }
             }
+            Err(_) if context::library(world, name).is_some() => context::library(world, name).unwrap_or_default(),
             Err(why) => match api().signature(name) {
                 Some(signature) => format!("// engine\n{signature}\n"),
                 None => {

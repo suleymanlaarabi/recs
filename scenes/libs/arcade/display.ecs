@@ -1,17 +1,18 @@
 // The numbers and the layers of a HUD
 use ui;
+use "./panels.ecs";
 
 // `Stat(icon: IconName.Coins) { value: bind "{score}" }`, in a row of the HUD.
 prefab Stat(icon: IconName) : Row {
     expose number.value as value
     expose mark.color as tint
-    background: #10142699 radius: 14 padding: 10 gap: 8 align: Center hit: None
-    mark : Icon { name: icon width: 26 height: 26 color: #ffd166 }
-    number : Heading { value: "" color: #ffffff }
+    background: bind skin.panel radius: bind skin.radius padding: 10 gap: 8 align: Center hit: None
+    mark : Icon { name: icon width: 26 height: 26 color: bind skin.accent }
+    number : Heading { value: "" color: bind skin.ink }
 }
 // Fills the window: children `HudTop`, `HudCenter`, then `HudBottom`. The mouse
 // goes through them to the scene, except on their controls.
 prefab HudLayer : Root { background: #00000000 padding: 20 gap: 12 hit: Children }
 prefab HudTop : Row { gap: 10 justify: SpaceBetween hit: Children }
 prefab HudCenter : Column { grow: 1 align: Center justify: Center hit: Children }
-prefab HudBottom : Row { gap: 10 justify: Center align: Stretch hit: Children }
+prefab HudBottom : Row { position: Absolute left: 0 right: 0 bottom: 0 gap: 10 justify: Center align: Stretch hit: Children }

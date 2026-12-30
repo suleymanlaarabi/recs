@@ -1,4 +1,4 @@
-words: state, transition, enter, exit, restart, pause, menu, victory, defeat, round, game over
+words: state, transition, enter, exit, restart, pause, menu, round, end
 # States and rounds
 
 A `state` is one value for the whole game, in `game`. Other modules call `restart()` or `finish()` of `game`; they never write `transition` themselves. Each owner resets its own data in a named `on enter` handler.
@@ -6,16 +6,16 @@ A `state` is one value for the whole game, in `game`. Other modules call `restar
 ```ecs
 state Round { Ready, Playing, Paused, Over }
 tag Piece()
-mut lives: u32 = 3;
-fn lose() { transition Round.Over; }
-on enter Round.Playing as ResetLives { lives = 3; }
+mut left: u32 = 3;
+fn close() { transition Round.Over; }
+on enter Round.Playing as ResetLeft { left = 3; }
 on exit Round.Playing as ClearPieces { for id: entity, Piece { despawn id; } }
 system TogglePause {
     if key_pressed(Key.P) {
         if Round.Playing { transition Round.Paused; } else if Round.Paused { transition Round.Playing; }
     }
 }
-system Tick when Round.Playing { if lives == 0 { lose(); } }
+system Tick when Round.Playing { if left == 0 { close(); } }
 ```
 
 - The first variant is active at the start and its `on enter` runs then.

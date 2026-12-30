@@ -21,12 +21,12 @@ fn a_request_leaves_a_trace_that_plays_again() {
     let mut change = json!({"operations": [
         {"op": "put", "module": "coins", "code": RED_DONE, "address": null, "old": null, "new": null},
         {"op": "test", "module": null, "code": TEST, "address": "red_coin", "old": null, "new": null}]});
-    change["look"] = json!({"tick": 30, "input": "5-20:Right"});
+    change["look"] = json!({"ticks": 90, "input": "5-20:Right"});
     let steps = vec![
         Say(good()),
         Call("edit", change),
         // One answer changes the game and sees it.
-        Expect("the game after tick 30"),
+        Expect("score: "),
         Call("finish", json!({"summary": "done"})),
     ];
     let script: Script = Arc::new(Mutex::new(steps.into()));
@@ -40,7 +40,7 @@ fn a_request_leaves_a_trace_that_plays_again() {
     assert_eq!(count(&lines, |line| line["call"].is_u64()), 3);
     assert_eq!(count(&lines, |line| line["span"] == "gate"), 1);
     // The runs of the threads are there too: both games are measured.
-    assert!(count(&lines, |line| line["span"] == "recs run") >= 4, "{lines:?}");
+    assert!(count(&lines, |line| line["span"] == "recs run") >= 3, "{lines:?}");
     let sent = std::fs::read_to_string(run.join("003-request.json")).unwrap();
     assert!(sent.contains(".png") && !sent.contains("base64"), "pictures are files");
     let cost = trace::cost(&lines);
@@ -77,7 +77,7 @@ fn lost_tries_count_as_network() {
 #[test]
 fn the_cases_are_valid() {
     let cases = bench::cases(&Path::new(env!("CARGO_MANIFEST_DIR")).join("bench")).unwrap();
-    assert!(cases.len() >= 5 && cases.iter().all(|case| forge::game::KINDS.contains(&&*case.template)));
+    assert!(cases.len() >= 5 && cases.iter().all(|case| case.start.as_ref().is_none_or(|start| start.is_dir())));
     let rows = [json!({"case": "a", "ok": true, "total": 4.0}), json!({"case": "a", "ok": false, "total": 8.0})];
     let table = bench::table(&rows, &rows[..1]);
     assert!(table.contains("1/2") && table.contains("4.0 > 6.0"), "{table}");

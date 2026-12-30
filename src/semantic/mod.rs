@@ -1020,7 +1020,7 @@ impl Checker<'_, '_> {
     }
 
     fn find(&self, name: Name) -> Option<DeclId> {
-        let id = self.symbols[name.symbol.index()]?;
+        let id = (*self.symbols.get(name.symbol.index())?)?;
         if self.ast.engine.is_some()
             && id.index() >= self.ast.engine_start
             && self.spelling(name).starts_with("__engine_")
@@ -1532,6 +1532,15 @@ impl Checker<'_, '_> {
                         .entry(name.symbol)
                         .or_insert_with(|| vec![first])
                         .push(id);
+                } else if let Some(first) = self.find(name)
+                    && self.ast.engine.is_some()
+                    && first.index() < self.ast.engine_start
+                    && id.index() >= self.ast.engine_start
+                {
+                    // The engine keeps its name, so only the other one is wrong.
+                    let taken = decl_name(ast.declaration(first).kind).unwrap().span;
+                    self.error("E301", taken, format!("`{builtin}` is a name of the engine: choose another one"));
+                    self.symbols[name.symbol.index()] = Some(id);
                 } else if let Some(first) = self.find(name) {
                     self.duplicate(
                         name.span,
@@ -1848,15 +1857,12 @@ impl Checker<'_, '_> {
 
     fn require(&mut self, span: Span, actual: Type, expected: Type) {
         if actual != expected && actual != Type::Error && expected != Type::Error {
-            self.error(
-                "E305",
-                span,
-                format!(
-                    "expected {}, got {}",
-                    self.type_label(expected),
-                    self.type_label(actual)
-                ),
-            );
+            let (wanted, given) = (self.type_label(expected), self.type_label(actual));
+            let mut found = Diagnostic::new("E305", span, format!("expected {wanted}, got {given}"));
+            if wanted == "Color" && given == "UiPaint" {
+                found = found.help("a mesh is opaque: write `#rrggbb`, without the two digits of alpha");
+            }
+            self.diagnostics.push(found);
         }
     }
 

@@ -3,7 +3,7 @@
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
 use crate::model::{Choice, Ear, Effort, Failure, Live, Model, Usage};
-use crate::plan::{Plan, Planner, Task};
+use crate::plan::{Plan, Planner, STEPS, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
 use crate::trace;
@@ -20,8 +20,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 const ATTEMPTS: usize = 3;
 /// From this many tasks, the user reads the plan first.
 const LONG: usize = 5;
-/// The game is played after its tasks, then after the corrections.
-const REVIEWS: usize = 2;
 
 /// An object that the user clicked in the running game.
 #[derive(Clone, Default)]
@@ -241,6 +239,7 @@ struct Judge<'a> {
     stop: &'a AtomicBool,
     usage: Usage,
     images: HashMap<String, usize>,
+    idle: bool,
     out: &'a mut Out,
     inbox: &'a Receiver<Command>,
     queue: &'a mut VecDeque<Command>,
@@ -256,7 +255,7 @@ impl Referee for Judge<'_> {
             let (out, inbox, queue, alone) = (&mut *self.out, self.inbox, &mut *self.queue, self.alone);
             let mut gate = Gate {
                 sandbox: self.sandbox, draft: self.draft, task, allowed: self.allowed, stop: self.stop,
-                usage: &mut self.usage, images: &mut self.images,
+                usage: &mut self.usage, images: &mut self.images, idle: &mut self.idle,
                 ask: &mut |sentence, png| {
                     if alone {
                         return false;
@@ -297,8 +296,6 @@ struct Work {
     plan: Plan,
     index: usize,
     split: bool,
-    /// Times the whole game was looked at.
-    reviewed: usize,
 }
 
 enum Outcome {
@@ -368,7 +365,7 @@ impl Desk {
     }
 
     fn save(&self, work: &Work) {
-        let state = json!({"request": work.request, "plan": work.plan.json(), "index": work.index, "split": work.split, "reviewed": work.reviewed});
+        let state = json!({"request": work.request, "plan": work.plan.json(), "index": work.index, "split": work.split});
         let _ = draft::write(&self.file(), state.to_string().as_bytes());
     }
 
@@ -379,7 +376,6 @@ impl Desk {
             plan: Plan::read(&state["plan"]),
             index: state["index"].as_u64()? as usize,
             split: state["split"] == true,
-            reviewed: state["reviewed"].as_u64().unwrap_or(0) as usize,
         })
     }
 
@@ -496,7 +492,7 @@ impl Desk {
             })?;
             self.out.event(Event::Plan { plan: plan.clone(), waiting: false });
         }
-        self.work(model, Work { request: text.into(), plan, index: 0, split: false, reviewed: 0 }, None)
+        self.work(model, Work { request: text.into(), plan, index: 0, split: false }, None)
     }
 
     fn start(&self) -> Result<Draft, Failure> {
@@ -520,18 +516,15 @@ impl Desk {
         let mut talk = None;
         loop {
             if work.index == work.plan.tasks.len() {
-                // A game made in several tasks is judged once as a whole.
-                if work.reviewed == REVIEWS || work.index < 2 {
+                // A whole game is played after each step, and the run decides of the next one.
+                if !work.plan.whole() || work.index >= STEPS {
                     break;
                 }
-                work.reviewed += 1;
                 self.out.event(Event::Status("reviewing".into()));
                 let draft = self.start()?;
-                let design = work.plan.tasks[0].design.clone();
-                let corrected = if work.reviewed > 1 { work.plan.tasks[work.index - 1].goal.clone() } else { String::new() };
                 let out = &mut self.out;
                 let mut planner = Planner { model: &mut *model, sandbox: &self.sandbox, draft: &draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
-                let found = planner.review(&work.request, &design, &corrected)?;
+                let found = planner.direct(&work.request, &work.plan.tasks, STEPS - work.index)?;
                 let _ = draft.close();
                 let Some(task) = found else { break };
                 work.plan.tasks.push(task);
@@ -581,7 +574,7 @@ impl Desk {
                             questions: Vec::new(),
                             reply: next.reply,
                         },
-                        request: work.request, index: 0, split: true, reviewed: work.reviewed,
+                        request: work.request, index: 0, split: true,
                     };
                     self.skipped.clear();
                     self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
@@ -632,7 +625,7 @@ impl Desk {
             let journal = self.out.journal.as_ref().and_then(|file| file.try_clone().ok());
             let voice = self.out.voice();
             let mut judge = Judge {
-                sandbox: &self.sandbox, draft, allowed: &allowed, stop: &stop, usage: Usage::default(), images: HashMap::new(),
+                sandbox: &self.sandbox, draft, allowed: &allowed, stop: &stop, usage: Usage::default(), images: HashMap::new(), idle: false,
                 out: &mut self.out, inbox: &self.inbox, queue: &mut self.queue, alone: self.alone, conflict: None,
             };
             let mut attempt = Attempt {

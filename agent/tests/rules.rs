@@ -27,11 +27,9 @@ fn rules(name: &str, main: &str, coins: &str, hud: &str) -> Vec<String> {
 #[test]
 fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
     let long = format!("fn long() {{ {} }}\n", "score += 1;\n".repeat(70));
-    let big = format!("// {}\n", "x".repeat(13_000));
     std::thread::scope(|scope| {
         for (name, main, coins, hud, expected) in [
             ("clean", "", "", "system Beep { emit Lost(); }\n", None),
-            ("big", "", &*big, "", Some("R1 coins")),
             ("long", "", &*long, "", Some("R1 coins.long")),
             ("phase", "phase Late after Update\n", "system Tick in Late { score += 1; }\n", "", None),
             ("hud", "", "", "system Cheat { score += 1; }\n", Some("R4 hud.Cheat coins.score")),

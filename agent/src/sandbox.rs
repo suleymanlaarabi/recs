@@ -37,13 +37,14 @@ pub struct Run<'a> {
     pub window: Option<&'a Path>,
 }
 
-/// In the repository, the release build comes first: a debug compiler is slow.
+/// In the repository, the last build of the compiler, whatever its profile.
 fn find(name: &str) -> Option<PathBuf> {
-    let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
-    let beside = folder.into_iter().flat_map(|folder| [folder.with_file_name("release").join(name), folder.join(name)]);
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut beside: Vec<_> = exe.ancestors().skip(1).flat_map(|folder| [folder.join(name), folder.join("release").join(name), folder.join("debug").join(name)]).filter(|path| path.is_file()).collect();
+    beside.sort_by_key(|path| std::cmp::Reverse(path.metadata().and_then(|file| file.modified()).ok()));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let on_path = std::env::split_paths(&path).map(|folder| folder.join(name));
-    beside.chain(on_path).find(|path| path.is_file())
+    beside.into_iter().chain(on_path).find(|path| path.is_file())
 }
 
 impl Sandbox {

@@ -2,7 +2,8 @@
 //! computes the new texts. A refusal changes nothing.
 use crate::items::{Item, Kind, scan};
 use crate::world::{ENTRY, World};
-use recs::source::Program;
+use recs::source::{FileId, Program, Source};
+use recs::syntax::{TokenKind, tokens};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -70,11 +71,11 @@ pub fn identifier(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// `new` lists the modules that the plan may create.
-pub fn apply(world: &World, operations: &[Value], new: &BTreeSet<String>) -> Result<Change, String> {
+pub fn apply(world: &World, operations: &[Value]) -> Result<Change, String> {
     if operations.is_empty() {
         return Err("no operation was given".into());
     }
+    let operations = &plain(world, operations);
     let mut texts = Texts { world, new: BTreeMap::new(), known: RefCell::default() };
     let mut change = Change::default();
     // Deletions first: a declaration can move to another module in one call.
@@ -90,7 +91,7 @@ pub fn apply(world: &World, operations: &[Value], new: &BTreeSet<String>) -> Res
             "put" => field(operation, "module").or_else(|why| {
                 // The address of a declaration names its module too.
                 operation["address"].as_str().and_then(|address| address.split('.').next()).filter(|name| !name.is_empty()).ok_or(why)
-            }).and_then(|module| put(&mut texts, module, field(operation, "code")?, new, &mut change)),
+            }).and_then(|module| put(&mut texts, module, field(operation, "code")?, &mut change)),
             "replace_in" => field(operation, "address").and_then(|address| {
                 replace_in(&mut texts, address, field(operation, "old")?, operation["new"].as_str().unwrap_or(""), &mut change)
             }),
@@ -113,6 +114,71 @@ pub fn apply(world: &World, operations: &[Value], new: &BTreeSet<String>) -> Res
         }
     }
     Ok(change)
+}
+
+/// Code as RECS reads it: one namespace, so `game.score` is `score`, and a value
+/// ends with `;`. A model often writes both, and neither is worth another answer.
+fn plain(world: &World, operations: &[Value]) -> Vec<Value> {
+    let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, module) in world.own() {
+        names.insert(module.name.clone(), world.decls[module.items.clone()].iter().map(|decl| decl.item.name.clone()).collect());
+    }
+    for operation in operations.iter().filter(|operation| operation["op"] == "put") {
+        let (Some(module), Some(code)) = (operation["module"].as_str(), operation["code"].as_str()) else { continue };
+        names.entry(module.into()).or_default().extend(scan(&ended(code)).unwrap_or_default().into_iter().map(|item| item.name));
+    }
+    // `board.size` stays when an entity or a variable is named `board`.
+    let all: BTreeSet<_> = names.values().flatten().cloned().collect();
+    names.retain(|module, _| !all.contains(module));
+    operations.iter().map(|operation| {
+        let mut operation = operation.clone();
+        if operation["op"] == "put" && let Some(code) = operation["code"].as_str() {
+            operation["code"] = Value::from(bare(&ended(code), &names));
+        }
+        if operation["op"] == "replace_in" && let Some(code) = operation["new"].as_str() {
+            operation["new"] = Value::from(bare(code, &names));
+        }
+        operation
+    }).collect()
+}
+
+fn ended(code: &str) -> String {
+    let text = code.trim_end();
+    let missing = scan(text).is_err() && !text.ends_with([';', '}']) && scan(&format!("{text};")).is_ok();
+    if missing { format!("{text};") } else { code.into() }
+}
+
+fn bare(code: &str, names: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let Ok(source) = Source::new(FileId(0), "", code) else { return code.into() };
+    let tokens = tokens(&source);
+    let word = |i: usize| code.get(tokens[i].start as usize..tokens[i].end as usize).unwrap_or("");
+    let mut out = code.to_owned();
+    for i in (0..tokens.len().saturating_sub(2)).rev() {
+        let path = tokens[i].kind == TokenKind::Name && tokens[i + 1].kind == TokenKind::Dot && (i == 0 || tokens[i - 1].kind != TokenKind::Dot);
+        // `let board = ...` hides the module.
+        let local = |name: &str| [format!("let {name}"), format!("mut {name}"), format!("{name}:")].iter().any(|text| code.contains(&**text));
+        if path && names.get(word(i)).is_some_and(|names| names.contains(word(i + 2))) && !local(word(i)) {
+            out.replace_range(tokens[i].start as usize..tokens[i + 2].start as usize, "");
+        }
+    }
+    out
+}
+
+/// Where `old` is, whatever the white space between its words.
+fn places(code: &str, old: &str) -> Vec<std::ops::Range<usize>> {
+    let exact: Vec<_> = code.match_indices(old).map(|(at, text)| at..at + text.len()).collect();
+    let words: Vec<_> = old.split_whitespace().collect();
+    if !exact.is_empty() || words.is_empty() {
+        return exact;
+    }
+    code.match_indices(words[0]).filter_map(|(start, _)| {
+        let mut at = start;
+        for word in &words {
+            at += code[at..].len() - code[at..].trim_start().len();
+            at += code[at..].starts_with(word).then_some(word.len())?;
+        }
+        Some(start..at)
+    }).collect()
 }
 
 fn field<'a>(operation: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -182,29 +248,31 @@ fn replace_in(texts: &mut Texts, address: &str, old: &str, new: &str, change: &m
     let text = texts.text(&module).unwrap_or("");
     let range = item.whole();
     let code = &text[range.clone()];
-    match code.matches(old).count() {
+    let found = places(code, old);
+    match found.len() {
         1 => {}
-        0 => return Err(format!("`old` is not in `{address}`: copy it from `view`, spaces included")),
+        0 => return Err(format!("`old` is not in `{address}`: copy it from `view`")),
         n => return Err(format!("`old` is {n} times in `{address}`: take a longer piece")),
     }
-    let next = code.replacen(old, new, 1);
+    let mut next = code.to_owned();
+    next.replace_range(found[0].clone(), new);
     let found = scan(&next).map_err(|(at, why)| format!("after the change, line {} of `{address}`: {why}", line(&next, at)))?;
-    if found.len() != 1 {
-        return Err(format!("the change would split `{address}`: use put for whole declarations"));
+    if found.is_empty() {
+        return Err(format!("nothing would be left of `{address}`: use delete"));
+    }
+    let same = |other: &&Item| other.name == item.name;
+    for new in found.iter().filter(|new| !same(new) && found.len() > 1) {
+        check_new(texts, &module, new, &next)?;
     }
     texts.splice(&module, range, &next);
-    change.put.push(format!("{module}.{}", found[0].name));
+    change.put.extend(found.iter().map(|item| format!("{module}.{}", item.name)));
     Ok(())
 }
 
-fn put(texts: &mut Texts, module: &str, code: &str, new: &BTreeSet<String>, change: &mut Change) -> Result<(), String> {
+fn put(texts: &mut Texts, module: &str, code: &str, change: &mut Change) -> Result<(), String> {
     if !texts.modules().contains(module) {
         if !identifier(module) {
             return Err(format!("`{module}` is not a module name: use a word such as `combat`"));
-        }
-        if !new.contains(module) {
-            let known: Vec<_> = texts.modules().into_iter().collect();
-            return Err(format!("there is no module `{module}` and the plan does not create it. Modules: {}", known.join(", ")));
         }
         texts.new.insert(module.into(), String::new());
     }

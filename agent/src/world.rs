@@ -65,7 +65,7 @@ impl World {
             complete: false,
             names: HashMap::new(),
         };
-        let program = match Program::load(root.join(ENTRY)) {
+        let mut program = match Program::load(root.join(ENTRY)) {
             Ok(program) => program,
             Err(message) => {
                 out.errors.push(json!({"code": "E003", "message": message.trim_end()}));
@@ -95,9 +95,53 @@ impl World {
                 if let Value::Array(errors) = diagnostics_json(&source, &found) {
                     out.errors = errors;
                 }
+                out.deeper(&mut program, &starts);
             }
         }
         out
+    }
+
+    /// The errors of one stage of the compiler hide those of the next one. Leave
+    /// the wrong declarations out and compile the rest, so that every error is
+    /// repaired in one edit.
+    fn deeper(&mut self, program: &mut Program, starts: &[usize]) {
+        let mut gone = BTreeSet::new();
+        let mut fresh = self.errors.clone();
+        for _ in 0..5 {
+            let before = gone.len();
+            for error in &fresh {
+                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else { continue };
+                let decl = &self.decls[id];
+                let start = starts[decl.module];
+                program.blank(start + decl.item.span.start..start + decl.item.span.end);
+                gone.insert(id);
+            }
+            if gone.len() == before {
+                return;
+            }
+            let source = program.source(FILE);
+            let Err(found) = recs::lower_compact(&source) else { return };
+            let Value::Array(found) = diagnostics_json(&source, &found) else { return };
+            fresh = found;
+            for error in &fresh {
+                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else { continue };
+                // What speaks of a declaration that was left out is no error.
+                let text = format!("{} {}", error["message"], error["at"]["text"]);
+                let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+                let echo = words.any(|word| gone.iter().any(|&other| other != id && self.decls[other].item.name == word));
+                if !echo {
+                    self.errors.push(error.clone());
+                }
+            }
+        }
+    }
+
+    /// The declaration of the game at the place of a diagnostic.
+    pub fn at(&self, at: &Value) -> Option<usize> {
+        let file = Path::new(at["file"].as_str()?).file_stem()?.to_string_lossy();
+        let start = at["start"].as_u64()? as usize;
+        let module = &self.modules[self.module(&file)?];
+        module.items.clone().find(|&id| self.decls[id].item.span.contains(&start))
     }
 
     /// Without a linked program, the files next to the entry still have text.

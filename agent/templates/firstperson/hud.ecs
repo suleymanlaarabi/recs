@@ -1,8 +1,0 @@
-// Gems found and the end of the round. Reads the game, never changes it
-use ui;
-use arcade;
-
-prefab Hud : HudLayer {
-    HudTop { Stat(icon: IconName.Gem) { value: bind "{found}/{COUNT}" } }
-}
-prefab EndScreen : Screen { title: "All found" detail: "Space" shown: bind Game.Over }

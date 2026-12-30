@@ -1,18 +1,18 @@
-words: list, table, order by, ranking, leaderboard, inventory, UiRowSource, rows, Party, shop
+words: list, table, order by, ranking, leaderboard, inventory, UiRowSource, rows
 # Live lists in the UI
 
 ```ecs
 use ui;
-struct Hero(name: string, level: u32 = 1)
-query Heroes(id: entity, h: Hero)
-event Raise(hero: entity)
-ana { Hero: {"Ana"} }
-bo { Hero: {"Bo", 3} }
+struct Guest(name: string, level: u32 = 1)
+query Guests(id: entity, h: Guest)
+event Raise(guest: entity)
+ana { Guest: {"Ana"} }
+bo { Guest: {"Bo", 3} }
 screen : Window {
     cam : Camera3d { position: {0, 2, 8} }
     hud : Root { background: #00000000 padding: 20
         Column { gap: 6 width: 260
-            for id, h in Heroes order by h.name {
+            for id, h in Guests order by h.name {
                 Row { gap: 8 align: Center
                     Text { value: bind h.name grow: 1 color: #ffffff }
                     Text { value: bind "{h.level}" color: #ffffff }
@@ -22,7 +22,7 @@ screen : Window {
         }
     }
 }
-on Raise(e) as LevelUp { if let h = e.hero[Hero] { h.level += 1; } }
+on Raise(e) as LevelUp { if let h = e.guest[Guest] { h.level += 1; } }
 ```
 
 - One root per row. The list follows spawns, despawns and changes of the ordered field.

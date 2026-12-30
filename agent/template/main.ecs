@@ -1,0 +1,9 @@
+// Window, camera and light. The place is still empty
+use arcade;
+use "./game.ecs";
+
+screen : Window {
+    title: "New game" size: {1280, 720} clear: #c9d2db
+    camera : Camera3d { position: {0, 6, 10} look_at: {0, 0, 0} AudioListener }
+}
+sky : Sky(haze: #c9d2db) {}

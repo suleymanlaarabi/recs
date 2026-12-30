@@ -1,5 +1,5 @@
 {
-  "template": "topview",
+  "start": "coins",
   "request": "Combien de pièces faut-il ramasser pour gagner ?",
   "work": false,
   "tests": {}

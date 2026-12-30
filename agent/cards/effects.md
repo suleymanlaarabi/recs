@@ -1,4 +1,4 @@
-words: tween, animation, play, particles, ParticleEmitter, Trail, burst, SpawnParticleBurst, smoke, fire, explosion, flash, shake, feedback, juice
+words: tween, animation, play, particles, ParticleEmitter, Trail, burst, SpawnParticleBurst, smoke, fire, flash, shake, feedback, juice
 # Answers to an action: tweens and particles
 
 Every action gets a visible answer from the object itself, in under 100 ms.

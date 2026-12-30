@@ -3,10 +3,10 @@ words: phase, every, after, before, order, delay, timer, cooldown, interval, per
 
 ```ecs
 phase Sim every 16ms after Update
-struct Gun(cooldown: duration = 250ms, ready_at: duration = 0ns)
+struct Horn(cooldown: duration = 250ms, ready_at: duration = 0ns)
 struct Life(left: duration)
-tag Shooter()
-system Fire for (g: Gun, t: Transform3d, Shooter) {
+tag Loud()
+system Blow for (g: Horn, t: Transform3d, Loud) {
     if key_down(Key.Space) && time.elapsed >= g.ready_at {
         g.ready_at = time.elapsed + g.cooldown;
         spawn Sphere { position: t.position scale: 0.2 Life: {1500ms} };
@@ -15,7 +15,7 @@ system Fire for (g: Gun, t: Transform3d, Shooter) {
 system Expire in Sim for (id: entity, l: Life) {
     if l.left <= time.step { despawn id; } else { l.left -= time.step; }
 }
-system Drop every 2s after Fire { spawn Cube { position: {0, 5, 0} Life: {3s} }; }
+system Drop every 2s after Blow { spawn Cube { position: {0, 5, 0} Life: {3s} }; }
 ```
 
 - Clause order is fixed: `system Name in Phase for (...) every D when Cond after X before Y`.

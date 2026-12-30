@@ -200,6 +200,15 @@ pub fn map_module(world: &World, name: &str) -> Result<String, String> {
     Ok(limit(module(world, index, 0), MAP, "view with exact names"))
 }
 
+/// The interface of a file of a library in use: `kit.move`, or `panels`.
+pub fn library(world: &World, name: &str) -> Option<String> {
+    let (folder, file) = name.rsplit_once('.').map_or((None, name), |(folder, file)| (Some(folder), file));
+    let index = world.modules.iter().position(|module| {
+        !module.own && module.name == file && folder.is_none_or(|folder| module.path.parent().is_some_and(|parent| parent.ends_with(folder)))
+    })?;
+    Some(limit(module(world, index, 0), MAP, "view with exact names"))
+}
+
 pub fn libraries(world: &World) -> Vec<String> {
     let mut out = BTreeSet::new();
     for module in world.modules.iter().filter(|module| !module.own) {

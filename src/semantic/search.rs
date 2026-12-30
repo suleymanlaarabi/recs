@@ -448,7 +448,8 @@ impl Checker<'_, '_> {
     /// The terms of a search. Those of a named query keep its names.
     fn search_terms(&mut self, search: &Search) -> Option<Vec<QueryTerm>> {
         let Some(name) = search.query else {
-            return Some(self.ast.terms(search.terms).to_vec());
+            let terms = self.ast.terms(search.terms).iter();
+            return Some(terms.map(|&term| self.plain_term(term)).collect());
         };
         let id = self.expect_decl(name, "a named query", |kind| {
             matches!(kind, Decl::Query { .. })
@@ -456,7 +457,18 @@ impl Checker<'_, '_> {
         let Decl::Query { terms, .. } = self.ast.declaration(id).kind else {
             unreachable!()
         };
-        Some(self.ast.terms(terms).to_vec())
+        let terms = self.ast.terms(terms).iter();
+        Some(terms.map(|&term| self.plain_term(term)).collect())
+    }
+
+    /// `b: Brood` on a tag is the tag alone: there is nothing to bind.
+    pub(super) fn plain_term(&self, term: QueryTerm) -> QueryTerm {
+        let tag = matches!(term.selector, Selector::Name(name)
+            if self.find(name).is_some_and(|id| matches!(self.ast.declaration(id).kind, Decl::Tag { .. })));
+        QueryTerm {
+            binding: term.binding.filter(|_| !tag),
+            ..term
+        }
     }
 
     /// The searches of a statement that always run, in source order. They run

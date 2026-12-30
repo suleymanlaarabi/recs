@@ -1,5 +1,5 @@
 {
-  "template": "topview",
+  "start": "coins",
   "request": "Ajoute un ennemi qui poursuit le joueur et met fin à la partie s'il le touche",
   "tests": {
     "waiting_is_deadly": ["scenario \"The enemy reaches a player who waits\"", "requirement \"The enemy chases the player\"", "step 16ms", "at 1500 expect Game.Over", "end 1500"],

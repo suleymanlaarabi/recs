@@ -28,6 +28,12 @@ impl Program {
         }
     }
 
+    /// Leaves a part of the text out, without moving the rest.
+    pub fn blank(&mut self, range: std::ops::Range<usize>) {
+        let kept: String = self.text[range.clone()].bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }).collect();
+        self.text.replace_range(range, &kept);
+    }
+
     /// Adds generated declarations after the linked files.
     pub(crate) fn append(&mut self, part: &str) {
         self.text.push('\n');

@@ -1,5 +1,4 @@
 {
-  "template": "topview",
   "request": "Fais un jeu de zombies complet dans une arène",
   "tests": {
     "waiting_is_deadly": ["scenario \"A player who waits loses\"", "requirement \"The zombies are a danger\"", "step 16ms", "at 3750 expect Game.Over", "end 3750"]

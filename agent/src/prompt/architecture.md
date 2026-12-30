@@ -6,20 +6,20 @@
 - What exists is an entity, even a tile, a slot or an order. A fixed object of many parts is a `mesh`. A behavior is one small component and one system for all.
 - "Belongs to, targets, stands on, comes after" is a relation: `(On, tile)`, read with `for id: entity, (On, = tile)`. No global list of entities, no `Buffer` passed to a function, no loop over all pairs.
 - A state that ends is a component that leaves, `id.add(Slowed, {0.5}) for 2s;`, or a `machine`. Every so often is `every 500ms`. What happened is an event. No flag or clock by hand.
-- A system that reads what another one writes in the same phase says `after` or `before`. A handler has a name: `on Hit(h) as TakeDamage { ... }`. 
-- `use` and `private` are managed for you: never write them.
+- A system that reads what another one writes in the same phase says `after` or `before`. A handler has a name: `on Opened(o) as RingBell { ... }`. 
+- `use` and `private` are managed for you: never write them. All names share one space: write `score`, never `game.score`.
 - The user tunes every `const` without you. One that changes how the game feels has a comment just above it: its name for the user, two to five words in the language of the request, nothing else. In the `struct` of a table and the `enum` of its rows, one name per line with the same kind of comment after it. Full words, `Swift` and never `R`. A number that others give is computed, never written.
 - A table names its fields, and adding a row is enough to add an element:
 ```ecs
-struct Tool(
-    cost: u32 = 5, // Prix
-    reach: f32 = 4, // Portée
+struct Spec(
+    size: f32 = 1, // Size
+    pace: f32 = 4, // Pace
 )
 enum Kind {
-    Needle, // Aiguille
-    Mortar, // Mortier
+    First, // Name shown to the user
+    Second, // Name shown to the user
 }
-// Outils
-const TOOLS: [Tool; Kind] = [Tool {cost: 5, reach: 3.8}, Tool {cost: 7, reach: 4.6}];
+// What this table holds
+const SPECS: [Spec; Kind] = [Spec {size: 1, pace: 3.8}, Spec {size: 2, pace: 2.6}];
 ```
 - An object of the scene answers with movement, light or particles. The HUD holds what the player needs to decide, grouped by corner, short words, an icon with each value. Its controls emit events.

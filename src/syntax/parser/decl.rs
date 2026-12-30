@@ -184,7 +184,20 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::System => {
                 let name = self.name()?;
                 let schedule = self.schedule(ScheduleContext::System)?;
-                let body = self.block()?;
+                let guard = self.row_guard.take();
+                let mut body = self.block()?;
+                if let Some(guard) = guard {
+                    // `for (...) where cond` leaves the row when it is false.
+                    let span = self.ast.expression(guard).span;
+                    let not = self.node(span, Expr::Unary { op: Unary::Not, arg: guard });
+                    let leave = self.bind_block(span, vec![Stmt::Return(None)]);
+                    let test = Stmt::If {
+                        condition: Condition::Value(not),
+                        body: leave,
+                        alternative: None,
+                    };
+                    body = self.bind_block(span, vec![test, Stmt::Block(body)]);
+                }
                 Ok(Decl::System {
                     name,
                     schedule,
@@ -555,7 +568,11 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let event = self.name()?;
-                let (binding, filters) = if self.eat(Kind::LParen) {
+                let (binding, filters) = if self.at(Kind::LParen) && self.next.kind == Kind::RParen {
+                    self.bump();
+                    self.bump();
+                    (self.fresh(event.span), List::default())
+                } else if self.eat(Kind::LParen) {
                     let first = self.name()?;
                     let (binding, filters) = if self.at(Kind::Colon) || self.at(Kind::Comma) {
                         let (binding, left) = if self.eat(Kind::Comma) {
@@ -669,6 +686,12 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         if matches!(context, ScheduleContext::System) && self.eat(Kind::For) {
             schedule.query = Some(self.query_terms()?);
+            if self.word("where") {
+                self.bump();
+                let condition = self.header_expr(false)?;
+                let span = self.ast.expression(condition).span;
+                self.row_guard = Some(self.node(span, Expr::Group(condition)));
+            }
         }
         if matches!(context, ScheduleContext::System | ScheduleContext::Phase)
             && self.eat(Kind::Every)

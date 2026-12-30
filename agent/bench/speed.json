@@ -1,5 +1,5 @@
 {
-  "template": "topview",
+  "start": "coins",
   "request": "Le joueur doit aller deux fois plus vite",
   "tests": {
     "twice_as_fast": ["scenario \"The player is twice as fast\"", "requirement \"12 metres per second\"", "step 16ms", "input 5-29:Right", "at 40 expect any for t: Transform3d, Player where t.position.x > 4 && t.position.x < 6", "end 40"]

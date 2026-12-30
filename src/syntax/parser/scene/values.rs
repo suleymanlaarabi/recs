@@ -392,7 +392,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 value: rotation,
             });
         }
-        for (component, fields) in records {
+        for (component, mut fields) in records {
+            // `UiControl: {role: Button} hit: SelfOnly`: one record has both.
+            let written = result.iter().position(|entry| {
+                matches!(entry.key, WorldKey::Component(name) if name.symbol == component.symbol)
+                    && entry.value.is_some_and(|value| {
+                        matches!(self.ast.expression(value).kind, Expr::Record { fields, .. }
+                            if self.ast.values(fields).iter().all(|field| field.name.is_some()))
+                    })
+            });
+            if let Some(index) = written
+                && let Some(value) = result.remove(index).value
+                && let Expr::Record { fields: first, .. } = self.ast.expression(value).kind
+            {
+                fields.splice(0..0, self.ast.values(first).iter().copied());
+            }
             let fields = self.ast.values.store(fields);
             let value = self.node(
                 component.span,

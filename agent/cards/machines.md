@@ -1,4 +1,4 @@
-words: machine, trip, stage, waiting, behaviour, behavior, customer, steps
+words: machine, trip, stage, waiting, behaviour, behavior, steps
 # What one entity is doing: `machine`
 
 A `machine` is a state of one entity, with data for each stage. Use it instead of an enum with timers and handles.

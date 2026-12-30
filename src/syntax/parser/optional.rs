@@ -173,6 +173,40 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// `round(x)` is `floor(x + 0.5)` and `ceil(x)` is `-floor(-x)`, unless the
+    /// program has a function of this name.
+    pub(super) fn expand_rounding(&mut self) {
+        for (text, up) in [("round", false), ("ceil", true)] {
+            let Some(&symbol) = self.symbols.get(text) else { continue };
+            let taken = self.ast.declarations.iter().any(
+                |node| matches!(node.kind, Decl::Function { name, .. } if name.symbol == symbol),
+            );
+            for index in 0..self.ast.expressions.len() {
+                let Node { span, kind: Expr::Call { callee, args } } = self.ast.expressions[index] else {
+                    continue;
+                };
+                let named = matches!(self.ast.expression(callee).kind, Expr::Name(name) if name.symbol == symbol);
+                let &[value] = self.ast.args(args) else { continue };
+                if taken || !named {
+                    continue;
+                }
+                let value = self.node(span, Expr::Group(value));
+                self.ast.expressions[index].kind = if up {
+                    let below = self.node(span, Expr::Unary { op: Unary::Negate, arg: value });
+                    let arg = self.call_scene(span, "floor", vec![below]);
+                    Expr::Unary { op: Unary::Negate, arg }
+                } else {
+                    let two = self.node(span, Expr::Number(Number::Generated(2)));
+                    let one = self.node(span, Expr::Number(Number::Generated(1)));
+                    let half = self.node(span, Expr::Binary { op: Binary::Divide, left: one, right: two });
+                    let sum = self.node(span, Expr::Binary { op: Binary::Add, left: value, right: half });
+                    let floor = self.call_scene(span, "floor", vec![sum]);
+                    self.ast.expression(floor).kind
+                };
+            }
+        }
+    }
+
     /// Declare the functions, once every struct is known.
     pub(super) fn expand_optional(&mut self) {
         for reader in std::mem::take(&mut self.readers) {

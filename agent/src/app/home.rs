@@ -1,7 +1,6 @@
 //! The first screen: a new game beside the recent ones.
 use super::theme::{self, IconName};
 use super::{App, Lang, Recent, choose};
-use crate::game::KINDS;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -10,9 +9,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Div, Image, ImageFormat, ObjectFit, Pixels, Role, Subscription, Window, div, img, px};
+use gpui_kit::{Context, Entity, Div, ObjectFit, Pixels, Role, Subscription, Window, div, img, px};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// The width of the page.
 const PAGE: f32 = 1040.0;
@@ -20,10 +18,7 @@ const PAGE: f32 = 1040.0;
 pub struct Home {
     name: Entity<InputState>,
     wish: Entity<TextareaState>,
-    template: usize,
     place: PathBuf,
-    /// What the templates look like, in the order of `KINDS`.
-    previews: [Option<Arc<Image>>; 3],
     _name: Subscription,
 }
 
@@ -36,9 +31,7 @@ impl Home {
             InputEvent::PressEnter { .. } => app.create(window, cx),
             _ => {}
         });
-        let preview = |png: &[u8]| Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())));
-        let previews = [preview(include_bytes!("../../previews/topview.png")), preview(include_bytes!("../../previews/firstperson.png")), None];
-        Self { previews, name, wish, template: 0, place: user_folder().join("Games"), _name: events }
+        Self { name, wish, place: user_folder().join("Games"), _name: events }
     }
 }
 
@@ -66,7 +59,7 @@ impl App {
             return;
         }
         let path = self.home.place.join(folder(&title));
-        if let Err(why) = crate::game::create(&path, KINDS[self.home.template], &title) {
+        if let Err(why) = crate::game::create(&path, &title) {
             return self.fail(why, window, cx);
         }
         let wish = self.home.wish.read(cx).value().trim().to_owned();
@@ -90,35 +83,6 @@ impl App {
         let title = self.home.name.read(cx).value().trim().to_owned();
         let path = self.home.place.join(folder(&title));
         let ready = !title.is_empty() && self.opening.is_none();
-        let kinds = [
-            (lang.t("Top view", "Vue de dessus"), lang.t("An arena, coins, a score", "Une arène, des pièces, un score")),
-            (lang.t("First person", "1re personne"), lang.t("A room to explore, gems to find", "Une salle à explorer, des gemmes")),
-            (lang.t("Empty", "Vide"), lang.t("A window and a player", "Une fenêtre et un joueur")),
-        ];
-        let kinds = kinds.into_iter().enumerate().map(|(index, (name, what))| {
-            let on = self.home.template == index;
-            let view = match &self.home.previews[index] {
-                Some(image) => frame(cx).h(px(168.0)).child(img(image.clone()).size_full().rounded_t(inner(cx)).object_fit(ObjectFit::Cover)),
-                None => frame(cx).h(px(168.0)).child(Icon::new(IconName::SquareDashed).size(px(28.0)).text_color(cx.theme().muted_foreground)),
-            };
-            v_flex().id(("kind", index)).role(Role::RadioButton).aria_label(name).test_support().flex_1().min_w_0().overflow_hidden().cursor_pointer()
-                .rounded(cx.theme().radius_lg).border_1()
-                .map(|tile| match on {
-                    true => tile.border_color(cx.theme().ring).bg(cx.theme().muted),
-                    false => tile.border_color(cx.theme().border).hover(|tile| tile.bg(cx.theme().muted)),
-                })
-                .child(view)
-                .child(
-                    h_flex().p_3().gap_2()
-                        .child(v_flex().flex_1().min_w_0().child(theme::title(name, 14.0)).child(theme::muted(what, cx).truncate()))
-                        .when(on, |row| row.child(theme::icon(IconName::CircleCheck, cx.theme().ring))),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.home.template = index;
-                    cx.notify();
-                }))
-        });
-        let kinds: Vec<_> = kinds.collect();
         let place = Button::new("place").ghost().small().icon(Icon::new(IconName::FolderOpen)).label(shown(&path)).tooltip(lang.t("Change the folder", "Changer de dossier"));
         let place = place.on_click(cx.listener(|_, _, window, cx| choose(false, window, cx, |app: &mut App, paths, _, cx| {
             app.home.place = paths.into_iter().next().unwrap_or_default();
@@ -134,7 +98,7 @@ impl App {
                     .child(super::picker::view(&self.picker, false, lang, cx))
                     .child(create.on_click(cx.listener(|app, _, window, cx| app.create(window, cx)))),
             );
-        v_flex().w_full().gap_4().child(theme::title(lang.t("New game", "Nouveau jeu"), 22.0)).child(h_flex().items_start().gap_4().children(kinds)).child(form)
+        v_flex().w_full().gap_4().child(theme::title(lang.t("New game", "Nouveau jeu"), 22.0)).child(form)
     }
 
     fn games(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

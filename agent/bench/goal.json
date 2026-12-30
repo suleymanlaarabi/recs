@@ -1,5 +1,5 @@
 {
-  "template": "topview",
+  "start": "coins",
   "request": "Une seule pièce suffit pour gagner",
   "tests": {
     "one_coin_wins": ["scenario \"One coin wins\"", "requirement \"The round ends at the first coin\"", "step 16ms", "input 5-40:Right", "at 60 expect Game.Over", "end 60"]

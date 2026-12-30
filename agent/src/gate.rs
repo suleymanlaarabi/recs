@@ -31,6 +31,8 @@ pub struct Gate<'a> {
     pub usage: &'a mut Usage,
     /// Refusals of each image sentence so far.
     pub images: &'a mut HashMap<String, usize>,
+    /// The unused parts were already said once: they do not stop the work twice.
+    pub idle: &'a mut bool,
     /// The user judges an image that the model refused twice.
     pub ask: &'a mut dyn FnMut(&str, &[u8]) -> bool,
 }
@@ -152,13 +154,17 @@ impl Gate<'_> {
         let root = self.draft.root.clone();
         let world = World::load(&root);
         if !world.ok() {
-            return no(format!("the game does not compile:\n{}", diagnostics(&world, 5)));
+            return no(format!("the game does not compile:\n{}", diagnostics(&world, 12)));
         }
         let broken: Vec<_> = rules::fresh(&world, self.allowed).into_iter().map(|found| found.text).collect();
         if !broken.is_empty() {
             return no(format!("the architecture is broken:\n{}", broken.join("\n")));
         }
         let mine = scenarios(self.draft);
+        let idle: Vec<_> = rules::idle(&world).into_iter().filter(|found| !self.allowed.contains(&found.key)).map(|found| found.text).collect();
+        if !idle.is_empty() && !std::mem::replace(self.idle, true) {
+            return no(format!("the player never meets these parts. Connect what the design wants, delete the rest:\n{}", idle.join("\n")));
+        }
         let touched = changed(self.draft, &world);
         let behaves = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| matches!(world.decls[id].item.kind, Kind::System | Kind::Handler));
         if mine.is_empty() && behaves && !self.task.requirements.is_empty() {

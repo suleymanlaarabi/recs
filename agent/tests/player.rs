@@ -1,5 +1,6 @@
 //! The running game, its constants and its export. No window opens: SDL draws
 //! offscreen.
+mod common;
 use forge::player::{Player, Said};
 use forge::sandbox::Sandbox;
 use forge::tuning::{self, Part};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 fn game(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("forge-player-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    forge::game::create(&path, "topview", "Test \"1\"").unwrap();
+    common::coins(&path);
     path
 }
 
@@ -103,20 +104,13 @@ fn an_export_runs_alone() {
 }
 
 #[test]
-fn every_template_is_a_clean_game() {
-    let sandbox = Sandbox::new().unwrap();
-    for kind in forge::game::KINDS {
-        let path = std::env::temp_dir().join(format!("forge-template-{}-{kind}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        forge::game::create(&path, kind, "Clean").unwrap();
-        let world = World::load(&path);
-        assert!(world.ok(), "{kind}: {:?}", world.errors);
-        let broken = forge::rules::violations(&world);
-        assert!(broken.is_empty(), "{kind}: {broken:?}");
-        let names = forge::tools::run::scenarios(&path);
-        assert!(forge::gate::play_all(&sandbox, &path, &names, &AtomicBool::new(false)).unwrap().is_empty());
-        let lines: usize = world.own().map(|(_, m)| m.text.lines().count()).sum();
-        assert!(lines < 150);
-        assert!(forge::game::create(&path, kind, "Clean").is_err());
-    }
+fn a_new_game_is_clean() {
+    let path = std::env::temp_dir().join(format!("forge-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    forge::game::create(&path, "Clean \"1\"").unwrap();
+    let world = World::load(&path);
+    assert!(world.ok(), "{:?}", world.errors);
+    let broken = forge::rules::violations(&world);
+    assert!(broken.is_empty(), "{broken:?}");
+    assert!(forge::game::create(&path, "Clean").is_err());
 }
