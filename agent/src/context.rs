@@ -7,10 +7,10 @@ use std::sync::OnceLock;
 
 /// Bytes per token of our estimates.
 pub const BYTES: usize = 3;
-pub const PREFIX: usize = 7_500;
+pub const PREFIX: usize = 9_000;
 pub const MAP: usize = 2_000;
-pub const PACK: usize = 7_000;
-pub const TOTAL: usize = 30_000;
+pub const PACK: usize = 10_000;
+pub const TOTAL: usize = 60_000;
 
 pub fn estimate(text: &str) -> usize {
     text.len().div_ceil(BYTES)

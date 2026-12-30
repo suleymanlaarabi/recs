@@ -145,6 +145,30 @@ system Run {
         "0 true false 0ns 0ns",
     ];
     runs(text, 20, &format!("{}, \n", states.join(", ")));
+    // Each entity has its own time, given in any order.
+    let text = r#"
+struct Gun(mark: u32)
+tag Reload()
+mut n = 0;
+system Run {
+    n += 1;
+    if n == 1 {
+        let waits: [duration; 6] = [30ms, 10ms, 50ms, 20ms, 60ms, 40ms];
+        for i in 0..6 {
+            let wait = waits[i];
+            let id = spawn { Gun: {1u32 << i} };
+            id.add(Reload) for wait;
+        }
+    }
+}
+system Look after Run {
+    mut left: u32 = 0;
+    for g: Gun, Reload { left += g.mark; }
+    print("{left} ");
+    if n == 8 { println(""); stop; }
+}
+"#;
+    runs(text, 20, "63 63 61 53 52 20 16 0 \n");
 }
 
 #[test]

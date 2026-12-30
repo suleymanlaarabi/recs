@@ -148,16 +148,12 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
         task["goal"] = json!(name);
         task
     };
-    long["tasks"].as_array_mut().unwrap().extend([extra("second"), extra("third")]);
+    long["tasks"].as_array_mut().unwrap().extend(["second", "third", "fourth", "fifth"].map(extra));
     let steps = vec![
         Say(first),
         Expect("How many? five"),
         Say(long),
         test("red_coin", TEST),
-        Call("dispute", json!({"scenario": "red_coin", "reason": "three is wrong"})),
-        Expect("three is wrong"),
-        Say(json!({"stands": true, "why": "three was asked", "text": ""})),
-        Expect("the scenario stands: three was asked"),
         done(),
         Call("finish", json!({"summary": "done"})),
         Say(json!({"kind": "answer", "reply": "Ten coins.", "requirements": [], "questions": [], "tasks": []})),
@@ -187,23 +183,15 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
 }
 
 #[test]
-fn the_setup_of_an_earlier_scenario_follows_the_game_but_its_rule_stays() {
+fn a_scenario_of_earlier_work_changes_or_leaves_with_its_rule() {
     let game = game("setup");
-    let old = std::fs::read_to_string(game.join("tests/coin.play")).unwrap();
-    let moved = old.replace("5-40:Right", "3-45:Right").replace("at 60", "at 62").replace("end 60", "end 62");
+    let worth = TEST.replace("three points", "four points");
     let steps = vec![
         Say(good()),
         done(),
         Call("finish", json!({"summary": "one"})),
         Say(good()),
-        Call("view", json!({"names": ["tests.coin"]})),
-        Expect("Coins increase the score"),
-        test("coin", &old.replace("score == 1", "score == 0")),
-        Expect("its requirement and conditions may not"),
-        test("coin", &moved),
-        Expect("every scenario passes"),
-        // Another rule under a used name gets its own file.
-        test("red_coin", &TEST.replace("requirement \"A red coin gives three points\"", "requirement \"Red is worth more\"")),
+        test("red_coin", &worth),
         Expect("every scenario passes"),
         edit("const REACH: f32 = 0.85;"),
         Call("finish", json!({"summary": "two"})),
@@ -216,20 +204,24 @@ fn the_setup_of_an_earlier_scenario_follows_the_game_but_its_rule_stays() {
         assert!(text.contains("\"accepted\""), "{text}");
     }
     assert!(script.lock().unwrap().is_empty());
-    assert_eq!(std::fs::read_to_string(game.join("tests/coin.play")).unwrap(), moved);
-    assert!(game.join("tests/red_coin.play").exists() && game.join("tests/red_coin_2.play").exists());
+    assert!(std::fs::read_to_string(game.join("tests/red_coin.play")).unwrap().contains("four points"));
 }
 
 #[test]
 fn a_whole_game_is_played_before_it_is_judged_and_keeps_its_design() {
     let game = game("whole");
     let mut whole = good();
-    whole["design"] = json!({"promise": "Run and grab.", "choice": "Red or gold.", "rules": ["Red is worth three."], "arc": "", "balance": "", "place": "", "signature": [], "feedback": ""});
+    whole["design"] = json!({"tiny": true, "promise": "Run and grab.", "choice": "Red or gold.", "rules": ["Red is worth three."], "growth": "", "content": [], "screens": [], "arc": "", "balance": "", "place": "", "signature": [], "feedback": ""});
+    let mut poor = whole.clone();
+    poor["design"]["tiny"] = json!(false);
+    poor["design"]["content"] = json!([{"family": "coins", "name": "Red", "plays": "worth a detour"}]);
     let mut second = task();
     second["title"] = json!("Reach");
     whole["tasks"].as_array_mut().unwrap().push(second);
     let steps = vec![
         Expect("Forge draws take"),
+        Say(poor),
+        Expect("`content` has 1 elements in 1 families"),
         Say(whole),
         Expect("Rules: \\n- Red is worth three."),
         done(),
@@ -239,7 +231,7 @@ fn a_whole_game_is_played_before_it_is_judged_and_keeps_its_design() {
         Call("finish", json!({"summary": "two"})),
         Expect("coins: const GOAL: u32 = 10;"),
         Expect("score: always 0"),
-        Call("play", json!({"input": "5-40:Right", "ticks": 200})),
+        Call("play", json!({"runs": [{"player": "goes right", "input": "5-40:Right", "ticks": 200}, {"player": "waits", "input": "", "ticks": 100}]})),
         Expect("score: 0 1"),
         Say(json!({"title": "", "defects": [], "modules": [], "cards": []})),
     ];

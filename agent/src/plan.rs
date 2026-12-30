@@ -37,7 +37,47 @@ pub struct Plan {
 
 /// How the design of a whole game starts.
 pub const WHOLE: &str = "Promise: ";
-const DESIGN: [&str; 8] = ["promise", "choice", "rules", "arc", "balance", "place", "signature", "feedback"];
+const DESIGN: [&str; 11] = ["promise", "choice", "rules", "growth", "content", "arc", "balance", "place", "signature", "screens", "feedback"];
+/// What a whole game holds at least. The planner says when the user wants a tiny one.
+const CONTENT: usize = 10;
+const FAMILIES: usize = 2;
+const SCREENS: usize = 4;
+
+/// One line of a design: a sentence, or the fields of an element.
+fn row(value: &Value) -> String {
+    match value.as_object() {
+        Some(fields) => ["family", "name", "when", "plays", "shows"].iter().filter_map(|name| fields.get(*name)?.as_str()).collect::<Vec<_>>().join(" | "),
+        None => text(value),
+    }
+}
+
+/// What a design of a whole game lacks. A model left alone announces three
+/// things to meet and one line of interface.
+fn poor(design: &Value) -> Vec<String> {
+    let list = |name: &str| design[name].as_array().map_or(&[][..], Vec::as_slice);
+    if text(&design["promise"]).trim().is_empty() || design["tiny"] == true {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let content = list("content");
+    let families: BTreeSet<_> = content.iter().map(|line| text(&line["family"]).to_lowercase()).collect();
+    if content.len() < CONTENT || families.len() < FAMILIES {
+        out.push(format!("`content` has {} elements in {} families: {CONTENT} at least, in {FAMILIES} families at least, each with its own way to play", content.len(), families.len()));
+    }
+    let same: BTreeSet<_> = content.iter().map(|line| text(&line["plays"]).to_lowercase()).collect();
+    if same.len() < content.len() {
+        out.push("two elements of `content` play the same: change one".into());
+    }
+    if list("screens").len() < SCREENS {
+        out.push(format!("`screens` has {} entries: {SCREENS} at least, with the start, the play and the end", list("screens").len()));
+    }
+    for name in ["choice", "growth", "balance"] {
+        if text(&design[name]).trim().is_empty() {
+            out.push(format!("`{name}` is empty"));
+        }
+    }
+    out
+}
 
 /// The fields of a design, as one text for every task.
 fn design(value: &Value) -> String {
@@ -47,7 +87,7 @@ fn design(value: &Value) -> String {
     let mut out = Vec::new();
     for name in DESIGN {
         let text = match &value[name] {
-            Value::Array(list) => list.iter().filter_map(Value::as_str).map(|line| format!("\n- {line}")).collect(),
+            Value::Array(list) => list.iter().map(|line| format!("\n- {}", row(line))).collect(),
             other => text(other),
         };
         if !text.trim().is_empty() {
@@ -160,8 +200,10 @@ fn schema() -> Value {
         "kind": {"type": "string", "enum": ["work", "answer"]},
         "takes": list(&object(json!({"idea": string, "odds": {"type": "number"}}))),
         "design": object(json!({
-            "promise": string, "choice": string, "rules": list(&string), "arc": string,
-            "balance": string, "place": string, "signature": list(&string), "feedback": string,
+            "tiny": {"type": "boolean"}, "promise": string, "choice": string, "rules": list(&string), "growth": string,
+            "content": list(&object(json!({"family": string, "name": string, "plays": string}))), "arc": string,
+            "balance": string, "place": string, "signature": list(&string),
+            "screens": list(&object(json!({"name": string, "when": string, "shows": string}))), "feedback": string,
         })),
         "reply": string, "requirements": list(&string),
         "questions": list(&object(json!({"question": string, "default": string}))),
@@ -178,8 +220,9 @@ pub fn user(text: &str) -> Value {
     json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
 }
 
-/// Runs that the playtester may ask for.
-const RUNS: usize = 2;
+/// Times that the playtester may play, with a few players each time.
+const ROUNDS: usize = 2;
+const PLAYERS: usize = 4;
 /// Ticks of a run without a player: 45 s.
 const IDLE: u64 = 2_800;
 
@@ -210,7 +253,7 @@ pub fn situation(game: &Path, world: &World) -> String {
     let mut out = format!("# The game\n\n{}\n", context::map(world, &BTreeSet::new(), context::MAP));
     let design = kept(game);
     if !design.is_empty() {
-        out += &format!("# Design that the game follows\n\n{}\n\n", cut(&design, 5_000));
+        out += &format!("# Design that the game follows\n\n{}\n\n", cut(&design, 8_000));
     }
     let decisions = std::fs::read_to_string(game.join("decisions.md")).unwrap_or_default();
     let recent: Vec<_> = decisions.lines().rev().take(12).collect();
@@ -298,7 +341,7 @@ impl Planner<'_> {
                 if value["kind"] == "answer" && plan.tasks.is_empty() {
                     return Ok(Ok(Plan { requirements: Vec::new(), ..plan }));
                 }
-                match self.verify(&plan) {
+                match self.verify(&plan, &value["design"]) {
                     Ok(()) => return Ok(Ok(plan)),
                     Err(why) => last = why,
                 }
@@ -315,8 +358,8 @@ impl Planner<'_> {
     }
 
     /// Everything that code can check before the work.
-    fn verify(&self, plan: &Plan) -> Result<(), String> {
-        let mut wrong = Vec::new();
+    fn verify(&self, plan: &Plan, design: &Value) -> Result<(), String> {
+        let mut wrong = poor(design);
         if plan.requirements.is_empty() || plan.tasks.is_empty() {
             return Err("work needs at least one requirement and one task".into());
         }
@@ -356,10 +399,14 @@ impl Planner<'_> {
     }
 
     /// Play the finished game, and say what still keeps it from being good.
-    pub fn review(&mut self, request: &str, design: &str) -> Result<Option<Task>, Failure> {
+    /// `corrected`: what an earlier review asked for, and is now to verify.
+    pub fn review(&mut self, request: &str, design: &str, corrected: &str) -> Result<Option<Task>, Failure> {
         let world = World::load(&self.draft.root);
+        let earlier = if corrected.is_empty() { String::new() } else {
+            format!("# Second review\n\nThe corrections below were made. Verify them, and what they may have damaged. Report only what is still wrong or became wrong; empty when the game is good enough to give.\n\n{corrected}\n\n")
+        };
         let mut message = user(&format!(
-            "{}# Request\n\n{request}\n\n# Design\n\n{design}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
+            "{}{earlier}# Request\n\n{request}\n\n# Design\n\n{design}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
             situation(&self.draft.game, &world), film::numbers(&world)
         ));
         let show = |input: &str, ticks: u64| film::film(self.sandbox, &self.draft.root, &world, input, ticks, self.stop);
@@ -370,19 +417,21 @@ impl Planner<'_> {
         let schema = object(json!({
             "title": string, "defects": list(&string), "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
+        let run = object(json!({
+            "player": {"type": "string", "description": "who plays, in three words: always the same tool, uses every rule"},
+            "input": {"type": "string", "description": "every step of the run: 5-60:Right 40:Space 50:MouseLeft@640,300 80-120:Move@700,200"},
+            "ticks": {"type": "integer", "description": "length of the run in ticks of 16 ms, at most 5600"},
+        }));
         let play = [json!({
-            "type": "function", "name": "play", "description": "Play one run from the start of the game, and see it",
-            "parameters": object(json!({
-                "input": {"type": "string", "description": "every step of the run: 5-60:Right 40:Space 50:MouseLeft@640,300 80-120:Move@700,200"},
-                "ticks": {"type": "integer", "description": "length of the run in ticks of 16 ms, at most 5600"},
-            })),
+            "type": "function", "name": "play", "description": "Play runs from the start of the game, one per player, and see them. They run together: send every player at once",
+            "parameters": object(json!({"runs": list(&run)})),
         })];
         let card = |name| cards::find(name).map_or("", |card| card.text);
         let instructions = [include_str!("prompt/reviewer.md"), card("design")].join("\n");
         let mut input = vec![message];
-        let mut runs = 0;
+        let mut rounds = 0;
         let value = loop {
-            let tools: &[Value] = if runs < RUNS { &play } else { &[] };
+            let tools: &[Value] = if rounds < ROUNDS { &play } else { &[] };
             let request = Request { instructions: &instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("review", &schema)) };
             let (answer, value) = self.send(&request)?;
             let calls = answer.calls();
@@ -391,15 +440,31 @@ impl Planner<'_> {
             }
             input.extend(answer.items);
             for call in calls {
-                runs += 1;
+                rounds += 1;
                 let output = match call.arguments {
-                    _ if runs > RUNS => json!("no run is left: give your judgement"),
+                    _ if rounds > ROUNDS => json!("no run is left: give your judgement"),
                     Err(why) => json!(why),
-                    Ok(arguments) => match show(arguments["input"].as_str().unwrap_or(""), arguments["ticks"].as_u64().unwrap_or(IDLE)) {
-                        Ok(run) => json!(run.content()),
-                        Err(why) if why == "stopped" => return Err(Failure::Cancelled),
-                        Err(why) => json!(why),
-                    },
+                    Ok(arguments) => {
+                        let runs: Vec<_> = arguments["runs"].as_array().into_iter().flatten().take(PLAYERS).collect();
+                        let trace = crate::trace::current();
+                        let films: Vec<_> = std::thread::scope(|scope| {
+                            let threads: Vec<_> = runs.iter().map(|run| scope.spawn(|| {
+                                crate::trace::follow(trace.clone());
+                                show(run["input"].as_str().unwrap_or(""), run["ticks"].as_u64().unwrap_or(IDLE))
+                            })).collect();
+                            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+                        });
+                        let mut content = Vec::new();
+                        for (run, film) in runs.iter().zip(films) {
+                            content.push(json!({"type": "input_text", "text": format!("# Player: {}", text(&run["player"]))}));
+                            match film {
+                                Ok(film) => content.extend(film.content()),
+                                Err(why) if why == "stopped" => return Err(Failure::Cancelled),
+                                Err(why) => content.push(json!({"type": "input_text", "text": why})),
+                            }
+                        }
+                        if content.is_empty() { json!("send at least one run") } else { json!(content) }
+                    }
                 };
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
             }
@@ -420,26 +485,5 @@ impl Planner<'_> {
             goal: format!("The game works. Correct what a playtester noticed. Refuse what contradicts the design:\n- {}", defects.join("\n- ")),
             modules, cards: strings(&value["cards"]), design: design.into(), ..Task::default()
         }))
-    }
-
-    /// The worker says that an earlier scenario no longer fits. Gives its new
-    /// text, empty to remove it, or why it stands.
-    pub fn dispute(&mut self, task: &Task, name: &str, reason: &str) -> Result<Result<String, String>, Failure> {
-        let Ok(old) = std::fs::read_to_string(self.draft.root.join("tests").join(format!("{name}.play"))) else {
-            return Ok(Err(format!("there is no scenario `{name}`: {}", run::scenarios(&self.draft.root).join(", "))));
-        };
-        let schema = object(json!({"stands": {"type": "boolean"}, "why": {"type": "string"}, "text": {"type": "string"}}));
-        let world = World::load(&self.draft.root);
-        let prompt = format!(
-            "{}# Design\n\n{}\n\n# Task\n\n{}\n\n# Scenario `{name}`, written for earlier work\n\n{old}\n\nThe worker says: {reason}\n\nDoes the task ask for a change that makes this scenario wrong? If it does, `stands` is false and `text` is the corrected scenario, as demanding as before, or empty when the feature is gone. Never weaken it because the work is hard.\n",
-            situation(&self.draft.game, &world), task.design, task.goal,
-        );
-        let card = cards::find("scenarios").map_or("", |card| card.text);
-        let instructions = [include_str!("prompt/language.md"), card].join("\n");
-        let (_, value) = self.ask(&[user(&prompt)], &instructions, Effort::Medium, "verdict", &schema)?;
-        if value["stands"] != false {
-            return Ok(Err(format!("the scenario stands: {}", text(&value["why"]))));
-        }
-        Ok(Ok(text(&value["text"])))
     }
 }

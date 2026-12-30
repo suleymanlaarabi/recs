@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-const CALLS: usize = 40;
+const CALLS: usize = 60;
 const STILL: usize = 10;
 /// Pages that every task has.
 const ALWAYS: [&str; 3] = ["kit", "arcade", "scenarios"];
@@ -74,7 +74,6 @@ pub fn tools() -> &'static [Value] {
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
             tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !ALWAYS.contains(name)).collect::<Vec<_>>()}})),
             tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code")})),
-            tool("dispute", "An earlier scenario contradicts the task", json!({"scenario": text("its name"), "reason": text("what contradicts what")})),
         ]
     })
 }
@@ -177,8 +176,6 @@ pub struct Sight {
 /// Who decides that a task is done and that a scenario is wrong.
 pub trait Referee {
     fn finish(&mut self, model: &mut dyn Model, task: &Task) -> Verdict;
-    /// The new text of the scenario, or why it stands.
-    fn dispute(&mut self, model: &mut dyn Model, task: &Task, name: &str, reason: &str) -> Result<Result<String, String>, Failure>;
 }
 
 pub struct Attempt<'a> {
@@ -190,8 +187,6 @@ pub struct Attempt<'a> {
     pub stop: &'a AtomicBool,
     pub usage: &'a mut Usage,
     pub effort: Effort,
-    /// Names of the scenarios whose dispute was judged.
-    pub disputed: &'a mut BTreeSet<String>,
     /// Called before each action, for the journal and the interface.
     pub show: &'a mut dyn FnMut(&str, &Value),
     /// Called after each action.
@@ -375,24 +370,6 @@ impl Attempt<'_> {
                             }
                         }
                     }
-                    _ if call.name == "dispute" => {
-                        let name = arguments["scenario"].as_str().unwrap_or("").trim_end_matches(".play").to_owned();
-                        if !self.disputed.insert(name.clone()) {
-                            text = "this scenario was already judged: it stands".into();
-                        } else {
-                            match referee.dispute(model, self.task, &name, arguments["reason"].as_str().unwrap_or("")) {
-                                Err(failure) => return End::Stop(failure),
-                                Ok(Err(why)) => text = why,
-                                Ok(Ok(next)) => {
-                                    let gone = next.trim().is_empty();
-                                    let _ = self.draft.write(&format!("tests/{name}.play"), (!gone).then_some(&*next));
-                                    text = if gone { "the scenario is removed".into() } else { format!("the scenario changes:\n{next}") };
-                                    state.still = 0;
-                                    self.renew(&mut state);
-                                }
-                            }
-                        }
-                    }
                     _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(&call.name, &arguments, &mut state)) {
                         Ok((answer, picture)) => (text, image) = (answer, picture),
                         Err(why) if why == "stopped" => return End::Stop(Failure::Cancelled),
@@ -424,18 +401,13 @@ impl Attempt<'_> {
         }
     }
 
-    fn renew(&self, state: &mut Loop) {
-        state.hash = self.draft.hash();
-        state.world = World::load(&self.draft.root);
-        state.seen.clear();
-    }
-
     fn call(&mut self, name: &str, arguments: &Value, state: &mut Loop) -> Result<(String, Option<Vec<u8>>), String> {
         let list = |name: &str| -> Vec<String> {
             arguments[name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
         };
         let word = |name: &str| arguments[name].as_str().unwrap_or("").trim().to_owned();
-        state.still += 1;
+        // Reading is work too. Only what the model tries can turn in circles.
+        state.still += usize::from(matches!(name, "edit" | "play" | "look" | "mesh"));
         let world = &state.world;
         match name {
             "map" => Ok((read::map(world, arguments["module"].as_str(), &self.task.scope())?, None)),
@@ -555,13 +527,17 @@ impl Attempt<'_> {
                 let list: Vec<_> = broken.iter().take(6).map(|found| &*found.text).collect();
                 out += &format!("but it breaks the architecture. The draft is kept, change only these declarations:\n{}\n", list.join("\n"));
             }
-            let names = scenarios(self.draft);
-            let failed = crate::gate::play_all(self.sandbox, &self.draft.root, &names, self.stop)?;
+            let mut names = scenarios(self.draft);
+            let mut failed = crate::gate::play_all(self.sandbox, &self.draft.root, &names, self.stop)?;
+            for gone in crate::gate::forget(self.draft, &mut failed)? {
+                names.retain(|name| *name != gone.0);
+                out += &format!("scenario `{}` is removed: the names it used are gone\n", gone.0);
+            }
             if !failed.is_empty() {
                 state.sight.fault.get_or_insert(Fault::Test);
             }
-            for (name, text) in &failed {
-                out += &format!("scenario `{name}` fails:\n{text}");
+            for (name, failure) in &failed {
+                out += &format!("scenario `{name}` fails:\n{}", failure.text);
             }
             let passing = names.len() - failed.len();
             if passing > state.best {
@@ -591,7 +567,7 @@ impl Attempt<'_> {
         let address = operation["address"].as_str().unwrap_or("").trim_start_matches("tests.").trim_start_matches("tests/");
         let code = operation["code"].as_str().unwrap_or("");
         let title = code.lines().find_map(|line| line.trim().strip_prefix("scenario ")).unwrap_or("");
-        let mut name = crate::plan::slug(if address.is_empty() { title } else { address });
+        let name = crate::plan::slug(if address.is_empty() { title } else { address });
         let path = |name: &str| self.draft.root.join("tests").join(format!("{name}.play"));
         let old = std::fs::read_to_string(path(&name)).ok();
         let changed;
@@ -607,19 +583,10 @@ impl Attempt<'_> {
             (op, None) if op == "replace_in" => return Err(format!("there is no scenario `{name}`")),
             _ => code,
         };
-        let known = old.is_some();
-        if let Some(old) = &old && !scenarios(self.draft).contains(&name) {
-            // The setup may follow the game, the rule stays.
-            if operation["op"] != "delete" && rule(old).0 != rule(code).0 {
-                name = (2..).map(|n| format!("{name}_{n}")).find(|name| !path(name).exists()).unwrap_or_default();
-            } else if operation["op"] == "delete" || rule(old).1 != rule(code).1 {
-                return Err(format!("scenario `{name}` belongs to earlier work. Its places, numbers and moments may change, its requirement and conditions may not: dispute it if the rule itself is wrong. It is:\n{}", old.trim()));
-            }
-        }
         let file = format!("tests/{name}.play");
         let save = |text: Option<&str>| self.draft.write(&file, text).map_err(|e| e.to_string());
         if operation["op"] == "delete" {
-            return if known { save(None) } else { Err(format!("there is no scenario `{name}`")) };
+            return if old.is_some() { save(None) } else { Err(format!("there is no scenario `{name}`")) };
         }
         recs::inspect::Scenario::parse(code).map_err(|why| format!("scenario `{name}`: {why}"))?;
         save(Some(code))
@@ -660,16 +627,6 @@ impl Attempt<'_> {
         }
         context::limit(out, 1_200, "play")
     }
-}
-
-/// What a scenario proves: its requirement, then its conditions in order,
-/// without the moments when they are checked.
-fn rule(text: &str) -> (String, Vec<String>) {
-    let lines = || text.lines().map(str::trim);
-    let requirement = lines().find_map(|line| line.strip_prefix("requirement ")).unwrap_or("").to_owned();
-    let mut conditions: Vec<_> = lines().filter_map(|line| line.strip_prefix("at ")?.split_once(' ')).map(|(_, what)| squeeze(what)).collect();
-    conditions.sort();
-    (requirement, conditions)
 }
 
 /// The scenarios that this task wrote or changed. Those of a starting game

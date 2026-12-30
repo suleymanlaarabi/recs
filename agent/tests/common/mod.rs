@@ -32,7 +32,7 @@ impl Model for Actor {
         let text = Value::from(request.input.to_vec()).to_string();
         let pictures: usize = text.split("data:image/png;base64,").skip(1).map(|data| data.find('"').unwrap_or(0)).sum();
         let size = size - pictures;
-        assert!(size / 3 < 31_000, "{size} bytes were sent");
+        assert!(size / 3 < forge::context::TOTAL, "{size} bytes were sent");
         loop {
             let item = match script.pop_front().expect("the script is over") {
                 Say(value) => json!({"type": "message", "content": [{"type": "output_text", "text": value.to_string()}]}),

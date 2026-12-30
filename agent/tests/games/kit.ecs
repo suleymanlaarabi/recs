@@ -17,6 +17,11 @@ mut steps: u32 = 0;
 mut joined: u32 = 0;
 mut linked: u32 = 0;
 mut gap: f32 = 0;
+mut arrivals: u32 = 0;
+tag Brings()
+wave { Brings Stream: {3, 1s, 500ms} }
+later { Brings Held Stream: {left: 9} }
+on Arrival(a) as Come { if a.stream.has(Brings) { arrivals += 1; } }
 
 screen : Window { title: "Kit" size: {1280, 720} camera : Camera3d { position: {0, 16, 12} rotation: {-52deg, 0, 0} } }
 sun : Spatial { DirectionalLight: {ambient: 0.5} rotation: {-50deg, 30deg, 0} }

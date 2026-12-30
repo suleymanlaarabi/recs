@@ -10,5 +10,6 @@ use "./hud.ecs";
 screen : Window {
     (View, body.eye) title: "Gems" size: {1280, 720} clear: #24222f relative_mouse: true
     hud : Hud {}
+    end : EndScreen {}
 }
 room : Room {}

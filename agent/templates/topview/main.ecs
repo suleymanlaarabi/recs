@@ -10,5 +10,6 @@ screen : Window {
     title: "Coins" size: {1280, 720} clear: #a8dcf0
     camera : Camera3d { Rig: {show: {7, 7}} AudioListener MusicCalm {} }
     hud : Hud {}
+    end : EndScreen {}
 }
 arena : Arena {}

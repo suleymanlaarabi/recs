@@ -35,8 +35,33 @@ pub struct Gate<'a> {
     pub ask: &'a mut dyn FnMut(&str, &[u8]) -> bool,
 }
 
-/// Play several scenarios. Gives the text of each failure.
-pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<Vec<(String, String)>, String> {
+/// Why a scenario does not pass.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Broken {
+    pub text: String,
+    /// It does not compile with the game: it uses names that are gone.
+    pub stale: bool,
+}
+
+type Broke = Vec<(String, Broken)>;
+
+/// Remove the scenarios of earlier work that speak of names the game no longer
+/// has. They prove nothing now, and must not bring the old code back.
+pub fn forget(draft: &Draft, failed: &mut Broke) -> Result<Broke, String> {
+    let gone: Vec<_>;
+    let earlier = |name: &str| {
+        let file = format!("tests/{name}.play");
+        std::fs::read(draft.root.join(&file)).ok().as_ref() == draft.base().get(&file)
+    };
+    (gone, *failed) = std::mem::take(failed).into_iter().partition(|(name, why)| why.stale && earlier(name));
+    for (name, _) in &gone {
+        draft.write(&format!("tests/{name}.play"), None).map_err(|e| e.to_string())?;
+    }
+    Ok(gone)
+}
+
+/// Play several scenarios. Gives each failure.
+pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<Broke, String> {
     play_seen(sandbox, root, names, stop).map(|(failed, _)| failed)
 }
 
@@ -45,7 +70,7 @@ type Seen = Vec<(String, Vec<(String, Vec<u8>)>)>;
 
 /// Play several scenarios, as many at once as the computer bears. Gives the
 /// text of each failure, and the pictures of the others.
-fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<(Vec<(String, String)>, Seen), String> {
+fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<(Broke, Seen), String> {
     let next = AtomicUsize::new(0);
     let (failed, seen) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     let trace = trace::current();
@@ -55,15 +80,15 @@ fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool
             scope.spawn(|| {
                 trace::follow(trace.clone());
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let text = match run::play(sandbox, root, name, &[], stop) {
+                    let why = match run::play(sandbox, root, name, &[], stop) {
                         Ok(played) if played.passed() => {
                             seen.lock().unwrap().push((name.clone(), played.images));
                             continue;
                         }
-                        Ok(played) => played.text(),
-                        Err(why) => why,
+                        Ok(played) => Broken { text: played.text(), stale: played.report["errors"].is_array() },
+                        Err(text) => Broken { text, stale: false },
                     };
-                    failed.lock().unwrap().push((name.clone(), text));
+                    failed.lock().unwrap().push((name.clone(), why));
                 }
             });
         }
@@ -153,15 +178,23 @@ impl Gate<'_> {
             }));
             (play_seen(sandbox, &root, &all, stop), surfaces.map(|thread| thread.join().unwrap()))
         });
-        let (failed, seen) = played.map_err(Ok)?;
-        if let Some((name, text)) = failed.iter().find(|(name, _)| mine.contains(name)) {
-            return no(format!("scenario `{name}` fails:\n{text}"));
+        let (mut failed, seen) = played.map_err(Ok)?;
+        let mut warnings = Vec::new();
+        for (name, _) in forget(self.draft, &mut failed).map_err(Ok)? {
+            // While a whole game is built, its rules come and go.
+            if !self.task.design.starts_with(crate::plan::WHOLE) {
+                warnings.push(format!("the check `{name}` no longer fits the game and is removed"));
+            }
         }
-        for (name, text) in &failed {
+        if let Some((name, why)) = failed.iter().find(|(name, _)| mine.contains(name)) {
+            return no(format!("scenario `{name}` fails:\n{}", why.text));
+        }
+        for (name, why) in &failed {
+            let text = &why.text;
             // A scenario that the game already failed is not the fault of the task.
             let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
             if !old {
-                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game, or send the scenario again with a setup that follows the game, or dispute it if the task changes its rule:\n{text}\n{}", std::fs::read_to_string(root.join("tests").join(format!("{name}.play"))).unwrap_or_default().trim()));
+                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game if this rule still holds. If the task changes the rule, send the scenario again as it must be now, or delete `tests.{name}`:\n{text}\n{}", std::fs::read_to_string(root.join("tests").join(format!("{name}.play"))).unwrap_or_default().trim()));
             }
         }
         if let Some(after) = surfaces {
@@ -197,7 +230,6 @@ impl Gate<'_> {
                 images.push(png);
             }
         }
-        let mut warnings = Vec::new();
         // Side by side, both games bear the same load.
         let (now, old, photo) = std::thread::scope(|scope| {
             let old = scope.spawn(|| {

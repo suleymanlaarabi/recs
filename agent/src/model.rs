@@ -12,12 +12,12 @@ pub const MODEL: &str = "gpt-6.1-terra";
 pub const SECOND: &str = "gpt-6.1-sol";
 pub const USAGE_PAGE: &str = "https://chatgpt.com/settings/usage";
 /// The plan refuses `max_output_tokens`, so the stream is counted here.
-const ANSWER: usize = 8_000;
+const ANSWER: usize = 16_000;
 const SILENCE: Duration = Duration::from_secs(120);
 /// Waits after a broken connection, which says nothing about the load of the service.
 const BLINKS: [u64; 7] = [200, 500, 1000, 2000, 4000, 8000, 15000];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effort {
     Low,
     Medium,
@@ -247,6 +247,8 @@ pub struct Client {
     summary: bool,
     /// The service accepts a cache key.
     keyed: bool,
+    /// The conversation, for the service: it finds its cache with this.
+    session: String,
     pub delays: Vec<Duration>,
     ear: Ear,
 }
@@ -265,6 +267,7 @@ impl Client {
             effort: true,
             summary: true,
             keyed: true,
+            session: auth::uuid().unwrap_or_default(),
             delays: [1, 4, 15, 60].map(Duration::from_secs).into(),
             ear,
         };
@@ -339,9 +342,8 @@ impl Client {
             "input": request.input,
         });
         if self.keyed {
-            // Requests with the same start go to the same cache.
-            let kind = request.schema.map_or("worker", |(name, _)| name);
-            body["prompt_cache_key"] = json!(format!("forge-{kind}"));
+            // Requests with the same key and session go to the same cache.
+            body["prompt_cache_key"] = json!(self.session);
         }
         if !request.tools.is_empty() {
             let tools: Vec<_> = request.tools.iter().map(|tool| {
@@ -377,7 +379,8 @@ impl Client {
             .post(format!("{}/responses", self.endpoints.api))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream");
+            .header("Accept", "text/event-stream")
+            .header("session-id", &self.session);
         let body = body.to_owned();
         // The thread ends with its stream, or at the first event nobody reads.
         std::thread::spawn(move || {
@@ -574,7 +577,9 @@ impl Model for Client {
         Ok(())
     }
 
+    /// The choice of the user is about writing code. The design and the judgement
+    /// of a game are short and decide of everything: they keep at least what they ask.
     fn effort(&self, asked: Effort) -> Effort {
-        self.chosen.unwrap_or(asked)
+        self.chosen.map_or(asked, |chosen| if asked == Effort::Low { chosen } else { chosen.max(asked) })
     }
 }

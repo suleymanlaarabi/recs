@@ -49,7 +49,7 @@ fn find(name: &str) -> Option<PathBuf> {
 impl Sandbox {
     /// Find the programs, and prove once that isolation works here.
     pub fn new() -> Result<Self, String> {
-        let recs = find("recs").ok_or("the `recs` compiler is missing: build it with `cargo build --release -p recs-cli`")?;
+        let recs = find("recs").ok_or("the `recs` compiler is missing: build it with `cargo build -p recs-cli`")?;
         static STATE: OnceLock<Result<(), String>> = OnceLock::new();
         STATE.get_or_init(probe).clone()?;
         Ok(Self { memory: MEMORY, recs: recs.canonicalize().unwrap_or(recs) })

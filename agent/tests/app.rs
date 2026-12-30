@@ -149,6 +149,10 @@ fn a_user_builds_plays_and_tunes_a_game() {
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let home = folder("home");
     let game = game("app");
+    // A table of settings, with a name for each row and each field.
+    let coins = game.join("coins.ecs");
+    let code = std::fs::read_to_string(&coins).unwrap();
+    std::fs::write(&coins, code + "struct Tool(\n    cost: u32 = 5, // Prix\n    reach: f32 = 4, // Portée\n)\nenum Kind {\n    Needle, // Aiguille\n    Mortar, // Mortier\n}\n// Outils\nconst TOOLS: [Tool; Kind] = [Tool {cost: 5, reach: 3.8}, Tool {cost: 7, reach: 4.6}];\n").unwrap();
     let gates: [Arc<AtomicBool>; 4] = Default::default();
     let think = |text: &str| Hear(Live::Thought(text.into()));
     let steps = vec![
@@ -233,7 +237,8 @@ fn a_user_builds_plays_and_tunes_a_game() {
 
     // A constant goes to the source, over the end of its slider.
     screen.key("ctrl-2");
-    screen.see("REACH");
+    screen.click("Outils");
+    screen.see("Portée");
     screen.shot("tuning");
     screen.with(|window, cx| window.click("coins.REACH.0", cx));
     screen.key("ctrl-a");

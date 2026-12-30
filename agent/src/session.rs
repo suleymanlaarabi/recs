@@ -19,7 +19,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 const ATTEMPTS: usize = 3;
 /// From this many tasks, the user reads the plan first.
-const LONG: usize = 3;
+const LONG: usize = 5;
+/// The game is played after its tasks, then after the corrections.
+const REVIEWS: usize = 2;
 
 /// An object that the user clicked in the running game.
 #[derive(Clone, Default)]
@@ -283,10 +285,6 @@ impl Referee for Judge<'_> {
         }
     }
 
-    fn dispute(&mut self, model: &mut dyn Model, task: &Task, name: &str, reason: &str) -> Result<Result<String, String>, Failure> {
-        let out = &mut *self.out;
-        Planner { model, sandbox: self.sandbox, draft: self.draft, stop: self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) }.dispute(task, name, reason)
-    }
 }
 
 /// Work that a pause or a crash interrupted.
@@ -295,8 +293,8 @@ struct Work {
     plan: Plan,
     index: usize,
     split: bool,
-    /// The whole game was looked at.
-    reviewed: bool,
+    /// Times the whole game was looked at.
+    reviewed: usize,
 }
 
 enum Outcome {
@@ -377,7 +375,7 @@ impl Desk {
             plan: Plan::read(&state["plan"]),
             index: state["index"].as_u64()? as usize,
             split: state["split"] == true,
-            reviewed: state["reviewed"] == true,
+            reviewed: state["reviewed"].as_u64().unwrap_or(0) as usize,
         })
     }
 
@@ -494,7 +492,7 @@ impl Desk {
             })?;
             self.out.event(Event::Plan { plan: plan.clone(), waiting: false });
         }
-        self.work(model, Work { request: text.into(), plan, index: 0, split: false, reviewed: false }, None)
+        self.work(model, Work { request: text.into(), plan, index: 0, split: false, reviewed: 0 }, None)
     }
 
     fn start(&self) -> Result<Draft, Failure> {
@@ -518,16 +516,17 @@ impl Desk {
         loop {
             if work.index == work.plan.tasks.len() {
                 // A game made in several tasks is judged once as a whole.
-                if work.reviewed || work.index < 2 {
+                if work.reviewed == REVIEWS || work.index < 2 {
                     break;
                 }
-                work.reviewed = true;
+                work.reviewed += 1;
                 self.out.event(Event::Status("reviewing".into()));
                 let draft = self.start()?;
                 let design = work.plan.tasks[0].design.clone();
+                let corrected = if work.reviewed > 1 { work.plan.tasks[work.index - 1].goal.clone() } else { String::new() };
                 let out = &mut self.out;
                 let mut planner = Planner { model: &mut *model, sandbox: &self.sandbox, draft: &draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
-                let found = planner.review(&work.request, &design)?;
+                let found = planner.review(&work.request, &design, &corrected)?;
                 let _ = draft.close();
                 let Some(task) = found else { break };
                 work.plan.tasks.push(task);
@@ -615,7 +614,6 @@ impl Desk {
     fn attempts(&mut self, model: &mut dyn Model, draft: &mut Draft, task: &mut Task, work: &Work) -> Outcome {
         let allowed = rules::keys(&World::load(&self.game));
         let mut report = String::new();
-        let mut disputed = BTreeSet::new();
         let mut number = 0;
         while number < ATTEMPTS {
             number += 1;
@@ -634,7 +632,7 @@ impl Desk {
             };
             let mut attempt = Attempt {
                 sandbox: &self.sandbox, draft: &view, task, allowed: &allowed, stop: &stop, usage: &mut self.usage,
-                effort: if number == 1 { Effort::Low } else { Effort::Medium }, disputed: &mut disputed,
+                effort: if number == 1 { Effort::Low } else { Effort::Medium },
                 show: &mut |name, arguments| {
                     if let Some(file) = &journal {
                         log(file, &json!({"tool": name, "arguments": arguments}));
@@ -751,7 +749,7 @@ fn subject(name: &str, arguments: &Value) -> String {
         "view" => list("names"),
         "uses" | "mesh" => word("name"),
         "doc" => word("topic"),
-        "play" | "dispute" => word("scenario"),
+        "play" => word("scenario"),
         "finish" => word("summary"),
         "edit" => {
             let operations = arguments["operations"].as_array().into_iter().flatten();

@@ -1,0 +1,24 @@
+// What arrives, when and how many: a wave, customers, traffic, notes, weather
+use engine;
+
+// `left` arrivals, the first one after `wait`, then one per `gap`. It stands
+// on an entity with the components of the game that say what arrives. The next
+// waves can exist in advance with `Held`: a HUD lists them, `Held` leaves to
+// start. The entity goes after its last arrival: a wave is over when no
+// `Stream` and nothing that it sent remains.
+struct Stream(left: u32 = 1, gap: duration = 1s, wait: duration = 0ns, sent: u32 = 0)
+tag Held()
+// `index` counts from 0. The stream still has its components.
+event Arrival(stream: entity, index: u32)
+system KitStream for (id: entity, s: Stream, !Held) {
+    if s.left == 0 { despawn id; return; }
+    mut spent = time.delta;
+    while s.left > 0 && spent >= s.wait {
+        spent -= s.wait;
+        emit Arrival(id, s.sent);
+        s.left -= 1;
+        s.sent += 1;
+        s.wait = s.gap;
+    }
+    if s.left > 0 { s.wait -= spent; }
+}

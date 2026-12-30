@@ -155,7 +155,7 @@ fn each_failure_has_its_behavior() {
     let body: Value = serde_json::from_str(&log.lock().unwrap()[2].1).unwrap();
     assert!(body.get("reasoning").is_none());
 
-    let long = json!({"type": "response.output_text.delta", "delta": "x".repeat(30_000)});
+    let long = json!({"type": "response.output_text.delta", "delta": "x".repeat(50_000)});
     let (mut c, _) = client("long", vec![stream(&[long])]);
     assert_eq!(ask(&mut c).unwrap_err(), Failure::TooLong);
 }

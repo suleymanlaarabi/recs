@@ -335,7 +335,7 @@ fn secret() -> Result<String, AuthError> {
     Ok(B64.encode(random::<32>()?))
 }
 
-fn uuid() -> Result<String, AuthError> {
+pub fn uuid() -> Result<String, AuthError> {
     let mut bytes = random::<16>()?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;

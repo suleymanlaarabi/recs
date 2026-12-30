@@ -22,9 +22,9 @@ fn motion_contact_life_routes_and_boards_work_together() {
     let world = World::load(&root);
     assert!(world.ok(), "{:?}", world.errors);
     let run = film(&Sandbox::new().unwrap(), &root, &world, "", 400, &AtomicBool::new(false)).unwrap();
-    for line in ["touches: 0 1 1", "parted: 0 1 1", "wounds: 1 2 2 3", "caught: 0 0 0 1 1", "kills: 0 0 0 1 1", "reached: 0 1 1", "ended: 0 0 1 1", "steps: always 7", "joined: always 3", "linked: always 34", "gap: always 2"] {
+    for line in ["touches: 0 1 1", "parted: 0 1 1", "wounds: 1 2 2 3", "caught: 0 0 0 1 1", "kills: 0 0 0 1 1", "reached: 0 1 1", "ended: 0 0 1 1", "steps: always 7", "joined: always 3", "linked: always 34", "gap: always 2", "arrivals: 1 1 2 3"] {
         assert!(run.text.contains(line), "{line} is not in\n{}", run.text);
     }
-    assert_eq!(run.pictures.len(), 4);
+    assert_eq!(run.pictures.len(), 6);
     assert!(numbers(&world).contains("const STRENGTH: f32 = 1;"));
 }

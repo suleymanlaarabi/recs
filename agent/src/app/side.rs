@@ -4,7 +4,7 @@ use super::project::{Place, Project, State};
 use super::theme::{self, IconName};
 use super::{Import, KEYS, Lang, Redo, ShowAssets, ShowHistory, ShowTasks, ShowTuning, Undo};
 use crate::session::Command;
-use crate::tuning::Part;
+use crate::tuning::{Part, Tuning, readable};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -260,52 +260,108 @@ impl Project {
         v_flex().id("tasks").size_full().overflow_y_scroll().px_5().pb_5().gap_3().children(rows).into_any_element()
     }
 
+    /// The control of one value, under its name.
+    fn setting(&self, item: &Tuning, index: usize, label: String, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let place = (item.module.clone(), item.name.clone(), index);
+        let dial = self.dials.get(&place)?;
+        let id = SharedString::from(format!("{}.{}.{index}", item.module, item.name));
+        let muted = cx.theme().muted_foreground;
+        let name = div().flex_1().min_w_0().text_sm().text_color(muted).child(label.clone());
+        Some(match (&dial.control, &dial.part) {
+            (Control::Number { slider, text }, Part::Number { suffix, .. }) => {
+                let unit = (!suffix.is_empty()).then(|| div().text_xs().text_color(muted).child(suffix.clone()));
+                v_flex().w_full().gap_1()
+                    .child(h_flex().gap_3().child(name).child(Input::new(text).id(id).small().w(px(88.0)).when_some(unit, |input, unit| input.suffix(unit))))
+                    .child(Slider::new(slider).accessibility_label(label).w_full())
+                    .into_any_element()
+            }
+            (Control::Color(picker), _) => h_flex().gap_3().child(name).child(ColorPicker::new(picker).small().accessibility_label(label)).into_any_element(),
+            (_, Part::Switch(on)) => {
+                let switch = Switch::new(id).checked(*on).accessibility_label(label).on_change(cx.listener(move |project, on: &bool, _, cx| {
+                    if let Some(dial) = project.dials.get_mut(&place) {
+                        dial.part = Part::Switch(*on);
+                        project.turn(place.clone(), Part::Switch(*on), cx);
+                    }
+                }));
+                h_flex().gap_3().child(name).child(switch).into_any_element()
+            }
+            _ => return None,
+        })
+    }
+
+    /// A line that shows or hides what follows it.
+    fn fold(&self, key: String, label: String, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.drawers.contains(&key);
+        let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+        h_flex().id(SharedString::from(key.clone())).role(Role::Button).aria_label(label.clone()).test_support().h(px(28.0)).gap_1().cursor_pointer()
+            .child(theme::icon(icon, cx.theme().muted_foreground)).child(div().text_sm().child(label))
+            .on_click(cx.listener(move |project, _, _, cx| {
+                if !project.drawers.remove(&key) {
+                    project.drawers.insert(key.clone());
+                }
+                cx.notify();
+            })).into_any_element()
+    }
+
+    /// One value, or a table with a card for each of its rows.
+    fn settings(&self, item: &Tuning, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if let [value] = &item.parts[..] && value.path.is_empty() {
+            return self.setting(item, 0, item.label(), cx).into_iter().collect();
+        }
+        let key = format!("{}.{}", item.module, item.name);
+        let mut out = vec![self.fold(key.clone(), item.label(), cx)];
+        if !self.drawers.contains(&key) {
+            return out;
+        }
+        let mut rows: Vec<(String, Vec<AnyElement>)> = Vec::new();
+        for (index, value) in item.parts.iter().enumerate() {
+            // A record alone has fields and no row.
+            let (row, field) = match &value.path[..] {
+                [] => (String::new(), item.label()),
+                [field] => (String::new(), field.clone()),
+                [row, rest @ ..] => (row.clone(), rest.join(" · ")),
+            };
+            let Some(control) = self.setting(item, index, field, cx) else { continue };
+            match rows.last_mut().filter(|last| last.0 == row) {
+                Some((_, controls)) => controls.push(control),
+                None => rows.push((row, vec![control])),
+            }
+        }
+        out.extend(rows.into_iter().map(|(row, controls)| {
+            let title = (!row.is_empty()).then(|| div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(row));
+            v_flex().w_full().p_3().gap_2p5().rounded(cx.theme().radius).bg(cx.theme().muted.opacity(0.4)).children(title).children(controls).into_any_element()
+        }));
+        out
+    }
+
     fn tuning(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.shelf.tuning.is_empty() {
             return empty(IconName::SlidersHorizontal, self.lang.t("No setting yet", "Aucun réglage"), cx);
         }
-        let muted = cx.theme().muted_foreground;
-        let mut list = v_flex().id("tuning").size_full().overflow_y_scroll().px_5().pb_6().gap_2p5();
-        let mut module = "";
-        for (number, item) in self.shelf.tuning.iter().enumerate() {
-            if item.module != module {
-                module = &item.module;
-                list = list.child(theme::title(readable(module), 13.0).when(number > 0, |title| title.pt_4()));
+        const MORE: &str = "more-settings";
+        let (named, rest): (Vec<_>, Vec<_>) = self.shelf.tuning.iter().partition(|item| item.named());
+        let mut list = v_flex().id("tuning").size_full().overflow_y_scroll().px_5().pb_6().gap_3();
+        let show = |items: &[&Tuning], cx: &mut Context<Self>| {
+            let mut module = "";
+            let mut out = Vec::new();
+            for item in items {
+                if item.module != module {
+                    out.push(theme::title(readable(&item.module), 13.0).when(!module.is_empty(), |title| title.pt_3()).into_any_element());
+                    module = &item.module;
+                }
+                out.extend(self.settings(item, cx));
             }
-            let controls: Vec<_> = (0..item.parts.len()).filter_map(|index| {
-                let place = (item.module.clone(), item.name.clone(), index);
-                let dial = self.dials.get(&place)?;
-                Some(match (&dial.control, &dial.part) {
-                    (Control::Number { slider, text }, Part::Number { suffix, .. }) => {
-                        let id = SharedString::from(format!("{}.{}.{index}", item.module, item.name));
-                        let unit = (!suffix.is_empty()).then(|| div().text_xs().text_color(muted).child(suffix.clone()));
-                        h_flex().w_full().gap_3().child(Slider::new(slider).accessibility_label(item.name.clone()).flex_1().min_w_0())
-                            .child(Input::new(text).id(id).small().w(px(68.0)).when_some(unit, |input, unit| input.suffix(unit)))
-                            .into_any_element()
-                    }
-                    (Control::Color(picker), _) => ColorPicker::new(picker).small().accessibility_label(item.name.clone()).into_any_element(),
-                    (_, Part::Switch(on)) => {
-                        let id = SharedString::from(format!("{}.{}.{index}", item.module, item.name));
-                        Switch::new(id).checked(*on).accessibility_label(item.name.clone()).on_change(cx.listener(move |project, on: &bool, _, cx| {
-                            if let Some(dial) = project.dials.get_mut(&place) {
-                                dial.part = Part::Switch(*on);
-                                project.turn(place.clone(), Part::Switch(*on), cx);
-                            }
-                        })).into_any_element()
-                    }
-                    _ => return None,
-                })
-            }).collect();
-            // One control fits beside its name.
-            let wide = controls.len() > 1;
-            let number_row = !wide && matches!(item.parts.first(), Some((_, Part::Number { .. })));
-            let comment = item.comment.clone();
-            let name = div().id(("setting", number)).map(|name| if number_row { name.w(px(76.0)).flex_none() } else { name.flex_1().min_w_0() }).text_sm().text_color(muted).truncate().child(readable(&item.name))
-                .when(!comment.is_empty(), |name| name.tooltip(move |window, cx| Tooltip::new(comment.clone()).build(window, cx)));
-            list = list.child(match wide {
-                true => v_flex().gap_1p5().child(h_flex().child(name)).children(controls),
-                false => h_flex().gap_2().child(name).children(controls),
-            });
+            out
+        };
+        list = list.children(show(&named, cx));
+        if !rest.is_empty() {
+            let open = named.is_empty() || self.drawers.contains(MORE);
+            if !named.is_empty() {
+                list = list.child(self.fold(MORE.into(), self.lang.t("Details", "Détails").into(), cx));
+            }
+            if open {
+                list = list.children(show(&rest, cx));
+            }
         }
         list.into_any_element()
     }
@@ -368,13 +424,6 @@ impl Project {
 fn empty(icon: IconName, text: &'static str, cx: &Context<Project>) -> AnyElement {
     v_flex().size_full().items_center().justify_center().gap_3()
         .child(Icon::new(icon).size(px(28.0)).text_color(cx.theme().border)).child(theme::muted(text, cx)).into_any_element()
-}
-
-/// `MOVE_SPEED` as `Move speed`.
-fn readable(name: &str) -> String {
-    let words = name.replace('_', " ").to_lowercase();
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 #[cfg(test)]

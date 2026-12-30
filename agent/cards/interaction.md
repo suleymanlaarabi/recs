@@ -8,7 +8,7 @@ struct Door(open: bool = false)
 screen : Window {
     relative_mouse: true
     eye : Camera3d { FirstPerson position: {0, 1.6, 4} }
-    hud : Root { background: #00000000 hit: None justify: End align: Center padding: 60
+    hud : Root { background: #00000000 hit: Children justify: End align: Center padding: 60
         Text { value: bind prompt size: 24 color: #ffffff }
     }
 }

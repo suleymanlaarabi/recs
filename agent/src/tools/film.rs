@@ -7,11 +7,16 @@ use crate::tools::run;
 use crate::worker::picture;
 use crate::world::World;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-const PICTURES: u64 = 4;
+const PICTURES: usize = 6;
 const MOMENTS: u64 = 10;
+/// How often a run is looked at to find when a state changes, and how long
+/// after the change its picture is taken: what appears for a moment is seen.
+const PROBES: u64 = 160;
+const AFTER: u64 = 20;
 /// The longest run: 90 s of play.
 const LONGEST: u64 = 5_600;
 
@@ -81,19 +86,55 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
     (plain, counts)
 }
 
+fn head(input: &str) -> String {
+    let mut text = String::from("scenario \"Film\"\nstep 16ms\n");
+    if !input.trim().is_empty() {
+        text += &format!("input {}\n", input.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    text
+}
+
+/// The ticks to photograph: the start, just after a state changes, and the
+/// rest of the run at regular distances.
+fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u64, stop: &AtomicBool) -> Result<Vec<u64>, String> {
+    let states: Vec<_> = plain.iter().filter(|name| name.contains('.')).collect();
+    let probes: Vec<_> = (1..=PROBES).map(|n| (ticks * n / PROBES).max(1)).collect();
+    let mut out = BTreeSet::from([AFTER.min(ticks), ticks]);
+    if !states.is_empty() {
+        let mut text = head(input);
+        for tick in &probes {
+            for name in &states {
+                text += &format!("at {tick} expect {name}\n");
+            }
+        }
+        text += &format!("end {ticks}\n");
+        let folder = Folder::new()?;
+        std::fs::write(folder.0.join("turns.play"), &text).map_err(|e| e.to_string())?;
+        let played = run::stage(sandbox, root, folder, "/out/turns.play", &[], stop)?;
+        let checks: Vec<_> = played.report["expectations"].as_array().into_iter().flatten().map(|check| check["passed"] == true).collect();
+        let rows: Vec<_> = checks.chunks(states.len()).collect();
+        let changes = rows.windows(2).zip(&probes[1..]).filter(|(pair, _)| pair[0] != pair[1]).map(|(_, tick)| (tick + AFTER).min(ticks));
+        out.extend(changes.take(PICTURES - 3));
+    }
+    let mut part = 2;
+    while out.len() < PICTURES && part < 6 {
+        out.insert((ticks * (part - 1) / part).max(1));
+        part += 1;
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// Play `ticks` of the game with an input and tell what happened.
 pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, stop: &AtomicBool) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
     let (plain, counts) = values(world);
     let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
+    let shown = turns(sandbox, root, &plain, input, ticks, stop)?;
     let moments: Vec<_> = (1..=MOMENTS).map(|n| ticks * n / MOMENTS).collect();
     let mut last = String::new();
     // A query without a count costs the counts, not the run.
     for names in [&all, &plain] {
-        let mut text = String::from("scenario \"Film\"\nstep 16ms\n");
-        if !input.trim().is_empty() {
-            text += &format!("input {}\n", input.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
+        let mut text = head(input);
         for tick in &moments {
             for name in names {
                 // A false comparison shows its left side.
@@ -101,8 +142,8 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u
                 text += &format!("at {tick} expect {check}\n");
             }
         }
-        for n in 1..=PICTURES {
-            text += &format!("at {} image \"tick {}\"\n", (ticks * n / PICTURES).max(1), ticks * n / PICTURES);
+        for tick in &shown {
+            text += &format!("at {tick} image \"tick {tick}\"\n");
         }
         text += &format!("end {ticks}\n");
         let folder = Folder::new()?;

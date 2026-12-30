@@ -1,14 +1,22 @@
-# Game design: play in the world, not in menus
+# Game design: real choices, in a real place
 
-The player goes somewhere, sees a real 3D object, acts on it, and the object answers. Design that loop first and the HUD last.
+Design the loop first: what the player does, decides and sees change. Then the content that varies it, then the interface that makes the decisions readable. The genre says how much interface: a game of reflexes or exploration shows little, a game of decisions (management, strategy, cards) shows all that a decision needs.
+
+## A complete game
+
+- A choice that returns every few seconds, where each answer is sometimes right. The player who repeats one option must lose to the one who adapts.
+- Growth: after five minutes the player has something new, not only bigger numbers.
+- Content as data: a table with named fields, one row per element, one system that reads it. An element earns its place when it changes what the player does.
+- Something new every 30 to 60 seconds, a peak, an end that shows what the player did.
+- A start with one button, a pause, an end. `Screen` of `arcade` does the three.
 
 ## Gameplay first
 
 1. Write the core loop in one line of verbs before coding: "grab the dough, bake it, deliver it". If the verbs are "open, select, confirm", redesign.
 2. Every action has a place: buy at the counter, upgrade at the workbench, start a mission at the vehicle, change the volume on the radio. The trip and its risks are part of the game.
-3. Every action has an object with a recognizable shape: lever, door, crate, oven, phone. No floating buttons and no menu that replaces an object.
+3. An action on the world has an object with a recognizable shape: lever, door, crate, oven, phone. A choice among several options with prices and effects is a row of `Card`s.
 4. Carry, place, throw, push and drive real entities. A crate in the hands or on a shelf beats an inventory list.
-5. Playable within seconds: no title page to read, no tutorial wall. The first room teaches by its layout, one mechanic at a time.
+5. Playable within seconds: one button, no tutorial wall. The first room teaches by its layout, one mechanic at a time.
 6. Offer choices with a cost: distance, time, danger, limited hands. Waiting for a bar to fill is not gameplay.
 
 ## Show state in the world
@@ -25,13 +33,15 @@ The player goes somewhere, sees a real 3D object, acts on it, and the object ans
 
 Every action gets an immediate answer from the object itself: `tween` on scale or color, a sound, a particle burst. Target under 100 ms.
 
-## HUD budget
+## Interface
 
-- The center of the screen stays free. Nothing covers the player, the target or the path. Use corners, with a transparent `Root { hit: None }`.
-- At most 3 permanent elements, and only what the player needs at every moment. Show the rest on change, then hide it.
-- Icon + number, not label + number: `Icon { name: IconName.Coins }` then `Text { value: bind coins }`. One icon keeps one meaning in the whole game. `IconName` is listed in `src/syntax/ui.ecs`. For a missing icon use `Image`, never a word in its place.
+- Everything the next decision needs is visible, grouped by corner: resources, what comes next, the choices with their price and effect. Nothing else.
+- The center stays free during play. Nothing covers the player, the target or the path.
+- Use the panels of `arcade` first: `Card`, `Sheet` with `Fact`, `Chip`, `Note`, `Screen`.
+- Information is in the interface, never a pile of unexplained objects in the scene.
+- `hit: Children` on a layer lets the mouse through and keeps its buttons. `hit: None` also disables everything inside.
+- Icon + number. One icon keeps one meaning in the whole game. `IconName` is listed in `src/syntax/ui.ecs`.
 - One contextual prompt at a time, on the object in focus, gone when out of reach.
-- No panels stacked over the scene, no permanent list of controls. `Modal` is for pause and settings.
 
 ## Text budget
 
@@ -39,8 +49,6 @@ Every action gets an immediate answer from the object itself: `tween` on scale o
 - Never explain on screen what the scene shows. No lore paragraphs, no descriptions of mechanics, no subtitles under titles.
 - Cut each string by half, then try to replace it with an icon, a sound or a movement.
 - Icon-only controls still set `accessible_name`.
-
-An explicit user request for a management or text-heavy game takes precedence over these budgets.
 
 ## Example: one icon prompt, an object that answers
 
@@ -90,7 +98,7 @@ With a free mouse cursor, use `Pickable` and `on PointerClick(e)` from `use pick
 
 Take a screenshot during play and answer:
 
-1. With the HUD hidden, is the goal still understandable and the game still playable?
-2. Is the center free, with 3 permanent HUD elements at most?
-3. Is any string longer than 5 words outside dialogue? Shorten or remove it.
+1. Can a new player say what to do next, what each choice costs and what it changes?
+2. Is the center free, and is each text readable, whole and not covered?
+3. Does a player who does nothing lose, and does one who repeats a single option do worse than one who adapts?
 4. Does each main action happen at a place, on a 3D object, with a visible answer? Test it with `--input`.

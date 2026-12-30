@@ -80,7 +80,7 @@ agent/                 crate `forge`: library and binary
   src/world.rs         Program, AST, HIR and effects of a game
   src/address.rs       module.name -> declaration
   src/context.rs       Map, pack, budgets
-  src/plan.rs          Planner, requirements, disputes, review
+  src/plan.rs          Planner, richness of a design, review
   src/worker.rs        Task loop, breakers, handoff
   src/gate.rs          Completion gate
   src/rules.rs         Architecture
@@ -120,9 +120,10 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 
 - `POST https://api.openai.com/v1/responses`, `store: false`, `stream: true`, encrypted reasoning items sent back within a task. Tools are grouped in one namespace, `game`. System text goes in `instructions`.
 - `GET /v1/models` gives the models that the user can choose, beside the request. Without a choice, Forge uses `gpt-6.1-terra`, else `gpt-6.1-sol`, else the first of the list. The choice is for every game, stays in `app.json` and applies from the next request.
-- Effort: the user chooses `low`, `medium`, `high` or Auto. Auto is `low` for work, `medium` for planning, visual checks and the restart after a failed attempt.
+- Effort: the user chooses `low`, `medium`, `high` or Auto. Auto is `low` for work, `medium` for planning, visual checks and the restart after a failed attempt. The choice replaces `low`. What asks for more keeps at least what it asks: a design is short and decides of the whole game.
+- Cache: one `session-id` header for the life of the client, also sent as `prompt_cache_key`.
 - Tool schemas are sent with `strict: true`, and arguments are always validated again in Rust. If plan usage refuses `strict` or the effort field with `subscription_sharing_unsupported_capability`, the field is omitted for the session. Nothing else depends on it.
-- `max_output_tokens` is refused by plan usage: Forge counts the stream and closes it at 8k tokens per response.
+- `max_output_tokens` is refused by plan usage: Forge counts the stream and closes it at 16k tokens per response.
 
 | Failure | Behavior |
 | --- | --- |
@@ -151,10 +152,10 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 
 | Block | Contents | Maximum |
 | --- | --- | --- |
-| Prefix | Instructions, core language, architecture, tools, `kit`, `arcade` and scenario cards, the structure of a game. Identical for all tasks and games | 7.5k tokens |
+| Prefix | Instructions, core language, architecture, tools, `kit`, `arcade` and scenario cards, the structure of a game. Identical for all tasks and games | 9k tokens |
 | Map | Public interface of the game | 2k |
-| Pack | Task, design, scenarios, whole modules to change, signatures, cards | 7k |
-| Work | Calls and results | up to 30k in total |
+| Pack | Task, design, scenarios, whole modules to change, signatures, cards | 10k |
+| Work | Calls and results | up to 60k in total |
 
 Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
 
@@ -192,17 +193,23 @@ At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/
 
 No genre has a recipe: the same fields hold a puzzle, a shop or a shooter.
 
-- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has fixed fields: promise, choice, rules that act on each other, arc, balance, place and camera, objects drawn for this game, feedback.
+- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has fixed fields: promise, choice, rules that act on each other, growth, content, arc, balance, place and camera, objects drawn for this game, screens, feedback.
+- Code refuses a poor design: under ten elements of content in two families, two elements that play the same, under four screens, no growth. `tiny` skips it when the user asked for a prototype.
+- The tasks follow one order: playable core, systems, then all the content as rows of tables with the balance and the screens.
 - The design is in the pack of every task and stays in `design.md` of the game. Later requests read it.
 - `scenes/libs/kit` holds the rules to combine, `scenes/libs/arcade` the look. Both cards are in the prefix. Ready arenas are a page that the worker asks for, because an example in the prefix makes every game look like it.
 
 ### Review
 
-A game of two tasks or more is played once before it is judged. `src/tools/film.rs` runs it with a scripted input and gives four pictures and the course of every public variable, state and query count. The reviewer receives a run of 45 s without a player and the constants of the game, then plays two runs of its own. What it finds is one more task.
+A game of two tasks or more is played before it is judged. `src/tools/film.rs` runs it with a scripted input and gives up to six pictures and the course of every public variable, state and query count. Pictures are taken at the start, just after a state changes, then regularly. The reviewer receives a run of 45 s without a player and the constants of the game, then sends several players at once: one that repeats the same option, one that plays well, one that tries every control. It has two rounds. What it finds is one more task, and a second review verifies that task.
 
 ### Scenarios of earlier work
 
-A task may send an earlier scenario again with another setup: places, numbers, moments and input. Its requirement and its conditions must stay the same, and code checks it. Only a change of the rule goes through `dispute`. A new rule under a used name gets another name.
+A task may change or delete an earlier scenario that it contradicts. A scenario that no longer compiles with the game is removed by the gate, with a warning outside the building of a whole game: it must not bring old code back.
+
+### Settings
+
+`src/tuning.rs` lists the constants that hold plain values. The comment above a constant is its name for the user. In a table, the row takes the first text of the row, else the variant of the `enum` that indexes it, and the field takes the comment at the end of its line in the `struct`. Constants without a short comment go under Details, calculations are not listed.
 
 ### Interface
 

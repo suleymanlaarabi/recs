@@ -360,7 +360,6 @@ fn verb(name: &str, lang: Lang) -> (IconName, &'static str, &'static str) {
         "play" => (IconName::Gamepad2, ["Playing", "Je joue"], ["Played", "Joué"]),
         "look" => (IconName::Eye, ["Looking at the game", "Je regarde le jeu"], ["Looked at the game", "Jeu regardé"]),
         "mesh" => (IconName::Eye, ["Looking at", "Je regarde"], ["Looked at", "Regardé"]),
-        "dispute" => (IconName::Scale, ["Discussing the test", "Je conteste le test"], ["Discussed the test", "Test contesté"]),
         "finish" => (IconName::ShieldCheck, ["Checking everything", "Je vérifie tout"], ["Checked everything", "Tout vérifié"]),
         _ => (IconName::Wrench, ["Working", "Je travaille"], ["Done", "Fait"]),
     };

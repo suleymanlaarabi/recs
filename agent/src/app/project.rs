@@ -104,6 +104,8 @@ pub struct Project {
     /// The open panel of the side.
     pub(super) tab: Option<usize>,
     pub(super) dials: HashMap<Place, Dial>,
+    /// Tables of settings that the user unfolded, and the settings without a name.
+    pub(super) drawers: BTreeSet<String>,
     moved: BTreeMap<Place, Part>,
     settling: Option<Task<()>>,
     pub(super) codes: HashMap<usize, Entity<DiffState>>,
@@ -164,7 +166,7 @@ impl Project {
         let mut project = Self {
             root, lang, jobs, session, picker, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), planning: None, since: None, retry: None,
             usage: Usage::default(), plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
-            unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), moved: BTreeMap::new(), settling: None,
+            unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), drawers: BTreeSet::new(), moved: BTreeMap::new(), settling: None,
             codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
             picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _events: [events, choice],
         };
@@ -387,7 +389,7 @@ impl Project {
     fn dial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut old = std::mem::take(&mut self.dials);
         for item in &self.shelf.tuning {
-            for (index, (_, part)) in item.parts.iter().enumerate() {
+            for (index, tuning::Value { part, .. }) in item.parts.iter().enumerate() {
                 let place = (item.module.clone(), item.name.clone(), index);
                 let kept = old.remove(&place).filter(|dial| dial.fits(part));
                 let dial = match kept {

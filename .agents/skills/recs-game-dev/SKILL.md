@@ -1,6 +1,6 @@
 ---
 name: recs-game-dev
-description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, queries, systems, events, states, relations, derives, prefabs, scenes, 3D engine, particles, tweens, animations, physique library, SIMD, parallel for, retained UI, profiling), design their gameplay and keep their HUD minimal, and test them headlessly with scripted input, screenshots and state dumps. Use for any .ecs gameplay, scene, physics or HUD work.
+description: Write, extend, debug or optimize games and interactive scenes in the RECS .ecs language (ECS data, queries, systems, events, states, relations, derives, prefabs, scenes, 3D engine, particles, tweens, animations, physique library, SIMD, parallel for, retained UI, profiling), design their gameplay, content and interface, and test them headlessly with scripted input, screenshots and state dumps. Use for any .ecs gameplay, scene, physics or HUD work.
 ---
 
 # RECS game development
@@ -9,7 +9,7 @@ This page is enough for a small game. Read a reference only when the task needs 
 
 | File | Read it for |
 | --- | --- |
-| [references/design.md](references/design.md) | **Before creating a game or adding a mechanic or HUD**: gameplay in the world, HUD and text budgets, icon prompts |
+| [references/design.md](references/design.md) | **Before creating a game or adding a mechanic or HUD**: gameplay in the world, content, interface, text budget, icon prompts |
 | [references/language.md](references/language.md) | Full syntax, types, queries, `Buffer<T>`, SIMD, publication, phases, derives, event filters |
 | [references/scenes.md](references/scenes.md) | Prefab composition, `expose`, driven assemblies, detailed geometry, colors, believable crowds |
 | [references/meshes.md](references/meshes.md) | Custom objects: `mesh`, one recipe per part, `recs mesh` previews |
@@ -23,7 +23,7 @@ Gameplay over UI. Details and example in [references/design.md](references/desig
 
 - The player goes to places and acts on real 3D objects. A menu never replaces an object that could exist in the scene.
 - State shows on the object: light, movement, sound, particles, quantity.
-- HUD: 3 permanent elements at most, in the corners, icon + number. The view stays free.
+- Interface: all that the next decision needs and nothing else, grouped in the corners, with the panels of `arcade`. The center stays free.
 - Text: icons first, then a word. 5 words at most outside dialogue. Never explain what the scene shows.
 
 ## Think in ECS
@@ -105,7 +105,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 | Motion, projectiles, contact, life, routes, boards with ways, chance | `use kit;` ([README](../../../scenes/libs/kit/README.md)) |
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
 | Named actions, several keys for one, rebinding | `use input;`: `const JUMP = Action {Key.Space, Key.Enter};`, `pressed(JUMP)`, `axis(ARROWS_OR_WASD)` |
-| Ready models, arenas, runner road, shake, sparks, sounds, HUD of a small game | `use arcade;` ([README](../../../scenes/libs/arcade/README.md)) |
+| Ready models, arenas, runner road, shake, sparks, sounds, HUD, choice cards, sheets, start and end screens | `use arcade;` ([README](../../../scenes/libs/arcade/README.md)) |
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
 | "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |

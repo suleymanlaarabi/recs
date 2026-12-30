@@ -1,7 +1,8 @@
-// Rules that any game can combine: motion, contact, life, routes, boards, chance
+// Rules that any game can combine: motion, contact, life, routes, boards, chance, streams
 use "./move.ecs";
 use "./touch.ecs";
 use "./life.ecs";
 use "./route.ecs";
 use "./board.ecs";
 use "./chance.ecs";
+use "./stream.ecs";

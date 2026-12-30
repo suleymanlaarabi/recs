@@ -72,6 +72,7 @@ query __Living(__Machine)
 on enter __Living(id) { __begin(id, time.elapsed); }
 // Repeated for each `after`. All entries have the same delay, so they come due
 // in the order they were made: only the first one is looked at.
+const __DELAY: duration = 1s;
 struct __Due(id: entity, serial: u32, at: duration)
 mut __due: Buffer<__Due> = [];
 mut __first: u32 = 0;
@@ -101,7 +102,8 @@ system __ring {
 struct __End(at: duration, ring: u32)
 fn __keep(id: entity) { id.remove(__End); }
 fn __left(id: entity) -> duration { return 0ns; }
-// Repeated for each such duration.
+// Repeated for each such clock: a component has one per condition. The entity
+// that ends first is at the root of a binary heap, so each one has its own time.
 const __RING: u32 = 0;
 struct __Lease(id: entity, at: duration)
 fn __left(id: entity) -> duration {
@@ -112,34 +114,49 @@ fn __end(id: entity, at: duration) {
     if let end = id[__End] { if end.at == at && end.ring == __RING { id.remove(__Component); id.remove(__End); } }
 }
 mut __leases: Buffer<__Lease> = [];
-mut __old: u32 = 0;
-fn __lend(id: entity) {
-    let at = __clock() + __DELAY;
+fn __lend(id: entity, delay: duration) {
+    let at = __clock() + delay;
+    mut place = __leases.count;
     __leases.push(__Lease {id, at});
+    while place > 0 {
+        let up = (place - 1) / 2;
+        if __leases[up].at <= at { break; }
+        __leases[place] = copy(__leases[up]);
+        place = up;
+    }
+    __leases[place] = __Lease {id, at};
     id.add(__End, __End {at, __RING});
+}
+// Takes the root out: the last one goes down from there.
+fn __settle() {
+    let count = __leases.count - 1;
+    let moved = copy(__leases[count]);
+    __leases.truncate(count);
+    if count == 0 { return; }
+    mut place: u32 = 0;
+    while place * 2 + 1 < count {
+        mut down = place * 2 + 1;
+        if down + 1 < count && __leases[down + 1].at < __leases[down].at { down += 1; }
+        if moved.at <= __leases[down].at { break; }
+        __leases[place] = copy(__leases[down]);
+        place = down;
+    }
+    __leases[place] = moved;
 }
 system __expire {
     __advance();
-    while __old < __leases.count {
-        let next = copy(__leases[__old]);
+    while __leases.count > 0 {
+        let next = copy(__leases[0]);
         if next.at > __clock() { break; }
-        __old += 1;
+        __settle();
         __end(next.id, next.at);
     }
-    if __old == __leases.count { __leases.clear(); __old = 0; }
-    else if __old >= 256 && __old * 2 >= __leases.count {
-        for i in __old..__leases.count { __leases[i - __old] = copy(__leases[i]); }
-        __leases.truncate(__leases.count - __old);
-        __old = 0;
-    }
 }
-// Repeated for each `after` and each duration: its clock. With a condition, time
+// Repeated for each `after` and each such clock. With a condition, time
 // passes only while it holds.
-const __DELAY: duration = 1s;
 fn __clock() -> duration { return time.elapsed; }
 fn __advance() {}
 // The other form of the clock.
-const __DELAY: duration = 1s;
 mut __ticks: duration = 0ns;
 mut __last: duration = 0ns;
 fn __runs() -> bool { return true; }

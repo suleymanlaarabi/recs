@@ -16,7 +16,7 @@ fn every_example_compiles() {
     let mut wrong = Vec::new();
     for card in cards::all() {
         // These are in every request, so they count in the fixed prefix too.
-        let most = if matches!(&*card.name, "arcade" | "kit") { 1200 } else { 850 };
+        let most = if matches!(&*card.name, "arcade" | "kit") { 1500 } else { 850 };
         assert!(estimate(card.text) <= most, "{} has {} tokens", card.name, estimate(card.text));
         assert!(card.text.starts_with("# ") && !card.words.is_empty(), "{}", card.name);
         for (index, code) in card.text.split("```ecs\n").skip(1).enumerate() {

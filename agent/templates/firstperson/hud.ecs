@@ -4,5 +4,5 @@ use arcade;
 
 prefab Hud : HudLayer {
     HudTop { Stat(icon: IconName.Gem) { value: bind "{found}/{COUNT}" } }
-    HudCenter { Banner { title: "All found" result: "" hint: "Space" shown: bind Game.Over } }
 }
+prefab EndScreen : Screen { title: "All found" detail: "Space" shown: bind Game.Over }

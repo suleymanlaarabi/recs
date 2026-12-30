@@ -8,3 +8,5 @@ words: design, gameplay, loop, tutorial, objective, balance, difficulty, fun
 - An action has a place and an object with a clear shape. The object answers at once: scale, color, particles, sound. State shows on the object, not in a message.
 - What will happen is seen before it happens: a shadow, a range, a preview, a wind-up. A loss is understood.
 - One named constant per lever: speed, interval, price.
+- An element of the content earns its place when it changes what the player does: a foe that heals the others is killed first, a customer in a hurry is served first. Three such elements are worth more than ten sizes of one.
+- Growth in two directions is a choice, growth in one is a price.

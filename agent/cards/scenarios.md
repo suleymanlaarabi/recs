@@ -12,6 +12,7 @@ at 60 expect any for t: Transform3d, Player where t.position.x > 1
 end 80
 ```
 
+- A click on a button of the HUD is `TICK:MouseLeft@X,Y` too.
 - A scenario proves a rule, not a layout: take places and numbers from the names of the game, `COST`, `world_pose(gate).position`, never a copy, and compare with a margin: `lives < LIVES`.
 - `given` is a statement that runs once at the end of `Startup`, after the first `on enter`: never call `restart()` in it.
 - `expect` is a condition on globals, states (`Game.Over`), and queries: `any for ... where ...`, `(count for f: Foe where f.hp > 2) == 3u32`, `Foes.count == 2u32`.

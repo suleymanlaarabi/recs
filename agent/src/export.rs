@@ -21,7 +21,7 @@ pub fn web() -> bool {
 pub fn export(sandbox: &Sandbox, game: &Path, folder: &Path, target: Target, stop: &AtomicBool) -> Result<PathBuf, String> {
     let failed = play_all(sandbox, game, &scenarios(game), stop)?;
     if let Some((name, text)) = failed.first() {
-        return Err(format!("the scenario `{name}` fails, so nothing was exported:\n{text}"));
+        return Err(format!("the scenario `{name}` fails, so nothing was exported:\n{}", text.text));
     }
     let name = game.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let out = folder.join(match target {

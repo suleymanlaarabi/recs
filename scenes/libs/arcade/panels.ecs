@@ -1,0 +1,70 @@
+// Panels of a game: a choice, the sheet of an object, what comes next, a
+// message, and the screens of the start, the pause and the end
+use ui;
+
+const PANEL: UiPaint = #101426e6;
+const INK: UiPaint = #ffffff;
+const INK_SOFT: UiPaint = #b9c4e6;
+
+// One choice of the player: a tool, a building, a spell, an upgrade, a recipe.
+// `Card(icon: IconName.Bomb) { title: "Mortar" detail: "Hits a group" price: "7" key: "2"
+// selected: bind chosen == Tool.Mortar disabled: bind coins < 7 on Activate { emit Choose(Tool.Mortar); } }`
+prefab Card(icon: IconName, tint: UiPaint = #ffd166) : Column {
+    UiControl: {role: UiRole.Button}
+    expose UiControl.checked as selected
+    expose name.value as title
+    expose about.value as detail
+    expose cost.value as price
+    expose letter.value as key
+    hit: SelfOnly width: 164 padding: 12 gap: 6 radius: 14 background: PANEL border: {2, #ffffff22}
+    UiHover: {background: #2a3355f2, mask: 1}
+    UiPressed: {background: #0a0d1af2, mask: 1}
+    UiChecked: {outline: tint, mask: 8}
+    UiDisabled: {opacity: 0.45, mask: 4}
+    Row { gap: 8 align: Center
+        Icon { name: icon width: 24 height: 24 color: tint }
+        name : Text { value: "" color: INK size: 17 weight: 700 grow: 1 max_lines: 1 ellipsis: true }
+        letter : Text { value: "" color: INK_SOFT size: 14 }
+    }
+    about : Text { value: "" color: INK_SOFT size: 14 grow: 1 }
+    cost : Text { value: "" color: tint size: 16 weight: 700 }
+}
+
+// What is chosen in the scene: `Sheet { title: "Mortar II" Fact { label: "Range" value: "4.6" } Button { ... } }`.
+prefab Sheet : Column {
+    expose name.value as title
+    width: 240 padding: 16 gap: 10 radius: 16 background: PANEL
+    name : Text { value: "" color: INK size: 20 weight: 700 }
+}
+prefab Fact : Row {
+    expose what.value as label
+    expose number.value as value
+    gap: 12 align: Center
+    what : Text { value: "" color: INK_SOFT size: 15 grow: 1 }
+    number : Text { value: "" color: INK size: 16 weight: 700 }
+}
+
+// What arrives soon, or what is owned: an icon and a count, in a row of the HUD.
+prefab Chip(icon: IconName, tint: UiPaint = #ffd166) : Row {
+    expose number.value as value
+    padding: {6, 10} gap: 6 radius: 10 align: Center background: PANEL
+    Icon { name: icon width: 20 height: 20 color: tint }
+    number : Text { value: "" color: INK size: 16 weight: 700 }
+}
+// A short message in `HudCenter` or under `HudTop`: `Note { value: "Wave 3" shown: bind ... }`.
+prefab Note : Text { padding: {8, 16} radius: 12 background: PANEL color: INK size: 20 weight: 700 hit: None }
+
+// A screen over the game, for the start, the pause and the end, last child of the window:
+// `Screen { title: "Lagoon" detail: "Hold the lighthouse" shown: bind Game.Title Fact { ... } Button { ... } }`.
+prefab Screen : Root {
+    expose head.value as title
+    expose line.value as detail
+    expose head.color as tint
+    background: #0a0d1a99 align: Center justify: Center
+    Column {
+        width: 420 padding: 34 gap: 14 radius: 24 background: #101426
+        head : Text { value: "" color: #ffd166 size: 44 weight: 700 text_align: Center }
+        line : Text { value: "" color: INK_SOFT size: 18 text_align: Center }
+        slot children
+    }
+}

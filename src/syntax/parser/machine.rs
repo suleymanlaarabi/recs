@@ -27,7 +27,7 @@ impl Section {
             1 => TEMPLATE.find("// Only for a machine").unwrap(),
             2 => TEMPLATE.find("// Repeated for each `after`. All").unwrap(),
             3 => TEMPLATE.find("// Repeated for each component").unwrap(),
-            4 => TEMPLATE.find("// Repeated for each such").unwrap(),
+            4 => TEMPLATE.find("// Repeated for each such clock: ").unwrap(),
             5 => TEMPLATE.find("// Repeated for each `after` and").unwrap(),
             6 => TEMPLATE.find("// The other form").unwrap(),
             7 => TEMPLATE.find("// Ends the children").unwrap(),
@@ -57,10 +57,10 @@ struct Hook {
 /// `entity.add(Component, value) for delay`.
 struct Lease {
     component: Name,
-    delay: ExprId,
     condition: Option<ExprId>,
     lend: Name,
-    text: [String; 2],
+    /// The condition as it is written: the same one shares its clock.
+    text: String,
 }
 
 /// A variant written where a component is expected. `hidden` names the machine.
@@ -406,14 +406,12 @@ impl<T: TokenStream> Parser<'_, T> {
             return self.expected("only entity.add(Component, value) takes a duration");
         }
         self.bump();
-        let mut text = [String::new(), String::new()];
-        let from = self.current.start;
+        let mut text = String::new();
         let delay = self.header_expr(false)?;
-        text[0] = self.source[from as usize..self.previous_end as usize].to_owned();
         let condition = if self.eat(Kind::When) {
             let from = self.current.start;
             let condition = self.header_expr(false)?;
-            text[1] = self.source[from as usize..self.previous_end as usize].to_owned();
+            text = self.source[from as usize..self.previous_end as usize].to_owned();
             Some(condition)
         } else {
             None
@@ -425,7 +423,6 @@ impl<T: TokenStream> Parser<'_, T> {
             let lend = self.fresh(component.span);
             self.machines.leases.push(Lease {
                 component,
-                delay,
                 condition,
                 lend,
                 text,
@@ -437,7 +434,7 @@ impl<T: TokenStream> Parser<'_, T> {
         let first = self.ast.statements.len();
         let call = self.method(span, id, add, args);
         let entity = self.node(span, Expr::Name(id));
-        let lend = self.call(span, lend, vec![entity]);
+        let lend = self.call(span, lend, vec![entity, delay]);
         let block = self.bind_block(
             span,
             vec![
@@ -1220,11 +1217,10 @@ impl<T: TokenStream> Parser<'_, T> {
         &mut self,
         span: Span,
         symbols: &mut Vec<(&'static str, Symbol)>,
-        delay: ExprId,
         condition: Option<ExprId>,
     ) {
         let own = self.templated(
-            &["__DELAY", "__clock", "__advance", "__ticks", "__last", "__runs"],
+            &["__clock", "__advance", "__ticks", "__last", "__runs"],
             span,
         );
         symbols.extend(&own);
@@ -1234,9 +1230,8 @@ impl<T: TokenStream> Parser<'_, T> {
             Section::Clock
         };
         let first = self.machine_template(section, symbols);
-        self.set_global(first, own[0].1, delay);
         if let Some(condition) = condition {
-            let (_, body) = self.template_function(first, own[5].1);
+            let (_, body) = self.template_function(first, own[4].1);
             let block = self.bind_block(span, vec![Stmt::Return(Some(condition))]);
             self.ast.blocks[body.index()].kind = self.ast.block(block).kind;
         }
@@ -1253,13 +1248,14 @@ impl<T: TokenStream> Parser<'_, T> {
     ) -> Name {
         let span = hook.span;
         let mut symbols = self.templated(
-            &["__Due", "__due", "__first", "__arm", "__forget", "__fire", "__ring"],
+            &["__Due", "__due", "__first", "__arm", "__forget", "__fire", "__ring", "__DELAY"],
             span,
         );
         symbols.push(("__Machine", hook.machine.symbol));
-        let (arm, fire, ring) = (symbols[3].1, symbols[5].1, symbols[6].1);
-        self.clock(span, &mut symbols, delay, schedule.condition);
+        let (arm, fire, ring, length) = (symbols[3].1, symbols[5].1, symbols[6].1, symbols[7].1);
+        self.clock(span, &mut symbols, schedule.condition);
         let first = self.machine_template(Section::After, &symbols);
+        self.set_global(first, length, delay);
         let (params, body) = self.template_function(first, fire);
         let call = self.hook_call(&params, index, hook, function, false);
         let block = self.bind_block(span, vec![call]);
@@ -1421,7 +1417,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     symbols
                 }
             };
-            let own = self.templated(&["__RING", "__Lease", "__end", "__leases", "__old", "__expire"], span);
+            let own = self.templated(&["__RING", "__Lease", "__end", "__leases", "__settle", "__expire"], span);
             let number = own[0].1;
             symbols.extend(own);
             symbols.push(("__lend", lease.lend.symbol));
@@ -1432,7 +1428,7 @@ impl<T: TokenStream> Parser<'_, T> {
             };
             symbols.push(("__other", readers.insert(name, reader).unwrap()));
             symbols.push(("__left", reader));
-            self.clock(span, &mut symbols, lease.delay, lease.condition);
+            self.clock(span, &mut symbols, lease.condition);
             let first = self.machine_template(Section::Duration, &symbols);
             let value = self.node(span, Expr::Number(Number::Generated(ring as u32)));
             self.set_global(first, number, value);

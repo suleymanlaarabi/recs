@@ -1,7 +1,7 @@
 words: use ui, hud, HUD, Root, Row, Column, Text, Heading, Icon, Progress, score, display, timer, counter
 # HUD
 
-A HUD reads the game and never changes it. Three permanent elements at most, in the corners, icon and number. No sentences.
+A HUD reads the game and never changes it: its controls emit events. Start with the panels of `arcade`. This page is for what they do not give.
 
 ```ecs
 use ui;
@@ -11,7 +11,7 @@ state Match { Playing, Over }
 mut seconds: u32 = 90;
 derive clock = "{seconds / 60}:{seconds % 60}";
 prefab Hud : Root {
-    background: #00000000 padding: 20 hit: None justify: SpaceBetween
+    background: #00000000 padding: 20 hit: Children justify: SpaceBetween
     Row { justify: SpaceBetween
         Row { gap: 8 align: Center Icon { name: IconName.Coins width: 28 height: 28 color: #ffd166 } Heading { value: bind "{score}" color: #ffffff } }
         Text { value: bind clock color: #ffffff size: 22 }
@@ -26,3 +26,4 @@ screen : Window { cam : Camera3d { position: {0, 2, 8} } hud : Hud {} }
 - `shown: bind cond` hides an element and frees its place.
 - Icons: `Coins Clock Flame Package Pizza Hand Check X MapPin Zap Sun Moon CirclePause CirclePlay RotateCcw UserRound Lightbulb Crosshair ArrowUp`.
 - Layout: `Row Column Root` with `gap padding justify align width height position: Absolute top right bottom left`.
+- `hit: Children` lets the mouse through a layer and keeps its buttons. `hit: None` also turns off everything inside.

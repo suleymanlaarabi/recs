@@ -3,5 +3,5 @@ use arcade;
 
 prefab Hud : HudLayer {
     HudTop { Stat(icon: IconName.Coins) { value: bind "{score}" } }
-    HudCenter { Banner { title: "Well done!" hint: "Space" shown: bind Game.Over } }
 }
+prefab EndScreen : Screen { title: "Well done!" detail: "Space" shown: bind Game.Over }

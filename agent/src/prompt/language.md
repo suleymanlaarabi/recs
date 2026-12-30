@@ -9,10 +9,11 @@
 - Searches: `if let id, &t = first Foes where cond by key { ... }`, `any for f: Foe where cond`, `count for f: Foe where cond`.
 - `if` and `match` are expressions: `let x: f32 = if a { 1 } else { 2 };`, `match kind { A => 1, B | C => 2 }`. Loops: `for i in 0..n`, `for v in list`, `while`.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
+- A component for a time, any `duration`: `id.add(Reload) for gun.wait;`. The filter `!Reload` finds those that are ready.
 - `spawn Name(args) { extra entries };` returns the entity. `despawn id;` leaves the children: `despawn_tree(id);` removes them.
 - `time.dt` is the `f32` step of the system, `time.elapsed` a `duration`, `d.seconds()` an `f64`.
 - `key_down(Key.A)`, `key_pressed(Key.Space)`. Read a press in `Update`, never in a phase with a period.
 - `world_pose(id).position`, `distance`, `length`, `normalize`, `lerp`, `clamp`, `rotation_y(a)`, `rand01(seed)`, `hash(n)`, `tween(id[Color], to: #ff0000, over: 120ms)`.
-- All names share one namespace with the engine: `Text`, `Color`, `Row`, `Window`, `Scene` are taken.
+- All names share one namespace with the engine: `Text`, `Color`, `Row`, `Window`, `Scene` are taken, and `after`, `before`, `in`, `for`, `every`, `when` are words of the language.
 - These stop the program: a subtraction below zero on `u32`, an index out of range, `normalize` of zero, division by zero, a cast that does not fit.
 - Faces that share a plane flicker: a part overhangs its support or stands 5 mm proud.

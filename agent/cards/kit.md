@@ -1,4 +1,4 @@
-words: kit, move, goal, touch, bullet, projectile, life, damage, route, path, board, grid, cell, tile, chance, random, build, turn, crowd, chase, target, shop, factory
+words: kit, stream, wave, move, goal, touch, bullet, projectile, life, damage, route, path, board, grid, cell, tile, chance, random, build, turn, crowd, chase, target, shop, factory
 # `kit`: bricks to combine, for any kind of game
 
 ```ecs
@@ -6,17 +6,15 @@ use kit;
 use ui;
 tag Foe()
 struct Gun(reach: f32 = 5)
-struct Spawner(left: u32 = 12)
-prefab Beast : Sphere { Foe Health: health(3) Touch: {0.4, 1, 0} Walk: {2} Walked LifeBar(height: 1) {} }
+struct Brings(life: f32 = 3)
+prefab Beast(life: f32) : Sphere { Foe Health: health(life) Touch: {0.4, 1, 0} Walk: {2} Walked LifeBar(height: 1) {} }
 prefab Dart : Sphere { Projectile Walk: {14} scale: 0.2 }
-gate : Stop { Paved Spawner Dice: {7} position: {-8, 0, 0} }
+gate : Stop { Paved position: {-8, 0, 0} }
 home : Stop { Paved (After, gate) position: {8, 0, 0} }
 tower : Cylinder { Gun position: {0, 0.5, 0} }
-system Send every 900ms {
-    for id: entity, &mut s: Spawner, &mut d: Dice, &t: Transform3d where s.left > 0 {
-        s.left -= 1;
-        spawn Beast { (Heads, id) position: t.position + Vec3 {0, 0, between(&mut d, -0.3, 0.3)} };
-    }
+wave { Brings Stream: {left: 12, gap: 900ms, wait: 2s} }
+on Arrival(a) as Send {
+    if let b = a.stream[Brings] { spawn Beast(life: b.life) { (Heads, gate) position: world_pose(gate).position }; }
 }
 system Shoot every 500ms {
     for g: Gun, &t: Transform3d {
@@ -37,3 +35,4 @@ on RouteEnded(r) as Escape { despawn_tree(r.walker); }
 - `Health: health(3)`, `emit Harm(id, 1)`, `emit Heal(id, 1)`, then `Harmed(target, amount)`, and `Killed(target)` once. `Regen: {1}`, `Grace: {500ms}` between two wounds, `id.add(Invulnerable) for 3s;`. `LifeBar(height, color) {}` is a child.
 - `Board(wide, deep, size) {}` makes `Tile {x, z}` entities. What stands on one: `(On, tile)`. Neighbors: `for next: entity, (Beside, = tile)`. With `Exit` on goals and `Wall` on obstacles, each tile has `Steps.count` and `(Leads, next)`. Tiles of one `Suit: {kind}` that join share a head: `Cluster.size`, `for t: entity, (Joined, = head)`.
 - `Dice: {seed}` on what draws: `roll(&mut d)`, `between(&mut d, a, b)`, `pick(&mut d, count)`.
+- What arrives over time is entities: `Stream: {left, gap, wait}` with your own component that says what, then `on Arrival(a)` reads it with `if let b = a.stream[Brings]`, and `a.index` counts. Waves, customers, traffic, notes. With `Held` it does not start: the HUD lists what comes, `id.remove(Held)` launches it. It is over when no `Stream` and no foe remains.
