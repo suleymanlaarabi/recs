@@ -209,6 +209,10 @@ fn table(report: &Value, names: &[String], moments: &[u64]) -> String {
                 (None, None) => "-".into(),
             }
         }).collect();
+        // A game that stopped before every moment has no course to show.
+        if report["runtime_error"].is_string() && course.iter().all(|value| value == "-") {
+            continue;
+        }
         // A state that never comes is worth knowing, a constant is worth one word.
         let same = course.windows(2).all(|pair| pair[0] == pair[1]);
         out += &if same { format!("{name}: always {}\n", course[0]) } else { format!("{name}: {}\n", course.join(" ")) };

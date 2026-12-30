@@ -128,6 +128,8 @@ pub enum Failure {
     TooLong,
     /// RECS itself broke on the game: no change of the game is the answer.
     Compiler(String),
+    /// Two attempts in a row ended on this same error.
+    Stuck(String),
     Other(String),
 }
 
@@ -158,6 +160,7 @@ impl std::fmt::Display for Failure {
             Self::Cancelled => f.write_str("stopped"),
             Self::TooLong => f.write_str("the answer of the model was too long"),
             Self::Compiler(why) => write!(f, "the RECS compiler has a bug and crashed on this game. The work is kept: repair RECS, then resume. {why}"),
+            Self::Stuck(why) => write!(f, "two attempts ended on the same error, a third would only cost more. The work is kept. {why}"),
             Self::Other(why) => f.write_str(why),
         }
     }

@@ -653,6 +653,8 @@ impl Desk {
     fn attempts(&mut self, model: &mut dyn Model, draft: &mut Draft, task: &mut Task, work: &Work, talk: &mut Option<Talk>) -> Outcome {
         let allowed = rules::keys(&World::load(&self.game));
         let mut report = String::new();
+        // The error that the last attempt could not repair.
+        let mut stuck = None;
         let mut number = 0;
         while number < ATTEMPTS {
             number += 1;
@@ -697,6 +699,8 @@ impl Desk {
             self.out.event(Event::Usage(usage));
             match end {
                 End::Again(why) => report = why,
+                End::Stuck(error, _) if stuck.as_ref() == Some(&error) => return Outcome::Stop(Failure::Stuck(error)),
+                End::Stuck(error, why) => (stuck, report) = (Some(error), why),
                 End::Stop(_) if conflict.is_some() => {
                     // The version of the user is the new start.
                     let list = conflict.unwrap_or_default().join(", ");

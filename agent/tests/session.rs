@@ -62,7 +62,10 @@ fn a_request_becomes_an_accepted_change() {
         Expect("the game compiles"),
         Call("play", json!({"scenario": "red_coin", "state": ["coins.score"]})),
         Expect("ok   at 20 expect score == 3"),
-        Call("finish", json!({"summary": "Les pièces rouges valent trois points."})),
+        // What it says is missing is asked for once, then the user reads it.
+        Call("finish", json!({"summary": "Les pièces rouges.", "left": "Le son de la pièce"})),
+        Expect("you say that this is missing: Le son de la pièce"),
+        Call("finish", json!({"summary": "Les pièces rouges valent trois points.", "left": "Le son de la pièce"})),
     ];
     let (session, script) = open(&game, steps, true);
     rest(&session);
@@ -71,6 +74,7 @@ fn a_request_becomes_an_accepted_change() {
     let text = shown(&events);
     assert!(events.iter().any(|e| matches!(e, Event::Accepted { summary, images, .. } if summary.contains("rouges") && images.len() == 1)), "{text}");
     assert!(script.lock().unwrap().is_empty(), "{text}");
+    assert!(events.iter().any(|e| matches!(e, Event::Accepted { warnings, .. } if warnings.contains(&"Le son de la pièce".into()))), "{text}");
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     assert!(code.contains("private struct Worth"), "{code}");
     assert!(std::fs::read_to_string(game.join("decisions.md")).unwrap().contains("coins: a red coin is worth three"));
@@ -114,20 +118,14 @@ fn a_pause_keeps_the_work_for_another_session() {
 fn a_task_that_never_works_stops_with_what_is_missing() {
     let game = game("fails");
     let before = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
-    let bad = || (0..3).map(|_| edit("on Collected(e) as Score { scroe += 3; }"));
+    // Each attempt ends on another error than the one before.
+    let bad = |name: &str| (3..6).map(|n| edit(&format!("on Collected(e) as Score {{ {name} += {n}; }}"))).collect::<Vec<_>>();
+    let all = || ["scroe", "scoer", "scroe"].into_iter().flat_map(bad);
     let mut steps = vec![Say(good())];
-    for _ in 0..3 {
-        steps.extend(bad().take(1));
-        steps.push(edit("on Collected(e) as Score { scroe += 4; }"));
-        steps.push(edit("on Collected(e) as Score { scroe += 5; }"));
-    }
+    steps.extend(all());
     steps.push(Expect("A task that failed three times"));
     steps.push(Say(good()));
-    for _ in 0..3 {
-        steps.extend(bad().take(1));
-        steps.push(edit("on Collected(e) as Score { scroe += 4; }"));
-        steps.push(edit("on Collected(e) as Score { scroe += 5; }"));
-    }
+    steps.extend(all());
     let (session, script) = open(&game, steps, true);
     rest(&session);
     session.send(Command::Request("red coins".into(), vec![]));
@@ -135,6 +133,21 @@ fn a_task_that_never_works_stops_with_what_is_missing() {
     assert!(text.contains("\"failed\"") && script.lock().unwrap().is_empty(), "{text}");
     assert_eq!(std::fs::read_to_string(game.join("coins.ecs")).unwrap(), before);
     assert_eq!(History::open(&game).entries.len(), 1);
+}
+
+#[test]
+fn the_same_error_twice_pauses_before_a_third_attempt() {
+    let game = game("stuck");
+    let mut steps = vec![Say(good())];
+    // Its line moves, it is the same error.
+    steps.extend((0..6).map(|n| edit(&format!("on Collected(e) as Score {{{} scroe += {n}; }}", "\n".repeat(n)))));
+    steps.push(Expect("never asked"));
+    let (session, script) = open(&game, steps, true);
+    rest(&session);
+    session.send(Command::Request("red coins".into(), vec![]));
+    let text = shown(&rest(&session));
+    assert!(text.contains("two attempts ended on the same error") && script.lock().unwrap().len() == 1, "{text}");
+    assert!(game.join(".forge/work.json").exists() && game.join(".forge/draft").exists());
 }
 
 #[test]

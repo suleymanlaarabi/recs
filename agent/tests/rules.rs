@@ -80,3 +80,17 @@ fn a_module_that_writes_the_data_of_another_is_refused_only_once_it_is_new() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("R2: `b.Again` writes `a.gold`, which belongs to `a`"), "{found:?}");
 }
+
+#[test]
+fn a_game_that_does_not_compile_still_shows_what_breaks_the_architecture() {
+    let path = std::env::temp_dir().join(format!("forge-rules-{}-broken", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    let coins = format!("{COINS}system Wrong {{ scroe += 1; }}\n");
+    for (file, text) in [("main.ecs", LINKS), ("game.ecs", GAME), ("coins.ecs", &coins), ("hud.ecs", "system Cheat { score += 1; }\n")] {
+        std::fs::write(path.join(file), text).unwrap();
+    }
+    let world = World::load(&path);
+    let found: Vec<_> = violations(&world).into_iter().map(|found| found.key).collect();
+    assert!(!world.ok() && world.errors.len() == 1, "{:?}", world.errors);
+    assert_eq!(found, ["R4 hud.Cheat coins.score"]);
+}

@@ -78,7 +78,7 @@ pub fn tools() -> &'static [Value] {
             tool("map", "Interface of the game, or of one module", json!({"module": maybe("a module, or null for the game")})),
             tool("view", "Source of declarations and signatures of what they use. Also shows engine names", json!({"names": names("module.name, or an engine name")})),
             tool("uses", "Who reads, writes, emits, handles, spawns or orders a name", json!({"name": text("module.name, or an engine component")})),
-            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also play the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the whole task: the summary, as for finish. Forge checks everything and ends the task. Else null"), "look": {
+            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also play the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the task, nothing missing: the summary, as for finish, and the task ends. Else null"), "look": {
                 "type": ["object", "null"], "additionalProperties": false, "required": ["ticks", "given", "input"], "properties": {"ticks": {"type": "integer"}, "given": {"type": "string"}, "input": {"type": "string"}}}})),
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
             tool("look", "Play the game: three pictures, and the course of its values", json!({"ticks": {"type": "integer", "description": "length in ticks of 16 ms, up to 5600: enough to meet the change"}, "given": text("empty from the start of the game. Else statements that prepare a later moment, one per line, such as clock = 180"), "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
@@ -88,7 +88,7 @@ pub fn tools() -> &'static [Value] {
                     "name": text("a short name for the file"), "shows": text("one simple object, known by its silhouette")}}}})),
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
             tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !ALWAYS.contains(name)).collect::<Vec<_>>()}})),
-            tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code")})),
+            tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code"), "left": maybe("what the task asks and the game does not do, even in part. Else null")})),
         ]
     })
 }
@@ -165,6 +165,8 @@ pub enum End {
     Done(String, Vec<Vec<u8>>, Vec<String>),
     /// Another attempt, from a fresh pack.
     Again(String),
+    /// The same, after edits that left one error: the error, then the report.
+    Stuck(String, String),
     Stop(Failure),
 }
 
@@ -237,6 +239,8 @@ struct Loop {
     world: World,
     hash: String,
     refused: Vec<String>,
+    /// It said that something is missing, and was asked to do it.
+    left: bool,
     /// The icons of this task are painted.
     drawn: bool,
     /// Pages of documentation that the model has.
@@ -398,7 +402,7 @@ impl Attempt<'_> {
         }
         let mut state = Loop {
             calls: 0, still: 0, silent: 0, passing: BTreeMap::new(), best: 0, errors: world.errors.len(), repeated: (String::new(), 0),
-            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), drawn: false, pages: BTreeSet::new(), sight: Sight::default(),
+            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), left: false, drawn: false, pages: BTreeSet::new(), sight: Sight::default(),
         };
         let known = Value::from(input.clone()).to_string();
         state.pages.extend(crate::cards::all().iter().filter(|card| known.contains(json!(card.text.trim()).to_string().trim_matches('"'))).map(|card| card.name));
@@ -428,7 +432,7 @@ impl Attempt<'_> {
                 state.calls += 1;
                 state.silent += 1;
                 if state.silent == 1 {
-                    input.push(user("Use the tools. When a part cannot be done in the game, do the rest and call finish: its summary says what is left."));
+                    input.push(user("Use the tools. When a part cannot be done in the game, do the rest and call finish: `left` says what is missing."));
                     size += 40;
                     continue;
                 }
@@ -455,6 +459,7 @@ impl Attempt<'_> {
                 pictures = Vec::new();
                 state.sight = Sight::default();
                 let key = (call.name.clone(), arguments.to_string());
+                let left = squeeze(arguments["left"].as_str().unwrap_or(""));
                 match (&call.arguments, state.seen.get(&key)) {
                     (Err(why), _) => {
                         state.sight.fault = Some(Fault::Refused);
@@ -464,10 +469,19 @@ impl Attempt<'_> {
                         text = format!("You already did exactly this and nothing changed since. The answer was:\n{}", cut(old, 900));
                         state.still += 1;
                     }
+                    // Asked once: what cannot be done must not hold the rest.
+                    _ if call.name == "finish" && !left.is_empty() && !state.left => {
+                        state.left = true;
+                        state.sight.fault = Some(Fault::Refused);
+                        text = format!("not done yet, you say that this is missing: {left}\nDo it now. If the game cannot do it, call finish again: the user will read what is missing");
+                    }
                     _ if call.name == "finish" => {
                         let summary = squeeze(arguments["summary"].as_str().unwrap_or(""));
                         match referee.finish(model, self.task) {
-                            Verdict::Accepted { images, warnings } => {
+                            Verdict::Accepted { images, mut warnings } => {
+                                if !left.is_empty() {
+                                    warnings.push(left);
+                                }
                                 accepted = Some((summary, images, warnings));
                                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": "accepted"}));
                                 continue;
@@ -493,7 +507,8 @@ impl Attempt<'_> {
                 (self.note)(json!({"answer": cut(&text, 1200), "seconds": start.elapsed().as_secs_f32()}));
                 let good = state.sight.fault.is_none();
                 (self.shown)(Sight { text: text.clone(), image: pictures.last().map(|(_, png)| png.clone()), ..std::mem::take(&mut state.sight) });
-                if call.name != "edit" {
+                // The same `finish` can come again, after what it says is missing.
+                if call.name != "edit" && call.name != "finish" {
                     state.seen.insert(key, text.clone());
                 }
                 size += estimate(&text) + 800 * pictures.len();
@@ -521,7 +536,7 @@ impl Attempt<'_> {
             }
             if state.repeated.1 >= 3 {
                 let why = format!("three edits left the same error: {}", state.repeated.0);
-                return End::Again(self.report(&state, &why));
+                return End::Stuck(state.repeated.0.clone(), self.report(&state, &why));
             }
             if state.still >= STILL {
                 return End::Again(self.report(&state, "ten calls brought no progress"));
@@ -658,7 +673,8 @@ impl Attempt<'_> {
         write(&next)?;
         state.sight.patch = crate::patch::patch(&before, &self.draft.files().unwrap_or_default());
         let world = World::load(&self.draft.root);
-        let broken = if world.ok() { rules::fresh(&world, self.allowed) } else { Vec::new() };
+        // Also when it does not compile: everything to repair comes together.
+        let broken: Vec<_> = rules::fresh(&world, self.allowed).into_iter().take(6).map(|found| found.text).collect();
         let mut out = String::new();
         if !change.refused.is_empty() {
             out += &format!("NOT done, send only this again, corrected:\n{}\nThe rest is done.\n", change.refused.join("\n"));
@@ -679,8 +695,7 @@ impl Attempt<'_> {
             out += "the game compiles\n";
             if !broken.is_empty() {
                 state.sight.fault = Some(Fault::Build);
-                let list: Vec<_> = broken.iter().take(6).map(|found| &*found.text).collect();
-                out += &format!("but it breaks the architecture. The draft is kept, change only these declarations:\n{}\n", list.join("\n"));
+                out += &format!("but it breaks the architecture. The draft is kept, change only these declarations:\n{}\n", broken.join("\n"));
             }
             let mut names = scenarios(self.draft);
             let mut failed = crate::gate::play_all(self.sandbox, &self.draft.root, &names, self.stop)?;
@@ -713,6 +728,9 @@ impl Attempt<'_> {
             self.repeat(state, &text);
             state.sight.fault = Some(Fault::Build);
             out += &format!("the draft is kept, send only the wrong declarations again:\n{text}");
+            if !broken.is_empty() {
+                out += &format!("the architecture is broken too, repair it in the same edit:\n{}\n", broken.join("\n"));
+            }
             // The page about what went wrong, once, before the model asks for it.
             let page = crate::cards::choose(&text).into_iter().find(|card| !ALWAYS.contains(&card.name));
             if let Some(page) = page.filter(|page| state.pages.insert(page.name)) {
@@ -757,7 +775,12 @@ impl Attempt<'_> {
     }
 
     fn repeat(&self, state: &mut Loop, text: &str) {
-        let first = text.lines().next().unwrap_or("").to_owned();
+        // Its line moves with every edit.
+        let first = text.lines().next().unwrap_or("");
+        let first = match first.split_once(": ") {
+            Some((place, what)) => format!("{}: {what}", place.split(" line ").next().unwrap_or(place)),
+            None => first.to_owned(),
+        };
         if state.repeated.0 == first {
             state.repeated.1 += 1;
         } else {

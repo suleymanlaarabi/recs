@@ -59,8 +59,7 @@ impl Api {
         let mut found: Vec<_> = self
             .items
             .iter()
-            .map(|(_, item)| (crate::world::distance(name, &item.name), &*item.name))
-            .filter(|(cost, _)| *cost <= 1 + name.len() / 4)
+            .filter_map(|(_, item)| Some((crate::world::near(name, &item.name)?, &*item.name)))
             .collect();
         found.sort();
         found.into_iter().take(2).map(|(_, name)| name).collect()

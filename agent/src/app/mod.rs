@@ -69,6 +69,7 @@ impl Lang {
             Failure::Cancelled => "arrêté".into(),
             Failure::TooLong => "la réponse du modèle était trop longue".into(),
             Failure::Compiler(why) => format!("le compilateur RECS a un bug et a planté sur ce jeu. Le travail est gardé : répare RECS, puis reprends. {why}"),
+            Failure::Stuck(why) => format!("deux essais de suite ont fini sur la même erreur, un troisième ne ferait que consommer. Le travail est gardé. {why}"),
             Failure::Network(why) | Failure::Other(why) => why.clone(),
         }
     }

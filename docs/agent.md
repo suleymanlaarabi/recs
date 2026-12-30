@@ -137,6 +137,7 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 | `429` plan limit, also inside a stream | Pause, save, show the usage page and a Resume button |
 | `401` | One refresh, then sign-in |
 | `403` not eligible | Explain which plans qualify |
+| Two attempts in a row end on the same error | Pause with this error. A third attempt or a new plan would meet it again |
 | The RECS compiler panics | Pause at once, with the place of the panic, and no other call to the model: it would rewrite a good game around a bug that it cannot repair |
 | Anything else | Pause with the message. Never drop the draft |
 
@@ -165,7 +166,7 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 
 Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. Each task starts a new conversation from a new pack: carrying the attempts and the pictures of the earlier ones to the last made each call of a whole game grow from 12k to 60k tokens. Only a step that the art director sends back continues its conversation. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
 
-The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. Beside the model, a ring shows how full the conversation that writes the code is, out of 60k. Under the pointer it opens the detail of the request: tokens read from the cache, new and written, and the part of the plan that is used, with what this request took, when the service tells it (`x-codex-*-used-percent` headers, kept in the trace as `quota`).
+The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error, and with the faults of architecture of the declarations that do compile. `finish` has a field `left`, what the task asks and the game does not do: it is asked for once, then the task can end and the user reads it as a warning. Beside the model, a ring shows how full the conversation that writes the code is, out of 60k. Under the pointer it opens the detail of the request: tokens read from the cache, new and written, and the part of the plan that is used, with what this request took, when the service tells it (`x-codex-*-used-percent` headers, kept in the trace as `quota`).
 
 ### Map
 

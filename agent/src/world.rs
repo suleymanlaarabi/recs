@@ -120,7 +120,11 @@ impl World {
                 return;
             }
             let source = program.source(FILE);
-            let Err(found) = recs::lower_compact(&source) else { return };
+            let found = match recs::lower_compact(&source) {
+                Err(found) => found,
+                // What compiles without them already shows its effects.
+                Ok(hir) => return self.analyze(&hir, starts),
+            };
             let Value::Array(found) = diagnostics_json(&source, &found) else { return };
             fresh = found;
             for error in &fresh {
@@ -346,8 +350,7 @@ impl World {
             .iter()
             .enumerate()
             .filter(|(_, decl)| decl.item.kind != Kind::Import)
-            .map(|(id, decl)| (distance(wanted, &decl.item.name), !self.modules[decl.module].own, id))
-            .filter(|(cost, ..)| *cost <= 2 + wanted.len() / 3)
+            .filter_map(|(id, decl)| Some((near(wanted, &decl.item.name)?, !self.modules[decl.module].own, id)))
             .collect();
         close.sort();
         let ids: Vec<_> = close.iter().take(4).map(|(.., id)| *id).collect();
@@ -404,6 +407,13 @@ impl World {
     pub fn ok(&self) -> bool {
         self.complete && self.errors.is_empty()
     }
+}
+
+/// The distance of a name that can be a slip of the other. A name that only
+/// looks a little like it sends the model the wrong way.
+pub fn near(a: &str, b: &str) -> Option<usize> {
+    let cost = distance(a, b);
+    (cost * 5 <= a.len().max(b.len()) * 2).then_some(cost)
 }
 
 /// Edit distance, without case.
