@@ -1,6 +1,6 @@
 //! One request to the Responses API with the plan of the user: its body, its
 //! stream and its failures.
-use crate::auth::{self, Auth, AuthError, Endpoints};
+use crate::auth::{self, Access, Auth, AuthError, Source};
 use crate::trace;
 use serde_json::{Value, json};
 use std::io::BufRead as _;
@@ -119,6 +119,8 @@ pub enum Failure {
     Network(String),
     PlanLimit,
     SignIn,
+    /// The session of Codex is over or gone.
+    Codex,
     NotEligible,
     Cancelled,
     /// The answer went over its limit.
@@ -132,6 +134,7 @@ impl std::fmt::Display for Failure {
             Self::Network(why) => write!(f, "OpenAI cannot be reached: {why}"),
             Self::PlanLimit => write!(f, "the limit of your ChatGPT plan is reached, see {USAGE_PAGE}"),
             Self::SignIn => f.write_str("sign in with ChatGPT again"),
+            Self::Codex => f.write_str("the session of Codex is over: use Codex once, which renews it, or choose another account"),
             Self::NotEligible => f.write_str(
                 "this ChatGPT account cannot share its plan with an application: it needs an eligible paid plan, and a workspace can forbid it",
             ),
@@ -147,6 +150,7 @@ impl From<AuthError> for Failure {
         match error {
             AuthError::Network(why) => Self::Network(why),
             AuthError::Cancelled => Self::Cancelled,
+            AuthError::Codex => Self::Codex,
             AuthError::Other(why) => Self::Other(why),
             _ => Self::SignIn,
         }
@@ -176,6 +180,10 @@ pub trait Model: Send {
     /// Follow the choice of the user from the next request.
     fn choose(&mut self, _: &Choice) -> Result<(), Failure> {
         Ok(())
+    }
+    /// The user chose another account since the first contact.
+    fn stale(&self) -> bool {
+        false
     }
     /// The effort of a request that asks for this one.
     fn effort(&self, asked: Effort) -> Effort {
@@ -235,9 +243,13 @@ fn tried(what: &str, start: Instant, marks: &Marks, trouble: Option<&Trouble>, w
     }));
 }
 
+/// The list of models for Codex depends on its version.
+const CODEX: &str = "0.180.0";
+
 pub struct Client {
     auth: Auth,
-    endpoints: Endpoints,
+    /// One account for the whole work: another could not read its thoughts.
+    source: Source,
     http: ureq::Agent,
     model: String,
     /// What the account can use.
@@ -257,10 +269,11 @@ pub struct Client {
 
 impl Client {
     /// Ask which model the account can use. A short network failure is tried again, as for any request.
-    pub fn connect(auth: Auth, endpoints: Endpoints, stop: &AtomicBool, ear: Ear) -> Result<Self, Failure> {
+    pub fn connect(auth: Auth, stop: &AtomicBool, ear: Ear) -> Result<Self, Failure> {
+        let source = auth.source().ok_or(Failure::SignIn)?;
         let mut out = Self {
             auth,
-            endpoints,
+            source,
             http: auth::http(),
             model: String::new(),
             models: Vec::new(),
@@ -309,11 +322,12 @@ impl Client {
     fn list(&self) -> Result<Vec<String>, Trouble> {
         let mut refused: Option<String> = None;
         loop {
-            let token = self.auth.token(refused.as_deref())?;
-            let mut answer = self
-                .http
-                .get(format!("{}/models", self.endpoints.api))
-                .header("Authorization", format!("Bearer {token}"))
+            let access = self.auth.access(&self.source, refused.as_deref())?;
+            let mut request = self.http.get(format!("{}/models", access.api)).header("Authorization", format!("Bearer {}", access.token));
+            if let Some(account) = &access.account {
+                request = request.header("ChatGPT-Account-ID", account).query("client_version", CODEX);
+            }
+            let mut answer = request
                 .call()
                 .map_err(|e| Trouble::Broken(e.to_string()))?;
             let status = answer.status().as_u16();
@@ -328,7 +342,7 @@ impl Client {
                         .filter_map(|model| model["slug"].as_str().map(str::to_owned))
                         .collect());
                 }
-                401 if refused.is_none() => refused = Some(token),
+                401 if refused.is_none() => refused = Some(access.token),
                 _ => return Err(trouble(status, &serde_json::from_str(&text).unwrap_or(Value::Null))),
             }
         }
@@ -377,16 +391,19 @@ impl Client {
         body
     }
 
-    fn once(&self, body: &str, token: &str, stop: &AtomicBool, marks: &mut Marks) -> Result<Answer, Trouble> {
+    fn once(&self, body: &str, access: &Access, stop: &AtomicBool, marks: &mut Marks) -> Result<Answer, Trouble> {
         let begin = Instant::now();
         let (send, receive) = channel::<Result<Value, Trouble>>();
-        let request = self
+        let mut request = self
             .http
-            .post(format!("{}/responses", self.endpoints.api))
-            .header("Authorization", format!("Bearer {token}"))
+            .post(format!("{}/responses", access.api))
+            .header("Authorization", format!("Bearer {}", access.token))
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .header("session-id", &self.session);
+        if let Some(account) = &access.account {
+            request = request.header("ChatGPT-Account-ID", account);
+        }
         let body = body.to_owned();
         // The thread ends with its stream, or at the first event nobody reads.
         std::thread::spawn(move || {
@@ -488,6 +505,10 @@ fn trouble(status: u16, body: &Value) -> Trouble {
         }
         _ => {}
     }
+    // The same limit, for a session of Codex.
+    if error["type"] == "usage_limit_reached" || code == "usage_limit_reached" {
+        return Trouble::Stop(Failure::PlanLimit);
+    }
     match status {
         // Some accounts must be verified before they read summaries.
         400 if error["param"] == "reasoning.summary" || message.contains("reasoning summar") => Trouble::Unsupported("reasoning.summary".into()),
@@ -525,16 +546,16 @@ impl Model for Client {
         let mut patience = self.patience();
         loop {
             let (start, mut marks) = (Instant::now(), Marks::default());
-            let token = self.auth.token(refused.as_deref()).map_err(Trouble::from);
-            let result = token.and_then(|token| {
+            let access = self.auth.access(&self.source, refused.as_deref()).map_err(Trouble::from);
+            let result = access.and_then(|access| {
                 marks.token = Some(start.elapsed().as_secs_f64());
-                let result = self.once(&self.body(request).to_string(), &token, stop, &mut marks);
+                let result = self.once(&self.body(request).to_string(), &access, stop, &mut marks);
                 if matches!(result, Err(Trouble::Token)) {
                     // One renewal, then the user signs in.
                     if refused.is_some() {
                         return Err(Trouble::Stop(Failure::SignIn));
                     }
-                    refused = Some(token);
+                    refused = Some(access.token);
                 }
                 result
             });
@@ -567,6 +588,10 @@ impl Model for Client {
 
     fn name(&self) -> String {
         self.model.clone()
+    }
+
+    fn stale(&self) -> bool {
+        self.auth.source().as_ref() != Some(&self.source)
     }
 
     fn choose(&mut self, choice: &Choice) -> Result<(), Failure> {

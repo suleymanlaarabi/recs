@@ -1,7 +1,7 @@
 //! The conversation, what Forge waits for, and the box where the user writes.
 use super::project::{Item, Project, Shot};
 use super::theme::{self, BAR, COLUMN, IconName};
-use super::{Approve, Lang, Fix, Import, KEYS, Pick, Resume, Stop};
+use super::{Accounts, Approve, Lang, Fix, Import, KEYS, Pick, Resume, Stop};
 use crate::model::Failure;
 use crate::session::Command;
 use gpui_kit::base::TestSupportExt as _;
@@ -251,8 +251,11 @@ impl Project {
             let usage = (self.paused == Some(Failure::PlanLimit)).then(|| {
                 Button::new("usage").link().small().label(lang.t("My usage", "Ma consommation")).on_click(|_, _, cx| cx.open_url("https://chatgpt.com/settings/usage"))
             });
-            let row = h_flex().flex_none().gap_2().children(usage).child(forget).child(resume.on_click(cx.listener(|project, _, _, cx| project.resume(cx))));
-            out.push(card("paused", why.clone(), cx).child(h_flex().gap_4().child(theme::line(IconName::Pause, cx.theme().yellow, capital(&why)).flex_1().min_w_0()).child(row)).into_any_element());
+            let account = matches!(self.paused, Some(Failure::PlanLimit | Failure::SignIn | Failure::Codex | Failure::NotEligible)).then(|| {
+                Button::new("other-account").small().label(lang.t("Change account", "Changer de compte")).on_click(|_, window, cx| window.dispatch_action(Box::new(Accounts), cx))
+            });
+            let row = h_flex().gap_2().justify_end().children(usage).children(account).child(forget).child(resume.on_click(cx.listener(|project, _, _, cx| project.resume(cx))));
+            out.push(card("paused", why.clone(), cx).child(v_flex().gap_3().child(theme::line(IconName::Pause, cx.theme().yellow, capital(&why))).child(row)).into_any_element());
         }
         out
     }

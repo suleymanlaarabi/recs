@@ -1,7 +1,7 @@
 //! The account and the model against a local server that plays each failure.
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use forge::auth::{Auth, AuthError, Endpoints, session_file};
+use forge::auth::{Auth, AuthError, Endpoints, Source, session_file};
 use forge::model::{Choice, Client, Effort, Failure, Live, Model, Request, SECOND};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -49,15 +49,19 @@ fn serve(answers: Vec<(u16, String)>) -> (String, Log) {
     (url, log)
 }
 
+fn auth_folder(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("forge-{}-{name}", std::process::id()))
+}
+
 fn folder(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-{}-{name}", std::process::id()));
+    let path = auth_folder(name);
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path
 }
 
 fn ends(accounts: &str, api: &str) -> Endpoints {
-    Endpoints { accounts: accounts.into(), api: api.into() }
+    Endpoints { accounts: accounts.into(), api: api.into(), codex: api.into() }
 }
 
 fn signed(name: &str, accounts: &str, api: &str, expires: u64) -> Auth {
@@ -65,7 +69,9 @@ fn signed(name: &str, accounts: &str, api: &str, expires: u64) -> Auth {
     let state = json!({"client_id": "oaiapp_1", "host_id": "h", "access_token": "old", "refresh_token": "r1",
         "expires_at": expires});
     std::fs::write(session_file(&folder), state.to_string()).unwrap();
-    Auth::new(folder, ends(accounts, api))
+    let auth = Auth::new(folder, ends(accounts, api));
+    auth.choose(&Source::ChatGpt).unwrap();
+    auth
 }
 
 const LATER: u64 = 99_999_999_999;
@@ -103,7 +109,7 @@ fn client(name: &str, answers: Vec<(u16, String)>) -> (Client, Log) {
     all.extend(answers);
     let (api, log) = serve(all);
     let (accounts, _) = serve(vec![(200, json!({"access_token": "new", "refresh_token": "r2", "expires_in": 3600}).to_string())]);
-    let mut client = Client::connect(signed(name, &accounts, &api, LATER), ends(&accounts, &api), &GO, mute()).unwrap();
+    let mut client = Client::connect(signed(name, &accounts, &api, LATER), &GO, mute()).unwrap();
     client.delays = vec![Duration::from_millis(1); 4];
     (client, log)
 }
@@ -170,7 +176,7 @@ fn an_answer_is_heard_before_its_end() {
     let heard: Arc<Mutex<Vec<Live>>> = Arc::default();
     let ear = heard.clone();
     let ear: forge::model::Ear = Arc::new(move |live| ear.lock().unwrap().push(live));
-    let mut client = Client::connect(signed("heard", "", &api, LATER), ends("", &api), &GO, ear).unwrap();
+    let mut client = Client::connect(signed("heard", "", &api, LATER), &GO, ear).unwrap();
     let delay = Duration::from_millis(1);
     client.delays = vec![delay];
     ask(&mut client).unwrap();
@@ -185,7 +191,7 @@ fn an_answer_is_heard_before_its_end() {
 fn another_model_replaces_a_missing_one() {
     let (api, _) = serve(vec![(200, json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "hide"},
         {"slug": "gpt-6.1-sol", "visibility": "list"}]}).to_string())]);
-    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api), &GO, mute()).unwrap();
+    let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), &GO, mute()).unwrap();
     assert_eq!(client.name(), SECOND);
 }
 
@@ -193,7 +199,7 @@ fn another_model_replaces_a_missing_one() {
 fn the_user_chooses_the_model_and_the_effort() {
     let list = json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "list"}, {"slug": "gpt-7", "visibility": "list"}]});
     let (api, log) = serve(vec![(200, list.to_string()), done(), done()]);
-    let mut client = Client::connect(signed("chosen", "", &api, LATER), ends("", &api), &GO, mute()).unwrap();
+    let mut client = Client::connect(signed("chosen", "", &api, LATER), &GO, mute()).unwrap();
     client.choose(&Choice { model: Some("gpt-7".into()), effort: Some(Effort::High) }).unwrap();
     ask(&mut client).unwrap();
     assert!(client.choose(&Choice { model: Some("gone".into()), effort: None }).is_err());
@@ -208,11 +214,11 @@ fn the_user_chooses_the_model_and_the_effort() {
 #[test]
 fn the_first_contact_survives_a_short_failure_and_can_stop() {
     let (api, log) = serve(vec![(503, String::new()), models()]);
-    assert!(Client::connect(signed("first", "", &api, LATER), ends("", &api), &GO, mute()).is_ok());
+    assert!(Client::connect(signed("first", "", &api, LATER), &GO, mute()).is_ok());
     assert_eq!(log.lock().unwrap().len(), 2);
 
     let (api, _) = serve(vec![(503, String::new())]);
-    let stopped = Client::connect(signed("stopped", "", &api, LATER), ends("", &api), &AtomicBool::new(true), mute());
+    let stopped = Client::connect(signed("stopped", "", &api, LATER), &AtomicBool::new(true), mute());
     assert_eq!(stopped.err(), Some(Failure::Cancelled));
 }
 
@@ -227,7 +233,43 @@ fn tokens_are_renewed_once_and_a_dead_session_asks_to_sign_in() {
     let (accounts, _) = serve(vec![(400, json!({"error": "invalid_grant"}).to_string())]);
     let auth = signed("dead", &accounts, "", 0);
     assert_eq!(auth.token(None), Err(AuthError::SignIn));
-    assert!(!auth.signed_in());
+    assert_eq!(auth.source(), None);
+}
+
+#[test]
+fn a_session_of_codex_comes_first_and_is_only_read() {
+    let home = folder("codex").join(".codex");
+    let other = home.with_file_name(".codex-work");
+    let token = |claims: Value| format!("h.{}.s", B64.encode(claims.to_string()));
+    let write = |home: &std::path::Path, id: &str, exp: u64| {
+        std::fs::create_dir_all(home).unwrap();
+        let tokens = json!({"access_token": token(json!({"exp": exp})), "id_token": token(json!({"email": id, "sub": id})), "refresh_token": "c", "account_id": id});
+        std::fs::write(home.join("auth.json"), json!({"tokens": tokens}).to_string()).unwrap();
+    };
+    write(&home, "a", LATER);
+    write(&other, "b", 1);
+    // SAFETY: the other tests of this file choose their account and never read it.
+    unsafe { std::env::set_var("CODEX_HOME", &home) };
+    let (accounts, log) = serve(vec![(200, String::new())]);
+    let auth = signed("codex-forge", &accounts, "", LATER);
+    std::fs::remove_file(session_file(&auth_folder("codex-forge")).with_file_name("account")).unwrap();
+    let before = std::fs::read(home.join("auth.json")).unwrap();
+    let first = Source::Codex(home.clone());
+    assert_eq!(auth.source(), Some(first.clone()));
+    let names: Vec<_> = auth.accounts().iter().map(|account| (account.origin(), account.expired)).collect();
+    assert_eq!(names, [("Codex".into(), false), ("Codex work".into(), true), ("ChatGPT".into(), false)]);
+    let access = auth.access(&first, None).unwrap();
+    assert_eq!(access.account.as_deref(), Some("a"));
+    // A refused or old token is never renewed here: that would sign Codex out.
+    assert_eq!(auth.access(&first, Some(&access.token)).err(), Some(AuthError::Codex));
+    assert_eq!(auth.access(&Source::Codex(other), None).err(), Some(AuthError::Codex));
+    assert!(log.lock().unwrap().is_empty());
+    auth.choose(&Source::ChatGpt).unwrap();
+    assert_eq!(auth.source(), Some(Source::ChatGpt));
+    // Without its own session, Forge goes back to Codex, which nothing touched.
+    assert!(auth.logout().unwrap());
+    assert_eq!(auth.source(), Some(first));
+    assert_eq!(std::fs::read(home.join("auth.json")).unwrap(), before);
 }
 
 /// Plays the browser: answers the callback like ChatGPT does.
@@ -287,10 +329,11 @@ fn sign_in_registers_the_application_then_keeps_it() {
     )
     .unwrap();
     assert!(seen.lock().unwrap()[0].1.contains("client_id=oaiapp_9"));
-    assert_eq!(auth.account().as_deref(), Some("a@b.c"));
+    let own = |auth: &Auth| auth.accounts().into_iter().find(|account| account.source == Source::ChatGpt);
+    assert_eq!(own(&auth).unwrap().email.as_deref(), Some("a@b.c"));
     use std::os::unix::fs::PermissionsExt as _;
     assert_eq!(std::fs::metadata(session_file(&folder)).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(auth.logout().unwrap() && !auth.signed_in());
+    assert!(auth.logout().unwrap() && own(&auth).is_none());
     auth.login(
         |url| {
             assert!(url.contains("client_id=oaiapp_9") && !url.contains("agent_name_hint"));

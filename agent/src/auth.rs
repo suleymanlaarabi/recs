@@ -25,11 +25,67 @@ const EARLY: u64 = 5 * 60;
 pub struct Endpoints {
     pub accounts: String,
     pub api: String,
+    /// The one that accepts a session of Codex.
+    pub codex: String,
+}
+
+/// Whose session answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// The session of Forge.
+    ChatGpt,
+    /// The one of Codex, by its folder.
+    Codex(PathBuf),
+}
+
+/// A session of this computer, as the user knows it. No secret is here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub source: Source,
+    pub email: Option<String>,
+    /// `plus`, `pro`…
+    pub plan: Option<String>,
+    /// Codex must renew it.
+    pub expired: bool,
+}
+
+impl Account {
+    fn new(source: Source, tokens: &Value, expired: bool) -> Self {
+        let claims = claims(tokens["id_token"].as_str().unwrap_or_default()).unwrap_or(Value::Null);
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Self { source, email: text(&claims["email"]), plan: text(&claims["https://api.openai.com/auth"]["chatgpt_plan_type"]), expired }
+    }
+
+    pub fn name(&self) -> String {
+        self.email.clone().unwrap_or_else(|| self.origin())
+    }
+
+    /// `ChatGPT`, `Codex`, or `Codex work` for the folder `.codex-work`.
+    pub fn origin(&self) -> String {
+        match &self.source {
+            Source::ChatGpt => "ChatGPT".into(),
+            Source::Codex(home) => {
+                let folder = home.file_name().unwrap_or_default().to_string_lossy();
+                match folder.strip_prefix(".codex").map(|rest| rest.trim_start_matches(['-', '_', '.'])) {
+                    Some(rest) if !rest.is_empty() => format!("Codex {rest}"),
+                    _ => "Codex".into(),
+                }
+            }
+        }
+    }
+}
+
+/// What a request needs to be accepted.
+pub struct Access {
+    pub token: String,
+    pub api: String,
+    /// The account that a session of Codex names in each request.
+    pub account: Option<String>,
 }
 
 impl Default for Endpoints {
     fn default() -> Self {
-        Self { accounts: format!("{ISSUER}/api/accounts"), api: RESOURCE.into() }
+        Self { accounts: format!("{ISSUER}/api/accounts"), api: RESOURCE.into(), codex: "https://chatgpt.com/backend-api/codex".into() }
     }
 }
 
@@ -37,6 +93,8 @@ impl Default for Endpoints {
 pub enum AuthError {
     /// Nobody is signed in, or the session cannot be renewed.
     SignIn,
+    /// The session of Codex is over or gone.
+    Codex,
     Denied,
     /// The account did not grant the use of the plan.
     MissingScope,
@@ -49,6 +107,7 @@ impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::SignIn => f.write_str("sign in with ChatGPT first"),
+            Self::Codex => f.write_str("the session of Codex is over"),
             Self::Denied => f.write_str("the sign-in was refused in the browser"),
             Self::MissingScope => write!(
                 f,
@@ -135,16 +194,71 @@ impl Auth {
         Ok(file)
     }
 
-    pub fn signed_in(&self) -> bool {
-        self.read()["refresh_token"].is_string()
+    /// Every session of this computer: Codex first, then the one of Forge.
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut seen = Vec::new();
+        let mut out: Vec<_> = codex_homes().into_iter().filter_map(|home| {
+            let tokens = borrowed(&home)?;
+            // Two folders of Codex can hold the same account.
+            let id = (tokens["account_id"].clone(), claims(tokens["id_token"].as_str().unwrap_or_default()).map(|claims| claims["sub"].clone()));
+            if !id.0.is_null() && seen.contains(&id) {
+                return None;
+            }
+            seen.push(id);
+            let expired = ends(tokens["access_token"].as_str().unwrap_or_default()) <= now();
+            Some(Account::new(Source::Codex(home), &tokens, expired))
+        }).collect();
+        let own = self.read();
+        if own["refresh_token"].is_string() {
+            let mut account = Account::new(Source::ChatGpt, &own, false);
+            account.email = own["email"].as_str().map(str::to_owned).or(account.email);
+            out.push(account);
+        }
+        out
     }
 
-    /// The address of the account, for the user only.
-    pub fn account(&self) -> Option<String> {
-        self.read()["email"].as_str().map(str::to_owned)
+    /// The session that answers: the choice of the user, else the one of Codex,
+    /// else the one of Forge. A choice that is gone is never replaced by an
+    /// account that the user did not choose.
+    pub fn source(&self) -> Option<Source> {
+        let own = || self.read()["refresh_token"].is_string().then_some(Source::ChatGpt);
+        match std::fs::read_to_string(self.folder.join("account")) {
+            Ok(choice) if choice == "chatgpt" => own(),
+            Ok(home) => Some(Source::Codex(home.into())),
+            Err(_) => {
+                let home = codex_home();
+                borrowed(&home).map(|_| Source::Codex(home)).or_else(own)
+            }
+        }
     }
 
-    /// A valid access token. `refused` is one that the server did not accept.
+    /// The next requests use this session. The others stay signed in.
+    pub fn choose(&self, source: &Source) -> Result<(), AuthError> {
+        let bad = |e: std::io::Error| AuthError::Other(format!("cannot save the choice of the account: {e}"));
+        std::fs::create_dir_all(&self.folder).map_err(bad)?;
+        let choice = match source {
+            Source::ChatGpt => "chatgpt".into(),
+            Source::Codex(home) => home.to_string_lossy(),
+        };
+        std::fs::write(self.folder.join("account"), choice.as_bytes()).map_err(bad)
+    }
+
+    /// What a request of this session needs. `refused` is a token that the server
+    /// did not accept. A session of Codex is only read: Codex alone renews it,
+    /// because a renewal here would sign Codex out.
+    pub fn access(&self, source: &Source, refused: Option<&str>) -> Result<Access, AuthError> {
+        let Source::Codex(home) = source else {
+            return Ok(Access { token: self.token(refused)?, api: self.endpoints.api.clone(), account: None });
+        };
+        let tokens = borrowed(home).ok_or(AuthError::Codex)?;
+        let token = tokens["access_token"].as_str().unwrap_or_default();
+        if ends(token) <= now() || refused == Some(token) {
+            return Err(AuthError::Codex);
+        }
+        Ok(Access { token: token.into(), api: self.endpoints.codex.clone(), account: tokens["account_id"].as_str().map(str::to_owned) })
+    }
+
+    /// A valid access token of Forge. `refused` is one that the server did not accept.
     pub fn token(&self, refused: Option<&str>) -> Result<String, AuthError> {
         let usable = |state: &Value| {
             let token = state["access_token"].as_str()?;
@@ -219,9 +333,8 @@ impl Auth {
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
         ];
-        match client {
-            None => fields.push(("agent_name_hint", "RECS Forge")),
-            Some(_) => fields.extend(saved["id_token"].as_str().map(|token| ("id_token_hint", token))),
+        if client.is_none() {
+            fields.push(("agent_name_hint", "RECS Forge"));
         }
         let query: Vec<_> = fields.iter().map(|(key, value)| format!("{key}={}", encode(value))).collect();
         open(&format!("{}/authorize?{}", self.endpoints.accounts, query.join("&")));
@@ -252,10 +365,12 @@ impl Auth {
         ];
         let _lock = self.lock()?;
         let (status, tokens) = self.form("oauth/token", &form)?;
-        // The registration outlives a failed exchange.
+        // The registration outlives a failed exchange, and so does the session before it.
+        let before = self.read();
+        let failed = |next: &Value| if before["refresh_token"].is_string() { Ok(()) } else { self.write(next) };
         let mut next = json!({"client_id": issued, "host_id": host});
         if status != 200 {
-            self.write(&next)?;
+            failed(&next)?;
             return Err(AuthError::Other(format!(
                 "ChatGPT did not give a session ({status} {})",
                 tokens["error"].as_str().unwrap_or("without a reason")
@@ -268,39 +383,80 @@ impl Auth {
         let audience = &claims["aud"];
         let ours = audience == &*issued || audience.as_array().is_some_and(|list| list.iter().any(|a| a == &*issued));
         if claims["iss"] != ISSUER || !ours || claims["nonce"] != *nonce || claims["exp"].as_u64() <= Some(now()) {
-            self.write(&next)?;
+            failed(&next)?;
             return Err(AuthError::Other("the identity of the account does not match this sign-in".into()));
         }
         let granted = tokens["scope"].as_str().unwrap_or_default().split(' ').any(|scope| scope == PLAN_SCOPE);
         if !granted {
-            self.write(&next)?;
+            failed(&next)?;
             return Err(AuthError::MissingScope);
         }
         next["email"] = claims["email"].clone();
         next["subject"] = claims["sub"].clone();
         store(&mut next, &tokens)?;
-        self.write(&next)
+        self.write(&next)?;
+        self.choose(&Source::ChatGpt)
     }
 
     /// Forget the session here and at OpenAI. `false`: OpenAI did not confirm.
+    /// The sessions of Codex stay as they are.
     pub fn logout(&self) -> Result<bool, AuthError> {
         let _lock = self.lock()?;
         let state = self.read();
-        let mut confirmed = true;
-        if let (Some(token), Some(client)) = (state["refresh_token"].as_str(), state["client_id"].as_str()) {
-            let form = [("token", token), ("token_type_hint", "refresh_token"), ("client_id", client)];
-            confirmed = false;
-            for wait in [0, 1, 3] {
-                std::thread::sleep(Duration::from_secs(wait));
-                if self.form("oauth/revoke", &form).is_ok_and(|(status, _)| status == 200) {
-                    confirmed = true;
-                    break;
-                }
-            }
-        }
+        let confirmed = self.revoke(&state);
         self.write(&kept(&state))?;
+        // Back to the session of Codex, if there is one.
+        if std::fs::read_to_string(self.folder.join("account")).is_ok_and(|choice| choice == "chatgpt") {
+            let _ = std::fs::remove_file(self.folder.join("account"));
+        }
         Ok(confirmed)
     }
+
+    /// End a session of Forge at OpenAI.
+    fn revoke(&self, state: &Value) -> bool {
+        let (Some(token), Some(client)) = (state["refresh_token"].as_str(), state["client_id"].as_str()) else { return true };
+        let form = [("token", token), ("token_type_hint", "refresh_token"), ("client_id", client)];
+        [0, 1, 3].into_iter().any(|wait| {
+            std::thread::sleep(Duration::from_secs(wait));
+            self.form("oauth/revoke", &form).is_ok_and(|(status, _)| status == 200)
+        })
+    }
+}
+
+/// Where Codex keeps its session.
+fn codex_home() -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"))
+}
+
+/// Who has several accounts gives each one a folder `.codex-name` beside the first.
+fn codex_homes() -> Vec<PathBuf> {
+    let first = codex_home();
+    let beside = first.parent().and_then(|parent| std::fs::read_dir(parent).ok()).into_iter().flatten().flatten();
+    let mut others: Vec<_> = beside
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".codex"))
+        .map(|entry| entry.path())
+        .filter(|path| *path != first && path.join("auth.json").is_file())
+        .collect();
+    others.sort();
+    std::iter::once(first).chain(others).collect()
+}
+
+/// The tokens of Codex signed in with ChatGPT, opened for reading only.
+fn borrowed(home: &Path) -> Option<Value> {
+    let read = || std::fs::read(home.join("auth.json")).ok().map(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    // Codex may be writing it.
+    let state = read()?.or_else(|| {
+        std::thread::sleep(Duration::from_millis(100));
+        read()?
+    })?;
+    state["tokens"]["access_token"].is_string().then(|| state["tokens"].clone())
+}
+
+fn ends(token: &str) -> u64 {
+    claims(token).and_then(|claims| claims["exp"].as_u64()).unwrap_or(u64::MAX)
 }
 
 /// What stays without a session: the registration of this application.

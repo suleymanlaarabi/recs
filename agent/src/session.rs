@@ -348,7 +348,7 @@ impl Desk {
                 Ok(()) => {}
                 Err(failure) => {
                     // The next request connects again, after a new sign-in.
-                    if failure == Failure::SignIn {
+                    if matches!(failure, Failure::SignIn | Failure::Codex) {
                         self.model = None;
                     }
                     self.out.event(Event::Paused(failure));
@@ -419,7 +419,7 @@ impl Desk {
     }
 
     fn connect(&mut self) -> Result<Box<dyn Model>, Failure> {
-        let mut model = match self.model.take() {
+        let mut model = match self.model.take().filter(|model| !model.stale()) {
             Some(model) => model,
             None => {
                 let voice = self.out.voice();

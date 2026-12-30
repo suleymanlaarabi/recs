@@ -1,5 +1,6 @@
 //! The desktop app. It draws and sends commands: the compiler, the model, the
 //! disk and the game work in other threads.
+mod account;
 mod chat;
 mod home;
 mod meter;
@@ -9,15 +10,14 @@ mod side;
 mod steps;
 mod theme;
 
-use crate::auth::{Auth, AuthError, Endpoints, open_browser, state_folder};
+use crate::auth::{self, Auth, AuthError, Endpoints, open_browser, state_folder};
 use crate::draft::History;
 use crate::model::{Choice, Client, Effort, Failure, Model};
 use crate::session::{Connect, Session};
 use crate::trash::{self, Trashed};
 use crate::tuning::{self, Tuning};
 use crate::world::World;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex, window_corner_radii};
 use gpui_kit::prelude::*;
@@ -64,6 +64,7 @@ impl Lang {
         match failure {
             Failure::PlanLimit => "la limite de ton abonnement ChatGPT est atteinte. Le travail reprendra où il s'est arrêté".into(),
             Failure::SignIn => "connecte-toi de nouveau avec ChatGPT".into(),
+            Failure::Codex => "la session de Codex est terminée : utilise Codex une fois pour la renouveler, ou choisis un autre compte".into(),
             Failure::NotEligible => "ce compte ChatGPT ne peut pas prêter son abonnement à une application : il faut une offre payante éligible, et un espace de travail peut l'interdire".into(),
             Failure::Cancelled => "arrêté".into(),
             Failure::TooLong => "la réponse du modèle était trop longue".into(),
@@ -73,7 +74,7 @@ impl Lang {
 }
 
 actions!(forge, [
-    Play, Hold, Step, Pick, Stop, Undo, Redo, Approve, Resume, Fix, Import, Export, Open, Games, ShowTasks, ShowTuning, ShowHistory, ShowAssets
+    Play, Hold, Step, Pick, Stop, Undo, Redo, Approve, Resume, Fix, Import, Export, Open, Games, ShowTasks, ShowTuning, ShowHistory, ShowAssets, Accounts
 ]);
 
 /// Where the shortcuts work. The tooltips read them from here.
@@ -222,8 +223,11 @@ pub struct App {
     jobs: Jobs,
     inbox: Receiver<(u64, Message)>,
     focus: FocusHandle,
-    signed_in: bool,
-    account: Option<String>,
+    accounts: Vec<auth::Account>,
+    /// The one that answers.
+    active: Option<auth::Source>,
+    /// The list of accounts is open.
+    choosing: bool,
     login: Option<Login>,
     picker: Entity<Picker>,
     recent: Vec<Recent>,
@@ -235,7 +239,7 @@ pub struct App {
     _listen: Task<()>,
 }
 
-fn auth(state: &Path) -> Auth {
+fn session(state: &Path) -> Auth {
     Auth::new(state.to_owned(), Endpoints::default())
 }
 
@@ -279,13 +283,24 @@ impl App {
             app.save(window, cx);
             cx.notify();
         }).detach();
-        let auth = auth(&state);
+        // The user may come back from Codex or from a browser.
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                let before = app.active.clone();
+                app.account();
+                if app.active != before {
+                    app.models();
+                }
+                cx.notify();
+            }
+        }).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let app = Self {
-            lang, source, jobs, inbox, focus, signed_in: auth.signed_in(), account: auth.account(), login: None, picker, recent,
+        let mut app = Self {
+            lang, source, jobs, inbox, focus, accounts: Vec::new(), active: None, choosing: false, login: None, picker, recent,
             home: home::Home::new(lang, window, cx), opening: None, first: None, project: None, state, _listen: listen,
         };
+        app.account();
         app.covers();
         app.models();
         app
@@ -293,10 +308,10 @@ impl App {
 
     /// Ask what the account can use.
     fn models(&self) {
-        if self.signed_in {
+        if self.active.is_some() {
             let state = self.state.clone();
             self.jobs.thread(move |_| {
-                let client = Client::connect(auth(&state), Endpoints::default(), &AtomicBool::new(false), Arc::new(|_| {}));
+                let client = Client::connect(session(&state), &AtomicBool::new(false), Arc::new(|_| {}));
                 Message::Models(client.map(|client| client.models))
             });
         }
@@ -358,9 +373,24 @@ impl App {
                 jobs.say(Message::Address(url.into()));
                 open_browser(url);
             };
-            Message::SignedIn(auth(&state).login(show, &stop))
+            Message::SignedIn(session(&state).login(show, &stop))
         });
         cx.notify();
+    }
+
+    /// Use another session from the next request.
+    fn switch(&mut self, source: &auth::Source, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(why) = session(&self.state).choose(source) {
+            self.fail(why.to_string(), window, cx);
+        }
+        self.account();
+        self.models();
+        cx.notify();
+    }
+
+    fn sign_out(&mut self) {
+        let state = self.state.clone();
+        self.jobs.thread(move |_| Message::SignedOut(session(&state).logout()));
     }
 
     fn receive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,6 +420,7 @@ impl App {
                 }),
                 Message::SignedOut(result) => {
                     self.account();
+                    self.models();
                     match result {
                         Ok(true) => {}
                         Ok(false) => self.fail(self.lang.t(
@@ -456,9 +487,8 @@ impl App {
     }
 
     fn account(&mut self) {
-        let auth = auth(&self.state);
-        self.signed_in = auth.signed_in();
-        self.account = auth.account();
+        let auth = session(&self.state);
+        (self.accounts, self.active) = (auth.accounts(), auth.source());
     }
 
     fn remember(&mut self, game: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,27 +580,7 @@ impl App {
             let cancel = theme::tool("cancel-login", IconName::X, lang.t("Cancel", "Annuler")).small();
             return row.child(cancel.on_click(move |_, _, _| stop.store(true, Ordering::Relaxed))).into_any_element();
         }
-        if !self.signed_in {
-            let button = Button::new("sign-in").small().icon(gpui_kit::component::Icon::new(IconName::LogIn)).label(lang.t("Sign in", "Se connecter"));
-            let button = button.tooltip(lang.t("With your ChatGPT account", "Avec ton compte ChatGPT"));
-            return button.on_click(cx.listener(|app, _, _, cx| app.sign_in(cx))).into_any_element();
-        }
-        let name = self.account.clone().unwrap_or_else(|| "ChatGPT".into());
-        let letter = name.chars().next().unwrap_or('C').to_uppercase().to_string();
-        let app = cx.weak_entity();
-        Button::new("account").ghost().accessibility_label(name.clone())
-            .child(h_flex().size(px(24.0)).justify_center().rounded_full().bg(cx.theme().accent).text_xs().child(letter))
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                let app = app.clone();
-                let leave = PopupMenuItem::new(lang.t("Sign out", "Se déconnecter")).icon(gpui_kit::component::Icon::new(IconName::LogOut));
-                menu.label(name.clone()).item(leave.on_click(move |_, _, cx| {
-                    let _ = app.update(cx, |app, _| {
-                        let state = app.state.clone();
-                        app.jobs.thread(move |_| Message::SignedOut(auth(&state).logout()));
-                    });
-                }))
-            })
-            .into_any_element()
+        account::view(self, cx)
     }
 }
 
@@ -591,6 +601,11 @@ impl Render for App {
             .key_context("Forge")
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Open, window, cx| app.ask_open(window, cx)))
+            .on_action(cx.listener(|app, _: &Accounts, _, cx| {
+                app.account();
+                app.choosing = true;
+                cx.notify();
+            }))
             .on_action(cx.listener(|app, _: &Games, _, cx| if app.project.is_some() { app.close(cx) }))
             .on_drop(cx.listener(|app, files: &ExternalPaths, _, cx| {
                 if let Some(project) = &app.project {
@@ -657,7 +672,7 @@ pub fn run(game: Option<&Path>) -> Result<(), String> {
         gpui_kit::init(cx);
         init(cx);
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
-        let source: Source = Box::new(|| Box::new(|stop, ear| Ok(Box::new(Client::connect(auth(&state_folder()), Endpoints::default(), stop, ear)?) as Box<dyn Model>)));
+        let source: Source = Box::new(|| Box::new(|stop, ear| Ok(Box::new(Client::connect(session(&state_folder()), stop, ear)?) as Box<dyn Model>)));
         window(game, Lang::system(), state_folder(), source, cx).detach_and_log_err(cx);
         cx.activate(true);
     });

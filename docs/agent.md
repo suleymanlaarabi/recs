@@ -46,7 +46,8 @@ One binary, `forge`:
 | `forge trace GAME [N]` | Where the time of the last request went, or of the Nth from the end. `--json`: one line per request |
 | `forge replay GAME [N]` | The same request again on a copy, with its recorded answers: no model, no cost |
 | `forge bench [CASE...] [--runs N] [--against results.json]` | The cases of `agent/bench/` with the real model, from the root of the repository |
-| `forge login`, `forge logout` | Account |
+| `forge account [NAME]` | The accounts of this computer, or use another one |
+| `forge login`, `forge logout` | The ChatGPT account of Forge |
 
 The three interfaces drive the same `Session` and receive the same events.
 
@@ -114,7 +115,10 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 - Authorization code with PKCE S256, no client secret, callback `http://127.0.0.1:<port>/auth/callback`. The listener starts before the browser.
 - First registration: `client_id=dynamic_agent_client`, `agent_name_hint=RECS Forge`. The issued client id is then used, starting with the token exchange.
 - Scopes `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`, resource `https://api.openai.com/v1`. Without the granted plan scope, the app explains which permission is missing.
-- Tokens: `$XDG_STATE_HOME/forge/auth.json`, mode 0600, atomic writes, never in a log, an error or a game folder. A lock serializes refreshes, five minutes before the hourly expiry. A failed refresh returns to the sign-in screen and keeps the work. Sign-out revokes. The credentials of Codex are never read.
+- Tokens: `$XDG_STATE_HOME/forge/auth.json`, mode 0600, atomic writes, never in a log, an error or a game folder. A lock serializes refreshes, five minutes before the hourly expiry. A failed refresh returns to the sign-in screen and keeps the work. Sign-out revokes.
+- Default: the session of Codex in `$CODEX_HOME` (`~/.codex`), so that a user of Codex has nothing to do. Without it, sign in with ChatGPT.
+- Accounts: the account button of the bar lists the sessions of this computer: Codex, its other folders `.codex-name` beside the first, and the one of Forge. A click changes the account at any time, a sign-in adds one, and a pause for the limit of a plan or a dead session offers the same list. `$XDG_STATE_HOME/forge/account` keeps the choice. The current request keeps its account, because another one cannot read its encrypted reasoning; the next request, or Resume, takes the new one. A chosen account that is gone is never replaced by another without the user.
+- Sessions of Codex are only read, before each request. Forge never writes, renews or revokes them, because a renewal outside of Codex would sign Codex out: an expired one asks to use Codex once. These requests go to `https://chatgpt.com/backend-api/codex`, the only address that accepts them.
 
 ### Requests
 

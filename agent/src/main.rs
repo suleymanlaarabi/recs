@@ -16,14 +16,15 @@ const USAGE: &str = "Usage: forge [GAME]                        open the app
        forge replay GAME [N]               the same request again with its recorded answers, without the model
        forge bench [CASE...] [--runs N] [--against results.json]
                                            measure the cases of agent/bench with the real model
-       forge login | logout                the ChatGPT account";
+       forge account [NAME]                the accounts of this computer, or use another one
+       forge login | logout                the ChatGPT account of Forge. Codex keeps its own";
 
 fn auth() -> Auth {
     Auth::new(state_folder(), Endpoints::default())
 }
 
 fn connect() -> Connect {
-    Box::new(|stop, ear| Ok(Box::new(Client::connect(auth(), Endpoints::default(), stop, ear)?) as Box<dyn Model>))
+    Box::new(|stop, ear| Ok(Box::new(Client::connect(auth(), stop, ear)?) as Box<dyn Model>))
 }
 
 fn main() -> ExitCode {
@@ -31,6 +32,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(|arg| &**arg).collect();
     let result = match args[..] {
         ["login"] => login(),
+        ["account"] => accounts(),
+        ["account", name] => account(name),
         ["logout"] => logout(),
         ["new", game] => forge::game::create(Path::new(game), &title(game)),
         ["chat", game] => chat(Path::new(game)),
@@ -68,7 +71,34 @@ fn login() -> Result<(), String> {
     };
     let stop = AtomicBool::new(false);
     auth().login(show, &stop).map_err(|e| e.to_string())?;
-    let client = Client::connect(auth(), Endpoints::default(), &stop, std::sync::Arc::new(|_| {})).map_err(|e| e.to_string())?;
+    welcome()
+}
+
+fn accounts() -> Result<(), String> {
+    let now = auth().source();
+    let all = auth().accounts();
+    if all.is_empty() {
+        return Err("no account yet: sign in with `forge login`, or sign in to Codex".into());
+    }
+    for account in all {
+        let mark = if now.as_ref() == Some(&account.source) { "*" } else { " " };
+        let state = if account.expired { ", expired: use Codex once" } else { "" };
+        println!("{mark} {}  {} {}{state}", account.origin(), account.name(), account.plan.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// By its origin or its address.
+fn account(name: &str) -> Result<(), String> {
+    let all = auth().accounts();
+    let found = all.iter().find(|account| account.origin().eq_ignore_ascii_case(name) || account.email.as_deref() == Some(name));
+    let found = found.ok_or_else(|| format!("no account is named {name}. `forge account` lists them"))?;
+    auth().choose(&found.source).map_err(|e| e.to_string())?;
+    accounts()
+}
+
+fn welcome() -> Result<(), String> {
+    let client = Client::connect(auth(), &AtomicBool::new(false), std::sync::Arc::new(|_| {})).map_err(|e| e.to_string())?;
     println!("Signed in. Forge works with {}.", client.name());
     Ok(())
 }

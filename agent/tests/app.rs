@@ -143,11 +143,35 @@ fn folder(name: &str) -> PathBuf {
     path
 }
 
+/// The accounts of this computer stay out of the tests, and so does the network.
+fn no_account() -> PathBuf {
+    let codex = std::env::temp_dir().join(format!("forge-app-{}-accounts/.codex", std::process::id()));
+    // SAFETY: the tests of this file set the same values.
+    unsafe {
+        std::env::set_var("CODEX_HOME", &codex);
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+    }
+    codex
+}
+
+/// Two sessions of Codex, the second one over.
+fn accounts(codex: &Path) {
+    use base64::Engine as _;
+    let token = |claims: serde_json::Value| format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
+    for (home, email, plan, exp) in [(codex.to_owned(), "lea@example.com", "plus", 99_999_999_999_u64), (codex.with_file_name(".codex-work"), "sam@example.com", "pro", 1)] {
+        std::fs::create_dir_all(&home).unwrap();
+        let id = json!({"email": email, "sub": email, "https://api.openai.com/auth": {"chatgpt_plan_type": plan}});
+        let tokens = json!({"access_token": token(json!({"exp": exp})), "id_token": token(id), "refresh_token": "r", "account_id": email});
+        std::fs::write(home.join("auth.json"), json!({"tokens": tokens}).to_string()).unwrap();
+    }
+}
+
 #[test]
 fn a_user_builds_plays_and_tunes_a_game() {
     // SAFETY: the tests of this file set the same value and only read it.
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let home = folder("home");
+    let codex = no_account();
     let game = game("app");
     // A table of settings, with a name for each row and each field.
     let coins = game.join("coins.ecs");
@@ -179,6 +203,17 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.see("Se connecter");
     screen.see("Ton idée");
     screen.shot("home-empty");
+    accounts(&codex);
+    screen.with(|window, cx| window.dispatch_action(Box::new(forge::app::Accounts), cx));
+    screen.see("Compte lea@example.com, Codex");
+    screen.see("Se connecter avec ChatGPT");
+    screen.shot("accounts");
+    screen.click("sam@example.com, Codex work");
+    screen.see("Compte sam@example.com, Codex work");
+    screen.shot("accounts-other");
+    screen.key("escape");
+    screen.wait("the accounts are still open", |screen| screen.find("Se connecter avec ChatGPT").is_none());
+    assert!(std::fs::read_to_string(home.join("account")).unwrap().ends_with(".codex-work"));
     screen.open(&game);
     screen.see("Demande");
     screen.shot("game-empty");
@@ -330,6 +365,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
 fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let home = folder("crash");
+    no_account();
     let game = game("app-crash");
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     std::fs::write(game.join("coins.ecs"), code + "system Bad when score == 0 { score -= 1; }\n").unwrap();

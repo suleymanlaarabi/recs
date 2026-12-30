@@ -158,6 +158,10 @@ impl Model for Recorded {
         self.0.choose(choice)
     }
 
+    fn stale(&self) -> bool {
+        self.0.stale()
+    }
+
     fn effort(&self, asked: Effort) -> Effort {
         self.0.effort(asked)
     }
