@@ -37,17 +37,19 @@ pub struct Run<'a> {
     pub window: Option<&'a Path>,
 }
 
+/// In the repository, the release build comes first: a debug compiler is slow.
 fn find(name: &str) -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(name)));
+    let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
+    let beside = folder.into_iter().flat_map(|folder| [folder.with_file_name("release").join(name), folder.join(name)]);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let on_path = std::env::split_paths(&path).map(|folder| folder.join(name));
-    beside.into_iter().chain(on_path).find(|path| path.is_file())
+    beside.chain(on_path).find(|path| path.is_file())
 }
 
 impl Sandbox {
     /// Find the programs, and prove once that isolation works here.
     pub fn new() -> Result<Self, String> {
-        let recs = find("recs").ok_or("the `recs` compiler is missing beside `forge`")?;
+        let recs = find("recs").ok_or("the `recs` compiler is missing: build it with `cargo build --release -p recs-cli`")?;
         static STATE: OnceLock<Result<(), String>> = OnceLock::new();
         STATE.get_or_init(probe).clone()?;
         Ok(Self { memory: MEMORY, recs: recs.canonicalize().unwrap_or(recs) })

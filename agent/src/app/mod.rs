@@ -2,6 +2,7 @@
 //! disk and the game work in other threads.
 mod chat;
 mod home;
+mod picker;
 mod project;
 mod side;
 mod steps;
@@ -9,8 +10,9 @@ mod theme;
 
 use crate::auth::{Auth, AuthError, Endpoints, open_browser, state_folder};
 use crate::draft::History;
-use crate::model::{Client, Failure, Model};
+use crate::model::{Choice, Client, Effort, Failure, Model};
 use crate::session::{Connect, Session};
+use crate::trash::{self, Trashed};
 use crate::tuning::{self, Tuning};
 use crate::world::World;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,6 +24,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, ClipboardItem, Context, Decorations, Entity, ExternalPaths, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
     Task, Window, WindowBounds, WindowButton, WindowButtonLayout, WindowDecorations, WindowOptions, actions, div, px, size,
 };
+use picker::Picker;
 use project::Project;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -132,9 +135,14 @@ pub enum Message {
     Exported(Result<PathBuf, String>),
     /// The latest image of a recent game, and when it changed.
     Cover(PathBuf, u64, Option<Arc<Image>>),
+    /// A game went to the trash, or came back to its place in the list.
+    Trashed(PathBuf, Result<Trashed, String>),
+    Restored(PathBuf, usize, Result<(), String>),
     Address(String),
     SignedIn(Result<(), AuthError>),
     SignedOut(Result<bool, AuthError>),
+    /// What the account can use.
+    Models(Result<Vec<String>, Failure>),
 }
 
 /// Work outside the drawing thread.
@@ -216,6 +224,7 @@ pub struct App {
     signed_in: bool,
     account: Option<String>,
     login: Option<Login>,
+    picker: Entity<Picker>,
     recent: Vec<Recent>,
     home: home::Home,
     opening: Option<PathBuf>,
@@ -264,15 +273,32 @@ impl App {
         });
         let saved: Value = std::fs::read(state.join("app.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
         let recent = saved["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|path| Recent::new(path.into())).collect();
+        let picker = cx.new(|_| Picker::new(Choice { model: saved["model"].as_str().map(str::to_owned), effort: saved["effort"].as_str().and_then(Effort::read) }));
+        cx.observe_in(&picker, window, |app, _, window, cx| {
+            app.save(window, cx);
+            cx.notify();
+        }).detach();
         let auth = auth(&state);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let app = Self {
-            lang, source, jobs, inbox, focus, signed_in: auth.signed_in(), account: auth.account(), login: None, recent,
+            lang, source, jobs, inbox, focus, signed_in: auth.signed_in(), account: auth.account(), login: None, picker, recent,
             home: home::Home::new(lang, window, cx), opening: None, first: None, project: None, state, _listen: listen,
         };
         app.covers();
+        app.models();
         app
+    }
+
+    /// Ask what the account can use.
+    fn models(&self) {
+        if self.signed_in {
+            let state = self.state.clone();
+            self.jobs.thread(move |_| {
+                let client = Client::connect(auth(&state), Endpoints::default(), &AtomicBool::new(false), Arc::new(|_| {}));
+                Message::Models(client.map(|client| client.models))
+            });
+        }
     }
 
     /// Read the images of the recent games.
@@ -353,7 +379,14 @@ impl App {
                         Err(why) => self.fail(why.to_string(), window, cx),
                     }
                     self.account();
+                    self.models();
                 }
+                // Without an answer, the known models stay. The next request says what is wrong.
+                Message::Models(Err(_)) => {}
+                Message::Models(Ok(models)) => self.picker.update(cx, |picker, cx| {
+                    picker.learn(models);
+                    cx.notify();
+                }),
                 Message::SignedOut(result) => {
                     self.account();
                     match result {
@@ -370,14 +403,31 @@ impl App {
                         (game.time, game.cover) = (time, cover);
                     }
                 }
+                Message::Trashed(path, result) => match result {
+                    Ok(trashed) => {
+                        let place = self.recent.iter().position(|game| game.path == path).unwrap_or(0);
+                        self.forget(&path, window, cx);
+                        self.offer_return(trashed, place, window, cx);
+                    }
+                    Err(why) => self.fail(format!("{} {why}", self.lang.t("The game stays where it is:", "Le jeu reste à sa place :")), window, cx),
+                },
+                Message::Restored(path, place, result) => match result {
+                    Ok(()) => {
+                        self.recent.retain(|game| game.path != path);
+                        self.recent.insert(place.min(self.recent.len()), Recent::new(path));
+                        self.save(window, cx);
+                        self.covers();
+                    }
+                    Err(why) => self.fail(format!("{} {why}", self.lang.t("The game stays in the trash:", "Le jeu reste dans la corbeille :")), window, cx),
+                },
                 _ if serial != self.jobs.serial => {}
                 Message::Opened(result) => {
                     self.opening = None;
                     match *result {
                         Ok((root, session, shelf)) => {
                             self.remember(&root, window, cx);
-                            let (jobs, lang, first) = (self.jobs.clone(), self.lang, self.first.take());
-                            let project = cx.new(|cx| Project::new(root, session, shelf, jobs, lang, window, cx));
+                            let (jobs, picker, lang, first) = (self.jobs.clone(), self.picker.clone(), self.lang, self.first.take());
+                            let project = cx.new(|cx| Project::new(root, session, shelf, jobs, picker, lang, window, cx));
                             // The title bar shows the state of the game.
                             cx.observe(&project, |_, _, cx| cx.notify()).detach();
                             if let Some(first) = first {
@@ -413,8 +463,50 @@ impl App {
     fn remember(&mut self, game: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.recent.retain(|recent| recent.path != game);
         self.recent.insert(0, Recent::new(game.to_owned()));
+        self.save(window, cx);
+    }
+
+    /// Leave the list. The files stay.
+    fn forget(&mut self, game: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent.retain(|recent| recent.path != game);
+        self.save(window, cx);
+        cx.notify();
+    }
+
+    fn trash(&mut self, game: &Path) {
+        // A game that opens is in use.
+        if self.opening.is_none() {
+            let game = game.to_owned();
+            self.jobs.thread(move |_| {
+                let result = trash::put(&game).map_err(|e| e.to_string());
+                Message::Trashed(game, result)
+            });
+        }
+    }
+
+    /// No question before, a way back after.
+    fn offer_return(&self, trashed: Trashed, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (lang, app) = (self.lang, cx.weak_entity());
+        let name = trashed.from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let note = Notification::new().icon(gpui_kit::component::Icon::new(IconName::Trash)).message(format!("{name} {}", lang.t("is in the trash", "est dans la corbeille")));
+        let note = note.action(move |_, _, cx| {
+            let (app, trashed) = (app.clone(), trashed.clone());
+            Button::new("untrash").small().label(lang.t("Undo", "Annuler")).on_click(cx.listener(move |note, _, window, cx| {
+                let trashed = trashed.clone();
+                let _ = app.update(cx, |app, _| app.jobs.thread(move |_| {
+                    let result = trashed.restore().map_err(|e| e.to_string());
+                    Message::Restored(trashed.from, place, result)
+                }));
+                note.dismiss(window, cx);
+            }))
+        });
+        window.push_notification(note.timeout(Some(std::time::Duration::from_secs(10))), cx);
+    }
+
+    fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let choice = &self.picker.read(cx).choice;
         let list: Vec<_> = self.recent.iter().filter_map(|recent| recent.path.to_str()).collect();
-        if let Err(e) = crate::draft::write(&self.state.join("app.json"), json!({"recent": list}).to_string().as_bytes()) {
+        if let Err(e) = crate::draft::write(&self.state.join("app.json"), json!({"recent": list, "model": choice.model, "effort": choice.effort.map(Effort::name)}).to_string().as_bytes()) {
             self.fail(e.to_string(), window, cx);
         }
     }

@@ -2,7 +2,7 @@
 //! the same commands and receive the same events.
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
-use crate::model::{Ear, Effort, Failure, Live, Model, Usage};
+use crate::model::{Choice, Ear, Effort, Failure, Live, Model, Usage};
 use crate::plan::{Plan, Planner, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
@@ -47,6 +47,8 @@ pub enum Command {
     Skip(usize),
     /// The judgement of the user on an image.
     Decide(bool),
+    /// The model and the effort of the next requests.
+    Choose(Choice),
     Resume,
     /// Forget the interrupted work.
     Discard,
@@ -135,7 +137,7 @@ impl Session {
         let (outbox, events) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let mut desk = Desk {
-            game, connect, alone, sandbox, inbox, queue: VecDeque::new(), stop: stop.clone(), model: None,
+            game, connect, alone, sandbox, inbox, queue: VecDeque::new(), stop: stop.clone(), model: None, choice: Choice::default(),
             out: Out { outbox, wake: Arc::new(wake), journal: None, talk: VecDeque::new() }, usage: Usage::default(), skipped: BTreeSet::new(),
         };
         std::thread::spawn(move || desk.serve());
@@ -219,6 +221,7 @@ struct Desk {
     queue: VecDeque<Command>,
     stop: Arc<AtomicBool>,
     model: Option<Box<dyn Model>>,
+    choice: Choice,
     out: Out,
     usage: Usage,
     skipped: BTreeSet<usize>,
@@ -332,6 +335,10 @@ impl Desk {
                 Command::Resume => self.resume(),
                 Command::Discard => self.discard(),
                 Command::Undo | Command::Redo | Command::Before(_) => self.travel(&command),
+                Command::Choose(choice) => {
+                    self.choice = choice;
+                    continue;
+                }
                 // Answers to a question that is over.
                 Command::Answers(_) | Command::Approve(_) | Command::Decide(_) | Command::Skip(_) => continue,
             };
@@ -414,14 +421,16 @@ impl Desk {
     }
 
     fn connect(&mut self) -> Result<Box<dyn Model>, Failure> {
-        match self.model.take() {
-            Some(model) => Ok(model),
+        let mut model = match self.model.take() {
+            Some(model) => model,
             None => {
                 let voice = self.out.voice();
                 let model = trace::span("connect", || (self.connect)(&self.stop, Arc::new(move |live| voice(Event::Live(live)))))?;
-                Ok(Box::new(trace::Recorded(model)))
+                Box::new(trace::Recorded(model))
             }
-        }
+        };
+        model.choose(&self.choice)?;
+        Ok(model)
     }
 
     fn plan(&mut self, model: &mut dyn Model, draft: &Draft, request: &str, extra: &str, images: &[Vec<u8>]) -> Result<Plan, Failure> {

@@ -1,5 +1,5 @@
-//! What the agent does, while it does it: one phase for the plan and one for
-//! each task, with a row for each action and its details behind a click.
+//! What the agent does, while it does it: the plan in the status line, then one
+//! phase for each task, with a row for each action and its details behind a click.
 use super::project::{Item, Project};
 use super::theme::{self, IconName};
 use super::{Lang, picture};
@@ -14,6 +14,20 @@ use gpui_kit::{AnyElement, App, Context, Div, Entity, FontWeight, Image, ObjectF
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// What the planner thinks and writes.
+#[derive(Default)]
+pub struct Planning {
+    thought: String,
+    text: String,
+}
+
+impl Planning {
+    /// The tasks of the latest plan, even if it is not complete.
+    pub fn titles(&self) -> Vec<String> {
+        titles(self.text.rsplit("\"tasks\"").next().unwrap_or_default())
+    }
+}
 
 #[derive(PartialEq)]
 enum Kind {
@@ -38,7 +52,7 @@ struct Step {
 }
 
 pub struct Phase {
-    /// The place of the task in the plan. The plan itself has none.
+    /// The place of the task in the plan. The look at the whole game has none.
     task: Option<usize>,
     pub title: String,
     start: Instant,
@@ -111,8 +125,8 @@ fn thought(text: &str) -> (&str, &str) {
 /// A change of the code, as high as its lines and never the whole screen.
 pub fn code(state: &Entity<DiffState>, cx: &App) -> Div {
     let rows: usize = state.read(cx).files().iter().map(|file| file.source_lines().count() + 3).sum();
-    div().w_full().h(px((rows as f32 * 20.0).clamp(80.0, 460.0))).p_1().rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().border).overflow_hidden()
-        .child(Diff::new(state).size_full())
+    // The diff draws its own border. The space below keeps colored lines out of its round corners.
+    div().w_full().h(px((rows as f32 * 20.0).clamp(80.0, 460.0))).child(Diff::new(state).size_full().pb_1().rounded(cx.theme().radius))
 }
 
 impl Project {
@@ -142,6 +156,7 @@ impl Project {
 
     /// Good work folds, the rest stays readable.
     pub(super) fn end(&mut self, good: bool, cx: &mut Context<Self>) {
+        self.planning = None;
         let Some((index, phase)) = self.phase() else { return };
         phase.rest();
         (phase.took, phase.good, phase.open) = (Some(phase.start.elapsed()), good, !good && !phase.steps.is_empty());
@@ -161,21 +176,38 @@ impl Project {
             Live::Wait(delay) => {
                 self.retry = Some(Instant::now() + delay);
                 // The answer starts again from nothing.
+                self.planning = self.planning.take().map(|_| Planning::default());
                 if let Some((index, phase)) = self.phase() {
                     phase.steps.retain(|step| step.took.is_some() || matches!(step.kind, Kind::Tool(_)));
                     self.resize(index, cx);
                 }
+                cx.notify();
                 return;
             }
             Live::Thought(delta) => (Kind::Think, delta),
             Live::Text(delta) => (Kind::Write, delta),
         };
+        if let Some(planning) = &mut self.planning {
+            if kind == Kind::Write {
+                planning.text += &delta;
+            } else {
+                planning.thought += &delta;
+            }
+            // A question has an answer and no plan.
+            self.status = match thought(&planning.thought).0 {
+                _ if !planning.titles().is_empty() => lang.t("Writing the plan", "J'écris le plan").into(),
+                "" => lang.t("Thinking", "Je réfléchis").into(),
+                title => format!("{} · {title}", lang.t("Thinking", "Je réfléchis")),
+            };
+            cx.notify();
+            return;
+        }
         let Some((index, phase)) = self.phase() else { return };
         // The final check asks its own questions: its row is enough.
         if phase.uses_tool() {
             return;
         }
-        let planning = phase.task.is_none();
+        let reviewing = phase.task.is_none();
         let writing = kind == Kind::Write;
         match phase.steps.last_mut().filter(|step| step.took.is_none() && step.kind == kind) {
             Some(step) => step.text += &delta,
@@ -186,9 +218,9 @@ impl Project {
                 phase.add(kind, String::new(), start).text = delta;
             }
         }
-        self.status = match (writing, planning) {
+        self.status = match (writing, reviewing) {
             (false, _) => lang.t("Thinking", "Je réfléchis"),
-            (true, true) => lang.t("Writing the plan", "J'écris le plan"),
+            (true, true) => lang.t("Writing what to improve", "J'écris quoi améliorer"),
             (true, false) => lang.t("Writing the code", "J'écris le code"),
         }.into();
         self.resize(index, cx);
@@ -254,13 +286,13 @@ impl Project {
             .into_any_element()
     }
 
-    fn step_row(&self, index: usize, number: usize, step: &Step, planning: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn step_row(&self, index: usize, number: usize, step: &Step, reviewing: bool, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let (muted, red, green, blue) = (cx.theme().muted_foreground, cx.theme().red, cx.theme().green, cx.theme().blue);
         let running = step.took.is_none();
         let (icon, word, subject) = match &step.kind {
             Kind::Think => (IconName::Brain, if running { lang.t("Thinking", "Je réfléchis") } else { lang.t("Thought", "Réflexion") }, thought(&step.text).0.to_owned()),
-            Kind::Write if planning => (IconName::ListChecks, lang.t("Writing the plan", "J'écris le plan"), String::new()),
+            Kind::Write if reviewing => (IconName::ListChecks, lang.t("Writing what to improve", "J'écris quoi améliorer"), String::new()),
             Kind::Write => match step.text.matches("\\n").count() {
                 0 => return div().into_any_element(),
                 lines => (IconName::Pencil, lang.t("Writing the code", "J'écris le code"), format!("{lines} {}", lang.t("lines", "lignes"))),
@@ -298,7 +330,6 @@ impl Project {
         let words = |text: String| div().pl(px(32.0)).pr_2().pb_2().text_sm().text_color(muted).child(text);
         let detail: Vec<AnyElement> = match &step.kind {
             Kind::Think if running => vec![words(thought(&step.text).1.to_owned()).into_any_element()],
-            Kind::Write if planning => titles(&step.text).into_iter().map(|title| words(title).into_any_element()).collect(),
             _ if !step.open => Vec::new(),
             Kind::Think => {
                 let text = TextView::markdown(("thought", index * 1000 + number), step.text.trim().to_owned()).selectable(true);

@@ -2,7 +2,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use forge::auth::{Auth, AuthError, Endpoints, session_file};
-use forge::model::{Client, Effort, Failure, Live, Model, Request, SECOND};
+use forge::model::{Choice, Client, Effort, Failure, Live, Model, Request, SECOND};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -187,6 +187,22 @@ fn another_model_replaces_a_missing_one() {
         {"slug": "gpt-6.1-sol", "visibility": "list"}]}).to_string())]);
     let client = Client::connect(signed("second", "http://127.0.0.1:1", &api, LATER), ends("", &api), &GO, mute()).unwrap();
     assert_eq!(client.name(), SECOND);
+}
+
+#[test]
+fn the_user_chooses_the_model_and_the_effort() {
+    let list = json!({"models": [{"slug": "gpt-6.1-terra", "visibility": "list"}, {"slug": "gpt-7", "visibility": "list"}]});
+    let (api, log) = serve(vec![(200, list.to_string()), done(), done()]);
+    let mut client = Client::connect(signed("chosen", "", &api, LATER), ends("", &api), &GO, mute()).unwrap();
+    client.choose(&Choice { model: Some("gpt-7".into()), effort: Some(Effort::High) }).unwrap();
+    ask(&mut client).unwrap();
+    assert!(client.choose(&Choice { model: Some("gone".into()), effort: None }).is_err());
+    client.choose(&Choice::default()).unwrap();
+    ask(&mut client).unwrap();
+    let bodies: Vec<Value> = log.lock().unwrap().iter().skip(1).map(|(_, body)| serde_json::from_str(body).unwrap()).collect();
+    let sent = |body: &Value| (body["model"].clone(), body["reasoning"]["effort"].clone());
+    assert_eq!(sent(&bodies[0]), (json!("gpt-7"), json!("high")));
+    assert_eq!(sent(&bodies[1]), (json!("gpt-6.1-terra"), json!("low")));
 }
 
 #[test]

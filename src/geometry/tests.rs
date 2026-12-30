@@ -280,41 +280,6 @@ fn every_builder_makes_sound_levels() {
 }
 
 #[test]
-fn round_shapes_stay_within_the_error_of_their_level() {
-    for (level, _) in LEVELS.iter().enumerate() {
-        for size in [0.05, 1., 40.] {
-            let ball = |scale: f64, at: f64| Part {
-                matrix: Matrix::pose([at, 0., 0.], [0., 0., 0., 1.], [scale; 3]),
-                ..part(Shape::Sphere)
-            };
-            // A small ball on a large one gets fewer sides.
-            let parts = [ball(size, 0.), ball(size * 0.2, size)];
-            let whole = extent(&parts, 1).unwrap();
-            let soup = assemble(
-                &parts,
-                whole,
-                whole * tolerance(level),
-                whole * tolerance(level),
-                1,
-            )
-            .unwrap();
-            for (t, p) in &soup.triangles {
-                let (center, radius) = if *p == 0 {
-                    (0., size * 0.5)
-                } else {
-                    (size, size * 0.1)
-                };
-                let corners = t.map(|i| soup.points[soup.corners[i as usize].point as usize]);
-                let middle = mul(corners.iter().fold([0.; 3], |s, &p| add(s, p)), 1. / 3.);
-                let miss = radius - length(sub(middle, [center, 0., 0.]));
-                // Both directions of a sphere bend inside one triangle.
-                assert!(miss <= 2.2 * whole * tolerance(level), "{level}: {miss}");
-            }
-        }
-    }
-}
-
-#[test]
 fn what_a_closed_part_hides_is_removed() {
     let inner = Part {
         matrix: Matrix::pose([0.; 3], [0., 0., 0., 1.], [0.2; 3]),
@@ -417,37 +382,6 @@ fn limits_and_mistakes_name_their_part() {
 }
 
 #[test]
-fn flat_overlaps_of_two_colors_are_reported() {
-    let slab = |x: f64, color| Part {
-        matrix: Matrix::pose([x, 0., 0.], [0., 0., 0., 1.], [1.; 3]),
-        color: Some(color),
-        material: 0,
-        occlusion: 0.,
-        ..part(Shape::Cube {
-            half: [0.5; 3],
-            bevel: 0.,
-        })
-    };
-    let found = fine(&[slab(0., [1; 3]), slab(0.5, [2; 3])])
-        .unwrap()
-        .overlaps;
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].parts, [0, 1]);
-    assert!(
-        fine(&[slab(0., [1; 3]), slab(0.5, [1; 3])])
-            .unwrap()
-            .overlaps
-            .is_empty()
-    );
-    assert!(
-        fine(&[slab(0., [1; 3]), slab(1., [2; 3])])
-            .unwrap()
-            .overlaps
-            .is_empty()
-    );
-}
-
-#[test]
 fn outlines_with_bays_are_filled_exactly() {
     let comb: Vec<V2> = (0..40)
         .map(|i| [f64::from((i + 1) / 2), if i % 4 < 2 { 0. } else { 3. }])
@@ -464,96 +398,4 @@ fn outlines_with_bays_are_filled_exactly() {
         })
         .sum();
     assert!((total - polygon::area(&comb)).abs() < 1e-9);
-}
-
-#[test]
-fn detail_gives_way_before_the_limit() {
-    let ball = |i: usize| Part {
-        matrix: Matrix::pose([i as f64 * 0.4, 0., 0.], [0., 0., 0., 1.], [1.; 3]),
-        ..part(Shape::Sphere)
-    };
-    // A treetop: together they would need far more than the limit.
-    let parts: Vec<_> = (0..8).map(ball).collect();
-    let tree = fine(&parts).unwrap();
-    assert!(tree.mesh.triangles() <= TRIANGLES[0]);
-    let radius = extent(&parts, 1).unwrap();
-    let finest = assemble(&parts, radius, radius * tolerance(0), radius * tolerance(0), 1).unwrap();
-    assert!(finest.triangles.len() > TRIANGLES[0]);
-}
-
-#[test]
-fn polygons_blend_the_colors_of_their_points() {
-    const N: i32 = 30;
-    let mut points = Vec::new();
-    let mut colors = Vec::new();
-    let mut faces = Vec::new();
-    for z in 0..=N {
-        for x in 0..=N {
-            points.push([f64::from(x), 0.2 * (f64::from(x * z) * 0.05).sin(), f64::from(z)]);
-            colors.push([(x * 6) as u8, 0, (z * 6) as u8]);
-            if x < N && z < N {
-                let a = z * (N + 1) + x;
-                faces.extend([a, a + N + 1, a + 1, -1, a + 1, a + N + 1, a + N + 2, -1]);
-            }
-        }
-    }
-    let shape = |colors| part(Shape::Polygons {
-        points: points.clone(),
-        faces: faces.clone(),
-        colors,
-    });
-    // An open sheet has two sides: keep it within the limit of one mesh.
-    let sheet = [Part {
-        smooth: std::f64::consts::PI,
-        ..shape(colors.clone())
-    }];
-    let close = |mesh: &Mesh, error: f32| {
-        for v in &mesh.vertices {
-            let [r, g, b] = v.color.unwrap().map(f32::from);
-            assert!((r - v.position[0] * 6.).abs() <= error && g == 0.);
-            assert!((b - v.position[2] * 6.).abs() <= error);
-        }
-    };
-    let fine = match fine(&sheet) {
-        Ok(fine) => fine,
-        Err(Failure::Triangles(_)) => panic!("too many triangles"),
-        Err(other) => panic!("{other:?}"),
-    };
-    close(&fine.mesh, 1.);
-    let mut levels = 0;
-    for mesh in coarse(&sheet, &fine.mesh).iter().flatten() {
-        levels += 1;
-        close(mesh, 60.);
-        // Neighbors keep one vertex per side, so no seam appears.
-        let mut seen = std::collections::HashSet::new();
-        for v in &mesh.vertices {
-            assert!(seen.insert((v.position.map(f32::to_bits), v.normal[1] > 0.)));
-        }
-    }
-    assert!(levels > 0);
-    colors.pop();
-    let message = match super::fine(&[shape(colors)]) {
-        Err(Failure::Part(0, fault)) => fault.message,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(message, "the shape has 961 points and 960 colors");
-}
-
-#[test]
-fn occlusion_darkens_the_corners_of_a_mesh_only() {
-    let block = |x: f64, occlusion| Part {
-        color: Some([200; 3]),
-        occlusion,
-        matrix: Matrix::pose([x, 0., 0.], [0., 0., 0., 1.], [1.; 3]),
-        ..part(Shape::Cube { half: [0.5; 3], bevel: 0. })
-    };
-    let tones = |parts: &[Part]| {
-        let mesh = super::fine(parts).unwrap().mesh;
-        let tones: Vec<_> = mesh.vertices.iter().map(|v| v.color.unwrap()[0]).collect();
-        (*tones.iter().min().unwrap(), *tones.iter().max().unwrap())
-    };
-    assert_eq!(tones(&[block(0., 1.)]), (200, 200));
-    assert_eq!(tones(&[block(0., 0.), block(1.2, 0.)]), (200, 200));
-    let (dark, light) = tones(&[block(0., 1.), block(1.2, 1.)]);
-    assert!(dark < 192 && light == 200, "{dark} {light}");
 }

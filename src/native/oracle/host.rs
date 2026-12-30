@@ -138,12 +138,6 @@ impl Host {
     }
 }
 
-pub(in crate::native) enum Time<'a> {
-    Finite(u64),
-    /// Injected reads at initialization, end of Startup and each attempted tick.
-    Injected(&'a [u64]),
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::native) struct Boundary {
     pub kind: u8,
@@ -152,30 +146,16 @@ pub(in crate::native) struct Boundary {
 }
 
 impl Machine<'_> {
-    pub(in crate::native) fn set_change_version(&mut self, version: u64) {
-        self.host.version = version;
-    }
-
     pub(in crate::native) fn run(
         &mut self,
         module: &ecs::Module<'_>,
-        time: Time<'_>,
+        mut ticks: u64,
         period: u64,
         budget: u32,
         mut observe: impl FnMut(Boundary, &Self),
     ) -> Result<()> {
-        let mut samples = match time {
-            Time::Injected(times) => times.iter().copied(),
-            Time::Finite(_) => [].iter().copied(),
-        };
-        let initial = samples.next().unwrap_or(0);
         self.startup(module)?;
         observe(self.boundary(0), self);
-        let mut previous = samples.next().unwrap_or(0);
-        let mut ticks = match time {
-            Time::Finite(n) => n,
-            Time::Injected(_) => u64::MAX,
-        };
         let observes_delta = self.hir.analysis.dependencies.iter().any(|dependency| {
             matches!(
                 self.hir.analysis.effects[dependency.effect.index()].kind,
@@ -184,23 +164,8 @@ impl Machine<'_> {
         });
         while !self.host.stopped && ticks != 0 {
             ticks -= 1;
-            let delta = if let Time::Injected(_) = time {
-                let Some(start) = samples.next() else {
-                    break;
-                };
-                let target = self.add_clock(previous, period)?;
-                assert!(
-                    start >= target,
-                    "injected clock must reach the requested tick"
-                );
-                let delta = start - previous;
-                self.host.real = start - initial;
-                previous = start;
-                delta
-            } else {
-                self.host.real = self.add_clock(self.host.simulation, period)?;
-                period
-            };
+            let delta = period;
+            self.host.real = self.add_clock(self.host.simulation, period)?;
             self.host.simulation = self.add_clock(self.host.simulation, delta)?;
             if std::mem::replace(&mut self.host.delta, delta) != delta && observes_delta {
                 self.publish_projection_changes()?;

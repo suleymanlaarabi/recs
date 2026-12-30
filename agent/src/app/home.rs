@@ -5,6 +5,7 @@ use crate::game::KINDS;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex, window_corner_radii};
@@ -130,6 +131,7 @@ impl App {
             .child(
                 h_flex().p_2().gap_2().border_t_1().border_color(cx.theme().border)
                     .child(h_flex().flex_1().min_w_0().overflow_hidden().child(place))
+                    .child(super::picker::view(&self.picker, false, lang, cx))
                     .child(create.on_click(cx.listener(|app, _, window, cx| app.create(window, cx)))),
             );
         v_flex().w_full().gap_4().child(theme::title(lang.t("New game", "Nouveau jeu"), 22.0)).child(h_flex().items_start().gap_4().children(kinds)).child(form)
@@ -149,18 +151,37 @@ impl App {
         let when = if game.there { ago(self.lang, game.time) } else { self.lang.t("missing", "introuvable").into() };
         let path = shown(&game.path);
         let target = game.path.clone();
+        let menu = {
+            let (app, game, there, lang) = (cx.weak_entity(), game.path.clone(), game.there, self.lang);
+            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let (forget, trash) = ((app.clone(), game.clone()), (app.clone(), game.clone()));
+                let leave = PopupMenuItem::new(lang.t("Remove from the list", "Retirer de la liste")).icon(Icon::new(IconName::ListX));
+                let menu = menu.item(leave.on_click(move |_, window, cx| drop(forget.0.update(cx, |app, cx| app.forget(&forget.1, window, cx)))));
+                if !there {
+                    return menu;
+                }
+                let put = PopupMenuItem::new(lang.t("Move to the trash", "Mettre à la corbeille")).icon(Icon::new(IconName::Trash)).danger();
+                menu.separator().item(put.on_click(move |_, _, cx| drop(trash.0.update(cx, |app, _| app.trash(&trash.1)))))
+            }
+        };
+        let more = theme::tool(("more", index), IconName::Ellipsis, format!("{} {}", self.lang.t("Actions for", "Actions pour"), game.name)).xsmall()
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, menu.clone());
+        // A click on the menu does not open the game.
+        let more = div().id(("actions", index)).flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(more);
         v_flex().id(("game", index)).role(Role::Button).aria_label(game.name.clone()).test_support().w(px(232.0)).overflow_hidden()
             .rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().border)
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .child(cover)
             .child(
                 h_flex().p_3().gap_2().child(theme::title(game.name.clone(), 14.0).flex_1().min_w_0().truncate())
-                    .child(if opening { Spinner::new().small().into_any_element() } else { theme::muted(when, cx).text_xs().into_any_element() }),
+                    .child(if opening { Spinner::new().small().into_any_element() } else { theme::muted(when, cx).text_xs().into_any_element() })
+                    .child(more),
             )
             .map(|card| match game.there {
                 false => card.opacity(0.4),
                 true => card.cursor_pointer().hover(|card| card.bg(cx.theme().muted)).on_click(cx.listener(move |app, _, _, cx| app.open(&target, cx))),
             })
+            .context_menu(menu)
     }
 }
 

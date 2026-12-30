@@ -29,12 +29,16 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 - Nothing here is in production. Never preserve legacy code, old formats, saves or existing projects: no migration, fallback or compatibility layer. Always dare a breaking change when it is justified, update every use of it in the repository, and reset the local data that no longer fits.
 - Editors (`scenes/studio` first) never limit or frustrate the user, who is the designer. The ends of a slider are only the usual range: the user can always go past them. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
 - RECS code is ECS first, in libraries, scenes, tests, benchmarks and examples alike. Read "Think in ECS" of `.agents/skills/recs-game-dev/SKILL.md` before writing `.ecs`, and apply it.
-- When RECS lacks something or has a bug that forces a detour, fix RECS (compiler, runtime or library) with a test. Do not work around it in the scene.
+- When RECS lacks something or has a bug that forces a detour, fix RECS (compiler, runtime or library). Do not work around it in the scene.
 - A brick of a shared library that runs every tick is measured with 1,000 and 10,000 entities before it stays.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
 - After any scene geometry change, run `recs surfaces <scene>/main.ecs` and fix every overlapping surface you introduced.
 - See a scene without opening a window: `recs run <file> --ticks N --screenshot out.png`, with `--input` to play and `--state` to print components.
-- Start at the affected symbols. Reuse existing tests, diagnostics and measurements. Choose the smallest check that exercises the changed behavior.
+- Start at the affected symbols. Spend the time on the feature, not on tests:
+  - Run one check at the end, the smallest that exercises the change: `recs check`, a short headless run or one named test. Run it again only after a fix.
+  - Never run a whole suite unless the user asks for it.
+  - Add a test only for a bug of the compiler or runtime that could silently come back. Extend an existing test first. Never test internal details, wording or the shape of generated code, and delete a test that only blocks a change.
+- Memory: one build or test command at a time, always in debug, started with `tools/capped`, which stops it before it fills the machine. Never raise the limits of `.cargo/config.toml`.
 - Track the requested outcomes and finish every unblocked item. When a task may span sessions, record what works, what was verified and the next action in the existing plan or session handoff.
 
 POUR PARLER A L'UTILISATEUR C'EST EN FRANCAIS !

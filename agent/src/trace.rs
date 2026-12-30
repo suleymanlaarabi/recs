@@ -3,7 +3,7 @@
 //! every try on the network, every run of the compiler. `forge trace` reads
 //! it, `forge replay` plays it again without the model.
 use crate::draft;
-use crate::model::{Answer, Effort, Failure, Model, Request, Usage};
+use crate::model::{Answer, Choice, Effort, Failure, Model, Request, Usage};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -128,7 +128,7 @@ impl Model for Recorded {
         let kind = request.schema.map_or("worker", |(name, _)| name);
         let mut sent = json!({
             "kind": kind, "instructions": request.instructions, "input": request.input, "tools": request.tools,
-            "effort": if request.effort == Effort::Low { "low" } else { "medium" }, "schema": request.schema.map(|(_, schema)| schema),
+            "effort": self.0.effort(request.effort).name(), "schema": request.schema.map(|(_, schema)| schema),
         });
         let bytes = sent.to_string().len();
         lighten(&mut sent, &run.folder);
@@ -152,6 +152,14 @@ impl Model for Recorded {
 
     fn name(&self) -> String {
         self.0.name()
+    }
+
+    fn choose(&mut self, choice: &Choice) -> Result<(), Failure> {
+        self.0.choose(choice)
+    }
+
+    fn effort(&self, asked: Effort) -> Effort {
+        self.0.effort(asked)
     }
 }
 

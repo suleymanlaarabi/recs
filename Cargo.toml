@@ -9,9 +9,12 @@ members = ["cli", "lsp", "agent"]
 default-members = [".", "cli"]
 exclude = ["editors/zed"]
 
-# Rebuild only what an edit touches. ThinLTO stays on for compiler speed.
+# The fastest compiler, whatever its build takes. Edits are tried in debug.
 [profile.release]
-incremental = true
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+incremental = false
 
 [features]
 default = ["native"]

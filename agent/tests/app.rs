@@ -149,7 +149,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let home = folder("home");
     let game = game("app");
-    let gates: [Arc<AtomicBool>; 3] = Default::default();
+    let gates: [Arc<AtomicBool>; 4] = Default::default();
     let think = |text: &str| Hear(Live::Thought(text.into()));
     let steps = vec![
         Hear(Live::Wait(Duration::from_secs(15))),
@@ -157,6 +157,8 @@ fn a_user_builds_plays_and_tunes_a_game() {
         think("**Placing the red coins**\n\nThe score comes from `coins`. "),
         think("A red coin can carry its own worth."),
         Hold(gates[1].clone()),
+        Hear(Live::Text(r#"{"kind":"work","tasks":[{"title":"Pièces ro"#.into())),
+        Hold(gates[2].clone()),
         Say(good()),
         Call("view", json!({"names": ["coins"]})),
         edit("on Collected(e) as Score { score += missing; }"),
@@ -164,7 +166,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
         done(),
         Call("play", json!({"scenario": "red_coin", "state": []})),
         Hear(Live::Text("{\"operations\": \"a\\nb\\nc\"".into())),
-        Hold(gates[2].clone()),
+        Hold(gates[3].clone()),
         Call("finish", json!({"summary": "Les pièces rouges valent trois points."})),
         Say(good()),
         Fail(Failure::PlanLimit),
@@ -176,6 +178,15 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.open(&game);
     screen.see("Demande");
     screen.shot("game-empty");
+    // The model and its effort, kept for the next start.
+    screen.click("Modèle GPT-6.1 Terra, Auto");
+    screen.click("GPT-6.1 Sol");
+    screen.click("Élevé");
+    screen.see("Modèle GPT-6.1 Sol, Élevé");
+    screen.shot("picker");
+    screen.key("escape");
+    screen.wait("the choices are still open", |screen| screen.find("Moyen").is_none());
+    screen.click("Demande");
     screen.write("des pièces rouges");
     screen.key("enter");
     screen.see("Stop");
@@ -184,20 +195,23 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.see("OpenAI ne répond pas, nouvel essai dans");
     screen.shot("waiting");
     open(0);
-    screen.see("Je réfléchis Placing the red coins");
-    screen.shot("thinking");
+    screen.see("Je réfléchis · Placing the red coins");
     open(1);
+    screen.see("J'écris le plan, Pièces ro");
+    screen.shot("thinking");
+    open(2);
     screen.see("J'écris le code 2 lignes");
     screen.see("Lu coins");
     screen.see("Joué red_coin");
     screen.shot("working");
     screen.click("Modifié coins, ne compile pas encore");
     screen.shot("working-open");
-    open(2);
+    open(3);
     screen.see("Les pièces rouges valent trois points.");
     screen.see("Envoyer");
     assert!(screen.find("Joué red_coin").is_none(), "good work folds");
     screen.shot("accepted");
+    assert!(screen.find("Plan").is_none(), "the plan leaves the conversation");
     screen.click("Red coins");
     screen.see("Tout vérifié");
     screen.click("Red coins");
@@ -275,11 +289,29 @@ fn a_user_builds_plays_and_tunes_a_game() {
     drop(screen);
     let (mut screen, _) = Screen::new(&home, Lang::En, vec![]);
     let name = game.file_name().unwrap().to_string_lossy().into_owned();
+    screen.see("Model GPT-6.1 Sol, High");
     screen.see(&name);
     screen.shot("home");
     screen.click(&name);
     screen.see("Les pièces rouges valent trois points.");
     screen.see("Send");
+
+    // A game goes to the trash and comes back whole.
+    unsafe { std::env::set_var("XDG_DATA_HOME", home.join("data")) };
+    screen.key("ctrl-h");
+    let actions = format!("Actions for {name}");
+    screen.click(&actions);
+    screen.see("Move to the trash");
+    screen.shot("game-menu");
+    screen.click("Move to the trash");
+    screen.click("Undo");
+    screen.see(&actions);
+    assert!(game.join("main.ecs").is_file() && std::fs::read_dir(home.join("data/Trash/files")).unwrap().next().is_none());
+    screen.click(&actions);
+    screen.click("Move to the trash");
+    screen.see("Undo");
+    screen.shot("game-trashed");
+    assert!(!game.exists() && screen.find(&actions).is_none());
 }
 
 #[test]

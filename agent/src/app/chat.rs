@@ -275,10 +275,14 @@ impl Project {
         let color = if retry.is_some() { cx.theme().yellow } else { cx.theme().blue };
         let facts = self.since.as_ref().map(|(start, _)| super::steps::time(start.elapsed())).into_iter().chain((tokens > 0).then(|| format!("{}k tokens", tokens.div_ceil(1000))));
         let facts = facts.collect::<Vec<_>>().join(" · ");
-        h_flex().id("progress").role(Role::Status).aria_label(status.clone()).test_support().h(px(32.0)).px_1().gap_3()
+        let titles = self.planning.as_ref().map(|planning| planning.titles()).unwrap_or_default();
+        let words = std::iter::once(&status).chain(&titles).cloned().collect::<Vec<_>>().join(", ");
+        let tasks = titles.into_iter().map(|title| h_flex().h(px(26.0)).pl_1().gap_3().child(theme::icon(IconName::Circle, cx.theme().muted_foreground)).child(theme::muted(title, cx).min_w_0().truncate()));
+        let line = h_flex().h(px(32.0)).px_1().gap_3()
             .child(Spinner::new().small().color(color))
             .child(div().flex_1().min_w_0().truncate().text_sm().child(status))
-            .child(theme::muted(facts, cx).flex_none().text_xs())
+            .child(theme::muted(facts, cx).flex_none().text_xs());
+        v_flex().id("progress").role(Role::Status).aria_label(words).test_support().child(line).children(tasks)
     }
 
     fn composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -318,6 +322,7 @@ impl Project {
                     .child(pick.on_click(cx.listener(|project, _, _, cx| project.pick(cx))))
                     .child(import.on_click(cx.listener(|project, _, window, cx| project.ask_import(window, cx))))
                     .child(div().flex_1())
+                    .child(super::picker::view(&self.picker, self.busy, lang, cx))
                     .child(send),
             )
     }

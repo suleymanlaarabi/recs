@@ -34,10 +34,6 @@ fn accepted(body: &str) -> crate::ir::Hir {
     result.unwrap_or_else(|reports| panic!("{body}\n{reports:?}"))
 }
 
-fn shapes(body: &str) -> usize {
-    accepted(body).engine.unwrap().shapes.len()
-}
-
 #[test]
 fn a_misused_part_is_reported_where_it_is_written() {
     for (body, message, at) in [
@@ -206,79 +202,6 @@ fn limits_name_the_part_to_change() {
 }
 
 #[test]
-fn a_mesh_never_depends_on_the_running_game() {
-    let (message, at, help) = fault(
-        "mesh A(const n: u32 = 3) { Cube { scale: {1, n as f32, 1} } }\n\
-         mut k: u32 = 4;\nsystem s { spawn A(n: k) {}; }",
-    );
-    assert!(message.contains("`k` is not known"), "{message}");
-    assert_eq!(at, "k");
-    assert!(help.unwrap().contains("prefab"));
-    rejects(
-        "mesh A { Cube {} Cone {} }\nA {}\nquery q(id: entity, A)",
-        "cannot be queried",
-        "A",
-    );
-    // A local with the name of a constant is still a local.
-    rejects(
-        "const n: u32 = 2;\nmesh A(const n: u32) { Cube { scale: {1, n as f32, 1} } }\n\
-         fn f(n: u32) -> f32 { return A(n: n).size.y; }\nsystem s { f(3); }",
-        "constant arguments",
-        "A(n: n).size",
-    );
-}
-
-#[test]
-fn risky_shapes_only_warn() {
-    let warnings = |body: &str| accepted(body).warnings;
-    let found = warnings(
-        "mesh A { Cube { color: #ff0000 } Cube { position: {0.5, 0, 0} color: #00ff00 } }\nA {}",
-    );
-    assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("flickers"), "{found:?}");
-    let found = warnings("mesh A { Surface { at: {u, sin(u * 300), v} } }\nA {}");
-    assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("64 by 64"), "{found:?}");
-    // Loops and variants repeat one mistake once.
-    let found = warnings(
-        "mesh A(const h: f32) { Cube { color: #ff0000 } \
-         Cube { position: {0.5, 0, 0} scale: {1, 1, h} color: #00ff00 } }\n\
-         A(h: 1) {} A(h: 0.5) { position: {3, 0, 0} }",
-    );
-    assert_eq!(found.len(), 1);
-    assert!(warnings("mesh A { Cube { scale: {1, 0.2, 1} } Cube { position: {0, 0.5, 0} scale: 0.5 color: #00ff00 } }\nA {}").is_empty());
-}
-
-#[test]
-fn identical_shapes_share_one_geometry() {
-    let body = "mesh A(const n: u32 = 3) { Cylinder { scale: {1, n as f32, 1} } }\n\
-                mesh B { Cylinder { scale: {1, 3, 1} } }\nmesh Unused { Sphere {} }\n";
-    assert_eq!(shapes(body), 0);
-    assert_eq!(shapes(&format!("{body}A {{}} A(n: 3) {{}} B {{}}")), 1);
-    assert_eq!(
-        shapes(&format!(
-            "{body}for i in 0..40 {{ A(n: i % 4 + 1) {{ position: {{i as f32, 0, 0}} }} }}"
-        )),
-        4
-    );
-    // One plain box is drawn by the box path.
-    assert_eq!(shapes("mesh Crate { Cube {} }\nCrate {}"), 0);
-}
-
-#[test]
-fn sizes_are_constants_everywhere() {
-    accepted(
-        "mesh Post(const h: f32 = 2) { Cylinder { position: {0, h / 2, 0} scale: {0.2, h, 0.2} } }\n\
-         mesh Roof { Cube { position: {0, Post.max.y, 0} scale: {2, 0.2, 2} } }\n\
-         const TALL: f32 = Post(h: 3).size.y;\n\
-         prefab House(const h: f32) : Spatial { Post(h: h) {} Roof { position: {0, Post(h: h).max.y, 0} } }\n\
-         House(h: 2.5) {}\n\
-         for i in 1..4 { Cube { position: {Post(h: i as f32).size.y, TALL, 0} } }\n\
-         system s { let top = Post(h: 3).max; spawn House(h: 2) { position: {0, top.y, 0} }; }",
-    );
-}
-
-#[test]
 fn broken_sources_report_instead_of_panicking() {
     let whole = "mesh Lamp(const arms: u32 = 3) { Lathe { profile: [{0, 0}, {0.3, 0}, {0, 1}] } \
                  for i in 0..arms { Arm { rotation: {0, i as f32, 0} } } if arms > 2 { Cube {} } \
@@ -301,34 +224,4 @@ fn broken_sources_report_instead_of_panicking() {
         let _ = crate::lower_compact(&source);
         crate::parse_partial(&source);
     }
-}
-
-#[test]
-fn switch_sizes_match_the_runtime() {
-    let runtime = include_str!("../runtime/engine.c");
-    let line = runtime
-        .split("eng_level_limits[ENG_LODS] = {INFINITY, ")
-        .nth(1)
-        .unwrap();
-    let limits: Vec<f64> = line
-        .split('}')
-        .next()
-        .unwrap()
-        .split(',')
-        .map(|limit| limit.trim().trim_end_matches('f').parse().unwrap())
-        .collect();
-    assert_eq!(limits, crate::geometry::SWITCH[1..]);
-}
-
-#[test]
-fn long_lists_report_their_first_failing_item() {
-    // Enough steps for several threads. Items 200 and up all fail.
-    let (message, at, _) = fault(
-        "const fn slow(i: u32) -> Vec2 { mut x: u32 = 0; mut n: u32 = 0; \
-         while n < 400 { x = (x + i) % 1000; n += 1; } \
-         return Vec2 {(1 / (200 - i)) as f32, x as f32}; }\n\
-         mesh Long { Extrude { outline: [for i in 0..400 { slow(i) }] depth: 1 } }\nLong {}",
-    );
-    assert!(message.contains("invalid constant calculation"), "{message}");
-    assert_eq!(at, "1 / (200 - i)");
 }

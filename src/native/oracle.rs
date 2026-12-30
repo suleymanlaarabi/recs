@@ -177,10 +177,6 @@ impl<'a> Machine<'a> {
         }
     }
 
-    pub fn state(&self, machine: DeclId) -> u32 {
-        self.host.state(machine)
-    }
-
     fn published(&self, publication: Publication) {
         if let Some(observer) = &self.observer {
             observer(publication, self);

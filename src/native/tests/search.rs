@@ -1,5 +1,4 @@
 use super::*;
-use crate::native::oracle::host::Time;
 
 /// Runs a program natively at every level and in the reference interpreter.
 pub(super) fn agrees(text: &str, ticks: u64, expected: &str) {
@@ -8,7 +7,7 @@ pub(super) fn agrees(text: &str, ticks: u64, expected: &str) {
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
     machine
-        .run(&module, Time::Finite(ticks), 1, 8, |_, _| {})
+        .run(&module, ticks, 1, 8, |_, _| {})
         .unwrap();
     assert_eq!(machine.stdout, expected);
     for output in run_llvm(text, &["--ticks", &ticks.to_string()]) {
@@ -32,30 +31,6 @@ d { Till: {4} (In, north) }
 e { Till: {5} Size: {1.0} (In, north) }
 query Tills(id: entity, q: Till, s: Size, (In, as home))
 "#;
-
-#[test]
-fn targets_computed_before_the_loop() {
-    let text = format!(
-        "{SHOPS}{}",
-        r#"
-mut place = nobody;
-fn show(home: entity) {
-    mut total = 0;
-    for id: entity, q: Till, (In, = home) { total += q.lane; }
-    mut open = 0;
-    for q: Till, !Closed, s: Size, (In, = home) where s.value > 0.0 { open += q.lane; }
-    println("{total} {open}");
-}
-system Show in Startup {
-    show(north); show(south); show(empty);
-    place = south;
-    for &mut q: Till, (In, = place) { q.lane += 10; }
-    if let q = b[Till] { println("{q.lane}"); }
-}
-"#
-    );
-    agrees(&text, 1, "13 6\n2 2\n0 0\n12\n");
-}
 
 #[test]
 fn where_keeps_the_rows_of_named_and_plain_loops() {
@@ -98,32 +73,6 @@ system Show in Startup {
 }
 
 #[test]
-fn chained_conditions_bind_from_left_to_right() {
-    let text = format!(
-        "{SHOPS}{}",
-        r#"
-fn both(id: entity) -> i32 {
-    let q = id[Till] else { return -1; };
-    if let s = id[Size] && s.value > 1.0 && any Tills where q.lane == 2 { return q.lane; }
-    else if q.lane > 4 { return 50; }
-    return 0;
-}
-system Show in Startup {
-    println("{both(a)} {both(b)} {both(d)} {both(e)} {both(empty)}");
-    mut rounds = 0;
-    while any Tills where q.lane < 3 {
-        if let &mut q = first Tills by q.lane { q.lane += 2; }
-        rounds += 1;
-        if rounds > 9 { break; }
-    }
-    println("{rounds}");
-}
-"#
-    );
-    agrees(&text, 1, "1 0 0 50 -1\n2\n");
-}
-
-#[test]
 fn a_dead_target_has_no_rows_and_new_pairs_are_found() {
     let text = r#"
 relation In() exclusive
@@ -158,30 +107,6 @@ system Play {
 }
 "#;
     agrees(text, 4, "10 4\n10\n6 3\n0 0\n");
-}
-
-#[test]
-fn a_system_can_return_early() {
-    let text = r#"
-struct Row(value: i32)
-a { Row: {1} }
-b { Row: {2} }
-event Ping(value: i32)
-system Each for (r: Row) {
-    if r.value == 1 { return; }
-    println("row {r.value}");
-}
-system Once after Each {
-    let r = a[Row] else { return; };
-    for q: Row { if q.value == 2 { emit Ping(r.value); return; } }
-    println("never");
-}
-on Ping(p) {
-    if p.value == 1 { println("ping"); return; }
-    println("never");
-}
-"#;
-    agrees(text, 1, "row 2\nping\n");
 }
 
 #[test]

@@ -119,8 +119,8 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 ### Requests
 
 - `POST https://api.openai.com/v1/responses`, `store: false`, `stream: true`, encrypted reasoning items sent back within a task. Tools are grouped in one namespace, `game`. System text goes in `instructions`.
-- After sign-in, `GET /v1/models` must list `gpt-6.1-terra`. If it does not, Forge uses `gpt-6.1-sol` and shows it in the title bar.
-- Effort: `low` for work, `medium` for planning, visual checks and the restart after a failed attempt.
+- `GET /v1/models` gives the models that the user can choose, beside the request. Without a choice, Forge uses `gpt-6.1-terra`, else `gpt-6.1-sol`, else the first of the list. The choice is for every game, stays in `app.json` and applies from the next request.
+- Effort: the user chooses `low`, `medium`, `high` or Auto. Auto is `low` for work, `medium` for planning, visual checks and the restart after a failed attempt.
 - Tool schemas are sent with `strict: true`, and arguments are always validated again in Rust. If plan usage refuses `strict` or the effort field with `subscription_sharing_unsupported_capability`, the field is omitted for the session. Nothing else depends on it.
 - `max_output_tokens` is refused by plan usage: Forge counts the stream and closes it at 8k tokens per response.
 
@@ -211,8 +211,9 @@ A task may send an earlier scenario again with another setup: places, numbers, m
 - `previews/` holds the pictures of the templates, rendered by `recs run --screenshot`.
 - An action is an icon with its name and shortcut in a tooltip. Only the main action of a place has a text.
 - Files and folders are chosen in the dialog of the desktop.
-- `src/app/steps.rs` shows the work while it happens: one phase for the plan and one for each task, with a row for each thought and each action, its result and its time. A click opens the code, the answer or the picture. Good work folds, failed work stays open. The thoughts are the reasoning summaries of the service (`summary: auto`), often only titles, and an account without them works too. `Event::Live` carries them and never goes in the journal.
+- `src/app/steps.rs` shows the work while it happens: the plan only in the status line, with the titles of its tasks as they arrive, then one phase for each task, with a row for each thought and each action, its result and its time. A click opens the code, the answer or the picture. Good work folds, failed work stays open. The thoughts are the reasoning summaries of the service (`summary: auto`), often only titles, and an account without them works too. `Event::Live` carries them and never goes in the journal.
 - A task has a `title` for the user and a `goal` for the worker. The panel and the conversation show the title, the running task unfolds its requirements, and only the plan that waits for approval opens the goal, to edit it.
+- A game leaves by the menu of its card, or a right click: out of the list, or in the trash of the desktop (`src/trash.rs`) with an Undo for 10 s. Forge never deletes a game for good.
 - `App` receives the messages of the other threads through one bell, so many answers cost one frame. The conversation and the history draw only their visible rows.
 
 ### Handoff

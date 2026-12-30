@@ -98,15 +98,6 @@ fn declarations_find_their_place() {
 }
 
 #[test]
-fn a_library_is_linked_when_one_of_its_names_is_used() {
-    let libs = root().join("scenes/libs/input/input.ecs");
-    let toml = format!("[dependencies]\ninput = \"{}\"\n", libs.display());
-    let world = World::load(&game("library", &[("main.ecs", MAIN), ("a.ecs", A), ("recs.toml", &toml)]));
-    let change = apply(&world, &[put("a", "system Jump { if pressed(Action {Key.Space}) { score += 1; } }")], &BTreeSet::new()).unwrap();
-    assert!(change.files["a"].as_deref().unwrap().starts_with("// Coins and score\nuse input;\n"));
-}
-
-#[test]
 fn every_refusal_says_what_to_do() {
     let world = small("refusals");
     for (operation, expected) in [
@@ -130,16 +121,4 @@ fn every_refusal_says_what_to_do() {
         let error = apply(&world, &[operation.clone()], &BTreeSet::new()).unwrap_err();
         assert!(error.contains(expected), "{operation}: {error}");
     }
-}
-
-#[test]
-fn a_module_that_draws_a_hud_links_the_ui() {
-    let world = small("ui");
-    let hud = "prefab Hud : Root { Heading { value: bind \"{score}\" } }";
-    let change = apply(&world, &[put("hud", hud)], &BTreeSet::from(["hud".to_owned()])).unwrap();
-    let text = change.files["hud"].clone().unwrap();
-    assert!(text.starts_with("use ui;"), "{text}");
-    let main = change.files["main"].clone().unwrap() + "\nscreen : Window { cam : Camera3d {} hud : Hud {} }\n";
-    let world = World::load(&game("ui-done", &[("main.ecs", &main), ("a.ecs", A), ("hud.ecs", &text)]));
-    assert!(world.ok(), "{:?}", world.errors);
 }

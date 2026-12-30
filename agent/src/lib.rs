@@ -21,6 +21,7 @@ pub mod sandbox;
 pub mod session;
 pub mod tools;
 pub mod trace;
+pub mod trash;
 pub mod tuning;
 pub mod worker;
 pub mod world;

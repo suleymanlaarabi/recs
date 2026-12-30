@@ -25,7 +25,7 @@ RECS_GRAMMAR := editors/tree-sitter-recs/src
 help:
 	@printf '%s\n' \
 		'make check          Check compiler and LSP compilation' \
-		'make test           Full test suite (release)' \
+		'make test           Full test suite' \
 		'make scene          Run the Port Soleil demo scene' \
 		'make bench-persist  Measure persistent data and inventory snapshots' \
 		'make bench-ecs      Measure the cost of frequent ECS operations' \
@@ -37,7 +37,7 @@ check:
 	cargo check --workspace --all-targets
 
 test:
-	cargo test --release --workspace
+	tools/capped cargo test --workspace
 
 scene:
 	cargo run --release -- run scenes/port-soleil/main.ecs -O3

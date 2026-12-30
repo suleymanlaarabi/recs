@@ -1,0 +1,7 @@
+# Without these limits, each of the 22 cores starts its own compiler or test,
+# and together they fill the memory of the machine.
+[build]
+jobs = 6
+
+[env]
+RUST_TEST_THREADS = "4"

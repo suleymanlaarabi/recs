@@ -1,7 +1,8 @@
 //! An open game: what the session, the running game and the disk say, and what
 //! the user asks. `chat.rs` and `side.rs` draw it.
 use super::side::Dial;
-use super::steps::Phase;
+use super::picker::Picker;
+use super::steps::{Phase, Planning};
 use super::theme::{self, IconName};
 use super::{
     Approve, Export, Fix, Hold, Import, Jobs, KEYS, Lang, Message, Pick, Play, Redo, Resume, Shelf, ShowAssets, ShowHistory, ShowTasks, ShowTuning,
@@ -75,11 +76,14 @@ pub struct Project {
     pub(super) lang: Lang,
     pub(super) jobs: Jobs,
     pub(super) session: Session,
+    pub(super) picker: Entity<Picker>,
     pub(super) shelf: Shelf,
     pub(super) items: Vec<Item>,
     pub(super) scroll: Entity<MessageScrollerState>,
     pub(super) busy: bool,
     pub(super) status: String,
+    /// The answer of the planner while it arrives. The conversation keeps only its result.
+    pub(super) planning: Option<Planning>,
     /// When the work began, with what redraws its time.
     pub(super) since: Option<(Instant, Task<()>)>,
     /// The next try, when the service does not answer.
@@ -116,7 +120,7 @@ pub struct Project {
     export: Option<Arc<AtomicBool>>,
     /// A click beside a field keeps the shortcuts of the game.
     pub(super) focus: FocusHandle,
-    _input: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl Drop for Project {
@@ -131,7 +135,7 @@ impl Drop for Project {
 }
 
 impl Project {
-    pub fn new(root: PathBuf, session: Session, shelf: Shelf, jobs: Jobs, lang: Lang, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, session: Session, shelf: Shelf, jobs: Jobs, picker: Entity<Picker>, lang: Lang, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hint = lang.t("A feature, a fix, a look…", "Une fonction, une correction, un style…");
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 9).submit_on_enter(true).placeholder(hint));
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -139,6 +143,11 @@ impl Project {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { secondary: false, shift: false } => project.submit(window, cx),
             _ => {}
+        });
+        session.send(Command::Choose(picker.read(cx).choice.clone()));
+        let choice = cx.observe(&picker, |project: &mut Self, picker, cx| {
+            project.session.send(Command::Choose(picker.read(cx).choice.clone()));
+            cx.notify();
         });
         // The conversation of the earlier sessions, from the tasks they left.
         let entries: Vec<_> = shelf.history.entries.iter().filter(|entry| entry.kind == "task").collect();
@@ -153,11 +162,11 @@ impl Project {
         }
         let count = items.len();
         let mut project = Self {
-            root, lang, jobs, session, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), since: None, retry: None,
+            root, lang, jobs, session, picker, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), planning: None, since: None, retry: None,
             usage: Usage::default(), plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
             unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), moved: BTreeMap::new(), settling: None,
             codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
-            picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _input: events,
+            picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _events: [events, choice],
         };
         project.dial(window, cx);
         project
@@ -425,12 +434,15 @@ impl Project {
             Event::Status(text) => {
                 self.retry = None;
                 match &*text {
-                    "planning" => self.begin(None, "Plan".into(), cx),
+                    "planning" => {
+                        self.end(true, cx);
+                        self.planning = Some(Planning::default());
+                    }
                     "reviewing" => self.begin(None, lang.t("Look at the whole game", "Regard sur tout le jeu").into(), cx),
                     _ => {}
                 }
                 self.status = match &*text {
-                    "planning" => lang.t("Planning", "Je prépare le plan").into(),
+                    "planning" => lang.t("Thinking", "Je réfléchis").into(),
                     "reviewing" => lang.t("Looking at the whole game", "Je regarde tout le jeu").into(),
                     "checking" => lang.t("Checking the result", "Je vérifie le résultat").into(),
                     _ => text,

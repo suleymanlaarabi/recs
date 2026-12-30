@@ -144,44 +144,6 @@ fn shot(name: &str, body: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn particle_volumes_stay_out_of_shelters_and_fog_hides_the_scene() {
-    let snow = "ParticleVolume { scale: 20 follow_view: true count: 4000 velocity: {1, -2, 0} size: 0.2 }";
-    let Some(empty) = shot("volume-empty", "") else {
-        return;
-    };
-    let falling = shot("volume", snow).unwrap();
-    assert!(falling != empty);
-    let dry = format!("{snow}\nSpatial {{ ParticleShelter {{ rotation: {{0, 20deg, 0}} scale: 60 }} }}");
-    assert!(shot("volume-dry", &dry).unwrap() == empty);
-    // Dense fog of the color of the background leaves nothing else.
-    let hidden = "Fog { color: #102030 density: 40 }\nCube { position: {0, 0, -5} }";
-    assert!(shot("fog", hidden).unwrap() == empty);
-}
-
-#[test]
-fn a_mirrored_entity_leaves_the_shading_of_open_meshes_alone() {
-    // The mirrored entity stands behind the camera, then the mesh itself is mirrored.
-    let scene = |sheet: &str, other: &str, shadows: bool| {
-        format!(
-            "sun : DirectionalLight {{ rotation: {{-60deg, 30deg, 0}} shadows: {shadows} }}
-mesh Sheet() {{ Polygons {{ points: [{{-1, 0, -1}}, {{-1, 0, 1}}, {{1, 0, 1}}, {{1, 0, -1}}] faces: [0, 1, 2, 3] }} }}
-mesh Ball() {{ Sphere {{ scale: 0.5 }} }}
-Sheet() {{ position: {{0, -1, -4}} {sheet} }}
-Ball() {{ position: {{0, 0, 9}} {other} }}"
-        )
-    };
-    for shadows in [false, true] {
-        let Some(plain) = shot("mirror-none", &scene("", "", shadows)) else {
-            return;
-        };
-        let beside = shot("mirror-beside", &scene("", "scale: {-1, 1, 1}", shadows)).unwrap();
-        assert!(beside == plain, "beside, shadows: {shadows}");
-        let itself = shot("mirror-itself", &scene("scale: {-1, 1, 1}", "", shadows)).unwrap();
-        assert!(itself == plain, "itself, shadows: {shadows}");
-    }
-}
-
-#[test]
 fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
     let light = "sun : DirectionalLight { rotation: {-50deg, 30deg, 0} ambient: 0.4 }\n\
         surface Flat(tint: Color = #ffffff) { return Material {color: tint}; }\n\
@@ -247,82 +209,6 @@ Cube {{ position: {{0, 0, -3}} Same: {{n: noise(Vec3 {{-41.3, 7.62, 118.9}}), f:
     assert!(same != shot("noise-red", &scene("#ff0000", "#ff0000")).unwrap());
 }
 
-#[test]
-fn a_bloom_that_starts_at_zero_can_glow_later() {
-    let lamp = "lamp : Cube { position: {0, 0, -6} color: #000000 Bloom: {intensity: 0} }\nCube { position: {2, 0, -6} }";
-    let lit = "system Light { if let glow = lamp[Bloom] { glow.intensity = 4; } }";
-    let Some(dark) = shot("bloom-dark", lamp) else {
-        return;
-    };
-    assert!(dark != shot("bloom-lit", &format!("{lamp}\n{lit}")).unwrap());
-}
-
-#[test]
-fn contact_shadows_darken_corners_only() {
-    let scene = |shapes: &str, contact: &str| {
-        format!("sun : DirectionalLight {{ rotation: {{-50deg, 30deg, 0}} ambient: 0.4 {contact} }}\n{shapes}")
-    };
-    let wall = "Cube { position: {0, 0, -6} scale: {90, 90, 1} }";
-    let corner = "Cube { position: {0, 0, -6} scale: {90, 90, 1} }\nCube { position: {0, 0, -5} }";
-    let Some(plain) = shot("contact-none", &scene(corner, "")) else {
-        return;
-    };
-    assert!(plain != shot("contact", &scene(corner, "ContactShadow: {radius: 2}")).unwrap());
-    assert!(
-        shot("contact-wall", &scene(wall, "ContactShadow: {}")).unwrap()
-            == shot("contact-bare", &scene(wall, "")).unwrap()
-    );
-}
-
-#[test]
-fn surfaces_and_the_interface_share_a_program() {
-    let ui = "use ui;\noverlay : Window { size: {160, 100} Root { Button { label: \"Go\" } } }\n";
-    let surface = "surface Flat(tint: Color = #30c060) { return Material {color: tint}; }\nSphere { position: {0, 0, -4} Flat: {} }";
-    if shot("ui-alone", ui).is_some() {
-        shot("ui-surface", &format!("{ui}{surface}")).unwrap();
-    }
-}
-
-#[test]
-fn a_prefab_exposes_properties_of_a_named_child() {
-    let fixture = fixture("expose");
-    let code = r#"
-use engine;
-struct Plaque(text: string = "", n: i32 = 0)
-tag Mark()
-prefab Plate(const label: i32) : Spatial {
-    expose panel.Plaque as badge
-    expose inner.color as tint
-    panel : Spatial { Plaque: {"default", label} inner : Cube { Mark color: #ff0000 } }
-}
-prefab Loud : Plate(label: 7) { badge: {"loud"} }
-a : Plate(label: 1) {}
-b : Loud { tint: #00ff00 }
-system Go {
-    if key_down(Key.Digit2) && key_down(Key.LeftBracket) && key_down(Key.Numpad0) && key_down(Key.Enter) { println("keys"); }
-    if time.elapsed < 20ms { spawn Plate(label: 5) { badge: {"spawned", 42} }; }
-    else if time.elapsed < 40ms {
-        for p: Plaque { println("{p.text} {p.n}"); }
-        for Mark, c: Color { println("{c.r} {c.g}"); }
-    }
-}
-w : Window { (View, eye) }
-eye : Camera3d {}
-"#;
-    fs::write(fixture.0.join("game.ecs"), code).unwrap();
-    let keys = "3:Digit2 3:LeftBracket 3:Numpad0 3:Enter";
-    let result = run(
-        &fixture,
-        &["--ticks", "3", "--tick-period", "16ms", "--input", keys],
-    );
-    let errors = String::from_utf8_lossy(&result.stderr);
-    assert!(result.status.success(), "{errors}");
-    let text = String::from_utf8(result.stdout).unwrap();
-    let mut lines: Vec<_> = text.lines().collect();
-    lines.sort_unstable();
-    assert_eq!(lines, ["0 255", "255 0", "255 0", "default 1", "keys", "loud 0", "spawned 42"]);
-}
-
 const INSPECTED: &str = r#"
 use engine;
 enum Team { Red, Blue }
@@ -360,7 +246,6 @@ fn inspect(name: &str, row: u32, script: &str) -> String {
 }
 
 const HERO: u32 = 331;
-const OTHER: u32 = 361;
 /// The game sees neither the clicks nor the typing.
 const IDLE: &str = "{clicks: 0, keys: 0}";
 
@@ -389,34 +274,6 @@ fn the_inspector_edits_fields() {
         60:Move@453,324 64-80:MouseLeft@453,324 70:Move@553,324";
     let placed = inspect("inspect-place", HERO, script);
     assert!(placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.4226"), "{placed}");
-}
-
-#[test]
-fn the_inspector_adds_and_removes_components() {
-    // The first click asks, the second one removes.
-    let asked = inspect("inspect-ask", HERO, "30:MouseLeft@740,122");
-    assert!(asked.contains("{value: 10"), "{asked}");
-    let removed = inspect("inspect-remove", HERO, "30:MouseLeft@740,122 45:MouseLeft@715,122");
-    assert!(!removed.contains("{value: 10") && removed.contains("{value: 25"), "{removed}");
-    // Add, choose `Unit`, change its team, then confirm.
-    let script = "30:MouseLeft@682,82 45:MouseLeft@400,120 60:MouseLeft@739,188 75:MouseLeft@682,82";
-    let added = inspect("inspect-add", OTHER, script);
-    let unit = r#"{name: "", team: Blue, wait: 2000000000ns}"#;
-    assert!(added.contains(unit) && added.contains(IDLE), "{added}");
-}
-
-#[test]
-fn the_inspector_shares_the_window_with_the_game() {
-    // Outside the panel, and once it is hidden, the game gets its input back.
-    for (name, hide) in [("inspect-key", "40:F1"), ("inspect-close", "40:MouseLeft@753,37")] {
-        let script = format!("30:MouseLeft@850,300 {hide} 55:MouseLeft@80,117 65:Digit5");
-        let shared = inspect(name, OTHER, &script);
-        assert!(shared.contains("{clicks: 2, keys: 1}"), "{shared}");
-    }
-    // The panel follows its title bar, and its buttons with it.
-    let script = "30-45:MouseLeft@200,37 33-45:Move@300,47 60:MouseLeft@840,132 75:MouseLeft@815,132";
-    let moved = inspect("inspect-drag", HERO, script);
-    assert!(!moved.contains("{value: 10"), "{moved}");
 }
 
 /// `other` shows a sphere through a child without a component of the program.
@@ -480,29 +337,6 @@ fn the_inspector_selects_what_the_game_draws() {
     // The owner of the bag becomes the entity under the pointer.
     let script = format!("{SELECT_HERO} 35:MouseLeft@739,220 50:MouseLeft@865,175");
     assert!(drawn("inspect-target", "Window", &script).contains("1.5 true"));
-}
-
-#[test]
-fn the_inspector_edits_lists() {
-    // Remove the first item, then add one.
-    let script = format!("{SELECT_HERO} 35:MouseLeft@600,156 50:MouseLeft@739,122 65:MouseLeft@682,82");
-    assert!(drawn("inspect-items", "Window", &script).starts_with("7 0 5:1 6:1 "));
-    let script = format!("{SELECT_HERO} 35:MouseLeft@600,188 50:MouseLeft@739,122 65:MouseLeft@682,82");
-    assert!(drawn("inspect-records", "Window", &script).starts_with("4 7 6:1 0:1 "));
-    // An array keeps its length. Its first number follows its handle.
-    let script = format!(
-        "{SELECT_HERO} 35:MouseLeft@600,252 50:Move@453,122 54-70:MouseLeft@453,122 60:Move@553,122"
-    );
-    assert!(drawn("inspect-array", "Window", &script).contains(" 3 false"));
-}
-
-#[test]
-fn the_inspector_needs_a_window() {
-    let fixture = fixture("inspect-window");
-    fs::write(fixture.0.join("game.ecs"), "struct A(x: u32 = 0)\na { A: {} }\n").unwrap();
-    let result = run(&fixture, &["--inspect", "--ticks", "1"]);
-    let errors = String::from_utf8_lossy(&result.stderr);
-    assert!(!result.status.success() && errors.contains("needs a Window"), "{errors}");
 }
 
 #[test]

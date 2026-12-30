@@ -21,6 +21,35 @@ const BLINKS: [u64; 7] = [200, 500, 1000, 2000, 4000, 8000, 15000];
 pub enum Effort {
     Low,
     Medium,
+    High,
+}
+
+impl Effort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn read(name: &str) -> Option<Self> {
+        [Self::Low, Self::Medium, Self::High].into_iter().find(|effort| effort.name() == name)
+    }
+}
+
+/// What the user prefers. Without a model, the first that Forge knows. Without
+/// an effort, each request keeps its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+}
+
+/// The model to use when the user did not choose.
+pub fn preferred(models: &[String]) -> Option<&str> {
+    let known = [MODEL, SECOND].into_iter().find(|name| models.iter().any(|model| model == name));
+    known.or_else(|| models.first().map(String::as_str))
 }
 
 pub struct Request<'a> {
@@ -142,6 +171,14 @@ pub type Ear = std::sync::Arc<dyn Fn(Live) + Send + Sync>;
 pub trait Model: Send {
     fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure>;
     fn name(&self) -> String;
+    /// Follow the choice of the user from the next request.
+    fn choose(&mut self, _: &Choice) -> Result<(), Failure> {
+        Ok(())
+    }
+    /// The effort of a request that asks for this one.
+    fn effort(&self, asked: Effort) -> Effort {
+        asked
+    }
 }
 
 enum Trouble {
@@ -201,6 +238,9 @@ pub struct Client {
     endpoints: Endpoints,
     http: ureq::Agent,
     model: String,
+    /// What the account can use.
+    pub models: Vec<String>,
+    chosen: Option<Effort>,
     strict: bool,
     effort: bool,
     /// The service tells its thoughts.
@@ -218,7 +258,9 @@ impl Client {
             auth,
             endpoints,
             http: auth::http(),
-            model: MODEL.into(),
+            model: String::new(),
+            models: Vec::new(),
+            chosen: None,
             strict: true,
             effort: true,
             summary: true,
@@ -227,9 +269,9 @@ impl Client {
             ear,
         };
         let mut patience = out.patience();
-        let list = loop {
+        out.models = loop {
             let start = Instant::now();
-            let result = out.models();
+            let result = out.list();
             let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
             tried("models", start, &Marks::default(), result.as_ref().err(), wait);
             match (result, wait) {
@@ -238,11 +280,7 @@ impl Client {
                 (Err(trouble), None) => return Err(trouble.failure()),
             }
         };
-        out.model = [MODEL, SECOND]
-            .into_iter()
-            .find(|name| list.iter().any(|model| model == name))
-            .ok_or_else(|| Failure::Other(format!("this account has neither {MODEL} nor {SECOND}")))?
-            .into();
+        out.choose(&Choice::default())?;
         Ok(out)
     }
 
@@ -263,7 +301,7 @@ impl Client {
         Patience { service: self.delays.clone().into_iter(), network: BLINKS.map(Duration::from_millis).to_vec().into_iter() }
     }
 
-    fn models(&self) -> Result<Vec<String>, Trouble> {
+    fn list(&self) -> Result<Vec<String>, Trouble> {
         let mut refused: Option<String> = None;
         loop {
             let token = self.auth.token(refused.as_deref())?;
@@ -318,10 +356,7 @@ impl Client {
             body["parallel_tool_calls"] = json!(true);
         }
         if self.effort {
-            body["reasoning"] = json!({"effort": match request.effort {
-                Effort::Low => "low",
-                Effort::Medium => "medium",
-            }});
+            body["reasoning"] = json!({"effort": self.effort(request.effort).name()});
             if self.summary {
                 body["reasoning"]["summary"] = json!("auto");
             }
@@ -522,5 +557,24 @@ impl Model for Client {
 
     fn name(&self) -> String {
         self.model.clone()
+    }
+
+    fn choose(&mut self, choice: &Choice) -> Result<(), Failure> {
+        let model = match &choice.model {
+            Some(name) if !self.models.contains(name) => return Err(Failure::Other(format!("this account does not have {name}: choose another model"))),
+            Some(name) => name.clone(),
+            None => preferred(&self.models).ok_or_else(|| Failure::Other("this account has no model".into()))?.into(),
+        };
+        if model != self.model {
+            // What one model refuses, another can accept.
+            (self.strict, self.effort, self.summary, self.keyed) = (true, true, true, true);
+            self.model = model;
+        }
+        self.chosen = choice.effort;
+        Ok(())
+    }
+
+    fn effort(&self, asked: Effort) -> Effort {
+        self.chosen.unwrap_or(asked)
     }
 }

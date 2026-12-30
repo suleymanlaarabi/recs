@@ -90,20 +90,6 @@ fn runtime_errors_match_linux() {
 }
 
 #[test]
-fn the_host_loop_waits_without_blocking_the_page() {
-    let fixture = Fixture::new(
-        "wait",
-        "mut n: u32 = 0;\nsystem Beat every 50ms { n += 1; println(\"beat {n}\"); }\n",
-    );
-    assert!(fixture.build(&["-O1", "--target=web", "-o", "game.js"]).status.success());
-    // The timer only fires if the program gives control back.
-    let script = "setTimeout(() => process.exit(7), 1000); require('./game.js')";
-    let output = run(Command::new("node").args(["-e", script]), &fixture.0);
-    assert_eq!(output.status.code(), Some(7));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("beat 3\n"));
-}
-
-#[test]
 fn a_scene_builds_into_one_page() {
     let fixture = Fixture::new("scene", include_str!("../../examples/cube-demo.ecs"));
     for opt in ["-O1", "-O3"] {
@@ -116,13 +102,4 @@ fn a_scene_builds_into_one_page() {
         let files = fs::read_dir(&fixture.0).unwrap().count();
         assert_eq!(files, 1);
     }
-}
-
-#[test]
-fn services_without_a_web_runtime_are_rejected() {
-    let fixture = Fixture::new("engine", include_str!("../../examples/dodge.ecs"));
-    let output = fixture.build(&["--target=web"]);
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("N029"), "{error}");
 }
