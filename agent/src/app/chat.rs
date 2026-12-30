@@ -209,14 +209,25 @@ impl Project {
                     }
                     cx.notify();
                 }));
-                h_flex().items_start().gap_2().child(div().pt(px(11.0)).child(check))
-                    .child(div().flex_1().min_w_0().when(!keep, |goal| goal.opacity(0.45)).child(Textarea::new(goal).aria_label(lang.t("Task", "Tâche")).appearance(false)))
+                let (open, title) = (review.open[index], self.plan.tasks[index].title.clone());
+                let arrow = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+                let head = h_flex().id(("goal", index)).role(Role::Button).aria_label(title.clone()).test_support().w_full().gap_2().cursor_pointer()
+                    .child(div().flex_1().min_w_0().child(title)).child(theme::icon(arrow, cx.theme().muted_foreground))
+                    .on_click(cx.listener(move |project, _, _, cx| {
+                        if let Some(review) = &mut project.review {
+                            review.open[index] = !review.open[index];
+                        }
+                        cx.notify();
+                    }));
+                let goal = open.then(|| Textarea::new(goal).aria_label(lang.t("Details of the task", "Détails de la tâche")).appearance(false));
+                h_flex().items_start().gap_2().child(div().pt(px(3.0)).child(check))
+                    .child(v_flex().flex_1().min_w_0().when(!keep, |task| task.opacity(0.45)).child(head).children(goal))
             }).collect::<Vec<_>>();
             let start = self.yes("start", lang.t("Start", "Lancer"), cx).disabled(!review.keep.contains(&true));
             let stop = Button::new("no-plan").ghost().small().label(lang.t("Cancel", "Annuler")).on_click(cx.listener(|project, _, _, _| project.session.stop()));
             out.push(
-                card("review", self.plan.tasks.iter().map(|task| &*task.goal).collect::<Vec<_>>().join(", "), cx).when(!self.plan.reply.is_empty(), |card| card.child(self.plan.reply.clone()))
-                    .child(v_flex().id("plan").max_h(px(320.0)).overflow_y_scroll().gap_1().children(tasks))
+                card("review", self.plan.tasks.iter().map(|task| &*task.title).collect::<Vec<_>>().join(", "), cx).when(!self.plan.reply.is_empty(), |card| card.child(self.plan.reply.clone()))
+                    .child(v_flex().id("plan").max_h(px(320.0)).overflow_y_scroll().gap_2().children(tasks))
                     .child(h_flex().justify_end().gap_2().child(stop).child(start)).into_any_element(),
             );
         }

@@ -15,6 +15,8 @@ use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Task {
+    /// A few words for the user. The goal is for the worker.
+    pub title: String,
     pub goal: String,
     pub modules: Vec<String>,
     pub new_modules: Vec<String>,
@@ -44,6 +46,7 @@ fn text(value: &Value) -> String {
 impl Task {
     pub fn read(value: &Value) -> Self {
         Self {
+            title: text(&value["title"]),
             goal: text(&value["goal"]),
             modules: strings(&value["modules"]),
             new_modules: strings(&value["new_modules"]),
@@ -56,7 +59,7 @@ impl Task {
 
     pub fn json(&self) -> Value {
         json!({
-            "goal": self.goal, "modules": self.modules, "new_modules": self.new_modules, "design": self.design,
+            "title": self.title, "goal": self.goal, "modules": self.modules, "new_modules": self.new_modules, "design": self.design,
             "cards": self.cards, "requirements": self.requirements, "decision": self.decision,
         })
     }
@@ -123,7 +126,7 @@ fn schema() -> Value {
     let list = |items: &Value| json!({"type": "array", "items": items});
     let cards = json!({"type": "string", "enum": cards::names()});
     let task = object(json!({
-        "goal": string, "modules": list(&string), "new_modules": list(&string), 
+        "title": string, "goal": string, "modules": list(&string), "new_modules": list(&string),
         "cards": list(&cards), "requirements": list(&json!({"type": "integer"})), "decision": string,
     }));
     object(json!({
@@ -264,6 +267,9 @@ impl Planner<'_> {
         let world = World::load(&self.draft.root);
         let mut known: BTreeSet<String> = world.own().map(|(_, module)| module.name.clone()).collect();
         for (index, task) in plan.tasks.iter().enumerate() {
+            if task.title.trim().is_empty() {
+                wrong.push(format!("task {index} has no title"));
+            }
             for name in &task.new_modules {
                 if !edit::identifier(name) {
                     wrong.push(format!("task {index}: `{name}` is not a module name"));
@@ -310,7 +316,7 @@ impl Planner<'_> {
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
-            "defects": list(&string), "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
+            "title": string, "defects": list(&string), "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
         let card = cards::find("arcade").map_or("", |card| card.text);
         let instructions = [include_str!("prompt/reviewer.md"), card].join("\n");
@@ -327,6 +333,7 @@ impl Planner<'_> {
         }
         modules.truncate(6);
         Ok(Some(Task {
+            title: text(&value["title"]),
             goal: format!("The game works. Correct what a player noticed:\n- {}", defects.join("\n- ")),
             modules, cards: strings(&value["cards"]), design: design.into(), ..Task::default()
         }))

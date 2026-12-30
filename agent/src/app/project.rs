@@ -66,6 +66,8 @@ pub type Place = (String, String, usize);
 pub struct Review {
     pub keep: Vec<bool>,
     pub goals: Vec<Entity<TextareaState>>,
+    /// The tasks whose goal is shown.
+    pub open: Vec<bool>,
 }
 
 pub struct Project {
@@ -85,6 +87,8 @@ pub struct Project {
     pub(super) usage: Usage,
     pub(super) plan: Plan,
     pub(super) states: Vec<State>,
+    /// The tasks that show their requirements.
+    pub(super) unfolded: BTreeSet<usize>,
     pub(super) review: Option<Review>,
     pub(super) questions: Vec<(String, String, Entity<InputState>)>,
     pub(super) look: Option<(String, Arc<Image>)>,
@@ -150,7 +154,7 @@ impl Project {
         let count = items.len();
         let mut project = Self {
             root, lang, jobs, session, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), since: None, retry: None,
-            usage: Usage::default(), plan: Plan::default(), states: Vec::new(), review: None, questions: Vec::new(), look: None, paused: None,
+            usage: Usage::default(), plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
             unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), moved: BTreeMap::new(), settling: None,
             codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
             picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _input: events,
@@ -213,6 +217,7 @@ impl Project {
         self.unfinished = false;
         self.plan = Plan::default();
         self.states.clear();
+        self.unfolded.clear();
         // The work shows beside the conversation, unless the panel is closed.
         self.tab = self.tab.map(|_| 0);
         self.usage = Usage::default();
@@ -454,9 +459,11 @@ impl Project {
                     self.say(Item::Reply(plan.reply.clone()), cx);
                 }
                 self.states = vec![State::Waiting; plan.tasks.len()];
+                self.unfolded.clear();
                 self.review = waiting.then(|| Review {
                     keep: vec![true; plan.tasks.len()],
-                    goals: plan.tasks.iter().map(|task| cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).default_value(task.goal.clone()))).collect(),
+                    open: vec![false; plan.tasks.len()],
+                    goals: plan.tasks.iter().map(|task| cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).default_value(task.goal.clone()))).collect(),
                 });
                 self.plan = plan;
             }
@@ -466,6 +473,9 @@ impl Project {
                 }
                 if let Some(state) = self.states.get_mut(index) {
                     *state = State::Attempt(attempt);
+                }
+                if attempt == 1 {
+                    self.unfolded = BTreeSet::from([index]);
                 }
                 self.begin_task(index, attempt, cx);
                 self.status = lang.t("Thinking", "Je réfléchis").into();

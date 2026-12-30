@@ -185,6 +185,10 @@ impl Project {
     pub(super) fn side(&mut self, tab: usize, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
         let tools = match tab {
+            0 if self.plan.tasks.len() > 1 => {
+                let done = self.states.iter().filter(|state| **state == State::Done).count();
+                h_flex().pr_2().child(theme::muted(format!("{done}/{}", self.plan.tasks.len()), cx))
+            }
             2 => {
                 let can = |redo| !self.busy && self.shelf.history.can(redo);
                 let undo = theme::tool("undo", IconName::Undo2, "").small().disabled(!can(false)).tooltip_with_action(lang.t("Undo", "Annuler"), &Undo, KEYS);
@@ -233,18 +237,27 @@ impl Project {
                     cx.notify();
                 }))
             });
-            let needs = task.requirements.iter().filter_map(|number| self.plan.requirements.get(*number)).cloned();
-            let needs = needs.map(|text| div().text_sm().text_color(muted).child(text));
-            let again = match state {
-                State::Attempt(attempt @ 2..) => Some(theme::muted(format!("{} {attempt}", lang.t("Attempt", "Essai")), cx).text_xs()),
-                _ => None,
+            let mut facts: Vec<String> = match state {
+                State::Attempt(attempt @ 2..) => vec![format!("{} {attempt}", lang.t("Attempt", "Essai"))],
+                _ => Vec::new(),
             };
-            let faint = matches!(state, State::Skipped);
-            h_flex().items_start().gap_1().when(faint, |row| row.opacity(0.5))
-                .child(theme::line(icon, color, task.goal.clone()).flex_1().min_w_0().flex_wrap().child(v_flex().w_full().pl_6().gap_1().children(needs).children(again)))
-                .children(skip)
+            facts.extend(task.requirements.iter().filter_map(|number| self.plan.requirements.get(*number)).cloned());
+            let full = !facts.is_empty();
+            let open = full && self.unfolded.contains(&index);
+            let arrow = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+            let head = h_flex().id(("task", index)).role(Role::Button).aria_label(task.title.clone()).test_support().flex_1().min_w_0().items_start().gap_2()
+                .child(theme::line(icon, color, task.title.clone()).flex_1().min_w_0())
+                .when(full, |head| head.child(div().pt(px(3.0)).child(theme::icon(arrow, muted))).cursor_pointer().on_click(cx.listener(move |project, _, _, cx| {
+                    if !project.unfolded.remove(&index) {
+                        project.unfolded.insert(index);
+                    }
+                    cx.notify();
+                })));
+            let facts = open.then(|| v_flex().pl_6().gap_1().children(facts.into_iter().map(|text| div().text_sm().text_color(muted).child(text))));
+            v_flex().gap_1p5().when(state == State::Skipped, |row| row.opacity(0.5))
+                .child(h_flex().items_start().gap_1().child(head).children(skip)).children(facts)
         });
-        v_flex().id("tasks").size_full().overflow_y_scroll().px_5().pb_5().gap_5().children(rows).into_any_element()
+        v_flex().id("tasks").size_full().overflow_y_scroll().px_5().pb_5().gap_3().children(rows).into_any_element()
     }
 
     fn tuning(&mut self, cx: &mut Context<Self>) -> AnyElement {

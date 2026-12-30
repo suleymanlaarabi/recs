@@ -72,7 +72,7 @@ pub fn game(name: &str) -> PathBuf {
 
 pub fn task() -> Value {
     json!({
-        "goal": "Add red coins that give three points", "modules": ["coins"], "new_modules": [],
+        "title": "Red coins", "goal": "Add red coins that give three points", "modules": ["coins"], "new_modules": [],
         "cards": ["spawning"], "requirements": [0], "decision": "a red coin is worth three",
     })
 }

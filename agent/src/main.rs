@@ -178,7 +178,7 @@ fn print_event(event: &Event) {
                 println!("{}", plan.reply);
             }
             for (index, task) in plan.tasks.iter().enumerate() {
-                println!("{}. {}", index + 1, task.goal);
+                println!("{}. {}", index + 1, task.title);
             }
         }
         Event::Task { index, attempt: 1 } => println!("· task {}", index + 1),

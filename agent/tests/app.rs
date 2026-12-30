@@ -198,9 +198,9 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.see("Envoyer");
     assert!(screen.find("Joué red_coin").is_none(), "good work folds");
     screen.shot("accepted");
-    screen.click("Add red coins that give three points");
+    screen.click("Red coins");
     screen.see("Tout vérifié");
-    screen.click("Add red coins that give three points");
+    screen.click("Red coins");
     screen.click("Voir le code");
     screen.see("Cacher le code");
     screen.shot("code");
@@ -291,9 +291,10 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     std::fs::write(game.join("coins.ecs"), code + "system Bad when score == 0 { score -= 1; }\n").unwrap();
     let mut long = good();
     long["questions"] = json!([{"question": "How many points?", "default": "three"}]);
-    for goal in ["Second task", "Third task"] {
+    for title in ["Second task", "Third task"] {
         let mut task = long["tasks"][0].clone();
-        task["goal"] = json!(goal);
+        task["title"] = json!(title);
+        task["goal"] = json!(format!("{title} in detail"));
         long["tasks"].as_array_mut().unwrap().push(task);
     }
     let (mut screen, _) = Screen::new(&home, Lang::En, vec![Say(long), Fail(Failure::Cancelled)]);
@@ -309,6 +310,10 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     screen.click("Answer");
     screen.see("Third task");
     screen.shot("plan");
+    assert!(screen.find("Details of the task").is_none());
+    screen.click("Third task");
+    screen.see("Details of the task");
+    screen.shot("plan-open");
     screen.click("Start");
     screen.see("stopped");
 }

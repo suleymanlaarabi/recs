@@ -77,10 +77,10 @@ pub fn time(time: Duration) -> String {
     }
 }
 
-/// The goals that an unfinished plan already holds.
-fn goals(text: &str) -> Vec<String> {
+/// The titles of the tasks that an unfinished plan already holds.
+fn titles(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in text.split("\"goal\"").skip(1) {
+    for part in text.split("\"title\"").skip(1) {
         let Some(start) = part.find('"') else { break };
         let mut raw = String::new();
         let mut escaped = false;
@@ -135,9 +135,9 @@ impl Project {
         if attempt > 1 && self.phase().is_some_and(|(_, phase)| phase.task == Some(task)) {
             return;
         }
-        let goal = self.plan.tasks.get(task).map_or("", |task| &task.goal).lines().next().unwrap_or("").to_owned();
+        let title = self.plan.tasks.get(task).map_or("", |task| &task.title).to_owned();
         let count = self.plan.tasks.len();
-        self.begin(Some(task), if count > 1 { format!("{}/{count}  {goal}", task + 1) } else { goal }, cx);
+        self.begin(Some(task), if count > 1 { format!("{}/{count}  {title}", task + 1) } else { title }, cx);
     }
 
     /// Good work folds, the rest stays readable.
@@ -298,7 +298,7 @@ impl Project {
         let words = |text: String| div().pl(px(32.0)).pr_2().pb_2().text_sm().text_color(muted).child(text);
         let detail: Vec<AnyElement> = match &step.kind {
             Kind::Think if running => vec![words(thought(&step.text).1.to_owned()).into_any_element()],
-            Kind::Write if planning => goals(&step.text).into_iter().map(|goal| words(goal).into_any_element()).collect(),
+            Kind::Write if planning => titles(&step.text).into_iter().map(|title| words(title).into_any_element()).collect(),
             _ if !step.open => Vec::new(),
             Kind::Think => {
                 let text = TextView::markdown(("thought", index * 1000 + number), step.text.trim().to_owned()).selectable(true);
@@ -342,8 +342,8 @@ mod tests {
 
     #[test]
     fn an_unfinished_answer_already_speaks() {
-        assert_eq!(goals(r#"{"tasks":[{"goal":"Add \"red\" coins","modules":[]},{"goal":"Lose a li"#), ["Add \"red\" coins", "Lose a li"]);
-        assert!(goals(r#"{"reply":"ok","tasks":[{"goal"#).is_empty());
+        assert_eq!(titles(r#"{"tasks":[{"title":"Add \"red\" coins","goal":"x"},{"title":"Lose a li"#), ["Add \"red\" coins", "Lose a li"]);
+        assert!(titles(r#"{"reply":"ok","tasks":[{"title"#).is_empty());
         assert_eq!(thought("**First**\n\na\n\n**Second**\n\nb"), ("Second", "b"));
         assert_eq!(thought("**Fir"), ("", "Fir"));
         assert_eq!(thought("plain"), ("", "plain"));
