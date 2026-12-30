@@ -1,5 +1,5 @@
-//! From a request to requirements and tasks, and from a played game to its next
-//! step. The model proposes; code refuses a plan that does not compile or forgets a wish.
+//! From a request to requirements and tasks, then the eyes on the result: an art
+//! director on the pictures of a step, a player on the finished game. The model proposes; code refuses a plan that does not compile or forgets a wish.
 use crate::cards;
 use crate::context::{self, cut};
 use crate::draft::{Draft, History};
@@ -25,6 +25,12 @@ pub struct Task {
     pub decision: String,
     /// The design of the whole game, the same for every task of a plan.
     pub design: String,
+    /// Its step of a whole game: a name of `STAGES`, `FINISH`, or nothing.
+    pub stage: String,
+    /// The art director sent it back: the same conversation goes on.
+    pub again: bool,
+    /// The input that last played it, for who judges the pictures.
+    pub played: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,9 +43,27 @@ pub struct Plan {
 
 /// How the design of a whole game starts.
 pub const WHOLE: &str = "Promise: ";
-const DESIGN: [&str; 8] = ["promise", "controls", "rules", "tension", "path", "look", "signature", "interface"];
-/// Steps of a whole game: its core, then what playing it asks for.
-pub const STEPS: usize = 4;
+const DESIGN: [&str; 8] = ["promise", "controls", "rules", "tension", "moments", "look", "signature", "interface"];
+
+/// The steps of a whole game. Each has its own conversation, with only the code
+/// that it changes, and its own page of what makes it good.
+pub const STAGES: [(&str, &str); 5] = [
+    ("world", include_str!("prompt/stages/world.md")),
+    ("mood", include_str!("prompt/stages/mood.md")),
+    ("play", include_str!("prompt/stages/play.md")),
+    ("interface", include_str!("prompt/stages/interface.md")),
+    ("moments", include_str!("prompt/stages/moments.md")),
+];
+/// The steps that are judged on their pictures alone.
+pub const SEEN: [&str; 3] = ["world", "mood", "interface"];
+/// The repairs of what playing the finished game shows, and how often.
+pub const FINISH: &str = "finish";
+pub const REPAIRS: usize = 2;
+/// The lowest mark of the art director that passes.
+const PASS: f64 = 7.0;
+const MARKS: [&str; 5] = ["composition", "richness", "mood", "clarity", "interface"];
+/// Moments that a whole game has at least.
+const MOMENTS: usize = 4;
 
 /// What a design of a whole game lacks.
 fn poor(design: &Value) -> Vec<String> {
@@ -50,7 +74,12 @@ fn poor(design: &Value) -> Vec<String> {
         Value::Array(list) => list.is_empty(),
         other => text(other).trim().is_empty(),
     };
-    DESIGN.iter().filter(|name| empty(name)).map(|name| format!("`{name}` of the design is empty")).collect()
+    let mut out: Vec<_> = DESIGN.iter().filter(|name| empty(name)).map(|name| format!("`{name}` of the design is empty")).collect();
+    let moments = strings(&design["moments"]).len();
+    if (1..MOMENTS).contains(&moments) {
+        out.push(format!("the design has {moments} moments, {MOMENTS} at least"));
+    }
+    out
 }
 
 /// The fields of a design, as one text for every task.
@@ -95,6 +124,9 @@ impl Task {
             requirements: value["requirements"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_u64()? as usize)).collect(),
             decision: text(&value["decision"]),
             design: text(&value["design"]),
+            stage: text(&value["stage"]),
+            again: value["again"] == true,
+            played: text(&value["played"]),
         }
     }
 
@@ -102,7 +134,18 @@ impl Task {
         json!({
             "title": self.title, "goal": self.goal, "modules": self.modules, "new_modules": self.new_modules, "design": self.design,
             "cards": self.cards, "requirements": self.requirements, "decision": self.decision,
+            "stage": self.stage, "again": self.again, "played": self.played,
         })
+    }
+
+    /// What makes this step of a whole game good.
+    pub fn page(&self) -> &'static str {
+        STAGES.iter().find(|(name, _)| *name == self.stage).map_or("", |(_, page)| page)
+    }
+
+    /// Whether the art director looks at the result: once, then the work goes on.
+    pub fn seen(&self) -> bool {
+        SEEN.contains(&&*self.stage) && !self.again
     }
 
     /// Every module that the task may write.
@@ -114,7 +157,7 @@ impl Task {
 impl Plan {
     /// A new game, built step by step. Else a change, whose tasks are all known.
     pub fn whole(&self) -> bool {
-        self.tasks.first().is_some_and(|task| task.design.starts_with(WHOLE))
+        self.tasks.iter().any(|task| task.design.starts_with(WHOLE))
     }
 
     pub fn read(value: &Value) -> Self {
@@ -179,7 +222,7 @@ fn schema() -> Value {
         "kind": {"type": "string", "enum": ["work", "answer"]},
         "takes": list(&object(json!({"idea": string, "odds": {"type": "number"}}))),
         "design": object(json!({
-            "promise": string, "controls": string, "rules": list(&string), "tension": string, "path": string,
+            "promise": string, "controls": string, "rules": list(&string), "tension": string, "moments": list(&string),
             "look": string, "signature": list(&string), "interface": string,
         })),
         "reply": string, "requirements": list(&string),
@@ -202,6 +245,8 @@ const ROUNDS: usize = 2;
 const PLAYERS: usize = 3;
 /// Ticks of a run without a player: 45 s.
 const IDLE: u64 = 2_800;
+/// Ticks that the art director sees: 20 s.
+const SHOWN: u64 = 1_250;
 
 fn broken(why: String) -> Failure {
     if why == "stopped" { Failure::Cancelled } else { Failure::Other(why) }
@@ -221,7 +266,7 @@ pub struct Planner<'a> {
     pub stop: &'a AtomicBool,
     pub usage: &'a mut Usage,
     /// Costs and refusals, for the journal only.
-    pub note: &'a mut dyn FnMut(Value),
+    pub note: Box<dyn FnMut(Value) + 'a>,
 }
 
 /// The state of the game for the planner.
@@ -315,10 +360,13 @@ impl Planner<'_> {
                 last = "the answer is not the JSON of the schema".into();
             } else {
                 let mut plan = Plan::read(&value);
-                // The rest of a whole game comes from playing its first step.
                 if plan.whole() {
-                    plan.tasks.truncate(1);
-                    plan.tasks[0].requirements = (0..plan.requirements.len()).collect();
+                    let all: Vec<_> = (0..plan.requirements.len()).collect();
+                    for (task, (stage, _)) in plan.tasks.iter_mut().zip(STAGES) {
+                        task.stage = stage.into();
+                        // Only rules are proved by a scenario.
+                        task.requirements = if stage == "play" { all.clone() } else { Vec::new() };
+                    }
                 }
                 if value["kind"] == "answer" && plan.tasks.is_empty() {
                     return Ok(Ok(Plan { requirements: Vec::new(), ..plan }));
@@ -344,6 +392,9 @@ impl Planner<'_> {
         let mut wrong = poor(design);
         if plan.requirements.is_empty() || plan.tasks.is_empty() {
             return Err("work needs at least one requirement and one task".into());
+        }
+        if plan.whole() && plan.tasks.len() != STAGES.len() {
+            wrong.push(format!("a whole game has {} tasks in this order: {}", STAGES.len(), STAGES.map(|(name, _)| name).join(", ")));
         }
         let world = World::load(&self.draft.root);
         let mut known: BTreeSet<String> = world.own().map(|(_, module)| module.name.clone()).collect();
@@ -380,25 +431,23 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Play the game as it is, and choose its next step: what to repair, and the
-    /// one thing that improves it most. `left` counts the steps that remain,
-    /// this one included. None when the game is good.
-    pub fn direct(&mut self, request: &str, tasks: &[Task], left: usize) -> Result<Option<Task>, Failure> {
+    /// Play the finished game and say what to repair, with what is still weak in
+    /// words for the user. None when the game is good.
+    pub fn direct(&mut self, request: &str, tasks: &[Task]) -> Result<Option<(Task, String)>, Failure> {
         let world = World::load(&self.draft.root);
         let design = &tasks[0].design;
-        let done: Vec<_> = tasks.iter().enumerate().map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 1_500))).collect();
-        let last = if left == 1 { "This is the last step: repair and finish, add nothing new. Everything must be readable, and the game must start, end and start again." } else { "" };
+        let done: Vec<_> = tasks.iter().enumerate().map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 700))).collect();
         let mut message = user(&format!(
-            "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n# Steps that remain, this one included: {left}\n\n{last}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
+            "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
             situation(&self.draft.game, &world), done.join("\n"), film::numbers(&world)
         ));
-        let show = |input: &str, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, input, ticks, pictures, self.stop);
+        let show = |input: &str, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, input, ticks, film::Size { pictures, width: film::SMALL }, self.stop);
         let idle = show("", IDLE, film::FEW).map_err(broken)?;
         message["content"].as_array_mut().unwrap().extend(idle.content());
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
-            "good": {"type": "boolean"}, "title": string, "repairs": list(&string), "next": string,
+            "good": {"type": "boolean"}, "title": string, "repairs": list(&string), "note": string,
             "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
         let run = object(json!({
@@ -415,7 +464,7 @@ impl Planner<'_> {
         let mut rounds = 0;
         let value = loop {
             let tools: &[Value] = if rounds < ROUNDS { &play } else { &[] };
-            let request = Request { instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("step", &schema)) };
+            let request = Request { instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("director", &schema)) };
             let (answer, value) = self.send(&request)?;
             let calls = answer.calls();
             if calls.is_empty() {
@@ -452,25 +501,54 @@ impl Planner<'_> {
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
             }
         };
-        (self.note)(json!({"step": value}));
-        let (repairs, next) = (strings(&value["repairs"]), text(&value["next"]));
-        let next = if left == 1 { String::new() } else { next.trim().to_owned() };
-        if value["good"] == true && repairs.is_empty() || repairs.is_empty() && next.is_empty() {
+        (self.note)(json!({"director": value}));
+        let repairs = strings(&value["repairs"]);
+        if value["good"] == true || repairs.is_empty() {
             return Ok(None);
         }
-        let mut goal = String::new();
-        if !repairs.is_empty() {
-            goal += &format!("Someone played the game. Repair first what they met:\n- {}\n", repairs.join("\n- "));
-        }
-        if !next.is_empty() {
-            goal += &format!("Then the next step of the game:\n{next}\n");
-        }
+        let goal = format!("Someone played the finished game. Repair what they met, the worst first, and add nothing else:\n- {}\n", repairs.join("\n- "));
         // Words of the design are not names of modules.
         let named: Vec<_> = strings(&value["modules"]).into_iter().filter(|name| edit::identifier(name)).take(6).collect();
         let (mut modules, new_modules): (Vec<_>, Vec<_>) = named.into_iter().partition(|name| world.module(name).is_some());
         if modules.is_empty() {
             modules = world.own().map(|(_, module)| module.name.clone()).take(6).collect();
         }
-        Ok(Some(Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), ..Task::default() }))
+        let task = Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), stage: FINISH.into(), ..Task::default() };
+        Ok(Some((task, text(&value["note"]))))
+    }
+
+    /// Look at the pictures of a step, large, without its code. A weak step
+    /// goes back once to who made it, with what to change.
+    pub fn criticize(&mut self, request: &str, task: &Task) -> Result<Option<Task>, Failure> {
+        let world = World::load(&self.draft.root);
+        let size = film::Size { pictures: film::FEW, width: film::LARGE };
+        let shot = film::film(self.sandbox, &self.draft.root, &world, &task.played, SHOWN, size, self.stop);
+        let film = match shot {
+            Ok(film) => film,
+            Err(why) if why == "stopped" => return Err(Failure::Cancelled),
+            // The gate already accepted the game: a picture less stops nothing.
+            Err(_) => return Ok(None),
+        };
+        let parts: Vec<_> = task.design.lines().skip_while(|line| !line.starts_with("Look: ")).collect();
+        let mut message = user(&format!("# Request\n\n{request}\n\n# Intention\n\n{}\n\n# This step: {}\n\n{}\n\n# Pictures\n\n{}", parts.join("\n"), task.stage, task.goal, film.signs));
+        message["content"].as_array_mut().unwrap().extend(film.pictures.iter().map(|(_, png)| crate::worker::picture(png)));
+        let string = json!({"type": "string"});
+        let mut fields = json!({"title": string, "faults": {"type": "array", "items": string}});
+        for mark in MARKS {
+            fields[mark] = json!({"type": "number"});
+        }
+        let (_, value) = self.ask(&[message], include_str!("prompt/critic.md"), Effort::Medium, "critic", &object(fields))?;
+        (self.note)(json!({"critic": value, "stage": task.stage}));
+        let faults = strings(&value["faults"]);
+        let weak: Vec<_> = MARKS.iter().filter_map(|mark| Some((mark, value[mark].as_f64()?))).filter(|(_, mark)| *mark < PASS).map(|(name, mark)| format!("{name} {mark}/10")).collect();
+        if weak.is_empty() || faults.is_empty() {
+            return Ok(None);
+        }
+        let goal = format!(
+            "An art director who saw only the pictures sends this step back: {}. Redo what they name, boldly: a small correction is not seen.\n- {}\n",
+            weak.join(", "), faults.join("\n- ")
+        );
+        let title = Some(text(&value["title"])).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| task.title.clone());
+        Ok(Some(Task { title, goal, again: true, new_modules: Vec::new(), modules: task.scope().into_iter().collect(), requirements: Vec::new(), decision: String::new(), ..task.clone() }))
     }
 }

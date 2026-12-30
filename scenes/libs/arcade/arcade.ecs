@@ -5,3 +5,4 @@ use "./feel.ecs";
 use "./sounds.ecs";
 use "./display.ecs";
 use "./panels.ecs";
+use "./signs.ecs";

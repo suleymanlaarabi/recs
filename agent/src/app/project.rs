@@ -10,7 +10,7 @@ use super::{
 };
 use crate::draft::{Entry, Files, History};
 use crate::export::{self, Target};
-use crate::model::{Failure, Usage};
+use crate::model::{Failure, Quota, Usage};
 use crate::plan::Plan;
 use crate::player::{Player, Said};
 use crate::sandbox::Sandbox;
@@ -89,6 +89,8 @@ pub struct Project {
     /// The next try, when the service does not answer.
     pub(super) retry: Option<Instant>,
     pub(super) usage: Usage,
+    /// The plan at the first answer of the request, and now.
+    pub(super) quota: Option<(Vec<Quota>, Vec<Quota>)>,
     /// Tokens of the conversation that writes the code.
     pub(super) context: u64,
     pub(super) plan: Plan,
@@ -167,7 +169,7 @@ impl Project {
         let count = items.len();
         let mut project = Self {
             root, lang, jobs, session, picker, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), planning: None, since: None, retry: None,
-            usage: Usage::default(), context: 0, plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
+            usage: Usage::default(), quota: None, context: 0, plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
             unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), drawers: BTreeSet::new(), moved: BTreeMap::new(), settling: None,
             codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
             picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _events: [events, choice],
@@ -233,7 +235,7 @@ impl Project {
         self.unfolded.clear();
         // The work shows beside the conversation, unless the panel is closed.
         self.tab = self.tab.map(|_| 0);
-        (self.usage, self.context) = (Usage::default(), 0);
+        (self.usage, self.context, self.quota) = (Usage::default(), 0, None);
         self.send(Command::Request(text, attached), cx);
     }
 
@@ -457,6 +459,10 @@ impl Project {
                 self.say(Item::Reply(text), cx);
             }
             Event::Live(crate::model::Live::Cost(usage)) => self.usage += usage,
+            Event::Live(crate::model::Live::Quota(now)) => {
+                let first = self.quota.take().map_or_else(|| now.clone(), |(first, _)| first);
+                self.quota = Some((first, now));
+            }
             Event::Context(tokens) => self.context = tokens,
             Event::Live(live) => self.live(live, cx),
             Event::Sight(sight) => self.sight(sight, cx),

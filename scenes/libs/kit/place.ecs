@@ -1,0 +1,36 @@
+// Where things stand: from a rule, not from guessed numbers
+use ui;
+
+// Places on the ground for the element `i` of a family. Add the center to them.
+const fn on_ring(i: u32, count: u32, radius: f32) -> Vec3 {
+    let turn = i as f32 * 360deg / count as f32;
+    return Vec3 {sin(turn) * radius, 0, cos(turn) * radius};
+}
+const fn on_grid(i: u32, columns: u32, rows: u32, gap: Vec2) -> Vec3 {
+    return Vec3 {((i % columns) as f32 - (columns - 1) as f32 * 0.5) * gap.x, 0, ((i / columns) as f32 - (rows - 1) as f32 * 0.5) * gap.y};
+}
+// `count` places spread over a field of this half size, irregular, and never two on the same spot.
+const fn on_field(i: u32, count: u32, half: Vec2, seed: u32) -> Vec3 {
+    let columns = max(ceil(sqrt(count as f32 * half.x / half.y)) as u32, 1u32);
+    let rows = (count + columns - 1) / columns;
+    let step = Vec2 {2 * half.x / columns as f32, 2 * half.y / rows as f32};
+    let shift = Vec2 {rand01(hash(i * 2 + seed * 977)) - 0.5, rand01(hash(i * 2 + 1 + seed * 977)) - 0.5};
+    return on_grid(i, columns, rows, step) + Vec3 {shift.x * step.x * 0.6, 0, shift.y * step.y * 0.6};
+}
+// `metres` along the way from `a` to `b`, and `side` metres to its right.
+const fn along(a: Vec3, b: Vec3, metres: f32, side: f32) -> Vec3 {
+    let way = normalize(b - a);
+    return a + way * metres + Vec3 {-way.z, 0, way.x} * side;
+}
+
+// Ground that must stay free: a place to act, a way, a hero object. `Room: {radius}`
+// on it. Decor with `Loose: {radius}` that would stand there is removed when it
+// appears, so a wood or a crowd is spread without looking at what is in it.
+struct Room(radius: f32 = 1)
+struct Loose(radius: f32 = 0.5)
+private tag Settled()
+system KitYield for (id: entity, l: Loose, !Settled) {
+    let at = world_pose(id).position;
+    if any for r: Room, &t: Transform3d where distance(Vec2 {t.position.x, t.position.z}, Vec2 {at.x, at.z}) < r.radius + l.radius { despawn_tree(id); return; }
+    id.add(Settled);
+}

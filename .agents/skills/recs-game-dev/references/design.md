@@ -37,7 +37,7 @@ Every action gets an immediate answer from the object itself: `tween` on scale o
 
 - Everything the next decision needs is visible, grouped by corner: resources, what comes next, the choices with their price and effect. Nothing else.
 - The center stays free during play. Nothing covers the player, the target or the path.
-- Use the panels of `arcade` first: `Card`, `Sheet` with `Fact`, `Chip`, `Note`, `Screen`.
+- Use the panels of `arcade` first: `Card`, `Sheet` with `Fact`, `Chip`, `Screen`, `Stat`, `Gauge`. A `Pin` with a `Dial` follows a thing of the scene, `say` and `announce` give news that leaves, a `Tooltip` holds the words.
 - Information is in the interface, never a pile of unexplained objects in the scene.
 - `hit: Children` on a layer lets the mouse through and keeps its buttons. `hit: None` also disables everything inside.
 - Icon + number. One icon keeps one meaning in the whole game. `IconName` is listed in `src/syntax/ui.ecs`.

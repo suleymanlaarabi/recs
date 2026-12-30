@@ -3,7 +3,7 @@
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
 use crate::model::{Choice, Ear, Effort, Failure, Live, Model, Usage};
-use crate::plan::{Plan, Planner, STEPS, Task};
+use crate::plan::{FINISH, Plan, Planner, REPAIRS, SEEN, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
 use crate::trace;
@@ -103,6 +103,7 @@ impl Event {
             Self::Live(Live::Text(text)) => json!({"event": "text", "text": text}),
             Self::Live(Live::Wait(delay)) => json!({"event": "wait", "seconds": delay.as_secs()}),
             Self::Live(Live::Cost(usage)) => json!({"event": "cost", "input": usage.input, "cached": usage.cached, "output": usage.output}),
+            Self::Live(Live::Quota(quotas)) => json!({"event": "quota", "plan": quotas.iter().map(|quota| json!({"used": quota.used, "minutes": quota.minutes})).collect::<Vec<_>>()}),
             Self::Context(tokens) => json!({"event": "context", "tokens": tokens}),
             Self::Usage(usage) => json!({"event": "usage", "input": usage.input, "cached": usage.cached, "output": usage.output}),
             Self::Accepted { id, index, summary, warnings, .. } => json!({"event": "accepted", "id": id, "index": index, "summary": summary, "warnings": warnings}),
@@ -431,13 +432,16 @@ impl Desk {
         Ok(model)
     }
 
+    fn planner<'a>(&'a mut self, model: &'a mut dyn Model, draft: &'a Draft) -> Planner<'a> {
+        let out = &mut self.out;
+        Planner { model, sandbox: &self.sandbox, draft, stop: &self.stop, usage: &mut self.usage, note: Box::new(|line| out.write(&line)) }
+    }
+
     fn plan(&mut self, model: &mut dyn Model, draft: &Draft, request: &str, extra: &str, images: &[Vec<u8>]) -> Result<Plan, Failure> {
         self.out.event(Event::Status("planning".into()));
         let talk: Vec<_> = self.out.talk.iter().map(|line| format!("{line}\n")).collect();
         let extra = &format!("# Conversation, the latest last\n\n{}\n{extra}", talk.concat());
-        let out = &mut self.out;
-        let mut planner = Planner { model, sandbox: &self.sandbox, draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
-        planner.plan(request, extra, images)?.map_err(|why| Failure::Other(format!("no valid plan was found for this request. The last problem: {why}")))
+        self.planner(model, draft).plan(request, extra, images)?.map_err(|why| Failure::Other(format!("no valid plan was found for this request. The last problem: {why}")))
     }
 
     fn request(&mut self, text: &str, attached: &[Attachment]) -> Result<(), Failure> {
@@ -483,7 +487,7 @@ impl Desk {
             }
         }
         plan.questions.clear();
-        let long = plan.tasks.len() >= LONG && !self.alone;
+        let long = plan.tasks.len() >= LONG && !plan.whole() && !self.alone;
         self.out.event(Event::Plan { plan: plan.clone(), waiting: long });
         if long {
             plan = *self.wait(|command| match command {
@@ -516,17 +520,22 @@ impl Desk {
         let mut talk = None;
         loop {
             if work.index == work.plan.tasks.len() {
-                // A whole game is played after each step, and the run decides of the next one.
-                if !work.plan.whole() || work.index >= STEPS {
+                if !work.plan.whole() {
                     break;
                 }
+                // The finished game is played, repaired, and played again.
                 self.out.event(Event::Status("reviewing".into()));
                 let draft = self.start()?;
-                let out = &mut self.out;
-                let mut planner = Planner { model: &mut *model, sandbox: &self.sandbox, draft: &draft, stop: &self.stop, usage: &mut self.usage, note: &mut |line| out.write(&line) };
-                let found = planner.direct(&work.request, &work.plan.tasks, STEPS - work.index)?;
+                let found = self.planner(model, &draft).direct(&work.request, &work.plan.tasks)?;
                 let _ = draft.close();
-                let Some(task) = found else { break };
+                let Some((task, note)) = found else { break };
+                if work.plan.tasks.iter().filter(|task| task.stage == FINISH).count() >= REPAIRS {
+                    // The user knows what the last look found.
+                    if !note.trim().is_empty() {
+                        self.out.event(Event::Reply(note));
+                    }
+                    break;
+                }
                 work.plan.tasks.push(task);
                 self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
             }
@@ -547,10 +556,25 @@ impl Desk {
                 None => self.start()?,
             };
             let mut task = work.plan.tasks[work.index].clone();
+            // A conversation holds one step: the next one starts from the game, not from its attempts.
+            if !task.again {
+                talk = None;
+            }
             match self.attempts(model, &mut draft, &mut task, &work, &mut talk) {
                 Outcome::Done => {
                     let _ = draft.close();
                     work.index += 1;
+                    self.save(&work);
+                    if task.seen() {
+                        self.out.event(Event::Status("reviewing".into()));
+                        let draft = self.start()?;
+                        let again = self.planner(model, &draft).criticize(&work.request, &task)?;
+                        let _ = draft.close();
+                        if let Some(again) = again {
+                            work.plan.tasks.insert(work.index, again);
+                            self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
+                        }
+                    }
                 }
                 Outcome::Stop(failure) => return Err(failure),
                 Outcome::Failed(report) if !work.split => {
@@ -560,7 +584,11 @@ impl Desk {
                         task.goal, wishes.join("\n")
                     );
                     let clean = self.start()?;
-                    let next = self.plan(model, &clean, &work.request, &extra, &[])?;
+                    let mut next = self.plan(model, &clean, &work.request, &extra, &[])?;
+                    // The smaller tasks belong to the same step of the same game.
+                    for small in &mut next.tasks {
+                        (small.design, small.stage) = (task.design.clone(), task.stage.clone());
+                    }
                     // The later tasks follow the smaller ones.
                     let offset = next.requirements.len();
                     let later = work.plan.tasks[work.index + 1..].iter().cloned().map(|mut task| {
@@ -628,9 +656,11 @@ impl Desk {
                 sandbox: &self.sandbox, draft, allowed: &allowed, stop: &stop, usage: Usage::default(), images: HashMap::new(), idle: false,
                 out: &mut self.out, inbox: &self.inbox, queue: &mut self.queue, alone: self.alone, conflict: None,
             };
+            // What the eye judges deserves a thought.
+            let eye = SEEN.contains(&&*task.stage);
             let mut attempt = Attempt {
                 sandbox: &self.sandbox, draft: &view, task, allowed: &allowed, stop: &stop, usage: &mut self.usage,
-                effort: if number == 1 { Effort::Low } else { Effort::Medium },
+                effort: if number == 1 && !eye { Effort::Low } else { Effort::Medium },
                 show: &mut |name, arguments| {
                     if let Some(file) = &journal {
                         log(file, &json!({"tool": name, "arguments": arguments}));

@@ -1,0 +1,61 @@
+// What the interface says without a sentence: things held over the scene, recharges, short news
+use ui;
+use "./panels.ecs";
+use "./feel.ecs";
+
+// Over a thing of the scene, and follows it: `Pin(up: 1.6) { (Over, gate) Dial { value: bind ready * 100 } }`,
+// a direct child of the `HudLayer`. It never leaves the window, and goes with its thing.
+relation Over() exclusive
+struct Pinned(up: f32)
+prefab Pin(up: f32 = 1.2) : Column {
+    Pinned: {up}
+    position: Absolute align: Center gap: 4 hit: Children
+}
+private tag Held3d()
+private system HoldPins for (id: entity, Pinned, (Over, _), !Held3d) { id.add(Held3d); }
+private system DropPins for (id: entity, Held3d, !(Over, _)) { despawn_tree(id); }
+private system MovePins after Update after MoveRig {
+    for window: entity, Window { for eye: entity, Camera3d {
+        let size = window_size(window);
+        for p: Pinned, &mut at: UiPosition, &mut look: UiAppearance, &own: UiLayout, (Over, as thing), &layer: UiLayout of ChildOf {
+            let seen = project_to_view(window, eye, world_pose(thing).position + Vec3 {0, p.up, 0});
+            look.opacity = if seen.status == ProjectionState.Behind || own.width <= 0 { 0 } else { 1 };
+            let x = clamp(seen.position.x - own.width * 0.5, 8, max(size.width as f32 - own.width - 8, 8));
+            let y = clamp(seen.position.y - own.height, 8, max(size.height as f32 - own.height - 8, 8));
+            at.left = UiLength {round(x - layer.content_x), UiUnit.Pixels};
+            at.top = UiLength {round(y - layer.content_y), UiUnit.Pixels};
+        }
+        return;
+    } }
+}
+
+// News of a moment. `say(IconName.Key, "Found")` shows a small line that leaves by
+// itself, `announce("Night falls")` a big one: both need a `News {}` in the HUD.
+event Said(icon: IconName, text: string, big: bool)
+fn say(icon: IconName, text: string) { emit Said(icon, text, false); }
+fn announce(text: string) { emit Said(IconName.None, text, true); }
+private struct Leaving(left: f32)
+prefab News : Column { NewsBox position: Absolute left: 0 right: 0 top: 90 align: Center gap: 8 hit: None }
+private tag NewsBox()
+private prefab Line(icon: IconName, text: string) : Row {
+    Leaving: {2.4}
+    background: bind skin.panel radius: bind skin.radius padding: {8, 14} gap: 8 align: Center hit: None
+    Icon { name: icon width: 22 height: 22 color: bind skin.accent }
+    Text { value: text size: 18 weight: 700 color: bind skin.ink }
+}
+private prefab Headline(text: string) : Text {
+    Leaving: {2.8}
+    value: text size: 46 weight: 700 color: bind skin.accent background: bind skin.panel radius: bind skin.radius padding: {8, 28} hit: None
+}
+on Said(s) as ShowNews {
+    for box: entity, NewsBox {
+        // The latest one replaces the others.
+        for old: entity, Leaving, (ChildOf, = box) { despawn_tree(old); }
+        if s.big { spawn Headline(text: s.text) { (ChildOf, box) }; } else { spawn Line(icon: s.icon, text: s.text) { (ChildOf, box) }; }
+    }
+}
+private system LeaveNews for (id: entity, l: Leaving, look: UiAppearance) {
+    l.left -= time.dt;
+    look.opacity = clamp(l.left * 3, 0, 1);
+    if l.left <= 0 { despawn_tree(id); }
+}

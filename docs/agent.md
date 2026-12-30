@@ -66,7 +66,7 @@ Other models and providers, parallel writers, plugins, MCP, vector search, fine-
 | A compile and test loop solves 54 of 56 Idris exercises against 22, with more iterations allowed ([2602.11481](https://arxiv.org/html/2602.11481)) | Precise diagnostics before long prompts |
 | Edits by function name hit the wrong duplicate in 12.7% of cases ([2609.11957](https://arxiv.org/html/2609.11957)) | Qualified addresses, ambiguity is an error |
 | Asked for one idea, a model gives the most common one. Asking for several with their probability raises diversity 1.6 to 2.1 times ([2510.01171](https://arxiv.org/html/2510.01171v2)) | Four takes with their odds, and Forge draws which one is developed |
-| Feedback from an agent that plays finds dead controls and ends that never come, which reading the code misses ([2605.28258](https://arxiv.org/html/2605.28258)) | The game is played before its next step is chosen |
+| Feedback from an agent that plays finds dead controls and ends that never come, which reading the code misses ([2605.28258](https://arxiv.org/html/2605.28258)) | The finished game is played before it is given |
 | Omissions are 56% of the problems of a GPT model building games. Executable checks agree with humans at 92.6%, a video judge at 78.4% ([2609.33678](https://arxiv.org/html/2609.33678v2)) | One scenario per requirement, written before the code, replayed without input |
 
 No study covers a small model, an unknown language and this whole design together, and parts of the papers were read as summaries. With strong models a harness mostly changes tokens, not success ([2610.04433](https://arxiv.org/html/2610.04433)). The release criteria of section 13 are therefore measured on our own benchmark.
@@ -81,7 +81,7 @@ agent/                 crate `forge`: library and binary
   src/world.rs         Program, AST, HIR and effects of a game
   src/address.rs       module.name -> declaration
   src/context.rs       Map, pack, budgets
-  src/plan.rs          Planner, and the director that plays the game
+  src/plan.rs          Planner, art director, and the director that plays the game
   src/worker.rs        Task loop, breakers, handoff
   src/gate.rs          Completion gate
   src/rules.rs         Architecture
@@ -161,9 +161,9 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 | Pack | Task, design, scenarios, whole modules to change, signatures, cards | 10k |
 | Work | Calls and results | up to 60k in total |
 
-Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. The next task of a plan continues the same conversation under 60k tokens: it receives its goal, what the user changed and the pages it lacks, never the code again. A failed attempt, a resumed work and a longer conversation start from a new pack. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
+Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. Each task starts a new conversation from a new pack: carrying the attempts and the pictures of the earlier ones to the last made each call of a whole game grow from 12k to 60k tokens. Only a step that the art director sends back continues its conversation. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
 
-The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. Beside the model, a ring shows how full the conversation that writes the code is, out of 60k. Under the pointer it opens the detail of the request: tokens read from the cache, new and written.
+The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. Beside the model, a ring shows how full the conversation that writes the code is, out of 60k. Under the pointer it opens the detail of the request: tokens read from the cache, new and written, and the part of the plan that is used, with what this request took, when the service tells it (`x-codex-*-used-percent` headers, kept in the trace as `quota`).
 
 ### Map
 
@@ -199,14 +199,27 @@ At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/
 
 No genre has a recipe: the same fields hold a puzzle, a shop or a shooter.
 
-- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has eight short fields: promise, controls, rules that act on each other, tension, path, look, signature objects, interface. Code only refuses an empty one: a quota of elements or screens makes long plans of thin content.
-- The plan of a whole game holds one task, the smallest version that is pleasant to play from its start to an end.
+- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has eight short fields: promise, controls, rules that act on each other, tension, moments, look, signature objects, interface. Each moment says what is new to see and what is new to do. Code only refuses an empty field and fewer than four moments.
+- The plan of a whole game holds five tasks, one per step below.
 - The design is in the pack of every task and stays in `design.md` of the game. Later requests read it.
 - `scenes/libs/kit` holds the rules to combine, `scenes/libs/arcade` the camera, the effects and the panels. `skin` gives the panels the style of the game. No library, card, prompt or start aims at a genre: what an example shows ends up in every game.
 
-### Build, play, next step
+### Build, look, play, repair
 
-After each step of a whole game, a director plays it and chooses the next one, four steps at most (`STEPS`, `Planner::direct`). `src/tools/film.rs` runs the game with a scripted input and gives a few pictures and the course of every public variable, state and query count. Pictures are taken at the start, just after a state changes, then regularly. The director receives a run of 45 s without a player and the constants of the game, then sends several players at once, twice at most. It answers with repairs and one addition, or says that the game is good, which ends the work. The last step only repairs.
+One edit that writes a whole game gives a poor place, a poor interface and rules piled on them. A whole game is built in steps (`STAGES` of `src/plan.rs`), each with its own page in `src/prompt/stages/`, for any kind of game:
+
+| Step | What it does | Who judges it |
+| --- | --- | --- |
+| `world` | The place through the camera, composed before any rule, with free spaces | Art director |
+| `mood` | Light, air, colors, sounds | Art director |
+| `play` | Every rule from the start to an end, the first two moments | Scenarios |
+| `interface` | Signs on the things, over them, in the corners. Few words | Art director, measured faults |
+| `moments` | The other moments, by hand | |
+| `finish` | Repairs of what playing the game shows, twice at most | Director |
+
+- The art director (`Planner::criticize`) is a separate call that sees large pictures and the look of the design, never the code. It gives five marks. One under 7 sends the step back once, with at most four things to change.
+- The director (`Planner::direct`) plays the finished game. `src/tools/film.rs` runs it with a scripted input and gives a few pictures and the course of every public variable, state and query count. It receives a run of 45 s without a player and the constants, then sends several players at once, twice at most. After two repairs it plays a last time, and the user reads what is still weak.
+- The interface is measured: `recs play` reports at each picture the texts over each other, cut by the window, out of their panel or too small, and counts the words shown (`src/inspect/interface.rs`). `look` tells them, the gate refuses new ones. What the interface hides in the scene is left to the eye.
 
 The worker sees the game the same way: `look` plays an input for a while and gives three pictures with the course of the values.
 

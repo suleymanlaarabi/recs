@@ -14,7 +14,7 @@ private mut rig_shake: f32 = 0;
 fn shake(strength: f32) { rig_shake = max(rig_shake, strength); }
 
 private system PlaceRig for (id: entity, Rig, !RigPlace) { id.add(RigPlace); }
-private system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
+system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
     mut goal = Vec3 {};
     mut offset = copy(r.offset);
     mut yaw: f32 = 0;

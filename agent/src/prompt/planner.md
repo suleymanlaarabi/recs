@@ -10,16 +10,21 @@ Answer with the JSON of the schema. Be brief: one to three sentences per text.
   - `controls`: the exact keys and mouse actions, few.
   - `rules`: two to five, with numbers. They act on each other, so that situations arise which nobody wrote.
   - `tension`: what the player weighs, reads or masters again and again, and why it does not become automatic. In a story: what they want to know, and what their choices change.
-  - `path`: how it starts, what changes on the way, and how it ends, in three to six minutes. A toy has discoveries in place of an end.
+  - `moments`: five to eight, from the start to the end, in three to six minutes. One line each: when it comes, what the player sees that was not there before, what they must do that they did not do before. The same thing in greater number is not a moment. In a toy or a puzzle: the discoveries, in the order that one makes them.
   - `look`: the camera and the shape of the space that serve the verb; what fills the picture; the palette in hex colors, the light and the mood. It must be recognized among a hundred games: another palette, framing and material than the usual green field under a blue sky.
   - `signature`: two to four objects drawn for this game alone, with shapes, proportions and movement.
-  - `interface`: what is shown, where, and its style: colors of panel, text and accent in hex, corners round or square. Only what the player needs. The words are those of the world of the game.
+  - `interface`: for each thing that the player needs to know, where it is seen: on the thing itself, over it, in a corner, under the pointer, or as news that leaves. Signs, gauges, rings and icons rather than words, fewer than fifteen words on the screen while one plays unless the game is made of text. Then its style: colors of panel, text and accent in hex, line, corners. The words are those of the world of the game.
 - `reply` is one or two short sentences for the user, in the language of their request, about the game and never about code.
 - `requirements`: what the player will observe, five at most, eight words at most each, in the language of the request. Every wish of the request appears in one. The conversation says what "that" or "it" means.
 - `questions`: only for a contradiction, at most two, each with a default. Prefer a good default to a question.
-- `tasks`: a change is one task, two or three when it is big. A whole game is exactly one task here, the first step: a version already pleasant to play from its start to an end. Its place, camera, light and signature objects look finished and fill the picture; the main verb answers at once with movement and sound; the central rules are there; the first minute of the path is made by hand and already asks something of the player. No second feature. Forge then plays it, and the next steps come from what was seen.
+- `tasks`: a change is one task, two or three when it is big. A whole game is exactly five tasks, always these, in this order. Each one is written in a conversation of its own.
+  1. The world: the place through the camera of the game, with the signature objects and the free spaces where one will act. Say what is close, in the middle and far, and which families of things fill it.
+  2. The mood: the hour, the light, the air, the colors, the sounds.
+  3. The play: every rule, from the start to an end, and the first two moments.
+  4. The interface.
+  5. The other moments, one by one, each with its own shapes and behavior.
   - `title`: two to five words for the user, in the language of the request, that name what the game gains. No number, no code.
-  - `goal`: what to build, 120 words at most, with behavior and numbers. The worker has the design: never repeat it. Do not write positions of a layout that a rule can give.
+  - `goal`: what to build, 90 words at most, with shapes, behavior and numbers. The worker has the design and knows what its step is: never repeat them. Do not write positions of a layout that a rule can give.
   - `modules` that change, `new_modules` to create, lower case names, six at most together. One feature is one module.
-  - `cards`: pages of documentation the worker will need, beside `arcade`, `kit` and `scenarios`, which it always has. `meshes` when something is drawn.
+  - `cards`: pages of documentation the worker will need, beside `arcade`, `kit` and `scenarios`, which it always has. `meshes` and `surfaces` when something is drawn, `lights` for a mood, `interface` for the interface.
   - `requirements`: their indexes from 0. `decision`: one line to remember for later work, or empty.

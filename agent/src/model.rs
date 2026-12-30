@@ -157,6 +157,24 @@ impl From<AuthError> for Failure {
     }
 }
 
+/// The part of a plan that is used, over a time that starts again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quota {
+    /// From 0 to 100.
+    pub used: f32,
+    pub minutes: u64,
+}
+
+/// The service tells it with each answer, when it does.
+fn quotas(header: impl Fn(&str) -> Option<String>) -> Vec<Quota> {
+    let read = |name: &str| {
+        let used = header(&format!("x-codex-{name}-used-percent"))?.parse().ok()?;
+        let minutes = header(&format!("x-codex-{name}-window-minutes"))?.parse().ok()?;
+        (minutes > 0).then_some(Quota { used, minutes })
+    };
+    ["primary", "secondary"].into_iter().filter_map(read).collect()
+}
+
 /// What an answer shows before its end.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Live {
@@ -168,6 +186,8 @@ pub enum Live {
     Wait(Duration),
     /// What the answer that just ended used.
     Cost(Usage),
+    /// How much of the plan is used now, the shortest time first.
+    Quota(Vec<Quota>),
 }
 
 /// Who hears an answer while it arrives.
@@ -418,7 +438,9 @@ impl Client {
                 let body = serde_json::from_str(&text).unwrap_or(Value::Null);
                 return drop(send.send(Err(trouble(status, &body))));
             }
-            let _ = send.send(Ok(json!({"type": "headers"})));
+            let quotas = quotas(|name| Some(answer.headers().get(name)?.to_str().ok()?.to_owned()));
+            let quotas: Vec<_> = quotas.iter().map(|quota| json!([quota.used, quota.minutes])).collect();
+            let _ = send.send(Ok(json!({"type": "headers", "quotas": quotas})));
             for line in std::io::BufReader::new(answer.into_body().into_reader()).lines() {
                 let event = match line {
                     Err(e) => broken(e.to_string()),
@@ -450,6 +472,12 @@ impl Client {
             let kind = event["type"].as_str().unwrap_or_default();
             if kind == "headers" {
                 marks.headers = Some(begin.elapsed().as_secs_f64());
+                let quotas: Vec<_> = event["quotas"].as_array().into_iter().flatten()
+                    .filter_map(|quota| Some(Quota { used: quota[0].as_f64()? as f32, minutes: quota[1].as_u64()? })).collect();
+                if !quotas.is_empty() {
+                    trace::note(json!({"quota": event["quotas"]}));
+                    (self.ear)(Live::Quota(quotas));
+                }
             } else if kind.ends_with(".delta") {
                 marks.first.get_or_insert(begin.elapsed().as_secs_f64());
             }

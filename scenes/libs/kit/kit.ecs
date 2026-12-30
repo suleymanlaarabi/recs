@@ -6,3 +6,4 @@ use "./route.ecs";
 use "./board.ecs";
 use "./chance.ecs";
 use "./stream.ecs";
+use "./place.ecs";

@@ -1,7 +1,7 @@
 words: use ui, hud, HUD, Root, Row, Column, Text, Heading, Icon, Progress, display, timer, counter
 # HUD
 
-A HUD reads the game and never changes it: its controls emit events. This page is for what the panels of `arcade` do not give.
+A HUD reads the game and never changes it: its controls emit events. This page is for a layout of your own, beside `interface`.
 
 ```ecs
 use ui;

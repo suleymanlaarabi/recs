@@ -129,13 +129,15 @@ fn speed(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Result<f64, Strin
     Ok(total / 625.0 / 1000.0)
 }
 
-/// One picture of the new state, for the history.
-fn photo(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Option<Vec<u8>> {
+/// The new state without a player: a picture for the history, and what is wrong
+/// with its interface.
+fn photo(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Option<(Vec<u8>, BTreeSet<String>)> {
     let folder = Folder::new().ok()?;
-    let entry = root.join(ENTRY);
-    let args = ["run", entry.to_str()?, "-O1", "--ticks", "60", "--tick-period", "16ms", "--screenshot", "/out/photo.png"];
-    sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop).ok()?;
-    run::shrink(&std::fs::read(folder.0.join("photo.png")).ok()?, 512).ok()
+    std::fs::write(folder.0.join("photo.play"), "scenario \"Photo\"\nat 60 image \"start\"\nat 600 image \"later\"\n").ok()?;
+    let played = run::stage(sandbox, root, folder, "/out/photo.play", &[], 512, stop).ok()?;
+    let faults = played.report["interface"].as_array().into_iter().flatten().flat_map(|moment| moment["faults"].as_array().into_iter().flatten());
+    let faults = faults.filter_map(|fault| Some(fault.as_str()?.to_owned())).collect();
+    Some((played.images.into_iter().next()?.1, faults))
 }
 
 impl Gate<'_> {
@@ -242,13 +244,23 @@ impl Gate<'_> {
                 trace::follow(current.clone());
                 speed(sandbox, &self.draft.game, stop)
             });
-            let photo = images.is_empty().then(|| scope.spawn(|| {
+            let photo = scope.spawn(|| {
                 trace::follow(current.clone());
                 photo(sandbox, &root, stop)
-            }));
-            (speed(sandbox, &root, stop), old.join().unwrap(), photo.and_then(|thread| thread.join().unwrap()))
+            });
+            (speed(sandbox, &root, stop), old.join().unwrap(), photo.join().unwrap())
         });
-        images.extend(photo);
+        if let Some((png, mut faults)) = photo {
+            if !faults.is_empty() && let Some((_, known)) = self::photo(self.sandbox, &self.draft.game, self.stop) {
+                faults.retain(|fault| !known.contains(fault));
+            }
+            if !faults.is_empty() {
+                return no(format!("the interface has faults:\n{}", faults.into_iter().take(6).collect::<Vec<_>>().join("\n")));
+            }
+            if images.is_empty() {
+                images.push(png);
+            }
+        }
         let now = now.map_err(Ok)?;
         if let Ok(old) = old {
             // Small games change by a few microseconds without meaning.

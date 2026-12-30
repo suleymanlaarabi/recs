@@ -518,7 +518,8 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
     }
     ui_rgba(q.fill, s->bg);
     ui_rgba(q.stroke, s->border.color);
-    bool visible = w > 0 && h > 0 && (s->bg.a || s->border.color.a);
+    const bool ring = s->control.role == 5 && s->control.check_style == 2;
+    bool visible = !ring && w > 0 && h > 0 && (s->bg.a || s->border.color.a);
     if (visible || s->appearance.overflow || s->image) {
         uint32_t idx = ui_emit(v, q, 0, visible);
         if (s->appearance.overflow || s->image)
@@ -536,7 +537,17 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
         ui_rgba(quad.stroke, band->border.color);
         ui_emit(v, quad, 0, true);
     }
-    if (s->control.role == 5 && w > 0 && h > 0 && s->control.max > 0) {
+    if (ring) {
+        // The border gives the width of the band, a seventh of the size without one.
+        if (w > 0 && h > 0) {
+            float band = s->border.width.v[0] > 0 ? s->border.width.v[0] * k : fminf(w, h) / 7;
+            ui_quad dial = {.rect = {q.rect[0], q.rect[1], w, h}, .clip = clip, .uv = {0, band}};
+            dial.uv[0] = s->control.max > 0 ? fminf(1, fmaxf(0, s->control.value / s->control.max)) : 0;
+            ui_rgba(dial.fill, n->color);
+            ui_rgba(dial.stroke, s->bg);
+            ui_emit(v, dial, 0, true);
+        }
+    } else if (s->control.role == 5 && w > 0 && h > 0 && s->control.max > 0) {
         float width = w * fminf(1, fmaxf(0, s->control.value / s->control.max));
         if (width > 0) {
             ui_quad progress = q;

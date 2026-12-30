@@ -1,4 +1,4 @@
-words: kit, stream, move, goal, touch, life, route, path, board, grid, cell, tile, chance, random, turn, crowd, chase, target
+words: kit, place, scatter, spread, stream, move, goal, touch, life, route, path, board, grid, cell, tile, chance, random, turn, crowd, chase, target
 # `kit`: bricks to combine, for any kind of game
 
 ```ecs
@@ -36,3 +36,4 @@ on RouteEnded(r) as Leave { despawn_tree(r.walker); }
 - `Board(wide, deep, size) {}` makes `Tile {x, z}` entities. What stands on one: `(On, tile)`. Neighbors: `for next: entity, (Beside, = tile)`. With `Exit` on goals and `Wall` on obstacles, each tile has `Steps.count` and `(Leads, next)`. Tiles of one `Suit: {kind}` that join share a head: `Cluster.size`, `for t: entity, (Joined, = head)`.
 - `Dice: {seed}` on what draws: `roll(&mut d)`, `between(&mut d, a, b)`, `pick(&mut d, count)`.
 - What arrives over time is entities: `Stream: {left, gap, wait}` with your own component that says what, then `on Arrival(a)` reads it with `if let c = a.stream[Carries]`, and `a.index` counts. With `Held` it does not start, `id.remove(Held)` launches it.
+- Where things stand: `on_ring(i, count, radius)`, `on_grid(i, columns, rows, {gap, gap})`, `on_field(i, count, half, seed)` spread without two at the same spot, `along(a, b, metres, side)`. Add a center. `Room: {radius}` keeps ground free round a thing, decor with `Loose: {radius}` that would stand there leaves by itself.

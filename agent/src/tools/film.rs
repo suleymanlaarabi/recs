@@ -12,9 +12,11 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 /// Pictures for who judges the whole game, and for who looks at a change.
-pub const MANY: usize = 6;
 pub const SOME: usize = 4;
 pub const FEW: usize = 3;
+/// Widths of a picture: to follow a run, and to judge how it looks.
+pub const SMALL: u32 = run::WIDTH;
+pub const LARGE: u32 = 1280;
 const MOMENTS: u64 = 10;
 /// What a film says when the game died.
 pub const STOPPED: &str = "THE GAME STOPPED";
@@ -25,8 +27,16 @@ const AFTER: u64 = 20;
 /// The longest run: 90 s of play.
 const LONGEST: u64 = 5_600;
 
+#[derive(Clone, Copy)]
+pub struct Size {
+    pub pictures: usize,
+    pub width: u32,
+}
+
 pub struct Film {
     pub text: String,
+    /// The faults of the interface and its words, also in `text`.
+    pub signs: String,
     /// Each picture with its tick.
     pub pictures: Vec<(String, Vec<u8>)>,
 }
@@ -117,7 +127,7 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u
         text += &format!("end {ticks}\n");
         let folder = Folder::new()?;
         std::fs::write(folder.0.join("turns.play"), &text).map_err(|e| e.to_string())?;
-        let played = run::stage(sandbox, root, folder, "/out/turns.play", &[], stop)?;
+        let played = run::stage(sandbox, root, folder, "/out/turns.play", &[], SMALL, stop)?;
         let checks: Vec<_> = played.report["expectations"].as_array().into_iter().flatten().map(|check| check["passed"] == true).collect();
         let rows: Vec<_> = checks.chunks(states.len()).collect();
         let changes = rows.windows(2).zip(&probes[1..]).filter(|(pair, _)| pair[0] != pair[1]).map(|(_, tick)| (tick + AFTER).min(ticks));
@@ -132,11 +142,11 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u
 }
 
 /// Play `ticks` of the game with an input and tell what happened.
-pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Film, String> {
+pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, size: Size, stop: &AtomicBool) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
     let (plain, counts) = values(world);
     let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
-    let shown = turns(sandbox, root, &plain, input, ticks, pictures, stop)?;
+    let shown = turns(sandbox, root, &plain, input, ticks, size.pictures, stop)?;
     let moments: Vec<_> = (1..=MOMENTS).map(|n| ticks * n / MOMENTS).collect();
     let mut last = String::new();
     // A query without a count costs the counts, not the run.
@@ -155,7 +165,7 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u
         text += &format!("end {ticks}\n");
         let folder = Folder::new()?;
         std::fs::write(folder.0.join("film.play"), &text).map_err(|e| e.to_string())?;
-        let played = run::stage(sandbox, root, folder, "/out/film.play", &[], stop)?;
+        let played = run::stage(sandbox, root, folder, "/out/film.play", &[], size.width, stop)?;
         let report = &played.report;
         if report["errors"].is_array() || report["error"].is_string() {
             last = played.text();
@@ -165,7 +175,8 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u
         if let Some(why) = report["runtime_error"].as_str().filter(|why| why.contains("--input step")) {
             return Err(format!("this run did not start, its input is wrong: {}", cut(why, 300)));
         }
-        return Ok(Film { text: table(report, names, &moments), pictures: played.images });
+        let signs = run::signs(report);
+        return Ok(Film { text: table(report, names, &moments) + &signs, signs, pictures: played.images });
     }
     Err(last)
 }

@@ -19,8 +19,8 @@ use std::sync::atomic::AtomicBool;
 
 const CALLS: usize = 60;
 const STILL: usize = 10;
-/// A conversation goes on with the next task under this size. Beyond, sending
-/// it again costs more than a new pack.
+/// A conversation goes on with the corrections of its task under this size.
+/// Beyond, sending it again costs more than a new pack.
 pub const RENEW: usize = 60_000;
 /// A module that is long to read. New features go elsewhere.
 const LONG: usize = 12 << 10;
@@ -249,7 +249,7 @@ impl Attempt<'_> {
         if !design.starts_with(crate::plan::WHOLE) {
             design = format!("{}\n{design}", cut(&crate::plan::kept(&self.draft.game), 3_000));
         }
-        let mut out = format!("# Design of the game\n\n{}\n\n# Task\n\n{}\n", design.trim(), self.task.goal);
+        let mut out = format!("# Design of the game\n\n{}\n\n{}\n# Task\n\n{}\n", design.trim(), self.task.page(), self.task.goal);
         let modules: Vec<_> = self.task.scope().into_iter().collect();
         out += &format!("Modules to change: {}\n", modules.join(", "));
         if !self.task.new_modules.is_empty() {
@@ -331,12 +331,12 @@ impl Attempt<'_> {
         out
     }
 
-    /// The next task for a model that wrote the game until now: only what it does not know.
+    /// The corrections of a task for the model that just did it: only what it does not know.
     fn next(&self, talk: &Talk, world: &World) -> String {
         let known = Value::from(talk.input.clone()).to_string();
         let seen = |text: &str| known.contains(json!(text).to_string().trim_matches('"'));
         let modules: Vec<_> = self.task.scope().into_iter().collect();
-        let mut out = format!("# Next task\n\nThe last one is accepted. The game is as you left it, and what only its module uses is now `private`.\n\n{}\n\nModules to change: {}\n", self.task.goal, modules.join(", "));
+        let mut out = format!("# Again\n\nThe game is as you left it, and what only its module uses is now `private`.\n\n{}\n\nModules to change: {}\n", self.task.goal, modules.join(", "));
         if !self.task.new_modules.is_empty() {
             out += &format!("New modules: {}\n", self.task.new_modules.join(", "));
         }
@@ -505,7 +505,7 @@ impl Attempt<'_> {
                     }
                 }
                 let output = if pictures.is_empty() { json!(text) } else {
-                    json!(film::Film { text, pictures }.content())
+                    json!(film::Film { text, pictures, signs: String::new() }.content())
                 };
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
             }
@@ -591,12 +591,13 @@ impl Attempt<'_> {
     }
 
     /// The game played for a while, as the player meets it.
-    fn look(&self, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
+    fn look(&mut self, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
         let input = arguments["input"].as_str().unwrap_or("");
         // What an input started must have the time to happen.
         let last = input.split_whitespace().filter_map(|step| step.split(':').next()?.split('-').next_back()?.parse::<u64>().ok()).max().unwrap_or(0);
         let ticks = arguments["ticks"].as_u64().unwrap_or(0).max(last + 60).max(240);
-        let film = film::film(self.sandbox, &self.draft.root, &state.world, input, ticks, film::FEW, self.stop)?;
+        let film = film::film(self.sandbox, &self.draft.root, &state.world, input, ticks, film::Size { pictures: film::FEW, width: film::SMALL }, self.stop)?;
+        self.task.played = input.into();
         if film.text.contains(film::STOPPED) {
             state.sight.fault = Some(Fault::Test);
         }

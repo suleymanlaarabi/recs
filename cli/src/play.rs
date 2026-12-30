@@ -1,7 +1,7 @@
 //! `recs play`: run a scenario of `src/inspect/play.rs`, with its input, again
 //! without it, and once per image. The status is 1 when an expectation fails.
 use super::{FILE, Folder, build_in, failure};
-use recs::inspect::{Scenario, print_state, stage};
+use recs::inspect::{Interface, Scenario, print_state, stage};
 use recs::native::CompileError;
 use recs::source::{Diagnostic, FileId, Program, diagnostics_json};
 use serde_json::{Value, json};
@@ -169,6 +169,13 @@ fn run(path: &Path, scenario: &Scenario, options: &Options) -> Result<Value, Fai
         Some(output) => Some(results(&output?, scenario).iter().any(|(passed, _)| *passed != Some(true))),
         None => None,
     };
+    let mut interface = Interface::default();
+    for line in String::from_utf8_lossy(&main.stdout).lines() {
+        interface.read(line);
+    }
+    let interface: Vec<_> = (interface.faults().into_iter())
+        .map(|(tick, faults, words)| json!({"tick": tick, "faults": faults, "words": words}))
+        .collect();
     let mut images = Vec::new();
     for (image, file, output) in pictures {
         let error = failed(&output?);
@@ -184,6 +191,7 @@ fn run(path: &Path, scenario: &Scenario, options: &Options) -> Result<Value, Fai
         "needs_input": needs_input,
         "runtime_error": runtime,
         "images": images,
+        "interface": interface,
         "output": tail(&main),
     }))
 }
@@ -211,7 +219,7 @@ fn results(output: &Output, scenario: &Scenario) -> Vec<(Option<bool>, Option<St
 fn tail(output: &Output) -> String {
     let text = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<_> =
-        text.lines().filter(|line| !line.starts_with("@play ") && !line.starts_with("@value ")).collect();
+        text.lines().filter(|line| !line.starts_with("@play ") && !line.starts_with("@value ") && !line.starts_with("@ui ")).collect();
     let text = lines.join("\n");
     let mut start = text.len().saturating_sub(OUTPUT);
     while !text.is_char_boundary(start) {
@@ -237,6 +245,11 @@ fn print(report: &Value) {
     }
     for image in report["images"].as_array().into_iter().flatten() {
         println!("  image {} at {}: {}", text(&image["file"]), image["tick"], text(&image["sentence"]));
+    }
+    for moment in report["interface"].as_array().into_iter().flatten() {
+        for fault in moment["faults"].as_array().into_iter().flatten() {
+            println!("  interface at {}: {}", moment["tick"], text(fault));
+        }
     }
     if let Some(error) = report["runtime_error"].as_str() {
         println!("{error}");

@@ -323,7 +323,7 @@ impl Project {
                     .child(pick.on_click(cx.listener(|project, _, _, cx| project.pick(cx))))
                     .child(import.on_click(cx.listener(|project, _, window, cx| project.ask_import(window, cx))))
                     .child(div().flex_1())
-                    .children((self.usage.input > 0).then(|| super::meter::view(self.context, self.usage, lang, cx)))
+                    .children((self.usage.input > 0).then(|| super::meter::view(self.context, self.usage, self.quota.as_ref(), lang, cx)))
                     .child(super::picker::view(&self.picker, self.busy, lang, cx))
                     .child(send),
             )

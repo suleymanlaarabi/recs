@@ -1,7 +1,7 @@
 //! What the work costs: a quiet ring for the size of the conversation, and the
 //! detail of the tokens under the pointer.
 use super::Lang;
-use crate::model::Usage;
+use crate::model::{Quota, Usage};
 use crate::worker::RENEW;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::hover_card::HoverCard;
@@ -22,12 +22,21 @@ fn bar(parts: impl IntoIterator<Item = (f32, Hsla)>, back: Hsla) -> impl IntoEle
         .children(parts.map(|(share, color)| div().h_full().min_w(px(3.0)).flex_basis(relative(share)).bg(color)))
 }
 
+/// `5 h`, `7 j`.
+fn span(minutes: u64, lang: Lang) -> String {
+    match minutes {
+        0..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", minutes / 60),
+        _ => format!("{} {}", minutes / 1440, lang.t("d", "j")),
+    }
+}
+
 /// `context`: tokens of the conversation that writes the code. `usage`: all the calls of the request.
-pub fn view(context: u64, usage: Usage, lang: Lang, cx: &App) -> HoverCard {
+pub fn view(context: u64, usage: Usage, quota: Option<&(Vec<Quota>, Vec<Quota>)>, lang: Lang, cx: &App) -> HoverCard {
     let theme = cx.theme();
     let share = context as f32 / RENEW as f32;
     let color = if share >= 1.0 { theme.yellow } else { theme.blue };
-    let (muted, back, hover, line) = (theme.muted_foreground, theme.secondary_hover, theme.accent, theme.border);
+    let (muted, back, hover, line, calm, alert) = (theme.muted_foreground, theme.secondary_hover, theme.accent, theme.border, theme.blue, theme.yellow);
     let size = format!("{} / {}", k(context), k(RENEW as u64));
     let parts = [
         (lang.t("Read again from the cache", "Relus depuis le cache"), usage.cached, muted.opacity(0.6)),
@@ -40,15 +49,26 @@ pub fn view(context: u64, usage: Usage, lang: Lang, cx: &App) -> HoverCard {
         .rounded(theme.radius).text_xs().text_color(muted).hover(move |ring| ring.bg(hover))
         .child(ProgressCircle::new("context").with_size(Size::Size(px(20.0))).color(color).value(share * 100.0))
         .child(format!("{:.0} %", share * 100.0));
+    // The share of the plan that this request took, unless its time started again.
+    let quotas: Vec<_> = quota.into_iter().flat_map(|(first, now)| now.iter().map(|now| {
+        let taken = first.iter().find(|first| first.minutes == now.minutes).map_or(0.0, |first| (now.used - first.used).max(0.0));
+        (*now, taken)
+    })).collect();
     HoverCard::new("cost").anchor(Anchor::BottomRight).open_delay(Duration::from_millis(120)).trigger(ring).content(move |_, _, _| {
         let head = |name: &'static str, value: String| {
             h_flex().justify_between().text_sm().child(div().font_weight(FontWeight::MEDIUM).child(name)).child(div().text_color(muted).child(value))
         };
-        let note = if share >= 1.0 {
-            lang.t("Full: the next task starts a new conversation.", "Plein : la prochaine tâche ouvre une nouvelle conversation.")
-        } else {
-            lang.t("When it is full, the next task starts a new conversation.", "Une fois plein, la tâche suivante ouvre une nouvelle conversation.")
-        };
+        let note = lang.t("Each step of the work starts a new conversation.", "Chaque étape du travail ouvre une nouvelle conversation.");
+        let plan = quotas.iter().map(|(quota, taken)| {
+            let color = if quota.used >= 80.0 { alert } else { calm };
+            let words = if *taken >= 1.0 {
+                format!("{:.0} % ({} {taken:.0} %)", quota.used, lang.t("this request", "cette demande"))
+            } else {
+                format!("{:.0} %", quota.used)
+            };
+            v_flex().gap_2().child(head(lang.t("Your plan", "Ton abonnement"), format!("{} · {words}", span(quota.minutes, lang))))
+                .child(bar([(quota.used / 100.0, color)], back))
+        }).collect::<Vec<_>>();
         let rows = parts.map(|(name, tokens, color)| {
             h_flex().gap_2().text_sm().child(div().size(px(8.0)).flex_none().rounded_full().bg(color))
                 .child(div().flex_1().text_color(muted).child(name)).child(k(tokens))
@@ -61,5 +81,7 @@ pub fn view(context: u64, usage: Usage, lang: Lang, cx: &App) -> HoverCard {
             .child(v_flex().gap_2().child(head(lang.t("Tokens of this request", "Tokens de cette demande"), k(usage.input + usage.output)))
                 .child(bar(parts.map(|(_, tokens, color)| (tokens as f32 / all, color)), back))
                 .children(rows))
+            .children((!plan.is_empty()).then(|| div().h(px(1.0)).w_full().bg(line)))
+            .children(plan)
     })
 }

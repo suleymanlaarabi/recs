@@ -10,6 +10,7 @@ Bricks that any game can combine. A brick is a component or a relation, its syst
 | `life.ecs` | `Health`, `Regen`, `Grace`, `Invulnerable`, `LifeBar` |
 | `board.ecs` | `Board` of `Tile` entities, `On`, `Beside`, `Steps` and `Leads` to an `Exit`, `Cluster` of one `Suit` |
 | `chance.ecs` | `Dice` of an entity |
+| `place.ecs` | `on_ring`, `on_grid`, `on_field`, `along`, and decor with `Loose` that leaves the `Room` of others |
 | `stream.ecs` | `Stream` of arrivals with `Held` and `Arrival`: waves, customers, traffic |
 
 The card `agent/cards/kit.md` has a compiled example. `agent/tests/kit.rs` plays every file.

@@ -156,6 +156,27 @@ fn left_side(condition: &str) -> Option<&str> {
     (!left.is_empty() && !left.contains('"')).then_some(left)
 }
 
+/// Prints each element of the interface at the tick of an image, for
+/// `interface::Interface`: its box in its parent, its paint and its text.
+const BOXES: &str = "
+    for __id: entity, &__b: UiLayout, &__a: UiAppearance, &__p: UiPosition, (ChildOf, as __up) {
+        println(\"@ui box {__play_tick} {__id} {__up} {__b.x} {__b.y} {__b.width} {__b.height} {__b.content_x} {__b.content_y} {__b.extent_width} {__b.extent_height} {__a.opacity} {__p.z_index} {__a.visibility == UiVisibility.Visible}\");
+    }
+    for __id: entity, &__c: UiBackground { if __c.color.a > 40 { println(\"@ui back {__play_tick} {__id}\"); } }
+    for __id: entity, &__t: UiText { if __t.value != \"\" { println(\"@ui text {__play_tick} {__id} {__t.value}\"); } }
+";
+
+/// The names of `ui` exist only in a program that uses it.
+fn has_interface(program: &Program) -> bool {
+    let source = program.source(crate::source::FileId(0));
+    crate::parse_compact(&source).is_ok_and(|ast| {
+        ast.declarations().any(|(_, node)| match node.kind {
+            crate::syntax::ast::Decl::Struct { name, .. } => ast.spelling(&source, name.symbol) == Some("UiLayout"),
+            _ => false,
+        })
+    })
+}
+
 /// Link the preparation and the checks to a game. Each check prints
 /// `@play NUMBER true|false`, and with `values`, `@value NUMBER LEFT` for a
 /// comparison. Returns the line of the scenario of each generated line.
@@ -186,6 +207,10 @@ pub fn stage(program: &mut Program, scenario: &Scenario, values: bool) -> Result
             put(expect.line, &format!("println(\"@value {index} {{{left}}}\");"));
         }
         put(expect.line, "} }");
+    }
+    if scenario.images.iter().any(|image| image.tick > 0) && has_interface(program) {
+        let ticks: Vec<_> = scenario.images.iter().map(|image| format!("__play_tick == {}", image.tick)).collect();
+        put(0, &format!("    if {} {{ {BOXES} }}", ticks.join(" || ")));
     }
     put(0, "}");
     program.link_generated("scenario", &out)?;

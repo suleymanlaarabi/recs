@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 /// The widest image sent to the model.
-const WIDTH: u32 = 768;
+pub const WIDTH: u32 = 768;
 
 pub struct Played {
     pub report: Value,
@@ -85,11 +85,11 @@ pub fn play(sandbox: &Sandbox, root: &Path, scenario: &str, state: &[String], st
         names.truncate(30);
         return Err(format!("there is no scenario `{scenario}`. Scenarios: {}", names.join(", ")));
     }
-    stage(sandbox, root, Folder::new()?, text(&file)?, state, stop)
+    stage(sandbox, root, Folder::new()?, text(&file)?, state, WIDTH, stop)
 }
 
 /// Play a scenario file, seen from inside the sandbox where `folder` is `/out`.
-pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: &[String], stop: &AtomicBool) -> Result<Played, String> {
+pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: &[String], width: u32, stop: &AtomicBool) -> Result<Played, String> {
     let entry = root.join(crate::world::ENTRY);
     // `game.lives` is `lives` for the compiler.
     let names: Vec<_> = state.iter().map(|name| name.rsplit('.').next().unwrap_or(name)).collect();
@@ -104,10 +104,29 @@ pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: 
     for image in report["images"].as_array().into_iter().flatten() {
         let name = image["file"].as_str().and_then(|file| Path::new(file).file_name());
         if let Some(bytes) = name.and_then(|name| std::fs::read(folder.0.join(name)).ok()) {
-            images.push((image["sentence"].as_str().unwrap_or_default().to_owned(), shrink(&bytes, WIDTH)?));
+            images.push((image["sentence"].as_str().unwrap_or_default().to_owned(), shrink(&bytes, width)?));
         }
     }
     Ok(Played { report, images })
+}
+
+/// What is wrong with the interface at the images of a run, and the words shown.
+pub fn signs(report: &Value) -> String {
+    let moments: Vec<_> = report["interface"].as_array().into_iter().flatten().collect();
+    let mut out = String::new();
+    let mut said = std::collections::BTreeSet::new();
+    for moment in &moments {
+        for fault in moment["faults"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if said.len() < 8 && said.insert(fault) {
+                out += &format!("INTERFACE at tick {}: {fault}\n", moment["tick"]);
+            }
+        }
+    }
+    let words: Vec<_> = moments.iter().map(|moment| moment["words"].to_string()).collect();
+    if words.iter().any(|count| count != "0") {
+        out += &format!("words on the screen: {}\n", words.join(" "));
+    }
+    out
 }
 
 /// An input as `recs` reads it: ticks start at 1, a model often says 0.

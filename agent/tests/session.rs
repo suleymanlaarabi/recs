@@ -208,45 +208,59 @@ fn a_scenario_of_earlier_work_changes_or_leaves_with_its_rule() {
 }
 
 #[test]
-fn a_whole_game_grows_from_what_playing_it_shows() {
+fn a_whole_game_is_built_in_steps_seen_then_played() {
     let game = game("whole");
     let mut whole = good();
-    whole["design"] = json!({"promise": "Run and grab.", "controls": "Arrows", "rules": ["Red is worth three."], "tension": "Red or gold.", "path": "Ten coins.", "look": "From above", "signature": ["A coin"], "interface": ""});
+    whole["design"] = json!({"promise": "Run and grab.", "controls": "Arrows", "rules": ["Red is worth three."], "tension": "Red or gold.", "moments": ["One", "Two", "Three", "Four"], "look": "From above", "signature": ["A coin"], "interface": ""});
     let mut full = whole.clone();
     full["design"]["interface"] = json!("The score");
-    // Only the first step is planned before the game exists.
-    full["tasks"].as_array_mut().unwrap().push(task());
+    full["tasks"] = json!([task(), task(), task(), task(), task()]);
+    let say = |mark: u32, faults: Value| Say(json!({"composition": mark, "richness": 8, "mood": 8, "clarity": 8, "interface": 8, "faults": faults, "title": "Stronger"}));
+    let end = |text: &'static str| Call("finish", json!({"summary": text}));
     let Call(name, mut last) = done() else { unreachable!() };
-    last["done"] = json!("one");
+    last["done"] = json!("three");
+    let direct = || Say(json!({"good": false, "title": "Reach", "repairs": ["The coin is hard to take"], "note": "It is short.", "modules": ["coins"], "cards": []}));
     let steps = vec![
         Expect("Forge draws take"),
         Say(whole),
         Expect("`interface` of the design is empty"),
+        Expect("a whole game has 5 tasks"),
         Say(full),
-        Expect("Rules: \\n- Red is worth three."),
+        Expect("# This step: the world"),
+        end("one"),
+        // Only its look, not its code, and it goes back once.
+        Expect("Look: From above"),
+        say(4, json!(["The left is empty"])),
+        Expect("The left is empty"),
+        end("one again"),
+        // A new conversation.
+        Expect("# This step: the mood"),
+        end("two"),
+        say(8, json!([])),
+        Expect("# This step: the play"),
         Call(name, last),
-        Expect("coins: const GOAL: u32 = 10;"),
+        Expect("# This step: the interface"),
+        end("four"),
+        say(8, json!([])),
+        Expect("# This step: the moments"),
+        end("five"),
         Expect("score: always 0"),
-        Call("play", json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}, {"player": "waits", "input": "", "ticks": 100}]})),
+        Call("play", json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}]})),
         Expect("score: 0 "),
-        Say(json!({"good": false, "title": "Reach", "repairs": ["The coin is hard to take"], "next": "A coin that runs", "modules": ["coins"], "cards": []})),
-        // The same conversation goes on, without the code again.
+        direct(),
         Expect("The coin is hard to take"),
-        edit("const REACH: f32 = 0.85;"),
-        // What nothing produces is said once, then it is the choice of the model.
-        edit("event Never()"),
-        Expect("not connected yet: coins: nothing emits `Never`"),
-        Call("finish", json!({"summary": "two"})),
-        Expect("the player never meets these parts"),
-        Call("edit", json!({"operations": [{"op": "delete", "address": "coins.Never", "module": null, "code": null, "old": null, "new": null}], "done": "two"})),
-        Expect("Steps that remain, this one included: 2"),
-        Say(json!({"good": true, "title": "", "repairs": [], "next": "", "modules": [], "cards": []})),
+        end("six"),
+        direct(),
+        end("seven"),
+        direct(),
     ];
     let (session, script) = open(&game, steps, true);
     rest(&session);
     session.send(Command::Request("a coin game".into(), vec![]));
     let text = shown(&rest(&session));
     assert!(script.lock().unwrap().is_empty(), "{text}");
+    // What stays weak is told.
+    assert!(text.contains("It is short."), "{text}");
     assert!(std::fs::read_to_string(game.join("design.md")).unwrap().starts_with("Promise: Run and grab.\nControls: Arrows"));
 }
 

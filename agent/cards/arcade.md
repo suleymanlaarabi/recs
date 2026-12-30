@@ -13,9 +13,9 @@ screen : Window { title: "Game" size: {1280, 720} clear: #2b2438
     camera : Camera3d { Rig: {show: {9, 7}} AudioListener MusicCalm {} }
     hud : HudLayer {
         HudTop { Stat(icon: IconName.Clock) { value: bind "{steps}" } }
-        HudCenter { Note { value: "Short message" shown: bind steps == 2 } }
+        News {}
         HudBottom {
-            Card(icon: IconName.ArrowUp) { title: "Left" key: "1" detail: "What it changes" selected: bind way == Way.Left on Activate { emit Choose(Way.Left); } }
+            Card(icon: IconName.ArrowUp) { title: "Left" key: "1" selected: bind way == Way.Left on Activate { emit Choose(Way.Left); } }
             Card(icon: IconName.ArrowUp) { title: "Right" key: "2" selected: bind way == Way.Right on Activate { emit Choose(Way.Right); } }
         }
     }
@@ -32,8 +32,8 @@ system Ring { if key_pressed(Key.Space) { sfx(Sfx.Place); burst(Vec3 {2, 1, -3},
 system Close { if steps > 20 { transition Game.Over; } }
 ```
 
-- Panels, all optional: `Card(icon) { title detail price key tint selected disabled }` a choice; `Sheet { title }` one object, with `Fact { label value }` and `Button`s; `Chip(icon) { value tint }` and `Stat(icon) { value }` a count; `Note` a message; `Screen { title detail }` over the whole window. The mouse goes through a `HudLayer` except on its controls. Beside the scene: `position: Absolute right: 20 top: 100`.
-- `skin` is the style of every panel and button: `panel ink soft accent veil radius`. Choose yours, dark text on a light panel or the contrary. Another layout or a text with its own look: `Column`, `Row`, `Text { size: color: }` of `ui`.
+- Interface, all optional: `Stat(icon) { value }` a number, `Gauge(icon) { value max }` a level, `Card(icon) { title price key ready selected disabled }` a choice, `Sheet { title }` with `Fact { label value }` one object, `Screen { title detail }` over the window, `say(IconName.X, "Found")` news. Page `interface` for the rest.
+- `skin` is the style of every panel and button: `panel ink soft accent veil radius edge line dim`. Choose yours, dark text on a light panel or the contrary.
 - Camera, `Rig` on the camera: `{show: {9, 7}}` frames a field of this half size. `{offset: {0, 9, 7}}` follows the `Followed` entity from above, `{offset: {0, 2.5, 11}, ahead: {0, 1, 0}}` from the side, `{offset: {0, 2.6, 6}, ahead: {0, 1, -4}, behind: true}` from its back. Or a plain `Camera3d` with `position` and `look_at`.
 - Places: `Sky(haze, light, power, ambient, density, height, side)`, one per game, `clear` is its haze; `Weather(kind: Climate.X)` `Snow Rain Dust Embers Fireflies Stars Petals`; `LandMass(half, top, side, depth, seed, rough)`, flat at y = 0; `FlatGround(color)`; `SeaWater(shallow, deep, waves)`; `FarHills(color, reach, height)`; `RoomShell(half, height, floor, wall, trim)`, open to the camera.
 - What the player looks at is a `mesh` drawn for this game (page `meshes`). For the rest of the decor, ready models are on the page `models`.

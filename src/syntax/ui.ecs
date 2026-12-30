@@ -97,7 +97,8 @@ struct UiClip(chain: u32 = 0)
 struct UiScroll(offset_x: f32 = 0, offset_y: f32 = 0, horizontal: bool = false, vertical: bool = true)
 enum UiRole { Decorative, Button, Checkbox, Slider, TextInput, Progress, Heading }
 enum UiHit { Auto, SelfOnly, Children, None, Both }
-enum UiCheckStyle { Box, Switch }
+// `Ring` is for a `Progress`: `Dial`.
+enum UiCheckStyle { Box, Switch, Ring }
 struct UiControl(role: UiRole = UiRole.Decorative, disabled: bool = false,
     checked: bool = false, value: f32 = 0, min: f32 = 0, max: f32 = 100, step: f32 = 1,
     hit: UiHit = UiHit.Auto, accessible_name: string = "", modal: bool = false, overlay: bool = false,
@@ -673,6 +674,15 @@ prefab Progress : Node {
     __UiLook: {kind: __UiKind.Progress}
     expose UiControl.value
     expose UiControl.max
+}
+// A round `Progress`, clockwise from the top: `color` over `background`. Its
+// children sit in the middle. `border: {4, #00000000}` sets the width of the band.
+prefab Dial : Node {
+    UiControl: {role: UiRole.Progress, check_style: UiCheckStyle.Ring}
+    __UiLook: {kind: __UiKind.Progress}
+    expose UiControl.value
+    expose UiControl.max
+    width: 40 height: 40 direction: Stack align: Center justify: Center
 }
 prefab Separator : Node { __UiLook: {kind: __UiKind.Separator} }
 

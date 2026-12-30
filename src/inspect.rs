@@ -2,11 +2,13 @@
 //! It uses ordinary queries, so storage and scheduling need no special case.
 mod control;
 mod editor;
+mod interface;
 mod mesh;
 mod play;
 mod surfaces;
 pub use control::control;
 pub use editor::panel;
+pub use interface::Interface;
 pub use mesh::{meshes, triangles};
 pub use play::{Expectation, Image, Scenario, stage};
 pub use surfaces::{Conflict, Conflicts, conflicts, probe};

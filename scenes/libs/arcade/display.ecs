@@ -6,9 +6,18 @@ use "./panels.ecs";
 prefab Stat(icon: IconName) : Row {
     expose number.value as value
     expose mark.color as tint
-    background: bind skin.panel radius: bind skin.radius padding: 10 gap: 8 align: Center hit: None
+    background: bind skin.panel border: bind edged(&skin) radius: bind skin.radius padding: 10 gap: 8 align: Center hit: None
     mark : Icon { name: icon width: 26 height: 26 color: bind skin.accent }
     number : Heading { value: "" color: bind skin.ink }
+}
+// How full something is, without a number: `Gauge(icon: IconName.Flame) { value: bind heat max: 80 }`.
+prefab Gauge(icon: IconName) : Row {
+    expose level.value
+    expose level.max
+    expose level.color as tint
+    background: bind skin.panel border: bind edged(&skin) radius: bind skin.radius padding: 10 gap: 8 align: Center hit: None
+    Icon { name: icon width: 26 height: 26 color: bind skin.accent }
+    level : Progress { value: 0 max: 1 width: 150 height: 12 radius: 6 color: bind skin.accent background: bind skin.dim }
 }
 // Fills the window: children `HudTop`, `HudCenter`, then `HudBottom`. The mouse
 // goes through them to the scene, except on their controls.

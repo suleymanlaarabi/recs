@@ -32,6 +32,15 @@ void main(){
     if(q.meta.y==1){
         vec2 uv=q.uv.xy+q.uv.zw*(pos-q.rect.xy)/q.rect.zw;
         color=texture(atlas,uv)*q.fill;
+    }else if(q.uv.y>0){
+        // A ring: `fill` over the share `uv.x`, clockwise from the top, `stroke` over the rest.
+        vec2 p=pos-q.rect.xy-q.rect.zw*0.5;
+        float r=(min(q.rect.z,q.rect.w)-q.uv.y)*0.5;
+        float band=clamp(0.5+q.uv.y*0.5-abs(length(p)-r),0,1);
+        float turn=atan(-p.x,p.y)+3.14159265;
+        float part=q.uv.x>=1?1:clamp((q.uv.x*6.2831853-turn)*r+0.5,0,1);
+        if(q.uv.x<=0)part=0;
+        color=mix(q.stroke,q.fill,part)*band;
     }else{
         float d=distanceToBox(q.rect,q.radius);
         float blur=uintBitsToFloat(q.meta.z);

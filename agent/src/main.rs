@@ -213,6 +213,7 @@ fn print_event(event: &Event) {
         Event::Task { index, attempt: 1 } => println!("· task {}", index + 1),
         Event::Task { index, attempt } => println!("· task {}, attempt {attempt}", index + 1),
         Event::Tool { name, subject } => println!("  {name} {subject}"),
+        Event::Live(Live::Quota(_)) => {}
         Event::Live(Live::Wait(delay)) => println!("· OpenAI does not answer, next try in {} s", delay.as_secs()),
         Event::Live(_) | Event::Sight(_) | Event::Context(_) => {}
         Event::Usage(usage) => println!("· {} tokens in, {} of them cached, {} out", usage.input, usage.cached, usage.output),

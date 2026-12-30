@@ -22,4 +22,4 @@ enum Kind {
 // What this table holds
 const SPECS: [Spec; Kind] = [Spec {size: 1, pace: 3.8}, Spec {size: 2, pace: 2.6}];
 ```
-- An object of the scene answers with movement, light or particles. The HUD holds what the player needs to decide, grouped by corner, short words, an icon with each value. Its controls emit events.
+- An object of the scene answers with movement, light or particles, and shows its own state. The HUD holds only what the player needs to decide, grouped by corner, as signs more than words. Its controls emit events.
