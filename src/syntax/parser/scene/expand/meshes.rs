@@ -928,7 +928,9 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         }
         let names = PLACEMENT.iter().chain(own).map(|name| (*name).to_owned());
-        let message = match nearest(&text, names) {
+        let sides = ["sides", "segments", "slices", "divisions", "resolution"].contains(&&*text);
+        let near = (sides && own.contains(&"facets")).then(|| "facets".to_owned());
+        let message = match near.or_else(|| nearest(&text, names)) {
             Some(name) => format!("`{kind}` has no property `{text}`, did you mean `{name}`?"),
             None => format!("`{kind}` has no property `{text}`"),
         };

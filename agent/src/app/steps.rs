@@ -184,6 +184,7 @@ impl Project {
                 cx.notify();
                 return;
             }
+            Live::Cost(_) => return,
             Live::Thought(delta) => (Kind::Think, delta),
             Live::Text(delta) => (Kind::Write, delta),
         };

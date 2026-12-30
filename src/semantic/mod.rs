@@ -2231,7 +2231,7 @@ impl Checker<'_, '_> {
                 self.error(
                     "E314",
                     span,
-                    "a per-entity system cannot read a pair target",
+                    "a per-entity system cannot read a pair target: write the loop in the body of the system",
                 );
             }
             self.hir.declarations[index].query = Some(query);

@@ -118,7 +118,7 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 
 ### Requests
 
-- `POST https://api.openai.com/v1/responses`, `store: false`, `stream: true`, encrypted reasoning items sent back within a task. Tools are grouped in one namespace, `game`. System text goes in `instructions`.
+- `POST https://api.openai.com/v1/responses`, `store: false`, `stream: true`, encrypted reasoning items sent back within a task. Tools are grouped in one namespace, `game`. The system text is the first message of the input, with the role `developer`: the service never caches its field `instructions` (measured on 2026-12-30: 55 % of a second request was cached with the field, 99.8 % with the message, which other conversations share too).
 - `GET /v1/models` gives the models that the user can choose, beside the request. Without a choice, Forge uses `gpt-6.1-terra`, else `gpt-6.1-sol`, else the first of the list. The choice is for every game, stays in `app.json` and applies from the next request.
 - Effort: the user chooses `low`, `medium`, `high` or Auto. Auto is `low` for work, `medium` for planning, visual checks and the restart after a failed attempt. The choice replaces `low`. What asks for more keeps at least what it asks: a design is short and decides of the whole game.
 - Cache: one `session-id` header for the life of the client, also sent as `prompt_cache_key`.
@@ -157,7 +157,9 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 | Pack | Task, design, scenarios, whole modules to change, signatures, cards | 10k |
 | Work | Calls and results | up to 60k in total |
 
-Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
+Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. The next task of a plan continues the same conversation under 60k tokens: it receives its goal, what the user changed and the pages it lacks, never the code again. A failed attempt, a resumed work and a longer conversation start from a new pack. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
+
+The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. The interface shows the size of the last request, the tokens that were not cached and those written.
 
 ### Map
 

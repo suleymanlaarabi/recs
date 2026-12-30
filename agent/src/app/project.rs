@@ -89,6 +89,8 @@ pub struct Project {
     /// The next try, when the service does not answer.
     pub(super) retry: Option<Instant>,
     pub(super) usage: Usage,
+    /// Tokens of the last request with its answer.
+    pub(super) context: u64,
     pub(super) plan: Plan,
     pub(super) states: Vec<State>,
     /// The tasks that show their requirements.
@@ -165,7 +167,7 @@ impl Project {
         let count = items.len();
         let mut project = Self {
             root, lang, jobs, session, picker, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), planning: None, since: None, retry: None,
-            usage: Usage::default(), plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
+            usage: Usage::default(), context: 0, plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
             unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), drawers: BTreeSet::new(), moved: BTreeMap::new(), settling: None,
             codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
             picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _events: [events, choice],
@@ -453,6 +455,10 @@ impl Project {
             Event::Reply(text) => {
                 self.end(true, cx);
                 self.say(Item::Reply(text), cx);
+            }
+            Event::Live(crate::model::Live::Cost(usage)) => {
+                self.usage += usage;
+                self.context = usage.input + usage.output;
             }
             Event::Live(live) => self.live(live, cx),
             Event::Sight(sight) => self.sight(sight, cx),

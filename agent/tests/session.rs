@@ -218,20 +218,24 @@ fn a_whole_game_is_played_before_it_is_judged_and_keeps_its_design() {
     let mut second = task();
     second["title"] = json!("Reach");
     whole["tasks"].as_array_mut().unwrap().push(second);
+    let Call(name, mut last) = done() else { unreachable!() };
+    last["done"] = json!("one");
+    let last = Call(name, last);
     let steps = vec![
         Expect("Forge draws take"),
         Say(poor),
         Expect("`content` has 1 elements in 1 families"),
         Say(whole),
         Expect("Rules: \\n- Red is worth three."),
-        done(),
-        Call("finish", json!({"summary": "one"})),
+        last,
+        // The same conversation goes on, without the code again.
+        Expect("# Next task"),
         edit("const REACH: f32 = 0.85;"),
         test("near", &TEST.replace("three points\"\nrequirement \"A red coin gives", "near\"\nrequirement \"Near gives")),
         Call("finish", json!({"summary": "two"})),
         Expect("coins: const GOAL: u32 = 10;"),
         Expect("score: always 0"),
-        Call("play", json!({"runs": [{"player": "goes right", "input": "5-40:Right", "ticks": 200}, {"player": "waits", "input": "", "ticks": 100}]})),
+        Call("play", json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}, {"player": "waits", "input": "", "ticks": 100}]})),
         Expect("score: 0 1"),
         Say(json!({"title": "", "defects": [], "modules": [], "cards": []})),
     ];

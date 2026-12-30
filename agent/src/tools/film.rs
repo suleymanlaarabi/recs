@@ -89,7 +89,7 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
 fn head(input: &str) -> String {
     let mut text = String::from("scenario \"Film\"\nstep 16ms\n");
     if !input.trim().is_empty() {
-        text += &format!("input {}\n", input.split_whitespace().collect::<Vec<_>>().join(" "));
+        text += &format!("input {}\n", run::steps(input));
     }
     text
 }
@@ -153,6 +153,10 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u
         if report["errors"].is_array() || report["error"].is_string() {
             last = played.text();
             continue;
+        }
+        // The player made a mistake, not the game.
+        if let Some(why) = report["runtime_error"].as_str().filter(|why| why.contains("--input step")) {
+            return Err(format!("this run did not start, its input is wrong: {}", cut(why, 300)));
         }
         return Ok(Film { text: table(report, names, &moments), pictures: played.images });
     }

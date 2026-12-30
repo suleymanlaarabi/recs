@@ -265,7 +265,9 @@ impl Project {
     /// What the agent does now.
     fn progress(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
-        let tokens = self.usage.input + self.usage.output;
+        let k = |tokens: u64| format!("{}k", tokens.div_ceil(1000));
+        let tokens = (self.usage.input > 0).then(|| lang.t("context {}, {} new, {} written", "contexte {}, {} neufs, {} écrits")
+            .replacen("{}", &k(self.context), 1).replacen("{}", &k(self.usage.input - self.usage.cached), 1).replacen("{}", &k(self.usage.output), 1));
         let retry = self.patience();
         let status = match retry {
             None => self.status.clone(),
@@ -273,7 +275,7 @@ impl Project {
             Some(left) => format!("{} {left} s", lang.t("OpenAI does not answer, next try in", "OpenAI ne répond pas, nouvel essai dans")),
         };
         let color = if retry.is_some() { cx.theme().yellow } else { cx.theme().blue };
-        let facts = self.since.as_ref().map(|(start, _)| super::steps::time(start.elapsed())).into_iter().chain((tokens > 0).then(|| format!("{}k tokens", tokens.div_ceil(1000))));
+        let facts = self.since.as_ref().map(|(start, _)| super::steps::time(start.elapsed())).into_iter().chain(tokens);
         let facts = facts.collect::<Vec<_>>().join(" · ");
         let titles = self.planning.as_ref().map(|planning| planning.titles()).unwrap_or_default();
         let words = std::iter::once(&status).chain(&titles).cloned().collect::<Vec<_>>().join(", ");

@@ -110,13 +110,22 @@ pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: 
     Ok(Played { report, images })
 }
 
+/// An input as `recs` reads it: ticks start at 1, a model often says 0.
+pub fn steps(input: &str) -> String {
+    let step = |step: &str| match step.strip_prefix('0').filter(|rest| rest.starts_with(['-', ':'])) {
+        Some(rest) => format!("1{rest}"),
+        None => step.to_owned(),
+    };
+    input.split_whitespace().map(step).collect::<Vec<_>>().join(" ")
+}
+
 /// A picture of the game after `tick`, played with `input`.
 pub fn look(sandbox: &Sandbox, root: &Path, tick: u64, input: &str, stop: &AtomicBool) -> Result<(String, Option<Vec<u8>>), String> {
     let folder = Folder::new()?;
     let entry = root.join(crate::world::ENTRY);
     let ticks = tick.clamp(1, 4000).to_string();
     // A key without ticks is held from the start.
-    let input: Vec<_> = input.split_whitespace().map(|step| if step.contains(':') { step.into() } else { format!("1-{ticks}:{step}") }).collect();
+    let input: Vec<_> = steps(input).split_whitespace().map(|step| if step.contains(':') { step.into() } else { format!("1-{ticks}:{step}") }).collect();
     let input = input.join(" ");
     let mut args = vec!["run", text(&entry)?, "-O1", "--ticks", &ticks, "--tick-period", "16ms", "--screenshot", "/out/look.png"];
     if !input.is_empty() {
@@ -126,7 +135,10 @@ pub fn look(sandbox: &Sandbox, root: &Path, tick: u64, input: &str, stop: &Atomi
     let image = std::fs::read(folder.0.join("look.png")).ok().map(|bytes| shrink(&bytes, WIDTH)).transpose()?;
     Ok(match (output.ok, image) {
         (true, Some(image)) => (format!("the game after tick {ticks}"), Some(image)),
-        _ => (format!("the game stopped:\n{}", cut(output.stderr.trim(), 900)), None),
+        _ => {
+            let why: Vec<_> = output.stderr.lines().filter(|line| !line.starts_with("ALSA lib")).collect();
+            (format!("the game stopped:\n{}", cut(why.join("\n").trim(), 900)), None)
+        }
     })
 }
 

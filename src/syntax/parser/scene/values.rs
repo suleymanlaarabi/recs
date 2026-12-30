@@ -252,12 +252,16 @@ impl<T: TokenStream> Parser<'_, T> {
                             Some((property_distance(text.as_bytes(), name.as_bytes()), name))
                         })
                         .min();
-                    if let Some((_, name)) = nearest {
-                        self.diagnostics.push(Diagnostic::new(
-                            "E209",
-                            key.span,
-                            format!("unknown property `{text}`, did you mean `{name}`?"),
-                        ));
+                    if let Some((distance, name)) = nearest {
+                        let light = ["emissive", "emission", "glow"].contains(&text);
+                        let message = if light {
+                            format!("unknown property `{text}`, did you mean the component `Bloom: {{#ffd080, 1}}`?")
+                        } else if distance <= (name.len().max(text.len()) / 2).max(1) {
+                            format!("unknown property `{text}`, did you mean `{name}`?")
+                        } else {
+                            format!("unknown property `{text}`")
+                        };
+                        self.diagnostics.push(Diagnostic::new("E209", key.span, message));
                     }
                 }
                 result.push(entry);

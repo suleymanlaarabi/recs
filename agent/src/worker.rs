@@ -19,6 +19,11 @@ use std::sync::atomic::AtomicBool;
 
 const CALLS: usize = 60;
 const STILL: usize = 10;
+/// A conversation goes on with the next task under this size. Beyond, sending
+/// it again costs more than a new pack.
+const RENEW: usize = 60_000;
+/// A module that is long to read. New features go elsewhere.
+const LONG: usize = 12 << 10;
 /// Pages that every task has.
 const ALWAYS: [&str; 3] = ["kit", "arcade", "scenarios"];
 
@@ -30,6 +35,17 @@ pub fn instructions() -> &'static str {
         let mut out = [include_str!("prompt/worker.md"), include_str!("prompt/architecture.md"), include_str!("prompt/language.md")].join("\n");
         for name in ALWAYS {
             out += crate::cards::find(name).map_or("", |card| card.text);
+        }
+        out += "\n# Names of the libraries\n\n";
+        for (name, bytes) in crate::files::LIBRARIES {
+            let Some((folder, file)) = name.split_once('/').filter(|(folder, file)| ["kit", "arcade"].contains(folder) && file.ends_with(".ecs")) else { continue };
+            let text = String::from_utf8_lossy(bytes);
+            let items = crate::items::scan(&text).unwrap_or_default();
+            let shown = |item: &&crate::items::Item| !item.private && !item.name.contains(['#', ' ']) && (item.kind.is_type() || matches!(item.kind, Kind::Prefab | Kind::Function | Kind::Event | Kind::Relation | Kind::Tag));
+            let heads: Vec<_> = items.iter().filter(shown).map(|item| squeeze(&text[item.head.clone()]).trim_end_matches([';', ' ', '{']).to_owned()).filter(|head| !head.starts_with("const fn")).collect();
+            if !heads.is_empty() {
+                out += &format!("{folder}, {}: {}\n", file.trim_end_matches(".ecs"), heads.join("; "));
+            }
         }
         out += "\n# The module that every game starts with\n";
         for (name, text) in crate::files::TEMPLATES {
@@ -67,7 +83,7 @@ pub fn tools() -> &'static [Value] {
             tool("map", "Interface of the game, or of one module", json!({"module": maybe("a module, or null for the game")})),
             tool("view", "Source of declarations and signatures of what they use. Also shows engine names", json!({"names": names("module.name, or an engine name")})),
             tool("uses", "Who reads, writes, emits, handles, spawns or orders a name", json!({"name": text("module.name, or an engine component")})),
-            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also see the game, as the tool look does", json!({"operations": operation, "look": {
+            tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also see the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the whole task: the summary, as for finish. Forge checks everything and ends the task. Else null"), "look": {
                 "type": ["object", "null"], "additionalProperties": false, "required": ["tick", "input"], "properties": {"tick": {"type": "integer"}, "input": {"type": "string"}}}})),
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
             tool("look", "See the game after a tick of 16 ms, played with an input", json!({"tick": {"type": "integer"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
@@ -178,6 +194,14 @@ pub trait Referee {
     fn finish(&mut self, model: &mut dyn Model, task: &Task) -> Verdict;
 }
 
+/// A conversation that can go on with the next task.
+pub struct Talk {
+    input: Vec<Value>,
+    size: usize,
+    /// The game as the model left it.
+    files: BTreeMap<String, Vec<u8>>,
+}
+
 pub struct Attempt<'a> {
     pub sandbox: &'a Sandbox,
     pub draft: &'a Draft,
@@ -199,6 +223,8 @@ struct Loop {
     calls: usize,
     /// Calls since the last progress.
     still: usize,
+    /// Answers without any action.
+    silent: usize,
     passing: BTreeMap<String, usize>,
     /// The most scenarios that passed together.
     best: usize,
@@ -209,6 +235,8 @@ struct Loop {
     world: World,
     hash: String,
     refused: Vec<String>,
+    /// Pages of documentation that the model has.
+    pages: BTreeSet<&'static str>,
     /// About the current action.
     sight: Sight,
 }
@@ -303,18 +331,75 @@ impl Attempt<'_> {
         out
     }
 
-    pub fn run(&mut self, model: &mut dyn Model, report: &str, referee: &mut dyn Referee) -> End {
+    /// The next task for a model that wrote the game until now: only what it does not know.
+    fn next(&self, talk: &Talk, world: &World) -> String {
+        let known = Value::from(talk.input.clone()).to_string();
+        let seen = |text: &str| known.contains(json!(text).to_string().trim_matches('"'));
+        let modules: Vec<_> = self.task.scope().into_iter().collect();
+        let mut out = format!("# Next task\n\nThe last one is accepted. The game is as you left it, and what only its module uses is now `private`.\n\n{}\n\nModules to change: {}\n", self.task.goal, modules.join(", "));
+        if !self.task.new_modules.is_empty() {
+            out += &format!("New modules: {}\n", self.task.new_modules.join(", "));
+        }
+        let mut code = String::new();
+        for (index, module) in world.own() {
+            let bare = |text: &str| text.replace("private ", "");
+            let old = talk.files.get(&format!("{}.ecs", module.name)).map(|bytes| bare(&String::from_utf8_lossy(bytes))).unwrap_or_default();
+            if bare(&module.text) != old {
+                for id in module.items.clone() {
+                    if !old.contains(&bare(&module.text[world.decls[id].item.span.clone()])) {
+                        code += &format!("The user changed this:\n{}\n", context::source(world, id));
+                    }
+                }
+            } else if modules.contains(&module.name) {
+                // Of the starting game, or from before this conversation.
+                let new = module.items.clone().filter(|&id| world.decls[id].item.kind != Kind::Import && !seen(module.text[world.decls[id].item.head.clone()].trim().trim_start_matches("private "))).count();
+                if new * 2 > module.items.len() {
+                    code += &context::module_source(world, index);
+                }
+            }
+            if module.text.len() > LONG {
+                out += &format!("`{}` is long: write new features in other modules.\n", module.name);
+            }
+        }
+        out += &format!("\n{}", context::limit(code, 5_000, "view"));
+        let mut cards: Vec<_> = self.task.cards.iter().filter_map(|name| crate::cards::find(name)).collect();
+        cards.extend(crate::cards::choose(&self.task.goal.to_lowercase()));
+        let mut given = BTreeSet::new();
+        for card in cards {
+            if given.len() < 4 && !ALWAYS.contains(&card.name) && !seen(card.text.trim()) && given.insert(card.name) {
+                out += &format!("\n{}", card.text);
+            }
+        }
+        out
+    }
+
+    pub fn run(&mut self, model: &mut dyn Model, report: &str, talk: &mut Option<Talk>, referee: &mut dyn Referee) -> End {
         let world = World::load(&self.draft.root);
-        let map = context::map(&world, &self.task.scope(), context::MAP);
-        let mut input = vec![user(&format!("# The game\n\n{map}")), user(&self.pack(report))];
-        let fixed = estimate(instructions()) + estimate(&Value::from(tools().to_vec()).to_string());
-        let mut size = fixed + input.iter().map(|item| estimate(&item.to_string())).sum::<usize>();
+        let (mut input, mut size, most);
+        match talk.take().filter(|talk| report.is_empty() && talk.size < RENEW) {
+            Some(old) => {
+                let next = user(&self.next(&old, &world));
+                most = old.size + TOTAL;
+                size = old.size + estimate(&next.to_string());
+                input = old.input;
+                input.push(next);
+            }
+            None => {
+                let map = context::map(&world, &self.task.scope(), context::MAP);
+                input = vec![user(&format!("# The game\n\n{map}")), user(&self.pack(report))];
+                let fixed = estimate(instructions()) + estimate(&Value::from(tools().to_vec()).to_string());
+                size = fixed + input.iter().map(|item| estimate(&item.to_string())).sum::<usize>();
+                most = TOTAL;
+            }
+        }
         let mut state = Loop {
-            calls: 0, still: 0, passing: BTreeMap::new(), best: 0, errors: world.errors.len(), repeated: (String::new(), 0),
-            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), sight: Sight::default(),
+            calls: 0, still: 0, silent: 0, passing: BTreeMap::new(), best: 0, errors: world.errors.len(), repeated: (String::new(), 0),
+            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), pages: BTreeSet::new(), sight: Sight::default(),
         };
+        let known = Value::from(input.clone()).to_string();
+        state.pages.extend(crate::cards::all().iter().filter(|card| known.contains(json!(card.text.trim()).to_string().trim_matches('"'))).map(|card| card.name));
         loop {
-            if size >= TOTAL || state.calls >= CALLS {
+            if size >= most || state.calls >= CALLS {
                 return End::Again(self.report(&state, "the attempt was too long"));
             }
             let request = Request { instructions: instructions(), input: &input, tools: tools(), effort: self.effort, schema: None };
@@ -337,11 +422,27 @@ impl Attempt<'_> {
             input.extend(answer.items);
             if calls.is_empty() {
                 state.calls += 1;
-                input.push(user("Use the tools. Call finish when the task is done."));
-                size += 20;
-                continue;
+                state.silent += 1;
+                if state.silent == 1 {
+                    input.push(user("Use the tools. When a part cannot be done in the game, do the rest and call finish: its summary says what is left."));
+                    size += 40;
+                    continue;
+                }
+                // It will not do more: the gate decides with the game as it is.
+                let said = input.iter().rev().find_map(|item| item["content"][0]["text"].as_str().filter(|_| item["role"] == "assistant")).unwrap_or("");
+                let said = cut(&squeeze(said), 300).to_owned();
+                return match referee.finish(model, self.task) {
+                    Verdict::Accepted { images, warnings } => End::Done(said, images, warnings),
+                    Verdict::Stop(failure) => End::Stop(failure),
+                    Verdict::Refused(why) => End::Again(self.report(&state, &format!("it stopped without finishing: {why}"))),
+                };
             }
+            let mut accepted = None;
             for call in calls {
+                if accepted.is_some() {
+                    input.push(json!({"type": "function_call_output", "call_id": call.id, "output": "not run: the task was already accepted"}));
+                    continue;
+                }
                 state.calls += 1;
                 let arguments = call.arguments.clone().unwrap_or(Value::Null);
                 (self.show)(&call.name, &arguments);
@@ -362,7 +463,11 @@ impl Attempt<'_> {
                     _ if call.name == "finish" => {
                         let summary = squeeze(arguments["summary"].as_str().unwrap_or(""));
                         match referee.finish(model, self.task) {
-                            Verdict::Accepted { images, warnings } => return End::Done(summary, images, warnings),
+                            Verdict::Accepted { images, warnings } => {
+                                accepted = Some((summary, images, warnings));
+                                input.push(json!({"type": "function_call_output", "call_id": call.id, "output": "accepted"}));
+                                continue;
+                            }
                             Verdict::Stop(failure) => return End::Stop(failure),
                             Verdict::Refused(why) => {
                                 state.sight.fault = Some(Fault::Refused);
@@ -380,16 +485,34 @@ impl Attempt<'_> {
                     },
                 }
                 (self.note)(json!({"answer": cut(&text, 1200), "seconds": start.elapsed().as_secs_f32()}));
+                let good = state.sight.fault.is_none();
                 (self.shown)(Sight { text: text.clone(), image: image.clone(), ..std::mem::take(&mut state.sight) });
                 if call.name != "edit" {
                     state.seen.insert(key, text.clone());
                 }
                 size += estimate(&text) + if image.is_some() { 800 } else { 0 };
+                // The edit that says it completes the task needs no other answer.
+                let summary = squeeze(arguments["done"].as_str().unwrap_or(""));
+                let mut text = text;
+                if call.name == "edit" && !summary.is_empty() && good {
+                    match referee.finish(model, self.task) {
+                        Verdict::Accepted { images, warnings } => {
+                            accepted = Some((summary, images, warnings));
+                            text += "\naccepted";
+                        }
+                        Verdict::Stop(failure) => return End::Stop(failure),
+                        Verdict::Refused(why) => text += &format!("\nnot done yet: {why}"),
+                    }
+                }
                 let output = match image {
                     None => json!(text),
                     Some(png) => json!([{"type": "input_text", "text": text}, picture(&png)]),
                 };
                 input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
+            }
+            if let Some((summary, images, warnings)) = accepted {
+                *talk = Some(Talk { input, size, files: self.draft.files().unwrap_or_default() });
+                return End::Done(summary, images, warnings);
             }
             if state.repeated.1 >= 3 {
                 let why = format!("three edits left the same error: {}", state.repeated.0);
@@ -554,12 +677,17 @@ impl Attempt<'_> {
             self.repeat(state, &text);
             state.sight.fault = Some(Fault::Build);
             out += &format!("the draft is kept, send only the wrong declarations again:\n{text}");
+            // The page about what went wrong, once, before the model asks for it.
+            let page = crate::cards::choose(&text).into_iter().find(|card| !ALWAYS.contains(&card.name));
+            if let Some(page) = page.filter(|page| state.pages.insert(page.name)) {
+                out += &format!("\n{}", page.text);
+            }
         }
         state.errors = world.errors.len();
         state.world = world;
         state.hash = self.draft.hash();
         state.seen.clear();
-        Ok(context::limit(out, 1_000, "view"))
+        Ok(context::limit(out, 1_900, "view"))
     }
 
     /// Write or delete a scenario of this task.

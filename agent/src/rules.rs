@@ -13,7 +13,6 @@ pub struct Violation {
     pub text: String,
 }
 
-const MODULE: usize = 12 << 10;
 const BODY: usize = 60;
 
 fn hud(module: &str) -> bool {
@@ -35,12 +34,6 @@ pub fn violations(world: &World) -> Vec<Violation> {
     };
     for (_, module) in world.own() {
         let name = &*module.name;
-        if module.text.len() > MODULE {
-            add(
-                format!("R1 {name}"),
-                format!("`{name}` is {} bytes and a module holds at most {MODULE}: move one feature to its own module", module.text.len()),
-            );
-        }
         for id in module.items.clone() {
             let decl = &world.decls[id];
             let item = &decl.item;

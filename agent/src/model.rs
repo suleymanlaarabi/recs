@@ -162,6 +162,8 @@ pub enum Live {
     Text(String),
     /// The service does not answer. The next try comes after this delay.
     Wait(Duration),
+    /// What the answer that just ended used.
+    Cost(Usage),
 }
 
 /// Who hears an answer while it arrives.
@@ -333,13 +335,17 @@ impl Client {
     }
 
     fn body(&self, request: &Request) -> Value {
+        // The service never caches its field `instructions`. As a first message the
+        // same text is cached, and every conversation shares it.
+        let first = json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": request.instructions}]});
+        let input: Vec<_> = std::iter::once(&first).chain(request.input).collect();
         let mut body = json!({
             "model": self.model,
             "store": false,
             "stream": true,
             "include": ["reasoning.encrypted_content"],
-            "instructions": request.instructions,
-            "input": request.input,
+            "instructions": "Follow the first message.",
+            "input": input,
         });
         if self.keyed {
             // Requests with the same key and session go to the same cache.
@@ -444,6 +450,7 @@ impl Client {
                         output: usage["output_tokens"].as_u64().unwrap_or(0),
                         reasoning: usage["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
                     };
+                    (self.ear)(Live::Cost(out.usage));
                     return Ok(out);
                 }
                 "response.incomplete" => return Err(Trouble::Stop(Failure::TooLong)),

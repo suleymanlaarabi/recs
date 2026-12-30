@@ -7,7 +7,7 @@ use crate::plan::{Plan, Planner, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
 use crate::trace;
-use crate::worker::{Attempt, End, Referee, Sight};
+use crate::worker::{Attempt, End, Referee, Sight, Talk};
 use crate::world::World;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -102,6 +102,7 @@ impl Event {
             Self::Live(Live::Thought(text)) => json!({"event": "thought", "text": text}),
             Self::Live(Live::Text(text)) => json!({"event": "text", "text": text}),
             Self::Live(Live::Wait(delay)) => json!({"event": "wait", "seconds": delay.as_secs()}),
+            Self::Live(Live::Cost(usage)) => json!({"event": "cost", "input": usage.input, "cached": usage.cached, "output": usage.output}),
             Self::Usage(usage) => json!({"event": "usage", "input": usage.input, "cached": usage.cached, "output": usage.output}),
             Self::Accepted { id, index, summary, warnings, .. } => json!({"event": "accepted", "id": id, "index": index, "summary": summary, "warnings": warnings}),
             Self::Failed { works, fails, proposals } => json!({"event": "failed", "works": works, "fails": fails, "proposals": proposals}),
@@ -513,6 +514,7 @@ impl Desk {
     }
 
     fn work(&mut self, model: &mut dyn Model, mut work: Work, mut resumed: Option<Draft>) -> Result<(), Failure> {
+        let mut talk = None;
         loop {
             if work.index == work.plan.tasks.len() {
                 // A game made in several tasks is judged once as a whole.
@@ -549,7 +551,7 @@ impl Desk {
                 None => self.start()?,
             };
             let mut task = work.plan.tasks[work.index].clone();
-            match self.attempts(model, &mut draft, &mut task, &work) {
+            match self.attempts(model, &mut draft, &mut task, &work, &mut talk) {
                 Outcome::Done => {
                     let _ = draft.close();
                     work.index += 1;
@@ -611,7 +613,7 @@ impl Desk {
         self.out.event(Event::Failed { works, fails, proposals });
     }
 
-    fn attempts(&mut self, model: &mut dyn Model, draft: &mut Draft, task: &mut Task, work: &Work) -> Outcome {
+    fn attempts(&mut self, model: &mut dyn Model, draft: &mut Draft, task: &mut Task, work: &Work, talk: &mut Option<Talk>) -> Outcome {
         let allowed = rules::keys(&World::load(&self.game));
         let mut report = String::new();
         let mut number = 0;
@@ -646,7 +648,7 @@ impl Desk {
                     }
                 },
             };
-            let end = attempt.run(model, &report, &mut judge);
+            let end = attempt.run(model, &report, talk, &mut judge);
             let (used, conflict) = (judge.usage, judge.conflict.take());
             self.usage += used;
             let usage = self.usage;

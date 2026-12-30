@@ -174,7 +174,7 @@ fn an_answer_is_heard_before_its_end() {
     let delay = Duration::from_millis(1);
     client.delays = vec![delay];
     ask(&mut client).unwrap();
-    assert_eq!(*heard.lock().unwrap(), [Live::Wait(delay), Live::Thought("why".into()), Live::Text("{".into())]);
+    assert_eq!(*heard.lock().unwrap(), [Live::Wait(delay), Live::Thought("why".into()), Live::Text("{".into()), Live::Cost(forge::model::Usage { input: 100, cached: 60, output: 7, reasoning: 0 })]);
     // An account without summaries works too.
     ask(&mut client).unwrap();
     let bodies: Vec<Value> = log.lock().unwrap().iter().skip(3).map(|(_, body)| serde_json::from_str(body).unwrap()).collect();

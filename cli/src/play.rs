@@ -151,6 +151,8 @@ fn run(path: &Path, scenario: &Scenario, options: &Options) -> Result<Value, Fai
     let failed = |output: &Output| {
         (!output.status.success()).then(|| {
             let text = String::from_utf8_lossy(&output.stderr);
+            // The noise of a machine without a sound card hides the reason.
+            let text = text.lines().filter(|line| !line.starts_with("ALSA lib")).collect::<Vec<_>>().join("\n");
             let text = text.trim();
             if text.is_empty() { format!("the game stopped with {}", output.status) } else { text.into() }
         })

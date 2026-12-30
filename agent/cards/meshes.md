@@ -15,7 +15,7 @@ mesh Sign { Extrude { outline: [{0, 0}, {1, 0}, {1.2, 0.2}, {1, 0.4}, {0, 0.4}] 
 street : Spatial { Lamp(arms: 4) {} Sign { position: {0.1, 0.6, 0.1} } }
 ```
 
-- `Lathe`: radius, height, turned around Y. `Extrude`: outline in XY, centred on Z. `Sweep`: a tube along a path. `Cube` takes `bevel`.
+- `Lathe`: radius, height, turned around Y. `facets: 8` is the number of sides of a round part. `Extrude`: outline in XY, centred on Z. `Sweep`: a tube along a path. `Cube` takes `bevel`.
 - Parts overlap by 1 cm to join. Two colors never share a plane.
 - Look at it with the tool `mesh`. Limits: 4,096 triangles and 1,024 parts. Variants by color are free, by parameter they are new meshes.
 - A moving part is another mesh, in a prefab with the fixed one.

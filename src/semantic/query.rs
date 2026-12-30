@@ -169,7 +169,7 @@ impl Checker<'_, '_> {
                     };
                     let kind = self.ast.declaration(id).kind;
                     if term.binding.is_some() && matches!(kind, Decl::Tag { .. }) {
-                        self.error("E314", term.span, "a tag has no data binding");
+                        self.error("E314", term.span, "a tag has no data binding: write the tag alone, without a name before it");
                     }
                     (
                         Match::Component(id),
