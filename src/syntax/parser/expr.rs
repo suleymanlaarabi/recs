@@ -1,3 +1,4 @@
+//! Expressions, by precedence.
 use super::*;
 
 #[derive(Clone, Copy)]

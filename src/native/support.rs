@@ -1,3 +1,4 @@
+//! Rejects valid programs that native code does not support yet.
 use crate::ir::{AccessRoot, DeclarationKind as Decl, Hir, Operation};
 use crate::source::{Diagnostic, Diagnostics};
 use crate::syntax::ast::DeclId;

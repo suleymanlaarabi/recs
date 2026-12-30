@@ -1,3 +1,5 @@
+//! The RECS compiler: source to AST, AST to typed HIR, HIR to native code.
+//! `docs/architecture.md` follows a program through these stages.
 mod geometry;
 mod hash;
 pub mod source;

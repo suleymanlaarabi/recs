@@ -1,3 +1,4 @@
+//! From text to AST.
 pub mod ast;
 pub(crate) mod engine;
 mod lexer;

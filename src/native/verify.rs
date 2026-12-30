@@ -1,3 +1,4 @@
+//! Checks the low-level IR. Only a `Verified` module can be emitted.
 mod sequence;
 use sequence::{Event, Sequence};
 

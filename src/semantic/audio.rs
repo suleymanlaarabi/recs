@@ -1,3 +1,4 @@
+//! Loads sound files and turns them into WAV data.
 use std::{ops::Range, path::Path};
 
 #[derive(Debug)]

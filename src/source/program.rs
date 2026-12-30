@@ -1,3 +1,4 @@
+//! A program and its imported files, linked as one source.
 use super::{
     Diagnostic, FileId, ImportResolver, MAX_SOURCE_BYTES, Source, SourceFile, Span,
     render_diagnostics,

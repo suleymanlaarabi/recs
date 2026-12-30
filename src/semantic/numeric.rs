@@ -1,3 +1,4 @@
+//! Constant arithmetic, with the results of the target.
 use super::*;
 
 pub(super) fn number_type(number: Number, expected: Option<Type>) -> Type {

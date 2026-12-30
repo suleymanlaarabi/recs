@@ -1,3 +1,5 @@
+//! The parser. It also expands scenes and the syntax that becomes ordinary
+//! declarations.
 mod decl;
 mod expr;
 mod guide;

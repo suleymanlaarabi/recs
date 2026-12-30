@@ -1,3 +1,4 @@
+// Linkage of the runtime functions, and checks of the target.
 #ifndef RECS_API
 #define RECS_API static
 #endif

@@ -1,3 +1,4 @@
+// Rows whose observed fields changed.
 typedef struct { uint64_t entity, target; } recs_row_notice;
 typedef struct {
     recs_row_notice *items;

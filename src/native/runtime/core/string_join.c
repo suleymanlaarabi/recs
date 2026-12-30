@@ -1,3 +1,4 @@
+// Joins the pieces of an interpolated string.
 RECS_API recs_string recs_join(const recs_piece *pieces, size_t count, const char *location)
 {
     size_t length = 0;

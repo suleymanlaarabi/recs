@@ -1,3 +1,4 @@
+//! LLVM types and constants of the types of the language.
 use super::*;
 
 impl Object {

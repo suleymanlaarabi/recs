@@ -1,3 +1,4 @@
+// Composition of poses. The unit that includes it defines `eng_error`.
 static bool eng_finite_vec(eng_vec v)
 {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);

@@ -1,3 +1,4 @@
+//! Runs a built program and passes signals to it.
 use super::Stage;
 
 use super::{Artifact, BuildError, Runtime, Unit};

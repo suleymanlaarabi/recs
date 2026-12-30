@@ -1,3 +1,4 @@
+//! The `recs-lsp` command.
 fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("recs-lsp {}", env!("CARGO_PKG_VERSION"));

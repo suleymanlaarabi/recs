@@ -1,3 +1,4 @@
+//! Constant expressions of scene instances.
 use super::*;
 
 pub(super) struct Expressions<'a> {

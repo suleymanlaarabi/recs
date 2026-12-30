@@ -1,3 +1,4 @@
+//! Checks the facts of the analysis: calls, loans, accesses and effects.
 use super::*;
 use crate::syntax::ast::PassMode;
 

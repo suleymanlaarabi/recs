@@ -1,3 +1,4 @@
+//! Persistent values, expanded to ordinary declarations.
 use super::*;
 
 mod instances;

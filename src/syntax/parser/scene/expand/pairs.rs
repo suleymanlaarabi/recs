@@ -1,3 +1,4 @@
+//! Events observed on pairs of entities, one dispatcher per source event.
 use super::*;
 
 // One inline dispatcher per source event. Each distinct component signature

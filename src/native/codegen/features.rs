@@ -1,3 +1,4 @@
+//! The optional libraries that a program uses, from its engine components.
 use crate::ir::Engine;
 use crate::native::{commands::Action, low::Module};
 

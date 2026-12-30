@@ -1,3 +1,4 @@
+//! A private temporary folder, removed when dropped.
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;

@@ -1,3 +1,4 @@
+//! Checks the control flow of bodies and the scope of locals.
 use super::values::{by_value, readable, writable};
 use super::*;
 use crate::syntax::ast::Assign;

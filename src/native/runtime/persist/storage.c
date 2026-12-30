@@ -1,3 +1,4 @@
+// Unit of the saved values: slots, pages and the writer thread.
 #define _GNU_SOURCE
 #include "toml.h"
 #include <ctype.h>

@@ -1,3 +1,4 @@
+//! Names of the symbols that hold columns and entities, and runs of meshes.
 use crate::syntax::ast::DeclId;
 pub(super) fn column(table: usize, component: DeclId) -> String {
     format!("w{table}_c{}", component.index())

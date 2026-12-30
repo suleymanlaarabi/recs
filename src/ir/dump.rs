@@ -1,3 +1,4 @@
+//! Prints the HIR as text.
 use std::io::{self, Write};
 
 use super::*;

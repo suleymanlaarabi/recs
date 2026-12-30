@@ -1,3 +1,4 @@
+//! Compiles the C++ bridge to LLVM.
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {

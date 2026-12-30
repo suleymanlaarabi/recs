@@ -1,3 +1,4 @@
+//! The scheduled work of a program: stages, publications and their consumers.
 mod routes;
 
 use crate::ir::{Analysis, Boundary, Effect, EffectKind, Hir, Phase, Site, SlotId, SlotKind};

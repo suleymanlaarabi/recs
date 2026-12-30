@@ -1,3 +1,4 @@
+//! Properties of the interface in scenes.
 use super::*;
 
 impl<T: TokenStream> Parser<'_, T> {

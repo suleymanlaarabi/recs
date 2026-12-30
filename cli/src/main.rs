@@ -1,3 +1,4 @@
+//! The `recs` command: reads arguments, then checks, builds or runs a program.
 mod persist_cli;
 mod play;
 mod surfaces;

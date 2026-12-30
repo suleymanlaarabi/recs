@@ -1,3 +1,4 @@
+// Sound playback on an SDL stream.
 #include "audio.h"
 #include <SDL3/SDL.h>
 #include <stdatomic.h>

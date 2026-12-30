@@ -1,3 +1,4 @@
+//! `animate` tracks, sequences and easing.
 use super::*;
 
 pub(super) struct Target {

@@ -1,3 +1,4 @@
+// Growing queues of events.
 typedef struct {
     void **items;
     size_t head, count, capacity;

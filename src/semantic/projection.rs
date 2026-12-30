@@ -1,3 +1,4 @@
+//! Virtual components, computed from a query.
 use super::*;
 
 impl Checker<'_, '_> {

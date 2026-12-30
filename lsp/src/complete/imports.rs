@@ -1,3 +1,4 @@
+//! Completion of `use` paths and dependency names.
 use std::collections::HashSet;
 use std::path::Path;
 

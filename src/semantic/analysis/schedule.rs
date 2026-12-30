@@ -1,3 +1,4 @@
+//! Order of phases, systems and publications.
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 

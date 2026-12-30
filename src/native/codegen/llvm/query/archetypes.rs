@@ -1,3 +1,4 @@
+//! Scans over tables that can appear at run time.
 use super::super::Gen;
 use super::super::cg::*;
 use crate::native::codegen::bindings::scan_column;

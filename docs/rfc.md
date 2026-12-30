@@ -1,6 +1,6 @@
 # RFC 0001 — RECS Language Specification
 
-RECS is a closed-world ECS language compiled AOT to native code (`source -> typed IR -> ECS analysis & lowering -> native`). Implementation plan: [roadmap.md](roadmap.md).
+RECS is a closed-world ECS language compiled AOT to native code (`source -> typed IR -> ECS analysis & lowering -> native`). The stages of the compiler are in [architecture.md](architecture.md).
 
 ## 1. Modules & Lexical Rules
 

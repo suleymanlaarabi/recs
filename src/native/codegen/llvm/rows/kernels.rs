@@ -1,3 +1,4 @@
+//! Loops over rows that workers share.
 use super::super::Gen;
 use super::super::cg::*;
 use crate::ir::Type;

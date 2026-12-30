@@ -1,3 +1,4 @@
+//! The `forge` command: opens the app or runs one of its tools from a terminal.
 use forge::auth::{Auth, Endpoints, open_browser, state_folder};
 use forge::model::{Client, Failure, Live, Model};
 use forge::session::{Command, Connect, Event, Session};

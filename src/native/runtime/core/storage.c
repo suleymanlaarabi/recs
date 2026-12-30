@@ -1,3 +1,4 @@
+// Growth and copies of columns and buffers.
 RECS_API __attribute__((cold, noreturn)) void recs_storage_error(const char *site)
 {
     recs_fail("N107", site, "world storage capacity exhausted");

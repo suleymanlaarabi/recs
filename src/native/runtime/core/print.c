@@ -1,3 +1,4 @@
+// Standard output.
 RECS_API bool recs_install_print_signals(void)
 {
     struct sigaction action = {.sa_handler = SIG_IGN};

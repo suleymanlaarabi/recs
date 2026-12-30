@@ -1,3 +1,4 @@
+// Text of integers and durations.
 RECS_API recs_piece recs_text_unsigned(char *out, uint64_t value)
 {
     return (recs_piece){out, recs_digits(out, value)};

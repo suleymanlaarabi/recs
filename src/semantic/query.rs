@@ -1,3 +1,4 @@
+//! Query terms, and the names a row binds.
 use super::*;
 
 impl Checker<'_, '_> {

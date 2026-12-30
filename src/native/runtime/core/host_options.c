@@ -1,3 +1,4 @@
+// Command-line options of a program.
 typedef struct {
     uint64_t ticks;
     uint64_t period;

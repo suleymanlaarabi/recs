@@ -1,3 +1,4 @@
+//! State transitions, and the proof that their waves end.
 use super::*;
 
 #[derive(Clone, Copy)]

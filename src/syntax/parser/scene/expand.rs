@@ -1,3 +1,4 @@
+//! Expands scenes and prefabs to entities. Each step has its file in `expand/`.
 use super::values::Bindings;
 use super::*;
 use crate::syntax::{TRANSFORM_PROPERTIES, scene_properties};

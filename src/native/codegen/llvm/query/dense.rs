@@ -1,3 +1,4 @@
+//! Queries whose rows keep a dense index.
 use super::super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::low::DenseQuery;

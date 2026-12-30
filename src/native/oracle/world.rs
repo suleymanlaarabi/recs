@@ -1,3 +1,4 @@
+//! The world of the oracle: entities, components and handles.
 use super::{Address, Binding, Fault, Machine, Result, Root, Value, prepared};
 use crate::ir::{BindingKind, DeclarationKind, Hir, Key, Match, Origin, QueryId, Site, StaticKey};
 use crate::native::world::LAST_GENERATION;

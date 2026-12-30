@@ -1,3 +1,4 @@
+//! Lowers HIR bodies and queries to the low-level IR.
 pub(super) mod buffers;
 pub(super) mod writes;
 use super::commands::Payload;

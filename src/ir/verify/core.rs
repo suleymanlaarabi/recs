@@ -1,3 +1,4 @@
+//! Checks declarations, queries, keys and world entries.
 use super::*;
 use crate::syntax::ast::Filter;
 

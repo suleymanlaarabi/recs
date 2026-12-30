@@ -1,3 +1,4 @@
+//! Checks the engine components of the initial scene.
 use crate::ir::{Constant, Hir, StaticKey};
 use crate::source::{Diagnostic, Diagnostics};
 

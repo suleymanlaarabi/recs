@@ -1,3 +1,4 @@
+//! The `.ecs` files built into the compiler.
 use crate::source::{FileId, Source, Span};
 
 pub(super) const BASE: &str = include_str!("engine.ecs");

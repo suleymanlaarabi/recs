@@ -1,3 +1,4 @@
+//! What each reaction reads, and cycles between derivations.
 use super::borrow::{Overlap, identity, overlap};
 use super::*;
 use crate::semantic::graph::strongly_connected;

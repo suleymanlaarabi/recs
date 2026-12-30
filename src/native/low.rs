@@ -1,3 +1,4 @@
+//! The low-level IR: storage, places, blocks and steps. LLVM emission reads only this.
 use crate::ir::{
     Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, QueryId, Site, Type, ValueId,
 };

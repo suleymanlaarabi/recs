@@ -1,3 +1,4 @@
+//! Size and alignment of the types of the target.
 use crate::ir::{ArrayType, DeclarationKind, Hir, Type};
 use crate::syntax::ast::DeclId;
 

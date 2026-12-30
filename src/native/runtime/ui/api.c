@@ -1,3 +1,4 @@
+// What a program can call in the interface.
 typedef struct {
     float value;
     uint8_t unit;

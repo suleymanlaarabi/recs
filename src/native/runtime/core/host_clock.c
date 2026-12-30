@@ -1,3 +1,4 @@
+// Clock, sleep and signals of the host loop.
 RECS_API volatile sig_atomic_t recs_stop;
 
 static void recs_request_stop(int signal_number)

@@ -1,3 +1,4 @@
+//! Tokens.
 use crate::source::{Diagnostic, Diagnostics, FileId, Source, Span};
 
 use super::ast::Number;

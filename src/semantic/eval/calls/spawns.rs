@@ -1,3 +1,4 @@
+//! Spawns of constant functions, computed at compile time.
 use super::*;
 
 /// Bake straight-line constructors whose inputs can all be prepared without

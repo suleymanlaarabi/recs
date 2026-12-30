@@ -1,3 +1,4 @@
+//! Color swatches of `#rrggbb` literals.
 use lsp_types::{Color, ColorInformation, ColorPresentation, Range, TextEdit};
 use recs::source::{FileId, Source};
 use recs::syntax::{TokenKind, tokens};

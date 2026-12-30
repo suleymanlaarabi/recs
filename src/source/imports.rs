@@ -1,3 +1,4 @@
+//! Resolves `use`: relative files and the dependencies of `recs.toml`.
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;

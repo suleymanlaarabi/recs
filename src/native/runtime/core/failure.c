@@ -1,3 +1,4 @@
+// Stops the program with an error code and a location.
 RECS_API __attribute__((cold, noreturn)) void recs_fail(
     const char *code, const char *location, const char *message)
 {

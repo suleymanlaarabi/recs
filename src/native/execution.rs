@@ -1,3 +1,4 @@
+//! Chooses how work runs: parallel row kernels and dispatch by state.
 pub(super) mod effects;
 pub(super) mod row_kernels;
 pub(super) mod state_dispatch;

@@ -1,3 +1,4 @@
+//! Values of scene properties: colors, substitution and shorthand forms.
 use super::*;
 
 pub(super) type Bindings = HashMap<Symbol, ExprId>;

@@ -1,3 +1,4 @@
+// Vectors and rotations. Also used by meshes and spatial sound.
 typedef struct { float x, y, z; } eng_vec;
 typedef struct { float x, y, z, w; } eng_quat;
 typedef struct { eng_vec position; eng_quat rotation; eng_vec scale; } eng_pose;

@@ -1,3 +1,4 @@
+//! Emission of verified modules, then linking and running of the result.
 mod bindings;
 mod data;
 mod features;

@@ -1,3 +1,4 @@
+// Timers of phases and cadences, in a queue by deadline.
 typedef struct {
     uint64_t deadline, period, tick;
     uint32_t steps, rank;

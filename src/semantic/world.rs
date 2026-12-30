@@ -1,3 +1,4 @@
+//! World commands, component entries and the initial world.
 use super::*;
 
 impl Checker<'_, '_> {

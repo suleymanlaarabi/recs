@@ -1,3 +1,4 @@
+//! Checks schedules and the routes of publications.
 use super::*;
 
 impl Verify<'_, '_> {

@@ -2,6 +2,8 @@
 
 RECS is an ECS language. The compiler is written in Rust and compiles a closed-world program to LLVM IR, then to a native ELF executable with LLVM and LLD.
 
+Start with the [architecture](docs/architecture.md): it follows a program through the compiler and lists the files to change for each kind of addition.
+
 | Path | Contents |
 | --- | --- |
 | `src/source/` | Source files, spans, diagnostics, local `use` imports |
@@ -35,6 +37,8 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
   - Judge a change of Forge on several genres. Drop it when it helps only one.
 - When RECS lacks something or has a bug that forces a detour, fix RECS (compiler, runtime or library). Do not work around it in the scene.
 - A brick of a shared library that runs every tick is measured with 1,000 and 10,000 entities before it stays.
+- A module holds one subject and starts with a comment that says which. When a file gathers several, or a `match` branch grows long, move the part to a file or a function with a name.
+- Never edit `src/native/runtime/generated/`: run the tool that writes it.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
 - After any scene geometry change, run `recs surfaces <scene>/main.ecs` and fix every overlapping surface you introduced.
 - See a scene without opening a window: `recs run <file> --ticks N --screenshot out.png`, with `--input` to play and `--state` to print components.

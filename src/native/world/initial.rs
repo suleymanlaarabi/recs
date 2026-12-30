@@ -1,3 +1,4 @@
+//! Initial values of the world, by table and column.
 use super::{Column, ColumnUse, WorldUse};
 use crate::ir::{Constant, ConstantId, Hir, Type};
 use crate::native::layout::Layouts;

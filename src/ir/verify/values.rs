@@ -1,3 +1,4 @@
+//! Checks the type, place and operands of every value.
 use super::*;
 use crate::syntax::ast::{Binary, PassMode, Unary};
 

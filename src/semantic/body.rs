@@ -1,3 +1,4 @@
+//! Statements, lowered to flow nodes.
 use super::*;
 
 pub(super) struct Loop {

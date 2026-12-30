@@ -1,3 +1,4 @@
+// Unit of the animated channels.
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

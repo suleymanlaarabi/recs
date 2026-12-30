@@ -1,4 +1,4 @@
-//! Closed-world storage and binding plans. Only used columns reach C emission.
+//! Closed-world storage and binding plans. Only used columns reach emission.
 mod initial;
 mod usage;
 pub(super) use initial::Initial;

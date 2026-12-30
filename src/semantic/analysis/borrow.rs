@@ -1,3 +1,4 @@
+//! Overlap of loans and accesses.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

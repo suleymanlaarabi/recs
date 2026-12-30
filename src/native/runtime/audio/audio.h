@@ -1,3 +1,4 @@
+// Shared by playback and spatial sound.
 #ifndef RECS_AUDIO_H
 #define RECS_AUDIO_H
 

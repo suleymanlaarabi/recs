@@ -1,8 +1,9 @@
+//! The run-time check that each operation needs.
 use super::low::{CastBounds, Guard};
 use crate::ir::{Flow, Hir, Operation, RuntimeCheck, Site, Type};
 use crate::syntax::ast::{Assign, Binary};
 
-/// Bind all dynamic failure edges, including their typed bounds, before C emission.
+/// Bind all dynamic failure edges, including their typed bounds, before emission.
 pub(super) fn for_site(hir: &Hir, site: Site) -> Guard {
     match site {
         Site::Flow(id) => {

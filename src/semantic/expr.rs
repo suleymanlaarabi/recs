@@ -1,3 +1,4 @@
+//! Expressions, lowered to typed values. Each kind has its file in `expr/`.
 use super::numeric::{literal, number_type};
 use super::*;
 

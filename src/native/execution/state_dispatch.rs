@@ -1,3 +1,4 @@
+//! Groups the systems that one state variant enables.
 use crate::ir::SlotKind;
 use crate::native::{ecs::Stage, low::Module, publication::StateTest};
 use crate::syntax::ast::DeclId;

@@ -1,3 +1,4 @@
+// Behavior of the built-in controls.
 static ui_widget_request ui_requested_widget;
 
 ENG_API ui_widget_request ui_widget_current(void) { return ui_requested_widget; }

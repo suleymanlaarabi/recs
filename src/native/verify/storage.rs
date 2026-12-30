@@ -1,3 +1,4 @@
+//! Checks storage and render cells.
 use super::{Result, get, require};
 use crate::ir::{DeclarationKind, Flow, Origin, StaticKey, Type};
 use crate::native::{low::Module, lower, world};

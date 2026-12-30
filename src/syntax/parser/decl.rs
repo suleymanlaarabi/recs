@@ -1,3 +1,4 @@
+//! Declarations.
 use super::*;
 
 #[derive(Clone, Copy)]

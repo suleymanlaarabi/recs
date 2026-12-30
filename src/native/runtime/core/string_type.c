@@ -1,3 +1,4 @@
+// The string value.
 typedef struct {
     const char *data;
     size_t length;

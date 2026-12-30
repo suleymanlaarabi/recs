@@ -1,3 +1,4 @@
+//! Effects, reactions, schedule and borrows of a checked program.
 mod borrow;
 mod effects;
 mod facts;

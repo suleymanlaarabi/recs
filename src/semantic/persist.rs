@@ -1,3 +1,4 @@
+//! Checks what a program saves and plans its fields.
 use crate::ir::{Constant, FieldId, Hir, Type};
 use crate::source::{Diagnostic, Diagnostics, ImportResolver, Source};
 use crate::syntax::ast::{Ast, DeclId, PersistField};

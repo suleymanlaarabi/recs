@@ -1,3 +1,4 @@
+//! Effects of functions, carried to their callers.
 use super::*;
 
 impl Pass<'_> {

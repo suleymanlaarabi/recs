@@ -1,3 +1,4 @@
+//! Blocks, statements and patterns.
 use super::*;
 
 impl<T: TokenStream> Parser<'_, T> {

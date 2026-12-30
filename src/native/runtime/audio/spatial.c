@@ -1,3 +1,4 @@
+// Sounds placed in the world, heard from the listener.
 #include "audio.h"
 #include <math.h>
 #include <stddef.h>

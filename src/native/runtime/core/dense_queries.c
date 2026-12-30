@@ -1,3 +1,4 @@
+// The rows of a query, kept in a dense array.
 typedef struct {
     void *base;
     uint32_t count, capacity;

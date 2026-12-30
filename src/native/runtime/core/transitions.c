@@ -1,3 +1,4 @@
+// Moves of entities between archetypes, resolved once per edge.
 #ifndef RECS_SEED_TABLES
 #define RECS_SEED_TABLES (sizeof(recs_table_image) / sizeof(*recs_table_image))
 #endif

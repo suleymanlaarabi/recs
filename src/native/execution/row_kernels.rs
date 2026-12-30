@@ -1,3 +1,4 @@
+//! Finds the loops over rows whose iterations are independent.
 use crate::ir::{Builtin, FieldId, Type};
 use crate::native::low::{
     Address, BlockId, Exit, Guard, Module, Op, PlaceId, Presence, Scalar, Storage,

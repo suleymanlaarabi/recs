@@ -1,3 +1,4 @@
+//! Dependency graphs: postorder, cycles, record types and constant calls.
 use super::*;
 
 /// Visit dependencies in postorder without using the native stack.

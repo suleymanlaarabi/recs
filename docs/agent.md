@@ -105,7 +105,7 @@ agent/                 crate `forge`: library and binary
 | `recs check --json` | Code, message, file, span, notes, help |
 | `recs play GAME SCENARIO --json` | Section 7. Generated like `--state` in `src/inspect.rs` |
 | `recs run --control FD` | Section 10. Line protocol on an inherited socket |
-| `recs surfaces GAME --json` | Port of `tools/recs-surfaces.py`, which is then removed |
+| `recs surfaces GAME --json` | Overlapping surfaces, visible and hidden: parts, count, position and facing |
 
 ## 4. Account and model
 

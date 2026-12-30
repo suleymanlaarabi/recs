@@ -1,3 +1,4 @@
+// Reports a conflict between loans.
 typedef struct recs_loan_frame {
     const struct recs_loan_frame *caller;
     const char *location;

@@ -1,3 +1,4 @@
+//! Collects the accesses and effects of each body.
 use super::*;
 
 #[derive(Clone, Copy)]

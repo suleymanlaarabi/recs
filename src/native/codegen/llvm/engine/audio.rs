@@ -1,3 +1,4 @@
+//! Sounds: embedded clips, playback and the state of spatial sources.
 use super::super::{Gen, cg::*};
 
 impl Gen<'_> {
