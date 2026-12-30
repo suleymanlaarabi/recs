@@ -118,6 +118,32 @@ impl Checker<'_, '_> {
 
     pub(super) fn collect(&mut self) {
         let ast = self.ast;
+        self.copy_engine_tables();
+        for (id, node) in ast.declarations() {
+            self.declare(id, node);
+        }
+        self.mark_engine_resources();
+        // Variants come first: a field type such as `[T; Enum]` needs their count.
+        self.collect_variants();
+        self.collect_fields();
+        self.collect_parameters();
+        for (id, node) in ast.declarations() {
+            if let Decl::Function {
+                name,
+                operator: Some(op),
+                params,
+                result,
+                ..
+            } = node.kind
+            {
+                self.declare_operator(id, name, op, ast.fields(params), result.is_some());
+            }
+        }
+    }
+
+    /// What scene expansion recorded for the engine.
+    fn copy_engine_tables(&mut self) {
+        let ast = self.ast;
         self.hir.warnings.clone_from(&ast.warnings);
         if let Some(engine) = self.hir.engine.as_mut() {
             engine.curves.clone_from(&ast.curves);
@@ -143,218 +169,233 @@ impl Checker<'_, '_> {
                 engine.resources.insert(surface.component, passes);
             }
         }
-        for (id, node) in ast.declarations() {
-            let kind = declaration_kind(node.kind);
-            self.hir.declaration_info.push(Node {
-                span: node.span,
-                kind,
-            });
-            if let Decl::Function {
-                name,
-                operator: Some(_),
-                ..
-            } = node.kind
-            {
-                // Operators are found by their operand types, never by name.
-                self.hir.declarations[id.index()].name = Some(name.span);
-                continue;
-            }
-            if let Some(name) = decl_name(node.kind) {
-                self.hir.declarations[id.index()].name = Some(name.span);
-                let builtin = ast.spelling(self.source, name.symbol).unwrap();
-                if self.source.text().get(name.span.range()) != Some(builtin) {
-                    let track = ast.tweens.iter().find(|tween| tween.tick == id);
-                    let name = track.map_or(builtin.into(), |tween| {
-                        let path = tween
-                            .path
-                            .iter()
-                            .filter_map(|&s| ast.spelling(self.source, s));
-                        format!("animate {}", path.collect::<Vec<_>>().join("."))
-                    });
-                    self.hir.library_names.insert(id.index(), name.into());
-                }
-                if self.ast.engine.is_some()
-                    && id.index() < self.ast.engine_start
-                    && builtin.starts_with("__engine_")
-                {
-                    self.error("E301", name.span, "name is reserved by the engine");
-                    continue;
-                }
-                if self.ast.engine.is_some() && id.index() >= self.ast.engine_start {
-                    let function = crate::syntax::engine::native_function(builtin);
-                    let work = match builtin {
-                        "__engine_ui_dispatch" => Some(Engine::UI_DISPATCH),
-                        "__engine_ui" => Some(Engine::UI),
-                        "__engine_ui_results_work" => Some(Engine::UI_RESULTS),
-                        "__engine_sync" => Some(Engine::SYNC),
-                        "__engine_topology" => Some(Engine::TOPOLOGY),
-                        "__engine_transforms" => Some(Engine::TRANSFORMS),
-                        "__engine_visibility" => Some(Engine::VISIBILITY),
-                        "__engine_restyle" => Some(Engine::RESTYLE),
-                        "__engine_surfaces" => Some(Engine::SURFACES),
-                        "__engine_meshes" => Some(Engine::MESHES),
-                        "__engine_lights" => Some(Engine::LIGHTS),
-                        "__engine_views" => Some(Engine::VIEWS),
-                        "__engine_events" => Some(Engine::EVENTS),
-                        "__engine_close" => Some(Engine::CLOSE),
-                        "__engine_snapshot_input" => Some(Engine::INPUT),
-                        "__engine_snapshot_size" => Some(Engine::SIZE),
-                        _ => None,
-                    };
-                    let window = builtin == "Window";
-                    let engine = self.hir.engine.as_mut().unwrap();
-                    if window {
-                        engine.window = Some(id);
-                    }
-                    if let Some(function) = function {
-                        engine.functions.insert(id, function);
-                        if let Some(key) = function.strip_prefix("__engine_primary_") {
-                            engine.primary_keys.insert(key, id);
-                        }
-                    }
-                    if let Some(index) = work {
-                        engine.host_work[index] = Some(id);
-                    }
-                    if let Some(index) = Engine::PRIMITIVES
+    }
+
+    fn declare(&mut self, id: DeclId, node: &Node<Decl>) {
+        let ast = self.ast;
+        let kind = declaration_kind(node.kind);
+        self.hir.declaration_info.push(Node {
+            span: node.span,
+            kind,
+        });
+        if let Decl::Function {
+            name,
+            operator: Some(_),
+            ..
+        } = node.kind
+        {
+            // Operators are found by their operand types, never by name.
+            self.hir.declarations[id.index()].name = Some(name.span);
+            return;
+        }
+        if let Some(name) = decl_name(node.kind) {
+            self.hir.declarations[id.index()].name = Some(name.span);
+            let builtin = ast.spelling(self.source, name.symbol).unwrap();
+            if self.source.text().get(name.span.range()) != Some(builtin) {
+                let track = ast.tweens.iter().find(|tween| tween.tick == id);
+                let name = track.map_or(builtin.into(), |tween| {
+                    let path = tween
+                        .path
                         .iter()
-                        .position(|&(_, tag)| tag == builtin)
-                    {
-                        engine.meshes[index] = Some(id);
-                        engine.resources.insert(id, 2);
-                    }
-                    match builtin {
-                        "__color_lerp" => engine.color_math[0] = Some(id),
-                        "__color_scale" => engine.color_math[1] = Some(id),
-                        "__engine_texel" => engine.texel = Some(id),
-                        "Material" => engine.material = Some(id),
-                        "__Shape" => engine.shape = Some(id),
-                        "SpawnParticleBurst" => engine.burst = Some(id),
-                        "PlaySound" => engine.play_sound = Some(id),
-                        "SpatialSound" => engine.spatial_sound = Some(id),
-                        "AudioListener" => engine.audio_listener = Some(id),
-                        "Transform3d" => engine.transform = Some(id),
-                        "Text3d" => engine.text3d = Some(id),
-                        "Visible" => engine.visible = Some(id),
-                        "CameraCanvas" => engine.canvas = Some(id),
-                        "Camera3d" => engine.camera = Some(id),
-                        "View" => engine.view = Some(id),
-                        "DirectionalLight" => engine.light = Some(id),
-                        "PointLight" => engine.point_light = Some(id),
-                        "Water" => engine.water = Some(id),
-                        "ParticleEmitter" => engine.particles = Some(id),
-                        "ParticleVolume" => engine.volume = Some(id),
-                        "ShelterBox" => engine.shelter = Some(id),
-                        "Fog" => engine.fog = Some(id),
-                        "ContactShadow" => engine.contact = Some(id),
-                        "Trail" => engine.trail = Some(id),
-                        "Avatar" => engine.avatar = Some(id),
-                        "MeshData" => engine.mesh_data = Some(id),
-                        "MeshPose" => engine.mesh_pose = Some(id),
-                        "Outline" => engine.outline = Some(id),
-                        "ShapeOf" => engine.shape_of = Some(id),
-                        "SpotLight" => engine.spot_light = Some(id),
-                        "Bloom" => engine.bloom = Some(id),
-                        "NoShadowCast" => engine.no_shadow_cast = Some(id),
-                        "Color" => engine.color = Some(id),
-                        "RenderLayers" => engine.layers = Some(id),
-                        "UiFlex" => engine.ui_flex = Some(id),
-                        "UiPosition" => engine.ui_position = Some(id),
-                        "UiNode" => engine.ui_node = Some(id),
-                        "UiRoot" => engine.ui_root = Some(id),
-                        "UiLength" => engine.ui_length = Some(id),
-                        "UiPaint" => engine.ui_paint = Some(id),
-                        "__engine_pixels" => engine.pixels = Some(id),
-                        "__engine_paint" => engine.paint = Some(id),
-                        "UiLayout" => engine.ui_results[0] = Some(id),
-                        "UiClip" => engine.ui_results[1] = Some(id),
-                        "HoverEnter" => engine.ui_hover_events[0] = Some(id),
-                        "HoverLeave" => engine.ui_hover_events[1] = Some(id),
-                        "UiRowSource" => engine.ui_row_source = Some(id),
-                        "UiScroll" => engine.ui_scroll = Some(id),
-                        "UiControl" => engine.ui_control = Some(id),
-                        "__UiWidget" => engine.ui_widget = Some(id),
-                        "UiText" => engine.ui_text = Some(id),
-                        "UiImage" => engine.ui_image = Some(id),
-                        "UiIcon" => engine.ui_icon = Some(id),
-                        "WindowInput" => engine.window_input = Some(id),
-                        "WindowSize" => engine.window_size = Some(id),
-                        _ => {}
-                    }
-                    let flags = match builtin {
-                        "Window" | "KeepAlive" => 1,
-                        "UiLayout" | "UiClip" => 0,
-                        "__UiLook" | "__UiExplicit" | "__UiWidget" | "__UiTablePort" => {
-                            Engine::UI_DIRTY
-                        }
-                        name if name.starts_with("Ui") => Engine::UI_DIRTY,
-                        "Visible" => Engine::VISIBLE_DIRTY,
-                        "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
-                        "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox"
-                        | "Avatar" | "Animator" | "MeshData" | "MeshPose" | "Outline"
-                        | "ShapeOf" => Engine::SURFACES_DIRTY,
-                        "DirectionalLight" | "PointLight" | "SpotLight" | "Fog"
-                        | "ContactShadow" => 4,
-                        "View" | "CameraDisplay" => 8,
-                        "CameraCanvas" | "Camera3d" => 9,
-                        "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
-                        "Transform3d" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
-                        _ => 0,
-                    };
-                    if flags != 0 {
-                        engine.resources.insert(id, flags);
-                    }
-                }
-                if (self.ast.engine.is_some() && asset(builtin).is_some())
-                    || primitive(builtin).is_some()
-                    || matches!(
-                        builtin,
-                        "min"
-                            | "max"
-                            | "sqrt"
-                            | "sin"
-                            | "cos"
-                            | "atan2"
-                            | "copy"
-                            | "print"
-                            | "println"
-                            | "time"
-                            | "Startup"
-                            | "Update"
-                            | "Shutdown"
-                    )
-                {
-                    self.error("E301", name.span, "name is reserved by the language");
-                } else if let Some(first) = self.find(name)
-                    && let Decl::Function { operator: None, .. } = node.kind
-                    && let Decl::Function { operator: None, .. } = ast.declaration(first).kind
-                {
-                    self.overloads
-                        .entry(name.symbol)
-                        .or_insert_with(|| vec![first])
-                        .push(id);
-                } else if let Some(first) = self.find(name)
-                    && self.ast.engine.is_some()
-                    && first.index() < self.ast.engine_start
-                    && id.index() >= self.ast.engine_start
-                {
-                    // The engine keeps its name, so only the other one is wrong.
-                    let taken = decl_name(ast.declaration(first).kind).unwrap().span;
-                    self.error(
-                        "E301",
-                        taken,
-                        format!("`{builtin}` is a name of the engine: choose another one"),
-                    );
-                    self.symbols[name.symbol.index()] = Some(id);
-                } else if let Some(first) = self.find(name) {
-                    self.duplicate(
-                        name.span,
-                        decl_name(ast.declaration(first).kind).unwrap().span,
-                    );
-                } else {
-                    self.symbols[name.symbol.index()] = Some(id);
-                }
+                        .filter_map(|&s| ast.spelling(self.source, s));
+                    format!("animate {}", path.collect::<Vec<_>>().join("."))
+                });
+                self.hir.library_names.insert(id.index(), name.into());
+            }
+            if self.ast.engine.is_some()
+                && id.index() < self.ast.engine_start
+                && builtin.starts_with("__engine_")
+            {
+                self.error("E301", name.span, "name is reserved by the engine");
+                return;
+            }
+            if self.ast.engine.is_some() && id.index() >= self.ast.engine_start {
+                self.engine_declaration(id, builtin);
+            }
+            self.claim_name(id, node, name, builtin);
+        }
+    }
+
+    /// Record the declarations of `engine.ecs` that the compiler knows by name.
+    fn engine_declaration(&mut self, id: DeclId, builtin: &str) {
+        let function = crate::syntax::engine::native_function(builtin);
+        let work = match builtin {
+            "__engine_ui_dispatch" => Some(Engine::UI_DISPATCH),
+            "__engine_ui" => Some(Engine::UI),
+            "__engine_ui_results_work" => Some(Engine::UI_RESULTS),
+            "__engine_sync" => Some(Engine::SYNC),
+            "__engine_topology" => Some(Engine::TOPOLOGY),
+            "__engine_transforms" => Some(Engine::TRANSFORMS),
+            "__engine_visibility" => Some(Engine::VISIBILITY),
+            "__engine_restyle" => Some(Engine::RESTYLE),
+            "__engine_surfaces" => Some(Engine::SURFACES),
+            "__engine_meshes" => Some(Engine::MESHES),
+            "__engine_lights" => Some(Engine::LIGHTS),
+            "__engine_views" => Some(Engine::VIEWS),
+            "__engine_events" => Some(Engine::EVENTS),
+            "__engine_close" => Some(Engine::CLOSE),
+            "__engine_snapshot_input" => Some(Engine::INPUT),
+            "__engine_snapshot_size" => Some(Engine::SIZE),
+            _ => None,
+        };
+        let window = builtin == "Window";
+        let engine = self.hir.engine.as_mut().unwrap();
+        if window {
+            engine.window = Some(id);
+        }
+        if let Some(function) = function {
+            engine.functions.insert(id, function);
+            if let Some(key) = function.strip_prefix("__engine_primary_") {
+                engine.primary_keys.insert(key, id);
             }
         }
+        if let Some(index) = work {
+            engine.host_work[index] = Some(id);
+        }
+        if let Some(index) = Engine::PRIMITIVES
+            .iter()
+            .position(|&(_, tag)| tag == builtin)
+        {
+            engine.meshes[index] = Some(id);
+            engine.resources.insert(id, 2);
+        }
+        match builtin {
+            "__color_lerp" => engine.color_math[0] = Some(id),
+            "__color_scale" => engine.color_math[1] = Some(id),
+            "__engine_texel" => engine.texel = Some(id),
+            "Material" => engine.material = Some(id),
+            "__Shape" => engine.shape = Some(id),
+            "SpawnParticleBurst" => engine.burst = Some(id),
+            "PlaySound" => engine.play_sound = Some(id),
+            "SpatialSound" => engine.spatial_sound = Some(id),
+            "AudioListener" => engine.audio_listener = Some(id),
+            "Transform3d" => engine.transform = Some(id),
+            "Text3d" => engine.text3d = Some(id),
+            "Visible" => engine.visible = Some(id),
+            "CameraCanvas" => engine.canvas = Some(id),
+            "Camera3d" => engine.camera = Some(id),
+            "View" => engine.view = Some(id),
+            "DirectionalLight" => engine.light = Some(id),
+            "PointLight" => engine.point_light = Some(id),
+            "Water" => engine.water = Some(id),
+            "ParticleEmitter" => engine.particles = Some(id),
+            "ParticleVolume" => engine.volume = Some(id),
+            "ShelterBox" => engine.shelter = Some(id),
+            "Fog" => engine.fog = Some(id),
+            "ContactShadow" => engine.contact = Some(id),
+            "Trail" => engine.trail = Some(id),
+            "Avatar" => engine.avatar = Some(id),
+            "MeshData" => engine.mesh_data = Some(id),
+            "MeshPose" => engine.mesh_pose = Some(id),
+            "Outline" => engine.outline = Some(id),
+            "ShapeOf" => engine.shape_of = Some(id),
+            "SpotLight" => engine.spot_light = Some(id),
+            "Bloom" => engine.bloom = Some(id),
+            "NoShadowCast" => engine.no_shadow_cast = Some(id),
+            "Color" => engine.color = Some(id),
+            "RenderLayers" => engine.layers = Some(id),
+            "UiFlex" => engine.ui_flex = Some(id),
+            "UiPosition" => engine.ui_position = Some(id),
+            "UiNode" => engine.ui_node = Some(id),
+            "UiRoot" => engine.ui_root = Some(id),
+            "UiLength" => engine.ui_length = Some(id),
+            "UiPaint" => engine.ui_paint = Some(id),
+            "__engine_pixels" => engine.pixels = Some(id),
+            "__engine_paint" => engine.paint = Some(id),
+            "UiLayout" => engine.ui_results[0] = Some(id),
+            "UiClip" => engine.ui_results[1] = Some(id),
+            "HoverEnter" => engine.ui_hover_events[0] = Some(id),
+            "HoverLeave" => engine.ui_hover_events[1] = Some(id),
+            "UiRowSource" => engine.ui_row_source = Some(id),
+            "UiScroll" => engine.ui_scroll = Some(id),
+            "UiControl" => engine.ui_control = Some(id),
+            "__UiWidget" => engine.ui_widget = Some(id),
+            "UiText" => engine.ui_text = Some(id),
+            "UiImage" => engine.ui_image = Some(id),
+            "UiIcon" => engine.ui_icon = Some(id),
+            "WindowInput" => engine.window_input = Some(id),
+            "WindowSize" => engine.window_size = Some(id),
+            _ => {}
+        }
+        let flags = match builtin {
+            "Window" | "KeepAlive" => 1,
+            "UiLayout" | "UiClip" => 0,
+            "__UiLook" | "__UiExplicit" | "__UiWidget" | "__UiTablePort" => Engine::UI_DIRTY,
+            name if name.starts_with("Ui") => Engine::UI_DIRTY,
+            "Visible" => Engine::VISIBLE_DIRTY,
+            "Color" | "Bloom" | "NoShadowCast" | "Text3d" | "__Shape" => 2,
+            "Water" | "Trail" | "ParticleEmitter" | "ParticleVolume" | "ShelterBox" | "Avatar"
+            | "Animator" | "MeshData" | "MeshPose" | "Outline" | "ShapeOf" => {
+                Engine::SURFACES_DIRTY
+            }
+            "DirectionalLight" | "PointLight" | "SpotLight" | "Fog" | "ContactShadow" => 4,
+            "View" | "CameraDisplay" => 8,
+            "CameraCanvas" | "Camera3d" => 9,
+            "RenderLayers" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
+            "Transform3d" => 2 | 4 | 8 | Engine::SURFACES_DIRTY,
+            _ => 0,
+        };
+        if flags != 0 {
+            engine.resources.insert(id, flags);
+        }
+    }
+
+    /// Give a name to its declaration, unless something else already has it.
+    fn claim_name(&mut self, id: DeclId, node: &Node<Decl>, name: Name, builtin: &str) {
+        let ast = self.ast;
+        if (self.ast.engine.is_some() && asset(builtin).is_some())
+            || primitive(builtin).is_some()
+            || matches!(
+                builtin,
+                "min"
+                    | "max"
+                    | "sqrt"
+                    | "sin"
+                    | "cos"
+                    | "atan2"
+                    | "copy"
+                    | "print"
+                    | "println"
+                    | "time"
+                    | "Startup"
+                    | "Update"
+                    | "Shutdown"
+            )
+        {
+            self.error("E301", name.span, "name is reserved by the language");
+        } else if let Some(first) = self.find(name)
+            && let Decl::Function { operator: None, .. } = node.kind
+            && let Decl::Function { operator: None, .. } = ast.declaration(first).kind
+        {
+            self.overloads
+                .entry(name.symbol)
+                .or_insert_with(|| vec![first])
+                .push(id);
+        } else if let Some(first) = self.find(name)
+            && self.ast.engine.is_some()
+            && first.index() < self.ast.engine_start
+            && id.index() >= self.ast.engine_start
+        {
+            // The engine keeps its name, so only the other one is wrong.
+            let taken = decl_name(ast.declaration(first).kind).unwrap().span;
+            self.error(
+                "E301",
+                taken,
+                format!("`{builtin}` is a name of the engine: choose another one"),
+            );
+            self.symbols[name.symbol.index()] = Some(id);
+        } else if let Some(first) = self.find(name) {
+            self.duplicate(
+                name.span,
+                decl_name(ast.declaration(first).kind).unwrap().span,
+            );
+        } else {
+            self.symbols[name.symbol.index()] = Some(id);
+        }
+    }
+
+    fn mark_engine_resources(&mut self) {
+        let ast = self.ast;
         self.hir.time_scale = ast
             .time_scale
             .and_then(|symbol| self.symbols[symbol.index()]);
@@ -386,7 +427,10 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        // Variants come first: a field type such as `[T; Enum]` needs their count.
+    }
+
+    fn collect_variants(&mut self) {
+        let ast = self.ast;
         for (id, node) in ast.declarations() {
             let (Decl::Enum { variants, .. } | Decl::State { variants, .. }) = node.kind else {
                 continue;
@@ -408,6 +452,10 @@ impl Checker<'_, '_> {
             }
             self.hir.declarations[id.index()].variants = start..self.hir.variants.len() as u32;
         }
+    }
+
+    fn collect_fields(&mut self) {
+        let ast = self.ast;
         for (id, node) in ast.declarations() {
             let start = self.hir.fields.len() as u32;
             match node.kind {
@@ -489,6 +537,10 @@ impl Checker<'_, '_> {
                 self.hir.declarations[id.index()].result = Some(self.buffer_type(ty.span, element));
             }
         }
+    }
+
+    fn collect_parameters(&mut self) {
+        let ast = self.ast;
         for (id, node) in ast.declarations() {
             if let Decl::Function {
                 params,
@@ -519,18 +571,6 @@ impl Checker<'_, '_> {
                 }
                 self.scope.leave();
                 self.hir.declarations[id.index()].parameters = start..self.hir.locals.len() as u32;
-            }
-        }
-        for (id, node) in ast.declarations() {
-            if let Decl::Function {
-                name,
-                operator: Some(op),
-                params,
-                result,
-                ..
-            } = node.kind
-            {
-                self.declare_operator(id, name, op, ast.fields(params), result.is_some());
             }
         }
     }

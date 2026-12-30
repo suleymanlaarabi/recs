@@ -2,15 +2,18 @@ use super::*;
 use crate::syntax::ast::{Binary, PassMode, Unary};
 
 impl Verify<'_, '_> {
+    /// A value that `at` reads.
+    fn operand(&self, at: Row, id: ValueId) -> Result<&Value> {
+        at.check(
+            id.index() < at.index,
+            "expression operand must precede its user",
+        )?;
+        self.value(at, id)
+    }
+
     pub(super) fn operation(&self, at: Row, value: &Value, record_seen: &mut [usize]) -> Result {
         let hir = self.hir;
-        let input = |id: ValueId| {
-            at.check(
-                id.index() < at.index,
-                "expression operand must precede its user",
-            )?;
-            self.value(at, id)
-        };
+        let input = |id: ValueId| self.operand(at, id);
         let valid = match &value.operation {
             Operation::Error => false,
             Operation::Literal(constant) => {
@@ -53,129 +56,14 @@ impl Verify<'_, '_> {
                 base,
                 index,
                 checked,
-            } => {
-                let base = input(*base)?;
-                let index = input(*index)?;
-                at.check(
-                    !*checked || matches!(index.ty, Type::Int { .. }),
-                    "checked index type",
-                )?;
-                let id = match base.ty {
-                    Type::Array(id) => id,
-                    Type::Buffer(id) => {
-                        let array = at.get(&hir.arrays, id.index())?;
-                        return at.check(
-                            *checked
-                                && index.ty == crate::ir::U32
-                                && value.ty == array.element
-                                && matches!(
-                                    base.operation,
-                                    Operation::Global(_)
-                                        | Operation::Field(..)
-                                        | Operation::Local(_)
-                                )
-                                // The element of a loop can be read only.
-                                && match (value.place, base.place) {
-                                    (
-                                        Place::Addressable { mutable, alias },
-                                        Place::Addressable {
-                                            mutable: owner,
-                                            alias: other,
-                                        },
-                                    ) => mutable <= owner && alias == other,
-                                    (place, owner) => place == owner,
-                                },
-                            "buffer index types",
-                        );
-                    }
-                    Type::Simd { .. } => {
-                        return at.check(
-                            matches!(index.ty, Type::Int { .. })
-                                && value.ty == Type::Float { bits: 32 }
-                                && readable(base)
-                                && readable(index),
-                            "SIMD lane index types",
-                        );
-                    }
-                    _ => return Err(at.error("index receiver type")),
-                };
-                let array = at.get(&hir.arrays, id.index())?;
-                let key = match array.index {
-                    Some(owner) => index.ty == Type::Enum(owner),
-                    None => matches!(index.ty, Type::Int { .. }),
-                };
-                key && value.ty == array.element && readable(base) && readable(index)
-            }
+            } => self.index(at, value, *base, *index, *checked)?,
             Operation::Buffer {
                 base,
                 op,
                 arguments,
-            } => {
-                use crate::ir::{BufferOp, U32};
-                let base = input(*base)?;
-                let Type::Buffer(id) = base.ty else {
-                    return Err(at.error("buffer operation receiver type"));
-                };
-                let element = at.get(&hir.arrays, id.index())?.element;
-                let expected = op.arguments(id, element);
-                let mut actual = [None; 2];
-                for (slot, &id) in actual.iter_mut().zip(arguments) {
-                    if let Some(id) = id {
-                        let argument = input(id)?;
-                        at.check(
-                            matches!(argument.place, Place::Reference { mutable: false })
-                                == (*op == BufferOp::Append),
-                            "buffer operation argument mode",
-                        )?;
-                        *slot = Some(argument.ty);
-                    }
-                }
-                matches!(
-                    base.operation,
-                    Operation::Global(_) | Operation::Field(..) | Operation::Local(_)
-                ) && match base.place {
-                    Place::Addressable { mutable, .. } => mutable || !op.writes(),
-                    _ => false,
-                } && expected == actual
-                    && value.ty == if op.writes() { Type::Unit } else { U32 }
-            }
-            Operation::Array(range) => {
-                let Type::Array(id) = value.ty else {
-                    return Err(at.error("array operation has no array type"));
-                };
-                let array = at.get(&hir.arrays, id.index())?;
-                let items = at.slice(&hir.operands, range)?;
-                at.check(
-                    items.len() == array.length as usize,
-                    "array length mismatch",
-                )?;
-                for &item in items {
-                    let item = input(item)?;
-                    at.check(
-                        item.ty == array.element && by_value(item),
-                        "invalid array item",
-                    )?;
-                }
-                value.place == Place::Owned
-            }
-            Operation::Simd(range) => {
-                let Type::Simd { lanes } = value.ty else {
-                    return Err(at.error("SIMD operation has no SIMD type"));
-                };
-                let items = at.slice(&hir.operands, range)?;
-                at.check(
-                    items.len() == 1 || items.len() == usize::from(lanes),
-                    "SIMD operand count mismatch",
-                )?;
-                for &item in items {
-                    let item = input(item)?;
-                    at.check(
-                        item.ty == Type::Float { bits: 32 } && readable(item),
-                        "invalid SIMD lane operand",
-                    )?;
-                }
-                value.place == Place::Owned
-            }
+            } => self.buffer(at, value, *base, *op, arguments)?,
+            Operation::Array(range) => self.array(at, value, range)?,
+            Operation::Simd(range) => self.simd(at, value, range)?,
             Operation::Repeat(item) => {
                 let Type::Array(id) = value.ty else {
                     return Err(at.error("array operation has no array type"));
@@ -228,34 +116,7 @@ impl Verify<'_, '_> {
                         }
                     }
             }
-            Operation::Binary(op, left, right) => {
-                let left = input(*left)?;
-                let right = input(*right)?;
-                left.ty == right.ty
-                    && readable(left)
-                    && readable(right)
-                    && match op {
-                        Binary::And | Binary::Or => false,
-                        Binary::Equal | Binary::NotEqual => {
-                            left.ty != Type::Unit && value.ty == Type::Bool
-                        }
-                        // Handles only have an order for the row a search keeps.
-                        Binary::Less if left.ty == Type::Entity => value.ty == Type::Bool,
-                        Binary::Less
-                        | Binary::LessEqual
-                        | Binary::Greater
-                        | Binary::GreaterEqual => left.ty.is_numeric() && value.ty == Type::Bool,
-                        Binary::BitAnd
-                        | Binary::BitOr
-                        | Binary::BitXor
-                        | Binary::Shl
-                        | Binary::Shr => left.ty.is_integer() && value.ty == left.ty,
-                        Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide => {
-                            (left.ty.is_numeric() || left.ty.is_simd()) && value.ty == left.ty
-                        }
-                        _ => left.ty.is_numeric() && value.ty == left.ty,
-                    }
-            }
+            Operation::Binary(op, left, right) => self.binary(at, value, *op, *left, *right)?,
             Operation::ShortCircuit {
                 left,
                 right,
@@ -276,138 +137,13 @@ impl Verify<'_, '_> {
                     && input(*entity)?.ty == Type::Entity
                     && value.ty == U32
             }
-            Operation::QueryRows { query, index } => {
-                let query = at.get(&hir.queries, query.index())?;
-                let terms = at.slice(&hir.terms, &query.terms)?;
-                let valid = !query.changed
-                    && terms.iter().all(|term| match term.selector {
-                        Match::Pair { .. } => false,
-                        Match::Component(id) => !matches!(
-                            hir.declaration_info[id.index()].kind,
-                            DeclarationKind::Projection
-                        ),
-                        Match::Source => true,
-                    });
-                valid
-                    && value.place == Place::Owned
-                    && if let Some(index) = index {
-                        let index = input(*index)?;
-                        value.ty == Type::Entity && index.ty == U32 && readable(index)
-                    } else {
-                        value.ty == U32
-                    }
-            }
+            Operation::QueryRows { query, index } => self.query_rows(at, value, *query, *index)?,
             Operation::Cast(id) => {
                 let arg = input(*id)?;
                 arg.ty.converts_to(value.ty) && readable(arg)
             }
-            Operation::Call(id, args) => {
-                at.check(
-                    matches!(self.kind(at, *id)?, DeclarationKind::Function),
-                    "invalid callee",
-                )?;
-                let decl = &hir.declarations[id.index()];
-                let params = at.slice(&hir.locals, &decl.parameters)?;
-                let args = at.slice(&hir.operands, args)?;
-                at.check(params.len() == args.len(), "call arity mismatch")?;
-                for (param, &arg) in params.iter().zip(args) {
-                    let arg = input(arg)?;
-                    let valid_mode = match param.origin {
-                        Origin::Parameter(PassMode::Value) => by_value(arg),
-                        Origin::Parameter(mode) => {
-                            arg.place
-                                == Place::Reference {
-                                    mutable: matches!(mode, PassMode::Exclusive),
-                                }
-                        }
-                        _ => false,
-                    };
-                    at.check(
-                        arg.ty == param.ty && valid_mode,
-                        "call argument violates signature",
-                    )?;
-                }
-                decl.result == Some(value.ty) && value.place == Place::Owned
-            }
-            Operation::Builtin(op, args) => {
-                let args = at.slice(&hir.operands, args)?;
-                match (op, args) {
-                    (Builtin::Min | Builtin::Max | Builtin::Atan2, [left, right]) => {
-                        let left = input(*left)?;
-                        let right = input(*right)?;
-                        (value.ty.is_numeric() || value.ty.is_simd())
-                            && (!matches!(op, Builtin::Atan2)
-                                || matches!(value.ty, Type::Float { .. }))
-                            && left.ty == value.ty
-                            && right.ty == value.ty
-                            && readable(left)
-                            && readable(right)
-                    }
-                    (Builtin::Clamp, [arg, low, high]) => {
-                        let operands = [input(*arg)?, input(*low)?, input(*high)?];
-                        (value.ty.is_numeric() || value.ty.is_simd())
-                            && operands
-                                .into_iter()
-                                .all(|operand| operand.ty == value.ty && readable(operand))
-                    }
-                    (Builtin::Fma | Builtin::Select, [a, b, c]) => {
-                        let operands = [input(*a)?, input(*b)?, input(*c)?];
-                        value.ty.is_float_like()
-                            && operands
-                                .into_iter()
-                                .all(|operand| operand.ty == value.ty && readable(operand))
-                    }
-                    (
-                        Builtin::Sqrt
-                        | Builtin::Abs
-                        | Builtin::Floor
-                        | Builtin::Fract
-                        | Builtin::Hash
-                        | Builtin::Stir
-                        | Builtin::Chosen
-                        | Builtin::Rand01
-                        | Builtin::TrailingZeros
-                        | Builtin::LeadingZeros
-                        | Builtin::CountOnes
-                        | Builtin::Sin
-                        | Builtin::Cos
-                        | Builtin::Tan
-                        | Builtin::Copy
-                        | Builtin::Seconds,
-                        [arg],
-                    ) => {
-                        let arg = input(*arg)?;
-                        readable(arg)
-                            && match op {
-                                Builtin::Abs => {
-                                    value.ty == arg.ty && (arg.ty.is_numeric() || arg.ty.is_simd())
-                                }
-                                Builtin::Hash => {
-                                    value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)
-                                }
-                                Builtin::Stir | Builtin::Chosen => value.ty == U32 && arg.ty == U32,
-                                Builtin::TrailingZeros
-                                | Builtin::LeadingZeros
-                                | Builtin::CountOnes => value.ty == U32 && arg.ty.is_integer(),
-                                Builtin::Rand01 => {
-                                    value.ty == Type::Float { bits: 32 } && arg.ty == U32
-                                }
-                                Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
-                                    value.ty.is_float_like() && value.ty == arg.ty
-                                }
-                                Builtin::Sin | Builtin::Cos | Builtin::Tan => {
-                                    matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
-                                }
-                                Builtin::Copy => value.ty == arg.ty,
-                                Builtin::Seconds => {
-                                    arg.ty == Type::Duration && value.ty == Type::Float { bits: 64 }
-                                }
-                                _ => unreachable!(),
-                            }
-                    }
-                    _ => false,
-                }
-            }
+            Operation::Call(id, args) => self.function_call(at, value, *id, args)?,
+            Operation::Builtin(op, args) => self.builtin(at, value, *op, args)?,
             Operation::Print { input: arg, .. } => {
                 let arg = input(*arg)?;
                 readable(arg)
@@ -426,26 +162,7 @@ impl Verify<'_, '_> {
                 }
                 value.ty == if string { Type::String } else { Type::Bool }
             }
-            Operation::Record(range) => {
-                let Type::Record(id) = value.ty else {
-                    return Err(at.error("record operation has no record type"));
-                };
-                let declared = &hir.declarations[id.index()].fields;
-                let fields = at.slice(&hir.record_fields, range)?;
-                at.check(declared.len() == fields.len(), "record arity mismatch")?;
-                for &(field, id) in fields {
-                    at.check(
-                        declared.contains(&field.0),
-                        "field belongs to a different record",
-                    )?;
-                    at.check(
-                        std::mem::replace(&mut record_seen[field.index()], at.index) != at.index
-                            && by_value(input(id)?),
-                        "invalid or duplicate record field",
-                    )?;
-                }
-                true
-            }
+            Operation::Record(range) => self.record(at, value, range, record_seen)?,
             Operation::Default(id) => {
                 let field = at.get(&hir.fields, id.index())?;
                 field.has_default && value.ty == field.ty
@@ -473,6 +190,345 @@ impl Verify<'_, '_> {
             }
         };
         at.check(valid, "operation violates its type or operand contract")
+    }
+
+    fn record(
+        &self,
+        at: Row,
+        value: &Value,
+        range: &Range<u32>,
+        record_seen: &mut [usize],
+    ) -> Result<bool> {
+        let Type::Record(id) = value.ty else {
+            return Err(at.error("record operation has no record type"));
+        };
+        let declared = &self.hir.declarations[id.index()].fields;
+        let fields = at.slice(&self.hir.record_fields, range)?;
+        at.check(declared.len() == fields.len(), "record arity mismatch")?;
+        for &(field, id) in fields {
+            at.check(
+                declared.contains(&field.0),
+                "field belongs to a different record",
+            )?;
+            at.check(
+                std::mem::replace(&mut record_seen[field.index()], at.index) != at.index
+                    && by_value(self.operand(at, id)?),
+                "invalid or duplicate record field",
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn builtin(&self, at: Row, value: &Value, op: Builtin, args: &Range<u32>) -> Result<bool> {
+        let args = at.slice(&self.hir.operands, args)?;
+        Ok(match (op, args) {
+            (Builtin::Min | Builtin::Max | Builtin::Atan2, [left, right]) => {
+                let left = self.operand(at, *left)?;
+                let right = self.operand(at, *right)?;
+                (value.ty.is_numeric() || value.ty.is_simd())
+                    && (!matches!(op, Builtin::Atan2) || matches!(value.ty, Type::Float { .. }))
+                    && left.ty == value.ty
+                    && right.ty == value.ty
+                    && readable(left)
+                    && readable(right)
+            }
+            (Builtin::Clamp, [arg, low, high]) => {
+                let operands = [
+                    self.operand(at, *arg)?,
+                    self.operand(at, *low)?,
+                    self.operand(at, *high)?,
+                ];
+                (value.ty.is_numeric() || value.ty.is_simd())
+                    && operands
+                        .into_iter()
+                        .all(|operand| operand.ty == value.ty && readable(operand))
+            }
+            (Builtin::Fma | Builtin::Select, [a, b, c]) => {
+                let operands = [
+                    self.operand(at, *a)?,
+                    self.operand(at, *b)?,
+                    self.operand(at, *c)?,
+                ];
+                value.ty.is_float_like()
+                    && operands
+                        .into_iter()
+                        .all(|operand| operand.ty == value.ty && readable(operand))
+            }
+            (
+                Builtin::Sqrt
+                | Builtin::Abs
+                | Builtin::Floor
+                | Builtin::Fract
+                | Builtin::Hash
+                | Builtin::Stir
+                | Builtin::Chosen
+                | Builtin::Rand01
+                | Builtin::TrailingZeros
+                | Builtin::LeadingZeros
+                | Builtin::CountOnes
+                | Builtin::Sin
+                | Builtin::Cos
+                | Builtin::Tan
+                | Builtin::Copy
+                | Builtin::Seconds,
+                [arg],
+            ) => {
+                let arg = self.operand(at, *arg)?;
+                readable(arg)
+                    && match op {
+                        Builtin::Abs => {
+                            value.ty == arg.ty && (arg.ty.is_numeric() || arg.ty.is_simd())
+                        }
+                        Builtin::Hash => {
+                            value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)
+                        }
+                        Builtin::Stir | Builtin::Chosen => value.ty == U32 && arg.ty == U32,
+                        Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
+                            value.ty == U32 && arg.ty.is_integer()
+                        }
+                        Builtin::Rand01 => value.ty == Type::Float { bits: 32 } && arg.ty == U32,
+                        Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
+                            value.ty.is_float_like() && value.ty == arg.ty
+                        }
+                        Builtin::Sin | Builtin::Cos | Builtin::Tan => {
+                            matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
+                        }
+                        Builtin::Copy => value.ty == arg.ty,
+                        Builtin::Seconds => {
+                            arg.ty == Type::Duration && value.ty == Type::Float { bits: 64 }
+                        }
+                        _ => unreachable!(),
+                    }
+            }
+            _ => false,
+        })
+    }
+
+    fn function_call(&self, at: Row, value: &Value, id: DeclId, args: &Range<u32>) -> Result<bool> {
+        at.check(
+            matches!(self.kind(at, id)?, DeclarationKind::Function),
+            "invalid callee",
+        )?;
+        let decl = &self.hir.declarations[id.index()];
+        let params = at.slice(&self.hir.locals, &decl.parameters)?;
+        let args = at.slice(&self.hir.operands, args)?;
+        at.check(params.len() == args.len(), "call arity mismatch")?;
+        for (param, &arg) in params.iter().zip(args) {
+            let arg = self.operand(at, arg)?;
+            let valid_mode = match param.origin {
+                Origin::Parameter(PassMode::Value) => by_value(arg),
+                Origin::Parameter(mode) => {
+                    arg.place
+                        == Place::Reference {
+                            mutable: matches!(mode, PassMode::Exclusive),
+                        }
+                }
+                _ => false,
+            };
+            at.check(
+                arg.ty == param.ty && valid_mode,
+                "call argument violates signature",
+            )?;
+        }
+        Ok(decl.result == Some(value.ty) && value.place == Place::Owned)
+    }
+
+    fn query_rows(
+        &self,
+        at: Row,
+        value: &Value,
+        query: crate::ir::QueryId,
+        index: Option<ValueId>,
+    ) -> Result<bool> {
+        let query = at.get(&self.hir.queries, query.index())?;
+        let terms = at.slice(&self.hir.terms, &query.terms)?;
+        let valid = !query.changed
+            && terms.iter().all(|term| match term.selector {
+                Match::Pair { .. } => false,
+                Match::Component(id) => !matches!(
+                    self.hir.declaration_info[id.index()].kind,
+                    DeclarationKind::Projection
+                ),
+                Match::Source => true,
+            });
+        Ok(valid
+            && value.place == Place::Owned
+            && if let Some(index) = index {
+                let index = self.operand(at, index)?;
+                value.ty == Type::Entity && index.ty == U32 && readable(index)
+            } else {
+                value.ty == U32
+            })
+    }
+
+    fn binary(
+        &self,
+        at: Row,
+        value: &Value,
+        op: Binary,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<bool> {
+        let left = self.operand(at, left)?;
+        let right = self.operand(at, right)?;
+        Ok(left.ty == right.ty
+            && readable(left)
+            && readable(right)
+            && match op {
+                Binary::And | Binary::Or => false,
+                Binary::Equal | Binary::NotEqual => left.ty != Type::Unit && value.ty == Type::Bool,
+                // Handles only have an order for the row a search keeps.
+                Binary::Less if left.ty == Type::Entity => value.ty == Type::Bool,
+                Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual => {
+                    left.ty.is_numeric() && value.ty == Type::Bool
+                }
+                Binary::BitAnd | Binary::BitOr | Binary::BitXor | Binary::Shl | Binary::Shr => {
+                    left.ty.is_integer() && value.ty == left.ty
+                }
+                Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide => {
+                    (left.ty.is_numeric() || left.ty.is_simd()) && value.ty == left.ty
+                }
+                _ => left.ty.is_numeric() && value.ty == left.ty,
+            })
+    }
+
+    fn simd(&self, at: Row, value: &Value, range: &Range<u32>) -> Result<bool> {
+        let Type::Simd { lanes } = value.ty else {
+            return Err(at.error("SIMD operation has no SIMD type"));
+        };
+        let items = at.slice(&self.hir.operands, range)?;
+        at.check(
+            items.len() == 1 || items.len() == usize::from(lanes),
+            "SIMD operand count mismatch",
+        )?;
+        for &item in items {
+            let item = self.operand(at, item)?;
+            at.check(
+                item.ty == Type::Float { bits: 32 } && readable(item),
+                "invalid SIMD lane operand",
+            )?;
+        }
+        Ok(value.place == Place::Owned)
+    }
+
+    fn array(&self, at: Row, value: &Value, range: &Range<u32>) -> Result<bool> {
+        let Type::Array(id) = value.ty else {
+            return Err(at.error("array operation has no array type"));
+        };
+        let array = at.get(&self.hir.arrays, id.index())?;
+        let items = at.slice(&self.hir.operands, range)?;
+        at.check(
+            items.len() == array.length as usize,
+            "array length mismatch",
+        )?;
+        for &item in items {
+            let item = self.operand(at, item)?;
+            at.check(
+                item.ty == array.element && by_value(item),
+                "invalid array item",
+            )?;
+        }
+        Ok(value.place == Place::Owned)
+    }
+
+    fn buffer(
+        &self,
+        at: Row,
+        value: &Value,
+        base: ValueId,
+        op: crate::ir::BufferOp,
+        arguments: &[Option<ValueId>; 2],
+    ) -> Result<bool> {
+        use crate::ir::{BufferOp, U32};
+        let base = self.operand(at, base)?;
+        let Type::Buffer(id) = base.ty else {
+            return Err(at.error("buffer operation receiver type"));
+        };
+        let element = at.get(&self.hir.arrays, id.index())?.element;
+        let expected = op.arguments(id, element);
+        let mut actual = [None; 2];
+        for (slot, &id) in actual.iter_mut().zip(arguments) {
+            if let Some(id) = id {
+                let argument = self.operand(at, id)?;
+                at.check(
+                    matches!(argument.place, Place::Reference { mutable: false })
+                        == (op == BufferOp::Append),
+                    "buffer operation argument mode",
+                )?;
+                *slot = Some(argument.ty);
+            }
+        }
+        Ok(matches!(
+            base.operation,
+            Operation::Global(_) | Operation::Field(..) | Operation::Local(_)
+        ) && match base.place {
+            Place::Addressable { mutable, .. } => mutable || !op.writes(),
+            _ => false,
+        } && expected == actual
+            && value.ty == if op.writes() { Type::Unit } else { U32 })
+    }
+
+    fn index(
+        &self,
+        at: Row,
+        value: &Value,
+        base: ValueId,
+        index: ValueId,
+        checked: bool,
+    ) -> Result<bool> {
+        let base = self.operand(at, base)?;
+        let index = self.operand(at, index)?;
+        at.check(
+            !checked || matches!(index.ty, Type::Int { .. }),
+            "checked index type",
+        )?;
+        let id = match base.ty {
+            Type::Array(id) => id,
+            Type::Buffer(id) => {
+                let array = at.get(&self.hir.arrays, id.index())?;
+                at.check(
+                    checked
+                        && index.ty == crate::ir::U32
+                        && value.ty == array.element
+                        && matches!(
+                            base.operation,
+                            Operation::Global(_)
+                                | Operation::Field(..)
+                                | Operation::Local(_)
+                        )
+                        // The element of a loop can be read only.
+                        && match (value.place, base.place) {
+                            (
+                                Place::Addressable { mutable, alias },
+                                Place::Addressable {
+                                    mutable: owner,
+                                    alias: other,
+                                },
+                            ) => mutable <= owner && alias == other,
+                            (place, owner) => place == owner,
+                        },
+                    "buffer index types",
+                )?;
+                return Ok(true);
+            }
+            Type::Simd { .. } => {
+                at.check(
+                    matches!(index.ty, Type::Int { .. })
+                        && value.ty == Type::Float { bits: 32 }
+                        && readable(base)
+                        && readable(index),
+                    "SIMD lane index types",
+                )?;
+                return Ok(true);
+            }
+            _ => return Err(at.error("index receiver type")),
+        };
+        let array = at.get(&self.hir.arrays, id.index())?;
+        let key = match array.index {
+            Some(owner) => index.ty == Type::Enum(owner),
+            None => matches!(index.ty, Type::Int { .. }),
+        };
+        Ok(key && value.ty == array.element && readable(base) && readable(index))
     }
 
     fn entry_inputs<'a>(

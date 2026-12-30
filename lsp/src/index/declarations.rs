@@ -232,49 +232,7 @@ impl<'a, 's> Walk<'a, 's> {
                 );
             }
             Decl::Entity { .. } | Decl::Prefab { .. } => {
-                let Some(scene) = self.scenes.get(&index).copied() else {
-                    return;
-                };
-                let prefab = matches!(node.kind, Decl::Prefab { .. });
-                let name = scene.name;
-                if prefab {
-                    decl_name(self, name, Role::NewName);
-                    for (position, param) in self.ast.fields(scene.params).iter().enumerate() {
-                        self.note(param.name, |_| Role::NewName);
-                        let expect = self.type_ref(param.ty, false);
-                        if let Some(value) = param.default {
-                            self.expr_record(value, Ctx::value(expect), self.ix.record(expect));
-                        }
-                        self.scope.push(self.ix.def(id).params[position]);
-                    }
-                } else if self.at_line_start(name.span.start) {
-                    decl_name(self, name, Role::DeclStart);
-                }
-                let parts = self
-                    .ast
-                    .editor_scenes()
-                    .and_then(|(_, scenes)| scenes.meshes.get(&name.symbol))
-                    .filter(|_| prefab);
-                // The compiler gives a mesh its base.
-                let base = parts
-                    .is_none()
-                    .then(|| self.scene_base(scene, prefab))
-                    .flatten();
-                self.decl_ref(id);
-                let listed = self.scene(scene, base);
-                self.ix.defs[id as usize].listed = listed;
-                if let Some(parts) = parts {
-                    if let Some((size, triangles)) = self.ast.mesh_summary(name.symbol) {
-                        let [x, y, z] = size;
-                        self.ix.meshes.insert(
-                            id,
-                            format!("{x:.2} × {y:.2} × {z:.2} · {triangles} triangles"),
-                        );
-                    }
-                    self.in_mesh = true;
-                    self.scene_items(parts, scene.span.end);
-                    self.in_mesh = false;
-                }
+                self.scene_declaration(id, matches!(node.kind, Decl::Prefab { .. }))
             }
             Decl::Function {
                 name, params, body, ..
@@ -358,40 +316,7 @@ impl<'a, 's> Walk<'a, 's> {
                 name,
                 schedule,
                 body,
-            } => {
-                let scope = sp(node.span);
-                match trigger {
-                    Trigger::Event {
-                        event,
-                        binding,
-                        filters,
-                    } => {
-                        for filter in self.ast.groups(filters) {
-                            self.global(filter.component, Want::Component, |_| Role::Term);
-                            self.declare_local(filter.name, LocalKind::Event, scope, Type::Entity);
-                        }
-                        let target = self.global(event, Want::Event, |_| Role::OnTrigger);
-                        let event_text = self.name_text(event).to_owned();
-                        self.note(binding, |_| Role::EventBinding { event: event_text });
-                        let fallback = match target {
-                            Target::Def(def) => self.record_type(def),
-                            _ => Type::Error,
-                        };
-                        self.declare_local(binding, LocalKind::Event, scope, fallback);
-                    }
-                    Trigger::Membership { query, binding, .. } => {
-                        self.global(query, Want::Query, |_| Role::OnTrigger);
-                        self.declare_local(binding, LocalKind::Event, scope, Type::Entity);
-                    }
-                    Trigger::State { state, variant, .. } => self.state_variant(state, variant),
-                }
-                if let Some(name) = name {
-                    decl_name(self, name, Role::NewName);
-                    self.decl_ref(id);
-                }
-                self.schedule(schedule, scope);
-                self.block(body);
-            }
+            } => self.handler(id, trigger, name, schedule, body, sp(node.span)),
             Decl::Derive { name, value } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
@@ -418,6 +343,93 @@ impl<'a, 's> Walk<'a, 's> {
                 }
             }
         }
+    }
+
+    fn scene_declaration(&mut self, id: DefId, prefab: bool) {
+        let Some(scene) = self.scenes.get(&(id as usize)).copied() else {
+            return;
+        };
+        let name = scene.name;
+        if prefab {
+            self.note(name, |_| Role::NewName);
+            for (position, param) in self.ast.fields(scene.params).iter().enumerate() {
+                self.note(param.name, |_| Role::NewName);
+                let expect = self.type_ref(param.ty, false);
+                if let Some(value) = param.default {
+                    self.expr_record(value, Ctx::value(expect), self.ix.record(expect));
+                }
+                self.scope.push(self.ix.def(id).params[position]);
+            }
+        } else if self.at_line_start(name.span.start) {
+            self.note(name, |_| Role::DeclStart);
+        }
+        let parts = self
+            .ast
+            .editor_scenes()
+            .and_then(|(_, scenes)| scenes.meshes.get(&name.symbol))
+            .filter(|_| prefab);
+        // The compiler gives a mesh its base.
+        let base = parts
+            .is_none()
+            .then(|| self.scene_base(scene, prefab))
+            .flatten();
+        self.decl_ref(id);
+        let listed = self.scene(scene, base);
+        self.ix.defs[id as usize].listed = listed;
+        if let Some(parts) = parts {
+            if let Some((size, triangles)) = self.ast.mesh_summary(name.symbol) {
+                let [x, y, z] = size;
+                self.ix.meshes.insert(
+                    id,
+                    format!("{x:.2} × {y:.2} × {z:.2} · {triangles} triangles"),
+                );
+            }
+            self.in_mesh = true;
+            self.scene_items(parts, scene.span.end);
+            self.in_mesh = false;
+        }
+    }
+
+    fn handler(
+        &mut self,
+        id: DefId,
+        trigger: Trigger,
+        name: Option<Name>,
+        schedule: Schedule,
+        body: BlockId,
+        scope: model::Span,
+    ) {
+        match trigger {
+            Trigger::Event {
+                event,
+                binding,
+                filters,
+            } => {
+                for filter in self.ast.groups(filters) {
+                    self.global(filter.component, Want::Component, |_| Role::Term);
+                    self.declare_local(filter.name, LocalKind::Event, scope, Type::Entity);
+                }
+                let target = self.global(event, Want::Event, |_| Role::OnTrigger);
+                let event_text = self.name_text(event).to_owned();
+                self.note(binding, |_| Role::EventBinding { event: event_text });
+                let fallback = match target {
+                    Target::Def(def) => self.record_type(def),
+                    _ => Type::Error,
+                };
+                self.declare_local(binding, LocalKind::Event, scope, fallback);
+            }
+            Trigger::Membership { query, binding, .. } => {
+                self.global(query, Want::Query, |_| Role::OnTrigger);
+                self.declare_local(binding, LocalKind::Event, scope, Type::Entity);
+            }
+            Trigger::State { state, variant, .. } => self.state_variant(state, variant),
+        }
+        if let Some(name) = name {
+            self.note(name, |_| Role::NewName);
+            self.decl_ref(id);
+        }
+        self.schedule(schedule, scope);
+        self.block(body);
     }
 
     /// Whether a function is the body of a hook or a timer of a machine.

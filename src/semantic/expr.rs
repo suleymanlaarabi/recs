@@ -249,27 +249,7 @@ impl Checker<'_, '_> {
         let span = node.span;
         let ast = self.ast;
         let (ty, place, op) = match node.kind {
-            Expr::Name(name) => {
-                if let Some(Type::Enum(owner)) = expected
-                    && self.ast.ui.is_some()
-                    && owner.index() >= self.ast.engine_start
-                    && let Some(&index) = self.members.get(&(owner, name.symbol))
-                {
-                    return self.value(
-                        span,
-                        Type::Enum(owner),
-                        Place::Owned,
-                        Operation::Literal(Constant::Int(index.into())),
-                    );
-                }
-                let value = self.name_value(name);
-                if let Some(float @ Type::Float { .. }) = expected
-                    && self.counts(name)
-                {
-                    return self.value(span, float, Place::Owned, Operation::Cast(value));
-                }
-                return value;
-            }
+            Expr::Name(name) => return self.name_or_variant(span, name, expected),
             Expr::Group(inner) => return self.expression(inner, expected),
             Expr::Match { scrutinee, arms } => {
                 return self.match_value(span, scrutinee, arms, expected);
@@ -278,35 +258,7 @@ impl Checker<'_, '_> {
                 condition,
                 then,
                 otherwise,
-            } => {
-                let left = self.owned(condition, Some(Type::Bool), false);
-                // `if a { 0 } else { speed }`: the other branch types the number.
-                let typed = expected.is_none()
-                    && match (
-                        self.contextual_number(then),
-                        self.contextual_number(otherwise),
-                    ) {
-                        (Some(_), None) => true,
-                        (Some(Number::Decimal), _) | (None, _) => false,
-                        (_, other) => other == Some(Number::Decimal),
-                    };
-                let early = typed.then(|| self.owned(otherwise, None, true));
-                let expected = early.map(|id| self.get(id).ty).or(expected);
-                let right = self.owned(then, expected, true);
-                let ty = self.get(right).ty;
-                let otherwise =
-                    early.unwrap_or_else(|| self.owned(otherwise, expected.or(Some(ty)), true));
-                (
-                    ty,
-                    Place::Owned,
-                    Operation::ShortCircuit {
-                        left,
-                        right,
-                        evaluate_right_on: true,
-                        otherwise: Some(otherwise),
-                    },
-                )
-            }
+            } => return self.if_value(span, condition, then, otherwise, expected),
             Expr::Bool(value) => (
                 Type::Bool,
                 Place::Owned,
@@ -335,106 +287,8 @@ impl Checker<'_, '_> {
                     }
                 };
             }
-            Expr::String(parts) => {
-                let mut args = Vec::new();
-                for part in ast.parts(parts) {
-                    let value = match *part {
-                        StringPart::Text(span) => self.value(
-                            ast.diagnostic_span(self.source, span),
-                            Type::String,
-                            Place::Owned,
-                            Operation::Literal(Constant::String(
-                                part.text(self.source).unwrap().into(),
-                            )),
-                        ),
-                        StringPart::Interpolation(expr) => {
-                            let value = self.owned(expr, None, false);
-                            let input = self.get(value);
-                            if !input.ty.is_formattable() && input.ty != Type::Error {
-                                self.error("E305", input.span, "this type cannot be interpolated");
-                            }
-                            value
-                        }
-                    };
-                    args.push(value);
-                }
-                (
-                    Type::String,
-                    Place::Owned,
-                    Operation::String(self.operands(args)),
-                )
-            }
-            Expr::Unary { op, arg } => {
-                if op == Unary::Negate {
-                    let inner = *ast.expression(arg);
-                    if let Expr::Number(number) = inner.kind {
-                        return self.number(inner.span, number, expected, true);
-                    }
-                }
-                let value = self.expression(
-                    arg,
-                    if op == Unary::Not {
-                        Some(Type::Bool)
-                    } else {
-                        expected
-                    },
-                );
-                self.readable(value);
-                let ty = self.get(value).ty;
-                if op == Unary::Negate && matches!(ty, Type::Record(_)) {
-                    let Some(&id) = self.operators.get(&(Binary::Subtract, ty, None)) else {
-                        let label = self.type_label(ty).into_owned();
-                        self.error("E344", span, format!("no operator `-` for {label}"));
-                        return self.bad(span);
-                    };
-                    return self.call_operator(span, id, &[value]);
-                }
-                let place = match op {
-                    Unary::Not => {
-                        self.require(span, ty, Type::Bool);
-                        Place::Owned
-                    }
-                    Unary::Negate => {
-                        if !matches!(
-                            ty,
-                            Type::Int { signed: true, .. }
-                                | Type::Float { .. }
-                                | Type::Simd { .. }
-                                | Type::Error
-                        ) {
-                            self.error(
-                                "E305",
-                                span,
-                                "negation needs a signed number or SIMD vector",
-                            );
-                        }
-                        Place::Owned
-                    }
-                    Unary::BitNot => {
-                        if ty != Type::Error && !ty.is_integer() {
-                            self.error("E305", span, "bitwise not needs an integer");
-                        }
-                        Place::Owned
-                    }
-                    Unary::Borrow | Unary::BorrowMut => {
-                        let mutable = op == Unary::BorrowMut;
-                        if self.initial != Initial::Runtime {
-                            self.world_read(span);
-                        }
-                        if mutable && matches!(ty, Type::Buffer(_)) {
-                            self.lend_buffer(span, value);
-                        } else if mutable {
-                            self.writable(value);
-                        } else if ty != Type::Error
-                            && !matches!(self.get(value).place, Place::Addressable { .. })
-                        {
-                            self.error("E306", span, "a borrow needs a place");
-                        }
-                        Place::Reference { mutable }
-                    }
-                };
-                (ty, place, Operation::Unary(op, value))
-            }
+            Expr::String(parts) => return self.string_value(span, parts),
+            Expr::Unary { op, arg } => return self.unary_value(span, op, arg, expected),
             Expr::Binary { op, left, right } => {
                 return self.binary_spine(span, op, left, right, expected);
             }
@@ -469,45 +323,7 @@ impl Checker<'_, '_> {
                     checker.owned(index, expected, false)
                 });
             }
-            Expr::Access { base, key } => {
-                let base = self.expression(base, None);
-                if matches!(
-                    self.get(base).ty,
-                    Type::Array(_) | Type::Buffer(_) | Type::Simd { .. }
-                ) && let WorldKey::Component(name) = key
-                {
-                    return self.index_value(span, base, |checker, expected| {
-                        let value = checker.name_value(name);
-                        if let Some(ty) = expected {
-                            let actual = checker.get(value);
-                            checker.require(actual.span, actual.ty, ty);
-                        }
-                        checker.check_owned(value);
-                        value
-                    });
-                }
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                let actual = self.get(base);
-                self.require(actual.span, actual.ty, Type::Entity);
-                self.check_owned(base);
-                let Some(key) = self.world_key(key, true) else {
-                    return self.bad(span);
-                };
-                let (owner, mutable) = match key {
-                    Key::Component(owner) => (
-                        owner,
-                        !matches!(ast.declaration(owner).kind, Decl::Projection { .. }),
-                    ),
-                    Key::Pair { relation, .. } => (relation, true),
-                };
-                (
-                    Type::Record(owner),
-                    Place::Optional { mutable },
-                    Operation::Access(base, key),
-                )
-            }
+            Expr::Access { base, key } => return self.access_value(span, base, key),
             Expr::Record { ty, fields } => {
                 let ty = ty.map(|name| self.type_name(name)).or(expected);
                 let Some(Type::Record(owner)) = ty else {
@@ -516,56 +332,8 @@ impl Checker<'_, '_> {
                 };
                 return self.record(span, owner, ast.values(fields));
             }
-            Expr::Spawn { prefab, entries } => {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                let prefab = if let Some(name) = prefab {
-                    let Some(prefab) = self
-                        .expect_decl(name, "a prefab", |kind| matches!(kind, Decl::Prefab { .. }))
-                    else {
-                        return self.bad(span);
-                    };
-                    Some(prefab)
-                } else {
-                    None
-                };
-                let entries = self.world_entries(ast.entries(entries));
-                if self.parallel_depth > 0 {
-                    self.error(
-                        "E315",
-                        span,
-                        "spawn is forbidden inside a parallel for loop",
-                    );
-                }
-                (
-                    Type::Entity,
-                    Place::Owned,
-                    Operation::Spawn(prefab, entries),
-                )
-            }
-            Expr::Changed(sources) => {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                let values: Vec<_> = ast
-                    .args(sources)
-                    .iter()
-                    .map(|&source| {
-                        // A buffer is watched where it is.
-                        let value = self.typed(source, None);
-                        if !matches!(self.get(value).ty, Type::Buffer(_)) {
-                            self.check_owned(value);
-                        }
-                        value
-                    })
-                    .collect();
-                (
-                    Type::Bool,
-                    Place::Owned,
-                    Operation::Changed(self.operands(values)),
-                )
-            }
+            Expr::Spawn { prefab, entries } => return self.spawn_value(span, prefab, entries),
+            Expr::Changed(sources) => return self.changed_value(span, sources),
             Expr::Pair { .. } => {
                 self.error(
                     "E303",
@@ -576,5 +344,264 @@ impl Checker<'_, '_> {
             }
         };
         self.value(span, ty, place, op)
+    }
+
+    fn changed_value(&mut self, span: Span, sources: List<ExprId>) -> ValueId {
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        let values: Vec<_> = self
+            .ast
+            .args(sources)
+            .iter()
+            .map(|&source| {
+                // A buffer is watched where it is.
+                let value = self.typed(source, None);
+                if !matches!(self.get(value).ty, Type::Buffer(_)) {
+                    self.check_owned(value);
+                }
+                value
+            })
+            .collect();
+        let values = self.operands(values);
+        self.value(span, Type::Bool, Place::Owned, Operation::Changed(values))
+    }
+
+    fn spawn_value(
+        &mut self,
+        span: Span,
+        prefab: Option<Name>,
+        entries: List<ast::Entry>,
+    ) -> ValueId {
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        let prefab = if let Some(name) = prefab {
+            let Some(prefab) =
+                self.expect_decl(name, "a prefab", |kind| matches!(kind, Decl::Prefab { .. }))
+            else {
+                return self.bad(span);
+            };
+            Some(prefab)
+        } else {
+            None
+        };
+        let entries = self.world_entries(self.ast.entries(entries));
+        if self.parallel_depth > 0 {
+            self.error(
+                "E315",
+                span,
+                "spawn is forbidden inside a parallel for loop",
+            );
+        }
+        self.value(
+            span,
+            Type::Entity,
+            Place::Owned,
+            Operation::Spawn(prefab, entries),
+        )
+    }
+
+    fn access_value(&mut self, span: Span, base: ExprId, key: WorldKey) -> ValueId {
+        let base = self.expression(base, None);
+        if matches!(
+            self.get(base).ty,
+            Type::Array(_) | Type::Buffer(_) | Type::Simd { .. }
+        ) && let WorldKey::Component(name) = key
+        {
+            return self.index_value(span, base, |checker, expected| {
+                let value = checker.name_value(name);
+                if let Some(ty) = expected {
+                    let actual = checker.get(value);
+                    checker.require(actual.span, actual.ty, ty);
+                }
+                checker.check_owned(value);
+                value
+            });
+        }
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        let actual = self.get(base);
+        self.require(actual.span, actual.ty, Type::Entity);
+        self.check_owned(base);
+        let Some(key) = self.world_key(key, true) else {
+            return self.bad(span);
+        };
+        let (owner, mutable) = match key {
+            Key::Component(owner) => (
+                owner,
+                !matches!(self.ast.declaration(owner).kind, Decl::Projection { .. }),
+            ),
+            Key::Pair { relation, .. } => (relation, true),
+        };
+        self.value(
+            span,
+            Type::Record(owner),
+            Place::Optional { mutable },
+            Operation::Access(base, key),
+        )
+    }
+
+    fn unary_value(
+        &mut self,
+        span: Span,
+        op: Unary,
+        arg: ExprId,
+        expected: Option<Type>,
+    ) -> ValueId {
+        if op == Unary::Negate {
+            let inner = *self.ast.expression(arg);
+            if let Expr::Number(number) = inner.kind {
+                return self.number(inner.span, number, expected, true);
+            }
+        }
+        let value = self.expression(
+            arg,
+            if op == Unary::Not {
+                Some(Type::Bool)
+            } else {
+                expected
+            },
+        );
+        self.readable(value);
+        let ty = self.get(value).ty;
+        if op == Unary::Negate && matches!(ty, Type::Record(_)) {
+            let Some(&id) = self.operators.get(&(Binary::Subtract, ty, None)) else {
+                let label = self.type_label(ty).into_owned();
+                self.error("E344", span, format!("no operator `-` for {label}"));
+                return self.bad(span);
+            };
+            return self.call_operator(span, id, &[value]);
+        }
+        let place = match op {
+            Unary::Not => {
+                self.require(span, ty, Type::Bool);
+                Place::Owned
+            }
+            Unary::Negate => {
+                if !matches!(
+                    ty,
+                    Type::Int { signed: true, .. }
+                        | Type::Float { .. }
+                        | Type::Simd { .. }
+                        | Type::Error
+                ) {
+                    self.error(
+                        "E305",
+                        span,
+                        "negation needs a signed number or SIMD vector",
+                    );
+                }
+                Place::Owned
+            }
+            Unary::BitNot => {
+                if ty != Type::Error && !ty.is_integer() {
+                    self.error("E305", span, "bitwise not needs an integer");
+                }
+                Place::Owned
+            }
+            Unary::Borrow | Unary::BorrowMut => {
+                let mutable = op == Unary::BorrowMut;
+                if self.initial != Initial::Runtime {
+                    self.world_read(span);
+                }
+                if mutable && matches!(ty, Type::Buffer(_)) {
+                    self.lend_buffer(span, value);
+                } else if mutable {
+                    self.writable(value);
+                } else if ty != Type::Error
+                    && !matches!(self.get(value).place, Place::Addressable { .. })
+                {
+                    self.error("E306", span, "a borrow needs a place");
+                }
+                Place::Reference { mutable }
+            }
+        };
+        self.value(span, ty, place, Operation::Unary(op, value))
+    }
+
+    fn string_value(&mut self, span: Span, parts: List<StringPart>) -> ValueId {
+        let mut args = Vec::new();
+        for part in self.ast.parts(parts) {
+            let value = match *part {
+                StringPart::Text(span) => self.value(
+                    self.ast.diagnostic_span(self.source, span),
+                    Type::String,
+                    Place::Owned,
+                    Operation::Literal(Constant::String(part.text(self.source).unwrap().into())),
+                ),
+                StringPart::Interpolation(expr) => {
+                    let value = self.owned(expr, None, false);
+                    let input = self.get(value);
+                    if !input.ty.is_formattable() && input.ty != Type::Error {
+                        self.error("E305", input.span, "this type cannot be interpolated");
+                    }
+                    value
+                }
+            };
+            args.push(value);
+        }
+        let args = self.operands(args);
+        self.value(span, Type::String, Place::Owned, Operation::String(args))
+    }
+
+    fn if_value(
+        &mut self,
+        span: Span,
+        condition: ExprId,
+        then: ExprId,
+        otherwise: ExprId,
+        expected: Option<Type>,
+    ) -> ValueId {
+        let left = self.owned(condition, Some(Type::Bool), false);
+        // `if a { 0 } else { speed }`: the other branch types the number.
+        let typed = expected.is_none()
+            && match (
+                self.contextual_number(then),
+                self.contextual_number(otherwise),
+            ) {
+                (Some(_), None) => true,
+                (Some(Number::Decimal), _) | (None, _) => false,
+                (_, other) => other == Some(Number::Decimal),
+            };
+        let early = typed.then(|| self.owned(otherwise, None, true));
+        let expected = early.map(|id| self.get(id).ty).or(expected);
+        let right = self.owned(then, expected, true);
+        let ty = self.get(right).ty;
+        let otherwise = early.unwrap_or_else(|| self.owned(otherwise, expected.or(Some(ty)), true));
+        self.value(
+            span,
+            ty,
+            Place::Owned,
+            Operation::ShortCircuit {
+                left,
+                right,
+                evaluate_right_on: true,
+                otherwise: Some(otherwise),
+            },
+        )
+    }
+
+    fn name_or_variant(&mut self, span: Span, name: Name, expected: Option<Type>) -> ValueId {
+        if let Some(Type::Enum(owner)) = expected
+            && self.ast.ui.is_some()
+            && owner.index() >= self.ast.engine_start
+            && let Some(&index) = self.members.get(&(owner, name.symbol))
+        {
+            return self.value(
+                span,
+                Type::Enum(owner),
+                Place::Owned,
+                Operation::Literal(Constant::Int(index.into())),
+            );
+        }
+        let value = self.name_value(name);
+        if let Some(float @ Type::Float { .. }) = expected
+            && self.counts(name)
+        {
+            return self.value(span, float, Place::Owned, Operation::Cast(value));
+        }
+        value
     }
 }

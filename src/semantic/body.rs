@@ -908,159 +908,18 @@ impl Checker<'_, '_> {
                 name,
                 ty,
                 value,
-            } => {
-                let value = match ty {
-                    Some(ty) if ty.buffer => {
-                        if !mutable {
-                            self.error("E304", ty.span, "a buffer variable needs mut");
-                        }
-                        self.empty_buffer(ty, value)
-                    }
-                    ty => {
-                        let ty = ty.map(|ty| self.type_ref(ty, false));
-                        self.owned(value, ty, true)
-                    }
-                };
-                let local = self.bind(
-                    name,
-                    self.get(value).ty,
-                    Place::Addressable {
-                        mutable,
-                        alias: false,
-                    },
-                    Origin::Owned,
-                );
-                Flow::Bind(local, value, after)
-            }
+            } => self.bind_statement(mutable, name, ty, value, after),
             Stmt::Assign {
                 target: place,
                 op,
                 value,
-            } => {
-                if let Some(flow) = self.assign_place(span, place, op, value, after) {
-                    self.patch(at, flow);
-                    if scoped {
-                        self.scope.leave();
-                    }
-                    return;
-                }
-                let target = self.expression(place, None);
-                self.writable(target);
-                let ty = self.get(target).ty;
-                if !matches!(op, Assign::Set) && matches!(ty, Type::Record(_)) {
-                    self.record_update(span, place, target, op, value, after)
-                } else {
-                    let value = self.owned(value, Some(ty), true);
-                    if !matches!(op, Assign::Set) && ty != Type::Error {
-                        if op.is_bitwise() && !ty.is_integer() {
-                            self.error(
-                                "E305",
-                                span,
-                                "bitwise compound assignment needs integer operands",
-                            );
-                        } else if !op.is_bitwise()
-                            && !ty.is_numeric()
-                            && !(ty.is_simd()
-                                && matches!(
-                                    op,
-                                    Assign::Add
-                                        | Assign::Subtract
-                                        | Assign::Multiply
-                                        | Assign::Divide
-                                ))
-                        {
-                            self.error("E305", span, "compound assignment needs numeric operands");
-                        }
-                    }
-                    Flow::Assign {
-                        target,
-                        op,
-                        value,
-                        next: after,
-                    }
-                }
-            }
+            } => self.assign_statement(span, place, op, value, after),
             Stmt::Expr(expr) => Flow::Evaluate(self.owned(expr, None, false), after),
             Stmt::If {
                 condition,
                 body,
                 alternative,
-            } => {
-                let yes = self.flow(span, Flow::End);
-                let no = alternative.map_or(after, |_| self.flow(span, Flow::End));
-                let branch = match condition {
-                    Condition::First { .. } | Condition::Chain(_) | Condition::View { .. } => {
-                        self.scope.enter();
-                        let outer = self.scope.changes.len();
-                        let start = self.flow(span, Flow::End);
-                        let found = self.meet(condition, start, no, outer);
-                        self.patch(yes, Flow::Jump(after));
-                        self.block_in_scope(body, found, yes);
-                        self.scope.leave();
-                        Flow::Jump(start)
-                    }
-                    Condition::Value(expr) => {
-                        let condition = self.owned(expr, Some(Type::Bool), false);
-                        self.block(body, yes, after);
-                        Flow::Branch { condition, yes, no }
-                    }
-                    Condition::Group { source, bindings } => {
-                        self.group_presence(source, bindings, body, yes, no, after)
-                    }
-                    Condition::Let {
-                        binding,
-                        borrow,
-                        value,
-                    } => {
-                        let value = self.expression(value, None);
-                        let input = self.get(value);
-                        let mutable = match input.place {
-                            Place::Optional { mutable } => mutable,
-                            _ => {
-                                if input.ty != Type::Error {
-                                    self.error(
-                                        "E306",
-                                        input.span,
-                                        "if let requires an optional access or binding",
-                                    );
-                                }
-                                false
-                            }
-                        };
-                        let ty = self.get(value).ty;
-                        let mutable = self.binding_mutability(
-                            borrow,
-                            mutable,
-                            ty != Type::Entity,
-                            binding.span,
-                        );
-                        self.scope.enter();
-                        let alias = self.bind(
-                            binding,
-                            ty,
-                            Place::Addressable {
-                                mutable,
-                                alias: ty != Type::Entity,
-                            },
-                            Origin::Presence(value),
-                        );
-                        self.block_in_scope(body, yes, after);
-                        self.scope.leave();
-                        Flow::Present {
-                            value,
-                            alias,
-                            yes,
-                            no,
-                        }
-                    }
-                };
-                match alternative {
-                    Some(Else::Block(block)) => self.block(block, no, after),
-                    Some(Else::If(stmt)) => self.statement(stmt, no, after),
-                    None => {}
-                };
-                branch
-            }
+            } => self.if_statement(span, condition, body, alternative, after),
             Stmt::Match {
                 binding,
                 scrutinee,
@@ -1070,25 +929,7 @@ impl Checker<'_, '_> {
             Stmt::Unless {
                 condition,
                 otherwise,
-            } => {
-                if !self.leaves(otherwise) {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "E310",
-                            self.ast.block(otherwise).span,
-                            "the else block of a let must leave the scope",
-                        )
-                        .help("end it with return, continue or break"),
-                    );
-                }
-                let no = self.flow(span, Flow::End);
-                self.block(otherwise, no, after);
-                let start = self.flow(span, Flow::End);
-                let until = self.scope.changes.len();
-                let found = self.meet(condition, start, no, until);
-                self.patch(found, Flow::Jump(after));
-                Flow::Jump(start)
-            }
+            } => self.let_else(span, condition, otherwise, after),
             Stmt::While { condition, body } => {
                 let condition = self.owned(condition, Some(Type::Bool), false);
                 let yes = self.flow(span, Flow::End);
@@ -1112,63 +953,7 @@ impl Checker<'_, '_> {
                 start,
                 end,
                 body,
-            } => {
-                let start = self.owned(start, Some(U32), false);
-                let sv = self.get(start);
-                self.require(sv.span, sv.ty, U32);
-                let end = self.owned(end, Some(U32), false);
-                let ev = self.get(end);
-                self.require(ev.span, ev.ty, U32);
-                if self.parallel_depth > 0 {
-                    self.error("E315", span, "parallel loops cannot nest");
-                }
-                let partition = partition.map(|args| args.map(|arg| self.typed(arg, None)));
-                if let Some(args) = partition
-                    && self.hir.partition_shape(args).is_none()
-                {
-                    self.error("E315",span,"partition requires distinct global buffers of [u32; W], u32 and destination elements");
-                }
-                let outer_scopes = self.scope.marks.len();
-                self.scope.enter();
-                let index_local = self.bind(
-                    index,
-                    U32,
-                    Place::Addressable {
-                        mutable: false,
-                        alias: false,
-                    },
-                    Origin::Owned,
-                );
-                self.scope.counters.insert(index_local);
-                let body_start = self.flow(span, Flow::End);
-                let body_done = self.flow(span, Flow::ParallelEnd);
-                let body_leave = self.leaving(span, body_done, outer_scopes);
-                let old_floor = self.parallel_local_floor;
-                self.parallel_local_floor = self.hir.locals.len();
-                self.parallel_depth += 1;
-                self.parallel_index = Some(index_local);
-                let first_value = self.hir.values.len();
-                self.loops.push(Loop {
-                    next: body_leave,
-                    exit: body_leave,
-                    scopes: self.scope.marks.len(),
-                    parallel: true,
-                });
-                self.block(body, body_start, body_leave);
-                self.loops.pop();
-                self.parallel_depth -= 1;
-                self.check_component_buffers(index_local, first_value);
-                self.parallel_local_floor = old_floor;
-                self.scope.leave();
-                Flow::ParallelFor {
-                    partition,
-                    index: index_local,
-                    start,
-                    end,
-                    body: body_start,
-                    next: after,
-                }
-            }
+            } => self.parallel_for(span, partition, index, start, end, body, after),
             Stmt::Range {
                 index,
                 start,
@@ -1213,169 +998,9 @@ impl Checker<'_, '_> {
                 filter,
                 body,
                 ..
-            } => {
-                let mut scopes = self.scope.marks.len();
-                self.scope.enter();
-                let mut ordinal = None;
-                let mut dense = Vec::new();
-                let mut end = after;
-                let (query, locals, lookups) = match query {
-                    Some(name) => {
-                        let id = self.expect_decl(name, "a named query", |kind| {
-                            matches!(kind, Decl::Query { .. })
-                        });
-                        let Some(query) = id.and_then(|id| self.hir.declarations[id.index()].query)
-                        else {
-                            self.scope.leave();
-                            self.patch(at, Flow::Jump(after));
-                            return;
-                        };
-                        let mut names: Vec<_> = self
-                            .ast
-                            .terms(terms)
-                            .iter()
-                            .filter_map(|term| match term.selector {
-                                Selector::Name(name) => {
-                                    if let Some(alias) = term.binding {
-                                        dense.push((alias, name));
-                                        None
-                                    } else {
-                                        Some((name, term.borrow))
-                                    }
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        let bindings = self.hir.queries[query.index()].bindings.len();
-                        if names.len() == bindings + 1 {
-                            let (name, borrow) = names.remove(0);
-                            if borrow.is_some() {
-                                self.error("E306", name.span, "a row index cannot be a borrow");
-                            }
-                            let counter = LocalId(self.hir.locals.len() as u32);
-                            self.hir.locals.push(Local {
-                                previous: None,
-                                ty: U32,
-                                place: Place::Addressable {
-                                    mutable: true,
-                                    alias: false,
-                                },
-                                span: name.span,
-                                origin: Origin::Owned,
-                            });
-                            self.install_hidden(name.symbol, counter);
-                            end = self.leaving(span, after, scopes);
-                            scopes += 1;
-                            self.scope.enter();
-                            ordinal = Some((name, counter));
-                        } else {
-                            self.arity(name.span, names.len(), bindings);
-                        }
-                        let (locals, lookups) = self.bind_query_modes(query, names);
-                        (query, locals, lookups)
-                    }
-                    None => {
-                        let (query, names) = self.query_with_names(self.ast.terms(terms), false);
-                        let (locals, lookups) = self.bind_query(query, names);
-                        (query, locals, lookups)
-                    }
-                };
-                let next = self.flow(span, Flow::End);
-                let row = self.flow(span, Flow::End);
-                self.loops.push(Loop {
-                    next,
-                    exit: end,
-                    scopes,
-                    parallel: false,
-                });
-                let start = if let Some((name, counter)) = ordinal {
-                    let index = self.bind(
-                        name,
-                        U32,
-                        Place::Addressable {
-                            mutable: false,
-                            alias: false,
-                        },
-                        Origin::Owned,
-                    );
-                    self.scope.counters.insert(index);
-                    let value = self.value(
-                        name.span,
-                        U32,
-                        self.hir.locals[counter.index()].place,
-                        Operation::Local(counter),
-                    );
-                    let increment = self.flow(name.span, Flow::End);
-                    let start = self.flow(span, Flow::End);
-                    let one = self.value(
-                        name.span,
-                        U32,
-                        Place::Owned,
-                        Operation::Literal(Constant::Int(1)),
-                    );
-                    self.patch(
-                        increment,
-                        Flow::Assign {
-                            target: value,
-                            op: Assign::Add,
-                            value: one,
-                            next: start,
-                        },
-                    );
-                    self.patch(row, Flow::Bind(index, value, increment));
-                    start
-                } else {
-                    row
-                };
-                let mut start = start;
-                if !dense.is_empty() {
-                    start = self.bind_dense(query, &locals, dense, span, start);
-                }
-                start = self.skip_absent(span, lookups, start, next, scopes);
-                self.filtered_block(body, filter, start, next);
-                self.scope.leave();
-                self.loops.pop();
-                self.patch(
-                    next,
-                    Flow::QueryNext {
-                        query,
-                        locals,
-                        row,
-                        end,
-                    },
-                );
-                let start = Flow::QueryStart { query, next };
-                if let Some((name, counter)) = ordinal {
-                    self.scope.leave();
-                    let zero = self.value(
-                        name.span,
-                        U32,
-                        Place::Owned,
-                        Operation::Literal(Constant::Int(0)),
-                    );
-                    let start = self.flow(span, start);
-                    Flow::Bind(counter, zero, start)
-                } else {
-                    start
-                }
-            }
+            } => self.for_rows(span, terms, query, filter, body, after),
             Stmt::Break | Stmt::Continue => {
-                if let Some(frame) = self.loops.last() {
-                    if matches!(node.kind, Stmt::Break) && frame.parallel {
-                        self.error("E310", span, "cannot break out of a parallel for loop");
-                        Flow::Jump(after)
-                    } else {
-                        let to = if matches!(node.kind, Stmt::Break) {
-                            frame.exit
-                        } else {
-                            frame.next
-                        };
-                        Flow::Jump(self.leaving(span, to, frame.scopes))
-                    }
-                } else {
-                    self.error("E310", span, "loop control outside a loop");
-                    Flow::Jump(after)
-                }
+                self.loop_control(span, matches!(node.kind, Stmt::Break), after)
             }
             Stmt::Return(None)
                 if self.function.is_none()
@@ -1384,62 +1009,8 @@ impl Checker<'_, '_> {
             {
                 Flow::Jump(self.leaving(span, exit, scopes))
             }
-            Stmt::Return(expr) => {
-                if self.parallel_depth > 0 {
-                    self.error(
-                        "E310",
-                        span,
-                        "cannot return from inside a parallel for loop",
-                    );
-                }
-                if self.function.is_none() {
-                    self.error("E310", span, "return outside a function");
-                }
-                let value = if let Some(expr) = expr
-                    && self.function.is_some()
-                    && self.returns.is_none()
-                    && matches!(
-                        self.ast.expression(expr).kind,
-                        Expr::Number(Number::Integer | Number::Decimal)
-                    ) {
-                    let slot = self.bad(self.ast.expression(expr).span);
-                    self.pending_returns.push((slot, expr));
-                    Some(slot)
-                } else {
-                    let value = expr.map(|expr| self.owned(expr, self.returns, true));
-                    let ty = value.map_or(Type::Unit, |value| self.get(value).ty);
-                    if let Some(expected) = self.returns {
-                        self.require(span, ty, expected);
-                    } else {
-                        self.returns = Some(ty);
-                    }
-                    value
-                };
-                Flow::Return(value, self.scope.point(self.scope.changes.len()))
-            }
-            Stmt::Emit { event, args } => {
-                if self.parallel_depth > 0 {
-                    self.error("E315", span, "emit is forbidden inside a parallel for loop");
-                }
-                if let Some(id) =
-                    self.expect_decl(event, "an event", |kind| matches!(kind, Decl::Event { .. }))
-                {
-                    let args = self.ast.args(args);
-                    let fields = self.hir.declarations[id.index()].fields.clone();
-                    self.arity(event.span, args.len(), fields.len());
-                    let mut values = Vec::with_capacity(args.len());
-                    for (&arg, field) in args.iter().zip(fields) {
-                        values.push(self.owned(
-                            arg,
-                            Some(self.hir.fields[field as usize].ty),
-                            true,
-                        ));
-                    }
-                    Flow::Emit(id, self.operands(values), after)
-                } else {
-                    Flow::Jump(after)
-                }
-            }
+            Stmt::Return(expr) => self.return_statement(span, expr),
+            Stmt::Emit { event, args } => self.emit_statement(span, event, args, after),
             Stmt::Transition { state, variant } => {
                 if self.parallel_depth > 0 {
                     self.error(
@@ -1475,6 +1046,496 @@ impl Checker<'_, '_> {
         if scoped {
             self.scope.leave();
         }
+    }
+
+    /// A loop over the rows of a query.
+    fn for_rows(
+        &mut self,
+        span: Span,
+        terms: List<QueryTerm>,
+        query: Option<Name>,
+        filter: Option<ExprId>,
+        body: BlockId,
+        after: FlowId,
+    ) -> Flow {
+        let mut scopes = self.scope.marks.len();
+        self.scope.enter();
+        let mut ordinal = None;
+        let mut dense = Vec::new();
+        let mut end = after;
+        let (query, locals, lookups) = match query {
+            Some(name) => {
+                let id = self.expect_decl(name, "a named query", |kind| {
+                    matches!(kind, Decl::Query { .. })
+                });
+                let Some(query) = id.and_then(|id| self.hir.declarations[id.index()].query) else {
+                    self.scope.leave();
+                    return Flow::Jump(after);
+                };
+                let mut names: Vec<_> = self
+                    .ast
+                    .terms(terms)
+                    .iter()
+                    .filter_map(|term| match term.selector {
+                        Selector::Name(name) => {
+                            if let Some(alias) = term.binding {
+                                dense.push((alias, name));
+                                None
+                            } else {
+                                Some((name, term.borrow))
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let bindings = self.hir.queries[query.index()].bindings.len();
+                if names.len() == bindings + 1 {
+                    let (name, borrow) = names.remove(0);
+                    if borrow.is_some() {
+                        self.error("E306", name.span, "a row index cannot be a borrow");
+                    }
+                    let counter = LocalId(self.hir.locals.len() as u32);
+                    self.hir.locals.push(Local {
+                        previous: None,
+                        ty: U32,
+                        place: Place::Addressable {
+                            mutable: true,
+                            alias: false,
+                        },
+                        span: name.span,
+                        origin: Origin::Owned,
+                    });
+                    self.install_hidden(name.symbol, counter);
+                    end = self.leaving(span, after, scopes);
+                    scopes += 1;
+                    self.scope.enter();
+                    ordinal = Some((name, counter));
+                } else {
+                    self.arity(name.span, names.len(), bindings);
+                }
+                let (locals, lookups) = self.bind_query_modes(query, names);
+                (query, locals, lookups)
+            }
+            None => {
+                let (query, names) = self.query_with_names(self.ast.terms(terms), false);
+                let (locals, lookups) = self.bind_query(query, names);
+                (query, locals, lookups)
+            }
+        };
+        let next = self.flow(span, Flow::End);
+        let row = self.flow(span, Flow::End);
+        self.loops.push(Loop {
+            next,
+            exit: end,
+            scopes,
+            parallel: false,
+        });
+        let start = if let Some((name, counter)) = ordinal {
+            let index = self.bind(
+                name,
+                U32,
+                Place::Addressable {
+                    mutable: false,
+                    alias: false,
+                },
+                Origin::Owned,
+            );
+            self.scope.counters.insert(index);
+            let value = self.value(
+                name.span,
+                U32,
+                self.hir.locals[counter.index()].place,
+                Operation::Local(counter),
+            );
+            let increment = self.flow(name.span, Flow::End);
+            let start = self.flow(span, Flow::End);
+            let one = self.value(
+                name.span,
+                U32,
+                Place::Owned,
+                Operation::Literal(Constant::Int(1)),
+            );
+            self.patch(
+                increment,
+                Flow::Assign {
+                    target: value,
+                    op: Assign::Add,
+                    value: one,
+                    next: start,
+                },
+            );
+            self.patch(row, Flow::Bind(index, value, increment));
+            start
+        } else {
+            row
+        };
+        let mut start = start;
+        if !dense.is_empty() {
+            start = self.bind_dense(query, &locals, dense, span, start);
+        }
+        start = self.skip_absent(span, lookups, start, next, scopes);
+        self.filtered_block(body, filter, start, next);
+        self.scope.leave();
+        self.loops.pop();
+        self.patch(
+            next,
+            Flow::QueryNext {
+                query,
+                locals,
+                row,
+                end,
+            },
+        );
+        let start = Flow::QueryStart { query, next };
+        if let Some((name, counter)) = ordinal {
+            self.scope.leave();
+            let zero = self.value(
+                name.span,
+                U32,
+                Place::Owned,
+                Operation::Literal(Constant::Int(0)),
+            );
+            let start = self.flow(span, start);
+            Flow::Bind(counter, zero, start)
+        } else {
+            start
+        }
+    }
+
+    fn assign_statement(
+        &mut self,
+        span: Span,
+        place: ExprId,
+        op: Assign,
+        value: ExprId,
+        after: FlowId,
+    ) -> Flow {
+        if let Some(flow) = self.assign_place(span, place, op, value, after) {
+            return flow;
+        }
+        let target = self.expression(place, None);
+        self.writable(target);
+        let ty = self.get(target).ty;
+        if !matches!(op, Assign::Set) && matches!(ty, Type::Record(_)) {
+            self.record_update(span, place, target, op, value, after)
+        } else {
+            let value = self.owned(value, Some(ty), true);
+            if !matches!(op, Assign::Set) && ty != Type::Error {
+                if op.is_bitwise() && !ty.is_integer() {
+                    self.error(
+                        "E305",
+                        span,
+                        "bitwise compound assignment needs integer operands",
+                    );
+                } else if !op.is_bitwise()
+                    && !ty.is_numeric()
+                    && !(ty.is_simd()
+                        && matches!(
+                            op,
+                            Assign::Add | Assign::Subtract | Assign::Multiply | Assign::Divide
+                        ))
+                {
+                    self.error("E305", span, "compound assignment needs numeric operands");
+                }
+            }
+            Flow::Assign {
+                target,
+                op,
+                value,
+                next: after,
+            }
+        }
+    }
+
+    fn bind_statement(
+        &mut self,
+        mutable: bool,
+        name: Name,
+        ty: Option<TypeRef>,
+        value: ExprId,
+        after: FlowId,
+    ) -> Flow {
+        let value = match ty {
+            Some(ty) if ty.buffer => {
+                if !mutable {
+                    self.error("E304", ty.span, "a buffer variable needs mut");
+                }
+                self.empty_buffer(ty, value)
+            }
+            ty => {
+                let ty = ty.map(|ty| self.type_ref(ty, false));
+                self.owned(value, ty, true)
+            }
+        };
+        let local = self.bind(
+            name,
+            self.get(value).ty,
+            Place::Addressable {
+                mutable,
+                alias: false,
+            },
+            Origin::Owned,
+        );
+        Flow::Bind(local, value, after)
+    }
+
+    fn if_statement(
+        &mut self,
+        span: Span,
+        condition: Condition,
+        body: BlockId,
+        alternative: Option<Else>,
+        after: FlowId,
+    ) -> Flow {
+        let yes = self.flow(span, Flow::End);
+        let no = alternative.map_or(after, |_| self.flow(span, Flow::End));
+        let branch = match condition {
+            Condition::First { .. } | Condition::Chain(_) | Condition::View { .. } => {
+                self.scope.enter();
+                let outer = self.scope.changes.len();
+                let start = self.flow(span, Flow::End);
+                let found = self.meet(condition, start, no, outer);
+                self.patch(yes, Flow::Jump(after));
+                self.block_in_scope(body, found, yes);
+                self.scope.leave();
+                Flow::Jump(start)
+            }
+            Condition::Value(expr) => {
+                let condition = self.owned(expr, Some(Type::Bool), false);
+                self.block(body, yes, after);
+                Flow::Branch { condition, yes, no }
+            }
+            Condition::Group { source, bindings } => {
+                self.group_presence(source, bindings, body, yes, no, after)
+            }
+            Condition::Let {
+                binding,
+                borrow,
+                value,
+            } => self.if_let(binding, borrow, value, body, yes, no, after),
+        };
+        match alternative {
+            Some(Else::Block(block)) => self.block(block, no, after),
+            Some(Else::If(stmt)) => self.statement(stmt, no, after),
+            None => {}
+        };
+        branch
+    }
+
+    fn if_let(
+        &mut self,
+        binding: Name,
+        borrow: Option<PassMode>,
+        value: ExprId,
+        body: BlockId,
+        yes: FlowId,
+        no: FlowId,
+        after: FlowId,
+    ) -> Flow {
+        let value = self.expression(value, None);
+        let input = self.get(value);
+        let mutable = match input.place {
+            Place::Optional { mutable } => mutable,
+            _ => {
+                if input.ty != Type::Error {
+                    self.error(
+                        "E306",
+                        input.span,
+                        "if let requires an optional access or binding",
+                    );
+                }
+                false
+            }
+        };
+        let ty = self.get(value).ty;
+        let mutable = self.binding_mutability(borrow, mutable, ty != Type::Entity, binding.span);
+        self.scope.enter();
+        let alias = self.bind(
+            binding,
+            ty,
+            Place::Addressable {
+                mutable,
+                alias: ty != Type::Entity,
+            },
+            Origin::Presence(value),
+        );
+        self.block_in_scope(body, yes, after);
+        self.scope.leave();
+        Flow::Present {
+            value,
+            alias,
+            yes,
+            no,
+        }
+    }
+
+    /// `let a = e[A] else { return; }`.
+    fn let_else(
+        &mut self,
+        span: Span,
+        condition: Condition,
+        otherwise: BlockId,
+        after: FlowId,
+    ) -> Flow {
+        if !self.leaves(otherwise) {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E310",
+                    self.ast.block(otherwise).span,
+                    "the else block of a let must leave the scope",
+                )
+                .help("end it with return, continue or break"),
+            );
+        }
+        let no = self.flow(span, Flow::End);
+        self.block(otherwise, no, after);
+        let start = self.flow(span, Flow::End);
+        let until = self.scope.changes.len();
+        let found = self.meet(condition, start, no, until);
+        self.patch(found, Flow::Jump(after));
+        Flow::Jump(start)
+    }
+
+    fn parallel_for(
+        &mut self,
+        span: Span,
+        partition: Option<[ExprId; 3]>,
+        index: Name,
+        start: ExprId,
+        end: ExprId,
+        body: BlockId,
+        after: FlowId,
+    ) -> Flow {
+        let start = self.owned(start, Some(U32), false);
+        let sv = self.get(start);
+        self.require(sv.span, sv.ty, U32);
+        let end = self.owned(end, Some(U32), false);
+        let ev = self.get(end);
+        self.require(ev.span, ev.ty, U32);
+        if self.parallel_depth > 0 {
+            self.error("E315", span, "parallel loops cannot nest");
+        }
+        let partition = partition.map(|args| args.map(|arg| self.typed(arg, None)));
+        if let Some(args) = partition
+            && self.hir.partition_shape(args).is_none()
+        {
+            self.error("E315",span,"partition requires distinct global buffers of [u32; W], u32 and destination elements");
+        }
+        let outer_scopes = self.scope.marks.len();
+        self.scope.enter();
+        let index_local = self.bind(
+            index,
+            U32,
+            Place::Addressable {
+                mutable: false,
+                alias: false,
+            },
+            Origin::Owned,
+        );
+        self.scope.counters.insert(index_local);
+        let body_start = self.flow(span, Flow::End);
+        let body_done = self.flow(span, Flow::ParallelEnd);
+        let body_leave = self.leaving(span, body_done, outer_scopes);
+        let old_floor = self.parallel_local_floor;
+        self.parallel_local_floor = self.hir.locals.len();
+        self.parallel_depth += 1;
+        self.parallel_index = Some(index_local);
+        let first_value = self.hir.values.len();
+        self.loops.push(Loop {
+            next: body_leave,
+            exit: body_leave,
+            scopes: self.scope.marks.len(),
+            parallel: true,
+        });
+        self.block(body, body_start, body_leave);
+        self.loops.pop();
+        self.parallel_depth -= 1;
+        self.check_component_buffers(index_local, first_value);
+        self.parallel_local_floor = old_floor;
+        self.scope.leave();
+        Flow::ParallelFor {
+            partition,
+            index: index_local,
+            start,
+            end,
+            body: body_start,
+            next: after,
+        }
+    }
+
+    fn loop_control(&mut self, span: Span, breaks: bool, after: FlowId) -> Flow {
+        if let Some(frame) = self.loops.last() {
+            if breaks && frame.parallel {
+                self.error("E310", span, "cannot break out of a parallel for loop");
+                Flow::Jump(after)
+            } else {
+                let to = if breaks { frame.exit } else { frame.next };
+                Flow::Jump(self.leaving(span, to, frame.scopes))
+            }
+        } else {
+            self.error("E310", span, "loop control outside a loop");
+            Flow::Jump(after)
+        }
+    }
+
+    fn emit_statement(
+        &mut self,
+        span: Span,
+        event: Name,
+        args: List<ExprId>,
+        after: FlowId,
+    ) -> Flow {
+        if self.parallel_depth > 0 {
+            self.error("E315", span, "emit is forbidden inside a parallel for loop");
+        }
+        if let Some(id) =
+            self.expect_decl(event, "an event", |kind| matches!(kind, Decl::Event { .. }))
+        {
+            let args = self.ast.args(args);
+            let fields = self.hir.declarations[id.index()].fields.clone();
+            self.arity(event.span, args.len(), fields.len());
+            let mut values = Vec::with_capacity(args.len());
+            for (&arg, field) in args.iter().zip(fields) {
+                values.push(self.owned(arg, Some(self.hir.fields[field as usize].ty), true));
+            }
+            Flow::Emit(id, self.operands(values), after)
+        } else {
+            Flow::Jump(after)
+        }
+    }
+
+    fn return_statement(&mut self, span: Span, expr: Option<ExprId>) -> Flow {
+        if self.parallel_depth > 0 {
+            self.error(
+                "E310",
+                span,
+                "cannot return from inside a parallel for loop",
+            );
+        }
+        if self.function.is_none() {
+            self.error("E310", span, "return outside a function");
+        }
+        let value = if let Some(expr) = expr
+            && self.function.is_some()
+            && self.returns.is_none()
+            && matches!(
+                self.ast.expression(expr).kind,
+                Expr::Number(Number::Integer | Number::Decimal)
+            ) {
+            let slot = self.bad(self.ast.expression(expr).span);
+            self.pending_returns.push((slot, expr));
+            Some(slot)
+        } else {
+            let value = expr.map(|expr| self.owned(expr, self.returns, true));
+            let ty = value.map_or(Type::Unit, |value| self.get(value).ty);
+            if let Some(expected) = self.returns {
+                self.require(span, ty, expected);
+            } else {
+                self.returns = Some(ty);
+            }
+            value
+        };
+        Flow::Return(value, self.scope.point(self.scope.changes.len()))
     }
 
     pub(super) fn finish_returns(&mut self) {

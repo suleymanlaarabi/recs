@@ -13,6 +13,7 @@ mod pairs;
 mod prefabs;
 mod rows;
 mod slices;
+mod spawn_tree;
 #[cfg(feature = "native")]
 mod spawns;
 pub(super) use bindings::BindingLoop;
