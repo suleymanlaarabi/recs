@@ -148,7 +148,9 @@ fn publish(
     let stage = Stage::new(&parent.canonicalize()?)?;
     let inline = unit.inline.clone();
     // A web program is a page, or the script of one.
-    unit.script = destination.extension().is_some_and(|extension| extension == "js");
+    unit.script = destination
+        .extension()
+        .is_some_and(|extension| extension == "js");
     let llvm::Staged {
         path: staged,
         partitions,

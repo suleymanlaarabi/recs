@@ -36,8 +36,11 @@ pub(super) fn integer(value: i128, ty: Type) -> Option<Constant> {
 pub(super) fn literal(text: &str, number: Number, ty: Type, negative: bool) -> Option<Constant> {
     if let Number::GeneratedF32(bits) = number {
         let value = f32::from_bits(bits);
-        return (ty == Type::Float { bits: 32 })
-            .then_some(Constant::F32(if negative { -value } else { value }));
+        return (ty == Type::Float { bits: 32 }).then_some(Constant::F32(if negative {
+            -value
+        } else {
+            value
+        }));
     }
     if let Number::GeneratedDuration(nanos) = number {
         return (!negative && ty == Type::Duration).then_some(Constant::Duration(nanos));

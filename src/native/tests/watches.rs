@@ -76,5 +76,9 @@ fn a_watched_buffer_keeps_the_rules_of_a_reaction() {
         "E327",
         "own sources",
     );
-    refused("mut list: Buffer<i32> = [];\nderive all = list;", "E306", "buffer");
+    refused(
+        "mut list: Buffer<i32> = [];\nderive all = list;",
+        "E306",
+        "buffer",
+    );
 }

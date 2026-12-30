@@ -8,7 +8,9 @@ fn hir(body: &str) -> Result<crate::ir::Hir, Vec<crate::source::Diagnostic>> {
 
 #[track_caller]
 fn rejects(body: &str, message: &str) {
-    let reports = hir(body).err().unwrap_or_else(|| panic!("accepted: {body}"));
+    let reports = hir(body)
+        .err()
+        .unwrap_or_else(|| panic!("accepted: {body}"));
     assert!(
         reports.iter().any(|r| r.message.contains(message)),
         "{body}\n{reports:?}"
@@ -55,20 +57,20 @@ fn a_bound_field_follows_its_ancestors_globals_and_own_components() {
     );
     for run in super::run_llvm(&source, &["--ticks", "12", "--tick-period", "16ms"]) {
         let output = String::from_utf8(super::success(run)).unwrap();
-    let line = |tick: &str| {
-        output
-            .lines()
-            .find(|line| line.starts_with(&format!("{tick} ")))
-            .unwrap_or_else(|| panic!("{output}"))
-            .to_owned()
-    };
-    // Two open doors give light once there is power. Opening the first one
-    // lights its own leaf and the one attached at run time.
-    assert_eq!(line("3"), "3 0 0 2 3", "{output}");
-    assert_eq!(line("6"), "6 2 14 2 3", "{output}");
-    assert_eq!(line("9"), "9 4 28 3 3", "{output}");
-    // A leaf whose source is gone returns to the default of the field.
-    assert_eq!(line("12"), "12 2 14 2 3", "{output}");
+        let line = |tick: &str| {
+            output
+                .lines()
+                .find(|line| line.starts_with(&format!("{tick} ")))
+                .unwrap_or_else(|| panic!("{output}"))
+                .to_owned()
+        };
+        // Two open doors give light once there is power. Opening the first one
+        // lights its own leaf and the one attached at run time.
+        assert_eq!(line("3"), "3 0 0 2 3", "{output}");
+        assert_eq!(line("6"), "6 2 14 2 3", "{output}");
+        assert_eq!(line("9"), "9 4 28 3 3", "{output}");
+        // A leaf whose source is gone returns to the default of the field.
+        assert_eq!(line("12"), "12 2 14 2 3", "{output}");
     }
 }
 

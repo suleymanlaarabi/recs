@@ -118,7 +118,10 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                 || has(engine.trail)
                 || has(engine.avatar)
                 || has(engine.mesh_data)
-                || engine.surfaces.iter().any(|s| storage.contains(s.component))
+                || engine
+                    .surfaces
+                    .iter()
+                    .any(|s| storage.contains(s.component))
                 || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table]))
             {
                 continue;
@@ -136,10 +139,16 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                 continue;
             }
             // A shape never changes: neighbors with one shape share a run.
-            let shapes = (engine.shape == Some(*key)).then(|| storage.column(*key)).flatten();
+            let shapes = (engine.shape == Some(*key))
+                .then(|| storage.column(*key))
+                .flatten();
             let shape = |row: usize| match shapes {
                 Some(column) => engine
-                    .shape_of(&module.constants, &module.constant_fields, column.values[row])
+                    .shape_of(
+                        &module.constants,
+                        &module.constant_fields,
+                        column.values[row],
+                    )
                     .expect("shapes are numbered"),
                 None => mesh,
             };

@@ -149,10 +149,22 @@ fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
         surface Flat(tint: Color = #ffffff) { return Material {color: tint}; }\n\
         fn sheet(m: &mut MeshData) { m.points.push(Vec3 {-1, -1, 0}); m.points.push(Vec3 {1, -1, 0}); m.points.push(Vec3 {0, 1, 0}); m.faces.push([0, 1, 2]); }\n";
     let shapes = [
-        ("cube", "a : Cube { rotation: {30deg, 40deg, 0} position: {0, 0, -4} @ }", ""),
+        (
+            "cube",
+            "a : Cube { rotation: {30deg, 40deg, 0} position: {0, 0, -4} @ }",
+            "",
+        ),
         ("sphere", "a : Sphere { position: {0, 0, -4} @ }", ""),
-        ("text", "a : Text3d { value: \"RECS\" position: {0, 0, -4} @ }", ""),
-        ("child", "Spatial { position: {0, 0, -4} rotation: {0, 20deg, 0} a : Cube { @ } }", ""),
+        (
+            "text",
+            "a : Text3d { value: \"RECS\" position: {0, 0, -4} @ }",
+            "",
+        ),
+        (
+            "child",
+            "Spatial { position: {0, 0, -4} rotation: {0, 20deg, 0} a : Cube { @ } }",
+            "",
+        ),
         (
             "dynamic",
             "a : DynamicMesh { position: {0, 0, -4} @ }",
@@ -163,7 +175,11 @@ fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
             "prefab Late { Sphere { position: {0, 0, -4} @ } }",
             "system build in Startup { spawn Late {}; }",
         ),
-        ("part", "mesh Ball() { Sphere { @ } }\nBall() { position: {0, 0, -4} }", ""),
+        (
+            "part",
+            "mesh Ball() { Sphere { @ } }\nBall() { position: {0, 0, -4} }",
+            "",
+        ),
     ];
     std::thread::scope(|threads| {
         for (name, shape, system) in shapes {
@@ -171,7 +187,9 @@ fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
                 // Both programs run the same shader.
                 let look = |look: &str| {
                     let shape = shape.replace('@', look);
-                    let scene = format!("{light}{shape}\n{system}\nCube {{ position: {{0, 0, 9}} Flat: {{}} }}");
+                    let scene = format!(
+                        "{light}{shape}\n{system}\nCube {{ position: {{0, 0, 9}} Flat: {{}} }}"
+                    );
                     shot(&format!("surface-{name}"), &scene)
                 };
                 let Some(painted) = look("color: #ffffff") else {
@@ -186,7 +204,10 @@ fn a_surface_paints_every_kind_of_shape_and_follows_its_fields() {
     let moved = "a : Sphere { position: {0, 0, -4} Flat: {tint: #000000} }\n";
     let write = "system Paint { if let &mut flat = a[Flat] { flat.tint = #ffffff; } }";
     let steady = "a : Sphere { position: {0, 0, -4} Flat: {} }\n";
-    assert!(shot("surface-written", &format!("{light}{moved}{write}")) == shot("surface-steady", &format!("{light}{steady}")));
+    assert!(
+        shot("surface-written", &format!("{light}{moved}{write}"))
+            == shot("surface-steady", &format!("{light}{steady}"))
+    );
 }
 
 #[test]
@@ -238,7 +259,15 @@ fn inspect(name: &str, row: u32, script: &str) -> String {
     let state = "Health,Unit,Marked,Seen,Transform3d";
     let result = run(
         &fixture,
-        &["--inspect", "--ticks", "120", "--state", state, "--input", &script],
+        &[
+            "--inspect",
+            "--ticks",
+            "120",
+            "--state",
+            state,
+            "--input",
+            &script,
+        ],
     );
     let errors = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{errors}");
@@ -251,8 +280,15 @@ const IDLE: &str = "{clicks: 0, keys: 0}";
 
 #[test]
 fn the_inspector_edits_fields() {
-    let edited = inspect("inspect-edit", HERO, "30:MouseLeft@600,156 34:Backspace 42:Enter");
-    assert!(edited.contains("{value: 1, max: 200}") && edited.contains(IDLE), "{edited}");
+    let edited = inspect(
+        "inspect-edit",
+        HERO,
+        "30:MouseLeft@600,156 34:Backspace 42:Enter",
+    );
+    assert!(
+        edited.contains("{value: 1, max: 200}") && edited.contains(IDLE),
+        "{edited}"
+    );
     // Escape gives the edit up, and an empty number is refused.
     let script = "30:MouseLeft@600,156 34:Backspace 42:Escape";
     let kept = inspect("inspect-escape", HERO, script);
@@ -273,7 +309,10 @@ fn the_inspector_edits_fields() {
     let script = "30:MouseLeft@400,222 40:MouseLeft@500,292 44:Backspace 50:Enter \
         60:Move@453,324 64-80:MouseLeft@453,324 70:Move@553,324";
     let placed = inspect("inspect-place", HERO, script);
-    assert!(placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.4226"), "{placed}");
+    assert!(
+        placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.4226"),
+        "{placed}"
+    );
 }
 
 /// `other` shows a sphere through a child without a component of the program.
@@ -307,7 +346,10 @@ system Print in Shutdown {
 fn drawn(name: &str, screen: &str, script: &str) -> String {
     let fixture = fixture(name);
     fs::write(fixture.0.join("game.ecs"), DRAWN.replace("SCREEN", screen)).unwrap();
-    let result = run(&fixture, &["--inspect", "--ticks", "110", "--input", script]);
+    let result = run(
+        &fixture,
+        &["--inspect", "--ticks", "110", "--input", script],
+    );
     let errors = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{errors}");
     String::from_utf8(result.stdout).unwrap()
@@ -319,7 +361,8 @@ const SELECT_HERO: &str = "10:MouseLeft@681,37 20:MouseLeft@870,310";
 fn the_inspector_selects_what_the_game_draws() {
     // Through its child, in a window with and without a name. Its only listed
     // component is then removed.
-    let script = "10:MouseLeft@681,37 20:MouseLeft@865,175 35:MouseLeft@740,122 50:MouseLeft@715,122";
+    let script =
+        "10:MouseLeft@681,37 20:MouseLeft@865,175 35:MouseLeft@740,122 50:MouseLeft@715,122";
     for (name, screen) in [
         ("inspect-named", "screen : Window"),
         ("inspect-unnamed", "Window"),
@@ -367,8 +410,14 @@ app : Window {
     let result = run(
         &fixture,
         &[
-            "--ticks", "30", "--input", script, "--state", "level,answers,pick,color",
-            "--screenshot", "fields.png",
+            "--ticks",
+            "30",
+            "--input",
+            script,
+            "--state",
+            "level,answers,pick,color",
+            "--screenshot",
+            "fields.png",
         ],
     );
     let errors = String::from_utf8_lossy(&result.stderr);
@@ -421,11 +470,23 @@ app : Window {
     let script = "5:MouseLeft@315,20 10:Left 15:Enter 20:MouseLeft@30,154 25:Move@310,230";
     let result = run(
         &fixture,
-        &["--ticks", "30", "--input", script, "--state", "page,row,asked", "--screenshot", "tabs.png"],
+        &[
+            "--ticks",
+            "30",
+            "--input",
+            script,
+            "--state",
+            "page,row,asked",
+            "--screenshot",
+            "tabs.png",
+        ],
     );
     let errors = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{errors}");
-    assert_eq!(String::from_utf8(result.stdout).unwrap(), "page = Second\nrow = 2\nasked = 2\n");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "page = Second\nrow = 2\nasked = 2\n"
+    );
     let pixels = png::pixels(&fs::read(fixture.0.join("tabs.png")).unwrap());
     let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 3..][..3];
     // The page of the chosen tab, its accent, and the line under the others.
@@ -445,7 +506,11 @@ fn controls_edit_the_place_they_are_bound_to() {
     fs::create_dir_all(&game.0).unwrap();
     fs::write(game.0.join("game.ecs"), PLACES).unwrap();
     let out = run(&game, &["--ticks", "8"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "too 8.25

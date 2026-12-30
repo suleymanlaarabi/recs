@@ -29,7 +29,6 @@ impl Fixture {
             .output()
             .unwrap()
     }
-
 }
 
 impl Drop for Fixture {

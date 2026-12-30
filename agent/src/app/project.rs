@@ -1,12 +1,12 @@
 //! An open game: what the session, the running game and the disk say, and what
 //! the user asks. `chat.rs` and `side.rs` draw it.
-use super::side::Dial;
 use super::picker::Picker;
+use super::side::Dial;
 use super::steps::{Phase, Planning};
 use super::theme::{self, IconName};
 use super::{
-    Approve, Export, Fix, Hold, Import, Jobs, KEYS, Lang, Message, Pick, Play, Redo, Resume, Shelf, ShowAssets, ShowHistory, ShowTasks, ShowTuning,
-    Step, Stop, Undo, choose, picture,
+    Approve, Export, Fix, Hold, Import, Jobs, KEYS, Lang, Message, Pick, Play, Redo, Resume, Shelf,
+    ShowAssets, ShowHistory, ShowTasks, ShowTuning, Step, Stop, Undo, choose, picture,
 };
 use crate::draft::{Entry, Files, History};
 use crate::export::{self, Target};
@@ -24,7 +24,9 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, ExternalPaths, FocusHandle, Image, Subscription, Task, Window, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, ExternalPaths, FocusHandle, Image, Subscription, Task, Window, px,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,8 +46,17 @@ pub enum Shot {
 pub enum Item {
     User(String, usize),
     Reply(String),
-    Done { id: usize, summary: String, images: Vec<Shot>, warnings: Vec<String> },
-    Failed { works: Vec<String>, fails: Vec<String>, proposals: Vec<String> },
+    Done {
+        id: usize,
+        summary: String,
+        images: Vec<Shot>,
+        warnings: Vec<String>,
+    },
+    Failed {
+        works: Vec<String>,
+        fails: Vec<String>,
+        proposals: Vec<String>,
+    },
     Note(String),
     /// The plan or a task, while the agent works on it and after.
     Phase(Phase),
@@ -141,22 +152,53 @@ impl Drop for Project {
 }
 
 impl Project {
-    pub fn new(root: PathBuf, session: Session, shelf: Shelf, jobs: Jobs, picker: Entity<Picker>, lang: Lang, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hint = lang.t("A feature, a fix, a look…", "Une fonction, une correction, un style…");
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 9).submit_on_enter(true).placeholder(hint));
-        input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, |project: &mut Self, _, event, window, cx| match event {
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { secondary: false, shift: false } => project.submit(window, cx),
-            _ => {}
+    pub fn new(
+        root: PathBuf,
+        session: Session,
+        shelf: Shelf,
+        jobs: Jobs,
+        picker: Entity<Picker>,
+        lang: Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hint = lang.t(
+            "A feature, a fix, a look…",
+            "Une fonction, une correction, un style…",
+        );
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 9)
+                .submit_on_enter(true)
+                .placeholder(hint)
         });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            |project: &mut Self, _, event, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => project.submit(window, cx),
+                _ => {}
+            },
+        );
         session.send(Command::Choose(picker.read(cx).choice.clone()));
         let choice = cx.observe(&picker, |project: &mut Self, picker, cx| {
-            project.session.send(Command::Choose(picker.read(cx).choice.clone()));
+            project
+                .session
+                .send(Command::Choose(picker.read(cx).choice.clone()));
             cx.notify();
         });
         // The conversation of the earlier sessions, from the tasks they left.
-        let entries: Vec<_> = shelf.history.entries.iter().filter(|entry| entry.kind == "task").collect();
+        let entries: Vec<_> = shelf
+            .history
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "task")
+            .collect();
         let (mut items, mut request) = (Vec::new(), "");
         for entry in entries.iter().skip(entries.len().saturating_sub(100)) {
             if entry.request != request {
@@ -164,22 +206,71 @@ impl Project {
                 items.push(Item::User(request.into(), 0));
             }
             let images = entry.images.iter().cloned().map(Shot::Kept).collect();
-            items.push(Item::Done { id: entry.id, summary: entry.summary.clone(), images, warnings: Vec::new() });
+            items.push(Item::Done {
+                id: entry.id,
+                summary: entry.summary.clone(),
+                images,
+                warnings: Vec::new(),
+            });
         }
         let count = items.len();
         let mut project = Self {
-            root, lang, jobs, session, picker, shelf, items, scroll: cx.new(|cx| MessageScrollerState::new(count, cx)), busy: true, status: String::new(), planning: None, since: None, retry: None,
-            usage: Usage::default(), quota: None, context: 0, plan: Plan::default(), states: Vec::new(), unfolded: BTreeSet::new(), review: None, questions: Vec::new(), look: None, paused: None,
-            unfinished: false, last: None, input, attached: Vec::new(), tab: Some(1), dials: HashMap::new(), drawers: BTreeSet::new(), moved: BTreeMap::new(), settling: None,
-            codes: HashMap::new(), open_codes: BTreeSet::new(), pictures: HashMap::new(), player: None, given: None, ready: false, still: false,
-            picking: false, old: false, crash: None, export: None, focus: cx.focus_handle(), _events: [events, choice],
+            root,
+            lang,
+            jobs,
+            session,
+            picker,
+            shelf,
+            items,
+            scroll: cx.new(|cx| MessageScrollerState::new(count, cx)),
+            busy: true,
+            status: String::new(),
+            planning: None,
+            since: None,
+            retry: None,
+            usage: Usage::default(),
+            quota: None,
+            context: 0,
+            plan: Plan::default(),
+            states: Vec::new(),
+            unfolded: BTreeSet::new(),
+            review: None,
+            questions: Vec::new(),
+            look: None,
+            paused: None,
+            unfinished: false,
+            last: None,
+            input,
+            attached: Vec::new(),
+            tab: Some(1),
+            dials: HashMap::new(),
+            drawers: BTreeSet::new(),
+            moved: BTreeMap::new(),
+            settling: None,
+            codes: HashMap::new(),
+            open_codes: BTreeSet::new(),
+            pictures: HashMap::new(),
+            player: None,
+            given: None,
+            ready: false,
+            still: false,
+            picking: false,
+            old: false,
+            crash: None,
+            export: None,
+            focus: cx.focus_handle(),
+            _events: [events, choice],
         };
         project.dial(window, cx);
         project
     }
 
     pub fn name(&self) -> String {
-        self.root.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        self.root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub(super) fn say(&mut self, item: Item, cx: &mut Context<Self>) {
@@ -205,17 +296,23 @@ impl Project {
 
     fn refresh(&self) {
         let root = self.root.clone();
-        self.jobs.queue(move || Message::Shelf(Box::new(Shelf::read(&root))));
+        self.jobs
+            .queue(move || Message::Shelf(Box::new(Shelf::read(&root))));
     }
 
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         self.settle();
         self.busy = true;
-        self.status = self.lang.t("Contacting OpenAI", "Je contacte OpenAI").into();
-        let tick = cx.spawn(async move |project, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            if project.update(cx, |_, cx| cx.notify()).is_err() {
-                return;
+        self.status = self
+            .lang
+            .t("Contacting OpenAI", "Je contacte OpenAI")
+            .into();
+        let tick = cx.spawn(async move |project, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if project.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
             }
         });
         self.since = Some((Instant::now(), tick));
@@ -227,7 +324,8 @@ impl Project {
     pub fn request(&mut self, text: String, cx: &mut Context<Self>) {
         let attached: Vec<_> = self.attached.drain(..).map(|(object, _)| object).collect();
         self.say(Item::User(text.clone(), attached.len()), cx);
-        self.scroll.update(cx, |scroll, cx| scroll.scroll_to_end(cx));
+        self.scroll
+            .update(cx, |scroll, cx| scroll.scroll_to_end(cx));
         self.last = Some((text.clone(), attached.clone()));
         self.unfinished = false;
         self.plan = Plan::default();
@@ -244,7 +342,8 @@ impl Project {
         if self.busy || text.is_empty() {
             return;
         }
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.request(text, cx);
     }
 
@@ -262,8 +361,13 @@ impl Project {
     }
 
     pub(super) fn fix(&mut self, cx: &mut Context<Self>) {
-        if !self.busy && let Some(error) = self.crash.take() {
-            let ask = self.lang.t("Fix this error of the running game:", "Corrige cette erreur du jeu en marche :");
+        if !self.busy
+            && let Some(error) = self.crash.take()
+        {
+            let ask = self.lang.t(
+                "Fix this error of the running game:",
+                "Corrige cette erreur du jeu en marche :",
+            );
             self.request(format!("{ask}\n{}", error.trim()), cx);
         }
     }
@@ -279,11 +383,19 @@ impl Project {
         if !self.questions.is_empty() {
             let answers = self.questions.drain(..).map(|(_, default, answer)| {
                 let answer = answer.read(cx).value();
-                if answer.trim().is_empty() { default } else { answer.to_string() }
+                if answer.trim().is_empty() {
+                    default
+                } else {
+                    answer.to_string()
+                }
             });
             let answers = answers.collect();
             self.session.send(Command::Answers(answers));
-        } else if self.review.as_ref().is_some_and(|review| review.keep.contains(&true)) {
+        } else if self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.keep.contains(&true))
+        {
             let review = self.review.take().unwrap();
             for (task, goal) in self.plan.tasks.iter_mut().zip(&review.goals) {
                 task.goal = goal.read(cx).value().to_string();
@@ -306,21 +418,31 @@ impl Project {
     pub fn import(&mut self, files: Vec<PathBuf>) {
         let root = self.root.clone();
         self.jobs.queue(move || {
-            let results = files.iter().map(|file| crate::assets::import(&root, file)).collect();
+            let results = files
+                .iter()
+                .map(|file| crate::assets::import(&root, file))
+                .collect();
             Message::Imported(results, Box::new(Shelf::read(&root)))
         });
     }
 
     pub(super) fn ask_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        choose(true, window, cx, |project, files, _, _| project.import(files));
+        choose(true, window, cx, |project, files, _, _| {
+            project.import(files)
+        });
     }
 
     fn ask_export(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         if self.export.is_none() {
-            choose(false, window, cx, move |project: &mut Self, folders, _, cx| {
-                project.export(folders.into_iter().next().unwrap_or_default(), target);
-                cx.notify();
-            });
+            choose(
+                false,
+                window,
+                cx,
+                move |project: &mut Self, folders, _, cx| {
+                    project.export(folders.into_iter().next().unwrap_or_default(), target);
+                    cx.notify();
+                },
+            );
         }
     }
 
@@ -338,7 +460,10 @@ impl Project {
         let root = self.root.clone();
         self.jobs.thread(move |_| {
             let _ = wait.recv();
-            Message::Exported(Sandbox::new().and_then(|sandbox| export::export(&sandbox, &root, &folder, target, &stop)))
+            Message::Exported(
+                Sandbox::new()
+                    .and_then(|sandbox| export::export(&sandbox, &root, &folder, target, &stop)),
+            )
         });
     }
 
@@ -365,7 +490,8 @@ impl Project {
             }
             Message::Code(id, patch) => {
                 let files = DiffFile::parse(&patch).unwrap_or_default();
-                self.codes.insert(id, cx.new(|cx| DiffState::new(files, cx)));
+                self.codes
+                    .insert(id, cx.new(|cx| DiffState::new(files, cx)));
                 self.measure(id, cx);
             }
             Message::Picture(hash, width, image) => {
@@ -374,7 +500,11 @@ impl Project {
             Message::Exported(result) => {
                 self.export = None;
                 let text = match result {
-                    Ok(path) => format!("{} {}", self.lang.t("Exported to", "Exporté dans"), path.display()),
+                    Ok(path) => format!(
+                        "{} {}",
+                        self.lang.t("Exported to", "Exporté dans"),
+                        path.display()
+                    ),
                     Err(why) => why,
                 };
                 self.say(Item::Note(text), cx);
@@ -428,7 +558,9 @@ impl Project {
         }
         let root = self.root.clone();
         self.jobs.queue(move || {
-            let results = list.iter().map(|((module, name, index), part)| tuning::set(&root, module, name, *index, part));
+            let results = list.iter().map(|((module, name, index), part)| {
+                tuning::set(&root, module, name, *index, part)
+            });
             let result = results.fold(Ok(()), |all, one| all.and(one));
             Message::Tuned(result, Box::new(Shelf::read(&root)))
         });
@@ -444,13 +576,22 @@ impl Project {
                         self.end(true, cx);
                         self.planning = Some(Planning::default());
                     }
-                    "reviewing" => self.begin(None, lang.t("Look at the whole game", "Regard sur tout le jeu").into(), cx),
+                    "reviewing" => self.begin(
+                        None,
+                        lang.t("Look at the whole game", "Regard sur tout le jeu")
+                            .into(),
+                        cx,
+                    ),
                     _ => {}
                 }
                 self.status = match &*text {
                     "planning" => lang.t("Thinking", "Je réfléchis").into(),
-                    "reviewing" => lang.t("Looking at the whole game", "Je regarde tout le jeu").into(),
-                    "checking" => lang.t("Checking the result", "Je vérifie le résultat").into(),
+                    "reviewing" => lang
+                        .t("Looking at the whole game", "Je regarde tout le jeu")
+                        .into(),
+                    "checking" => lang
+                        .t("Checking the result", "Je vérifie le résultat")
+                        .into(),
                     _ => text,
                 }
             }
@@ -460,7 +601,10 @@ impl Project {
             }
             Event::Live(crate::model::Live::Cost(usage)) => self.usage += usage,
             Event::Live(crate::model::Live::Quota(now)) => {
-                let first = self.quota.take().map_or_else(|| now.clone(), |(first, _)| first);
+                let first = self
+                    .quota
+                    .take()
+                    .map_or_else(|| now.clone(), |(first, _)| first);
                 self.quota = Some((first, now));
             }
             Event::Context(tokens) => self.context = tokens,
@@ -469,7 +613,8 @@ impl Project {
             Event::Questions(list) => {
                 self.end(true, cx);
                 let ask = |(question, default): (String, String)| {
-                    let answer = cx.new(|cx| InputState::new(window, cx).placeholder(default.clone()));
+                    let answer =
+                        cx.new(|cx| InputState::new(window, cx).placeholder(default.clone()));
                     (question, default, answer)
                 };
                 self.questions = list.into_iter().map(ask).collect();
@@ -487,12 +632,27 @@ impl Project {
                 self.review = waiting.then(|| Review {
                     keep: vec![true; plan.tasks.len()],
                     open: vec![false; plan.tasks.len()],
-                    goals: plan.tasks.iter().map(|task| cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).default_value(task.goal.clone()))).collect(),
+                    goals: plan
+                        .tasks
+                        .iter()
+                        .map(|task| {
+                            cx.new(|cx| {
+                                TextareaState::new(window, cx)
+                                    .auto_grow(1, 12)
+                                    .default_value(task.goal.clone())
+                            })
+                        })
+                        .collect(),
                 });
                 self.plan = plan;
             }
             Event::Task { index, attempt } => {
-                for state in self.states.iter_mut().take(index).filter(|state| **state == State::Waiting) {
+                for state in self
+                    .states
+                    .iter_mut()
+                    .take(index)
+                    .filter(|state| **state == State::Waiting)
+                {
                     *state = State::Done;
                 }
                 if let Some(state) = self.states.get_mut(index) {
@@ -506,22 +666,55 @@ impl Project {
             }
             Event::Tool { name, subject } => self.tool(name, subject, cx),
             Event::Usage(usage) => self.usage = usage,
-            Event::Accepted { id, index, summary, images, warnings } => {
+            Event::Accepted {
+                id,
+                index,
+                summary,
+                images,
+                warnings,
+            } => {
                 self.end(true, cx);
                 if let Some(state) = self.states.get_mut(index) {
                     *state = State::Done;
                 }
-                let images = images.iter().filter_map(|png| picture(png, 1400)).map(Shot::New).collect();
-                self.say(Item::Done { id, summary, images, warnings }, cx);
+                let images = images
+                    .iter()
+                    .filter_map(|png| picture(png, 1400))
+                    .map(Shot::New)
+                    .collect();
+                self.say(
+                    Item::Done {
+                        id,
+                        summary,
+                        images,
+                        warnings,
+                    },
+                    cx,
+                );
                 self.old = self.player.is_some();
                 self.refresh();
             }
-            Event::Failed { works, fails, proposals } => {
+            Event::Failed {
+                works,
+                fails,
+                proposals,
+            } => {
                 self.end(false, cx);
-                if let Some(state) = self.states.iter_mut().find(|state| matches!(state, State::Attempt(_))) {
+                if let Some(state) = self
+                    .states
+                    .iter_mut()
+                    .find(|state| matches!(state, State::Attempt(_)))
+                {
                     *state = State::Failed;
                 }
-                self.say(Item::Failed { works, fails, proposals }, cx);
+                self.say(
+                    Item::Failed {
+                        works,
+                        fails,
+                        proposals,
+                    },
+                    cx,
+                );
             }
             Event::Paused(failure) => {
                 self.end(false, cx);
@@ -529,12 +722,30 @@ impl Project {
             }
             Event::Interrupted(request) => {
                 self.unfinished = true;
-                self.say(Item::Note(format!("{} {request}", lang.t("Unfinished work:", "Travail interrompu :"))), cx);
+                self.say(
+                    Item::Note(format!(
+                        "{} {request}",
+                        lang.t("Unfinished work:", "Travail interrompu :")
+                    )),
+                    cx,
+                );
             }
-            Event::Look { sentence, image } => self.look = picture(&image, 1400).map(|image| (sentence, image)),
+            Event::Look { sentence, image } => {
+                self.look = picture(&image, 1400).map(|image| (sentence, image))
+            }
             Event::Moved(summary) => {
-                let state = if summary.is_empty() { lang.t("an earlier state", "un état précédent").into() } else { summary };
-                self.say(Item::Note(format!("{} {state}", lang.t("The game is back at:", "Le jeu est revenu à :"))), cx);
+                let state = if summary.is_empty() {
+                    lang.t("an earlier state", "un état précédent").into()
+                } else {
+                    summary
+                };
+                self.say(
+                    Item::Note(format!(
+                        "{} {state}",
+                        lang.t("The game is back at:", "Le jeu est revenu à :")
+                    )),
+                    cx,
+                );
                 self.old = self.player.is_some();
                 self.refresh();
             }
@@ -553,9 +764,12 @@ impl Project {
 
     pub(super) fn play(&mut self, given: Option<String>) {
         self.player = None;
-        (self.ready, self.still, self.picking, self.old, self.crash) = (false, false, false, false, None);
+        (self.ready, self.still, self.picking, self.old, self.crash) =
+            (false, false, false, false, None);
         let bell = self.jobs.clone();
-        let started = Sandbox::new().and_then(|sandbox| Player::start(&sandbox, &self.root, given.as_deref(), move || bell.wake()));
+        let started = Sandbox::new().and_then(|sandbox| {
+            Player::start(&sandbox, &self.root, given.as_deref(), move || bell.wake())
+        });
         self.given = given;
         match started {
             Ok(player) => self.player = Some(player),
@@ -570,7 +784,9 @@ impl Project {
     }
 
     fn hold(&mut self, cx: &mut Context<Self>) {
-        if self.ready && let Some(player) = &mut self.player {
+        if self.ready
+            && let Some(player) = &mut self.player
+        {
             self.still = !self.still;
             player.pause(self.still);
             cx.notify();
@@ -578,7 +794,9 @@ impl Project {
     }
 
     fn step(&mut self) {
-        if self.still && let Some(player) = &mut self.player {
+        if self.still
+            && let Some(player) = &mut self.player
+        {
             player.step();
         }
     }
@@ -588,7 +806,9 @@ impl Project {
     }
 
     pub(super) fn pick(&mut self, cx: &mut Context<Self>) {
-        if self.ready && let Some(player) = &mut self.player {
+        if self.ready
+            && let Some(player) = &mut self.player
+        {
             self.picking = !self.picking;
             player.pick(self.picking);
             cx.notify();
@@ -624,7 +844,8 @@ impl Project {
         if !self.open_codes.remove(&id) {
             self.open_codes.insert(id);
             let root = self.root.clone();
-            self.jobs.queue(move || Message::Code(id, difference(&History::open(&root), id)));
+            self.jobs
+                .queue(move || Message::Code(id, difference(&History::open(&root), id)));
         }
         self.measure(id, cx);
         cx.notify();
@@ -632,13 +853,21 @@ impl Project {
 
     /// The row of a task changed its height.
     fn measure(&mut self, task: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.items.iter().position(|item| matches!(item, Item::Done { id, .. } if *id == task)) {
+        if let Some(row) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Done { id, .. } if *id == task))
+        {
             self.resize(row, cx);
         }
     }
 
     pub(super) fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
-        self.tab = if self.tab == Some(tab) { None } else { Some(tab) };
+        self.tab = if self.tab == Some(tab) {
+            None
+        } else {
+            Some(tab)
+        };
         cx.notify();
     }
 
@@ -648,66 +877,171 @@ impl Project {
         let scenarios = self.shelf.scenarios.clone();
         let project = cx.weak_entity();
         // The same menu starts the game from the state of a scenario.
-        let menu = move |menu: gpui_kit::component::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-            scenarios.iter().fold(menu.label(lang.t("Play from", "Jouer depuis")), |menu, name| {
-                let (project, given) = (project.clone(), name.clone());
-                menu.item(PopupMenuItem::new(name.replace('_', " ")).on_click(move |_, _, cx| {
-                    let _ = project.update(cx, |project, cx| project.start(Some(given.clone()), cx));
-                }))
-            })
+        let menu = move |menu: gpui_kit::component::menu::PopupMenu,
+                         _: &mut Window,
+                         _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
+            scenarios.iter().fold(
+                menu.label(lang.t("Play from", "Jouer depuis")),
+                |menu, name| {
+                    let (project, given) = (project.clone(), name.clone());
+                    menu.item(PopupMenuItem::new(name.replace('_', " ")).on_click(
+                        move |_, _, cx| {
+                            let _ = project
+                                .update(cx, |project, cx| project.start(Some(given.clone()), cx));
+                        },
+                    ))
+                },
+            )
         };
         let more = !self.shelf.scenarios.is_empty();
         if self.player.is_none() {
-            let play = Button::new("play").primary().small().icon(Icon::new(IconName::Play)).label(lang.t("Play", "Jouer")).tooltip_with_action(lang.t("Run the game", "Lancer le jeu"), &Play, KEYS);
+            let play = Button::new("play")
+                .primary()
+                .small()
+                .icon(Icon::new(IconName::Play))
+                .label(lang.t("Play", "Jouer"))
+                .tooltip_with_action(lang.t("Run the game", "Lancer le jeu"), &Play, KEYS);
             let play = play.on_click(cx.listener(|project, _, _, cx| project.start(None, cx)));
-            return if more { DropdownButton::new("play-from").primary().small().button(play).dropdown_menu(menu).into_any_element() } else { play.into_any_element() };
+            return if more {
+                DropdownButton::new("play-from")
+                    .primary()
+                    .small()
+                    .button(play)
+                    .dropdown_menu(menu)
+                    .into_any_element()
+            } else {
+                play.into_any_element()
+            };
         }
-        let again = if self.old { lang.t("Load the new version", "Charger la nouvelle version") } else { lang.t("Restart", "Relancer") };
-        let restart = theme::tool("restart", IconName::RotateCw, "").small().tooltip_with_action(again, &Play, KEYS).accessibility_label(again);
+        let again = if self.old {
+            lang.t("Load the new version", "Charger la nouvelle version")
+        } else {
+            lang.t("Restart", "Relancer")
+        };
+        let restart = theme::tool("restart", IconName::RotateCw, "")
+            .small()
+            .tooltip_with_action(again, &Play, KEYS)
+            .accessibility_label(again);
         let restart = restart.on_click(cx.listener(|project, _, _, cx| {
             let given = project.given.clone();
             project.start(given, cx);
         }));
-        let row = h_flex().h(px(34.0)).px_1().gap_0p5().rounded(cx.theme().radius_lg).bg(cx.theme().accent);
-        let row = row.child(if self.old { restart.primary().label(lang.t("New version", "Nouvelle version")) } else { restart });
+        let row = h_flex()
+            .h(px(34.0))
+            .px_1()
+            .gap_0p5()
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().accent);
+        let row = row.child(if self.old {
+            restart
+                .primary()
+                .label(lang.t("New version", "Nouvelle version"))
+        } else {
+            restart
+        });
         let row = match self.ready {
             false => row.child(h_flex().px_2().child(Spinner::new().small())),
             true => {
-                let (icon, text) = if self.still { (IconName::Play, lang.t("Continue", "Continuer")) } else { (IconName::Pause, "Pause") };
-                let hold = theme::tool("hold", icon, "").small().tooltip_with_action(text, &Hold, KEYS).accessibility_label(text);
-                let step = theme::tool("step", IconName::StepForward, "").small().tooltip_with_action(lang.t("One tick", "Un pas"), &Step, KEYS);
-                let pick = theme::tool("pick", IconName::Crosshair, "").small().selected(self.picking);
-                let pick = pick.tooltip_with_action(lang.t("Point at an object of the game", "Désigner un objet du jeu"), &Pick, KEYS);
+                let (icon, text) = if self.still {
+                    (IconName::Play, lang.t("Continue", "Continuer"))
+                } else {
+                    (IconName::Pause, "Pause")
+                };
+                let hold = theme::tool("hold", icon, "")
+                    .small()
+                    .tooltip_with_action(text, &Hold, KEYS)
+                    .accessibility_label(text);
+                let step = theme::tool("step", IconName::StepForward, "")
+                    .small()
+                    .tooltip_with_action(lang.t("One tick", "Un pas"), &Step, KEYS);
+                let pick = theme::tool("pick", IconName::Crosshair, "")
+                    .small()
+                    .selected(self.picking);
+                let pick = pick.tooltip_with_action(
+                    lang.t("Point at an object of the game", "Désigner un objet du jeu"),
+                    &Pick,
+                    KEYS,
+                );
                 row.child(hold.on_click(cx.listener(|project, _, _, cx| project.hold(cx))))
-                    .when(self.still, |row| row.child(step.on_click(cx.listener(|project, _, _, _| project.step()))))
+                    .when(self.still, |row| {
+                        row.child(step.on_click(cx.listener(|project, _, _, _| project.step())))
+                    })
                     .child(pick.on_click(cx.listener(|project, _, _, cx| project.pick(cx))))
             }
         };
-        let row = row.when(more, |row| row.child(theme::tool("from", IconName::Gamepad2, lang.t("Play from", "Jouer depuis")).small().dropdown_menu(menu)));
-        let quit = theme::tool("quit", IconName::X, lang.t("Close the game", "Fermer le jeu")).small();
-        row.child(quit.on_click(cx.listener(|project, _, _, _| if let Some(player) = &mut project.player { player.quit() }))).into_any_element()
+        let row = row.when(more, |row| {
+            row.child(
+                theme::tool(
+                    "from",
+                    IconName::Gamepad2,
+                    lang.t("Play from", "Jouer depuis"),
+                )
+                .small()
+                .dropdown_menu(menu),
+            )
+        });
+        let quit = theme::tool(
+            "quit",
+            IconName::X,
+            lang.t("Close the game", "Fermer le jeu"),
+        )
+        .small();
+        row.child(quit.on_click(cx.listener(|project, _, _, _| {
+            if let Some(player) = &mut project.player {
+                player.quit()
+            }
+        })))
+        .into_any_element()
     }
 
     pub fn exporter(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         if let Some(stop) = self.export.clone() {
-            let cancel = theme::tool("cancel-export", IconName::X, lang.t("Cancel the export", "Annuler l'export")).small();
+            let cancel = theme::tool(
+                "cancel-export",
+                IconName::X,
+                lang.t("Cancel the export", "Annuler l'export"),
+            )
+            .small();
             let cancel = cancel.on_click(move |_, _, _| stop.store(true, Ordering::Relaxed));
-            return h_flex().gap_1().child(Spinner::new().small()).child(theme::muted("Export", cx)).child(cancel).into_any_element();
+            return h_flex()
+                .gap_1()
+                .child(Spinner::new().small())
+                .child(theme::muted("Export", cx))
+                .child(cancel)
+                .into_any_element();
         }
-        let button = theme::tool("export", IconName::Download, "").tooltip_with_action(lang.t("Export", "Exporter"), &Export, KEYS);
+        let button = theme::tool("export", IconName::Download, "").tooltip_with_action(
+            lang.t("Export", "Exporter"),
+            &Export,
+            KEYS,
+        );
         if !export::web() {
-            return button.on_click(cx.listener(|project, _, window, cx| project.ask_export(Target::Linux, window, cx))).into_any_element();
+            return button
+                .on_click(cx.listener(|project, _, window, cx| {
+                    project.ask_export(Target::Linux, window, cx)
+                }))
+                .into_any_element();
         }
         let project = cx.weak_entity();
-        button.dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-            [("Linux", IconName::Monitor, Target::Linux), ("Web", IconName::Globe, Target::Web)].into_iter().fold(menu, |menu, (name, icon, target)| {
-                let project = project.clone();
-                menu.item(PopupMenuItem::new(name).icon(Icon::new(icon)).on_click(move |_, window, cx| {
-                    let _ = project.update(cx, |project, cx| project.ask_export(target, window, cx));
-                }))
+        button
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                [
+                    ("Linux", IconName::Monitor, Target::Linux),
+                    ("Web", IconName::Globe, Target::Web),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (name, icon, target)| {
+                    let project = project.clone();
+                    menu.item(PopupMenuItem::new(name).icon(Icon::new(icon)).on_click(
+                        move |_, window, cx| {
+                            let _ = project
+                                .update(cx, |project, cx| project.ask_export(target, window, cx));
+                        },
+                    ))
+                })
             })
-        }).into_any_element()
+            .into_any_element()
     }
 }
 
@@ -723,14 +1057,22 @@ impl Render for Project {
             .on_action(cx.listener(|project, _: &Hold, _, cx| project.hold(cx)))
             .on_action(cx.listener(|project, _: &Step, _, _| project.step()))
             .on_action(cx.listener(|project, _: &Pick, _, cx| project.pick(cx)))
-            .on_action(cx.listener(|project, _: &Stop, _, _| if project.busy { project.session.stop() }))
+            .on_action(cx.listener(|project, _: &Stop, _, _| {
+                if project.busy {
+                    project.session.stop()
+                }
+            }))
             .on_action(cx.listener(|project, _: &Undo, _, cx| project.travel(false, cx)))
             .on_action(cx.listener(|project, _: &Redo, _, cx| project.travel(true, cx)))
             .on_action(cx.listener(|project, _: &Approve, _, cx| project.approve(cx)))
             .on_action(cx.listener(|project, _: &Resume, _, cx| project.resume(cx)))
             .on_action(cx.listener(|project, _: &Fix, _, cx| project.fix(cx)))
-            .on_action(cx.listener(|project, _: &Import, window, cx| project.ask_import(window, cx)))
-            .on_action(cx.listener(|project, _: &Export, window, cx| project.ask_export(Target::Linux, window, cx)))
+            .on_action(
+                cx.listener(|project, _: &Import, window, cx| project.ask_import(window, cx)),
+            )
+            .on_action(cx.listener(|project, _: &Export, window, cx| {
+                project.ask_export(Target::Linux, window, cx)
+            }))
             .on_action(cx.listener(|project, _: &ShowTasks, _, cx| project.show_tab(0, cx)))
             .on_action(cx.listener(|project, _: &ShowTuning, _, cx| project.show_tab(1, cx)))
             .on_action(cx.listener(|project, _: &ShowHistory, _, cx| project.show_tab(2, cx)))
@@ -742,6 +1084,13 @@ impl Render for Project {
 
 /// What a task changed in the code of the game, as a patch.
 fn difference(history: &History, id: usize) -> String {
-    let files = |entry: Option<&Entry>| -> Files { entry.and_then(|entry| history.files(entry).ok()).unwrap_or_default() };
-    crate::patch::patch(&files(id.checked_sub(1).and_then(|id| history.entries.get(id))), &files(history.entries.get(id)))
+    let files = |entry: Option<&Entry>| -> Files {
+        entry
+            .and_then(|entry| history.files(entry).ok())
+            .unwrap_or_default()
+    };
+    crate::patch::patch(
+        &files(id.checked_sub(1).and_then(|id| history.entries.get(id))),
+        &files(history.entries.get(id)),
+    )
 }

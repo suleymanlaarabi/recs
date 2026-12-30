@@ -1,5 +1,6 @@
 //! Whole sessions with a model that follows a script. No network.
 mod common;
+use Step::*;
 use common::*;
 use forge::draft::History;
 use forge::items::scan;
@@ -10,12 +11,17 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use Step::*;
 
 fn open(game: &PathBuf, steps: Vec<Step>, alone: bool) -> (Session, Script) {
     let script: Script = Arc::new(Mutex::new(steps.into()));
     let actor = script.clone();
-    let session = Session::open(game, Box::new(move |_, ear| Ok(Box::new(Actor(actor.clone(), ear)))), alone, || {}).unwrap();
+    let session = Session::open(
+        game,
+        Box::new(move |_, ear| Ok(Box::new(Actor(actor.clone(), ear)))),
+        alone,
+        || {},
+    )
+    .unwrap();
     (session, script)
 }
 
@@ -23,7 +29,10 @@ fn open(game: &PathBuf, steps: Vec<Step>, alone: bool) -> (Session, Script) {
 fn rest(session: &Session) -> Vec<Event> {
     let mut out = Vec::new();
     loop {
-        let event = session.events.recv_timeout(Duration::from_secs(60)).expect("the session is silent");
+        let event = session
+            .events
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the session is silent");
         if matches!(event, Event::Idle) {
             return out;
         }
@@ -32,7 +41,10 @@ fn rest(session: &Session) -> Vec<Event> {
 }
 
 fn shown(events: &[Event]) -> String {
-    events.iter().map(|event| format!("{}\n", event.json())).collect()
+    events
+        .iter()
+        .map(|event| format!("{}\n", event.json()))
+        .collect()
 }
 
 #[test]
@@ -41,7 +53,9 @@ fn a_request_becomes_an_accepted_change() {
     let before = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     let steps = vec![
         // A forgotten wish goes back to the planner.
-        Say(json!({"kind": "work", "reply": "", "requirements": ["a", "b"], "questions": [], "tasks": [task()]})),
+        Say(
+            json!({"kind": "work", "reply": "", "requirements": ["a", "b"], "questions": [], "tasks": [task()]}),
+        ),
         Expect("no task covers requirement 1: b"),
         Say(good()),
         // The code of the modules to change is there from the start.
@@ -60,12 +74,21 @@ fn a_request_becomes_an_accepted_change() {
         Expect("needs at least one `at N expect condition`"),
         done(),
         Expect("the game compiles"),
-        Call("play", json!({"scenario": "red_coin", "state": ["coins.score"]})),
+        Call(
+            "play",
+            json!({"scenario": "red_coin", "state": ["coins.score"]}),
+        ),
         Expect("ok   at 20 expect score == 3"),
         // What it says is missing is asked for once, then the user reads it.
-        Call("finish", json!({"summary": "Les pièces rouges.", "left": "Le son de la pièce"})),
+        Call(
+            "finish",
+            json!({"summary": "Les pièces rouges.", "left": "Le son de la pièce"}),
+        ),
         Expect("you say that this is missing: Le son de la pièce"),
-        Call("finish", json!({"summary": "Les pièces rouges valent trois points.", "left": "Le son de la pièce"})),
+        Call(
+            "finish",
+            json!({"summary": "Les pièces rouges valent trois points.", "left": "Le son de la pièce"}),
+        ),
     ];
     let (session, script) = open(&game, steps, true);
     rest(&session);
@@ -77,19 +100,37 @@ fn a_request_becomes_an_accepted_change() {
     assert!(events.iter().any(|e| matches!(e, Event::Accepted { warnings, .. } if warnings.contains(&"Le son de la pièce".into()))), "{text}");
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     assert!(code.contains("private struct Worth"), "{code}");
-    assert!(std::fs::read_to_string(game.join("decisions.md")).unwrap().contains("coins: a red coin is worth three"));
+    assert!(
+        std::fs::read_to_string(game.join("decisions.md"))
+            .unwrap()
+            .contains("coins: a red coin is worth three")
+    );
     assert!(game.join("tests/red_coin.play").exists() && !game.join(".forge/draft").exists());
     // Declarations that the task did not touch keep every byte.
-    for item in scan(&before).unwrap().iter().filter(|item| item.name != "Score") {
+    for item in scan(&before)
+        .unwrap()
+        .iter()
+        .filter(|item| item.name != "Score")
+    {
         assert!(code.contains(&before[item.whole()]), "{}", item.name);
     }
     session.send(Command::Undo);
     rest(&session);
-    assert_eq!(std::fs::read_to_string(game.join("coins.ecs")).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(game.join("coins.ecs")).unwrap(),
+        before
+    );
     session.send(Command::Redo);
     rest(&session);
-    assert_eq!(std::fs::read_to_string(game.join("coins.ecs")).unwrap(), code);
-    assert!(std::fs::read_to_string(game.join(".forge/session.jsonl")).unwrap().contains("RedCoin"));
+    assert_eq!(
+        std::fs::read_to_string(game.join("coins.ecs")).unwrap(),
+        code
+    );
+    assert!(
+        std::fs::read_to_string(game.join(".forge/session.jsonl"))
+            .unwrap()
+            .contains("RedCoin")
+    );
 }
 
 #[test]
@@ -102,16 +143,28 @@ fn a_pause_keeps_the_work_for_another_session() {
     assert!(shown(&rest(&session)).contains("limit of your ChatGPT plan"));
     drop(session);
     // The user changes another declaration in the meantime.
-    let hud = std::fs::read_to_string(game.join("coins.ecs")).unwrap().replace("REACH: f32 = 0.8", "REACH: f32 = 0.9");
+    let hud = std::fs::read_to_string(game.join("coins.ecs"))
+        .unwrap()
+        .replace("REACH: f32 = 0.8", "REACH: f32 = 0.9");
     std::fs::write(game.join("coins.ecs"), hud).unwrap();
-    let (session, script) = open(&game, vec![Expect("RedCoin"), Call("finish", json!({"summary": "done"}))], false);
+    let (session, script) = open(
+        &game,
+        vec![
+            Expect("RedCoin"),
+            Call("finish", json!({"summary": "done"})),
+        ],
+        false,
+    );
     assert!(shown(&rest(&session)).contains("\"interrupted\""));
     session.send(Command::Resume);
     let text = shown(&rest(&session));
     assert!(text.contains("\"accepted\""), "{text}");
     assert!(script.lock().unwrap().is_empty());
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
-    assert!(code.contains("REACH: f32 = 0.9") && code.contains("Worth"), "{code}");
+    assert!(
+        code.contains("REACH: f32 = 0.9") && code.contains("Worth"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -119,7 +172,11 @@ fn a_task_that_never_works_stops_with_what_is_missing() {
     let game = game("fails");
     let before = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     // Each attempt ends on another error than the one before.
-    let bad = |name: &str| (3..6).map(|n| edit(&format!("on Collected(e) as Score {{ {name} += {n}; }}"))).collect::<Vec<_>>();
+    let bad = |name: &str| {
+        (3..6)
+            .map(|n| edit(&format!("on Collected(e) as Score {{ {name} += {n}; }}")))
+            .collect::<Vec<_>>()
+    };
     let all = || ["scroe", "scoer", "scroe"].into_iter().flat_map(bad);
     let mut steps = vec![Say(good())];
     steps.extend(all());
@@ -130,8 +187,14 @@ fn a_task_that_never_works_stops_with_what_is_missing() {
     rest(&session);
     session.send(Command::Request("red coins".into(), vec![]));
     let text = shown(&rest(&session));
-    assert!(text.contains("\"failed\"") && script.lock().unwrap().is_empty(), "{text}");
-    assert_eq!(std::fs::read_to_string(game.join("coins.ecs")).unwrap(), before);
+    assert!(
+        text.contains("\"failed\"") && script.lock().unwrap().is_empty(),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(game.join("coins.ecs")).unwrap(),
+        before
+    );
     assert_eq!(History::open(&game).entries.len(), 1);
 }
 
@@ -140,13 +203,21 @@ fn the_same_error_twice_pauses_before_a_third_attempt() {
     let game = game("stuck");
     let mut steps = vec![Say(good())];
     // Its line moves, it is the same error.
-    steps.extend((0..6).map(|n| edit(&format!("on Collected(e) as Score {{{} scroe += {n}; }}", "\n".repeat(n)))));
+    steps.extend((0..6).map(|n| {
+        edit(&format!(
+            "on Collected(e) as Score {{{} scroe += {n}; }}",
+            "\n".repeat(n)
+        ))
+    }));
     steps.push(Expect("never asked"));
     let (session, script) = open(&game, steps, true);
     rest(&session);
     session.send(Command::Request("red coins".into(), vec![]));
     let text = shown(&rest(&session));
-    assert!(text.contains("two attempts ended on the same error") && script.lock().unwrap().len() == 1, "{text}");
+    assert!(
+        text.contains("two attempts ended on the same error") && script.lock().unwrap().len() == 1,
+        "{text}"
+    );
     assert!(game.join(".forge/work.json").exists() && game.join(".forge/draft").exists());
 }
 
@@ -161,7 +232,10 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
         task["goal"] = json!(name);
         task
     };
-    long["tasks"].as_array_mut().unwrap().extend(["second", "third", "fourth", "fifth"].map(extra));
+    long["tasks"]
+        .as_array_mut()
+        .unwrap()
+        .extend(["second", "third", "fourth", "fifth"].map(extra));
     let steps = vec![
         Say(first),
         Expect("How many? five"),
@@ -169,25 +243,43 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
         test("red_coin", TEST),
         done(),
         Call("finish", json!({"summary": "done"})),
-        Say(json!({"kind": "answer", "reply": "Ten coins.", "requirements": [], "questions": [], "tasks": []})),
+        Say(
+            json!({"kind": "answer", "reply": "Ten coins.", "requirements": [], "questions": [], "tasks": []}),
+        ),
     ];
     let (session, script) = open(&game, steps, false);
     rest(&session);
-    session.send(Command::Request("red coins".into(), vec![forge::session::Attachment { text: "entity coin".into(), image: None }]));
+    session.send(Command::Request(
+        "red coins".into(),
+        vec![forge::session::Attachment {
+            text: "entity coin".into(),
+            image: None,
+        }],
+    ));
     let mut waited = None;
     while waited.is_none() {
-        match session.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+        match session
+            .events
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+        {
             Event::Questions(list) => {
                 assert_eq!(list[0].1, "one");
                 session.send(Command::Answers(vec!["five".into()]));
             }
-            Event::Plan { plan, waiting: true } => waited = Some(plan),
+            Event::Plan {
+                plan,
+                waiting: true,
+            } => waited = Some(plan),
             Event::Paused(why) => panic!("{why}"),
             _ => {}
         }
     }
     let plan = waited.unwrap();
-    session.send(Command::Approve(Box::new(Plan { tasks: plan.tasks[..1].to_vec(), ..plan })));
+    session.send(Command::Approve(Box::new(Plan {
+        tasks: plan.tasks[..1].to_vec(),
+        ..plan
+    })));
     let text = shown(&rest(&session));
     assert!(text.contains("\"accepted\""), "{text}");
     session.send(Command::Request("how many coins to win?".into(), vec![]));
@@ -217,7 +309,11 @@ fn a_scenario_of_earlier_work_changes_or_leaves_with_its_rule() {
         assert!(text.contains("\"accepted\""), "{text}");
     }
     assert!(script.lock().unwrap().is_empty());
-    assert!(std::fs::read_to_string(game.join("tests/red_coin.play")).unwrap().contains("four points"));
+    assert!(
+        std::fs::read_to_string(game.join("tests/red_coin.play"))
+            .unwrap()
+            .contains("four points")
+    );
 }
 
 #[test]
@@ -228,11 +324,21 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
     let mut full = whole.clone();
     full["design"]["interface"] = json!("The score");
     full["tasks"] = json!([task(), task(), task(), task(), task()]);
-    let say = |mark: u32, faults: Value| Say(json!({"composition": mark, "richness": 8, "mood": 8, "clarity": 8, "interface": 8, "faults": faults, "title": "Stronger"}));
+    let say = |mark: u32, faults: Value| {
+        Say(
+            json!({"composition": mark, "richness": 8, "mood": 8, "clarity": 8, "interface": 8, "faults": faults, "title": "Stronger"}),
+        )
+    };
     let end = |text: &'static str| Call("finish", json!({"summary": text}));
-    let Call(name, mut last) = done() else { unreachable!() };
+    let Call(name, mut last) = done() else {
+        unreachable!()
+    };
     last["done"] = json!("three");
-    let direct = || Say(json!({"good": false, "title": "Reach", "repairs": ["The coin is hard to take"], "note": "It is short.", "modules": ["coins"], "cards": []}));
+    let direct = || {
+        Say(
+            json!({"good": false, "title": "Reach", "repairs": ["The coin is hard to take"], "note": "It is short.", "modules": ["coins"], "cards": []}),
+        )
+    };
     let steps = vec![
         Expect("Forge draws take"),
         Say(whole),
@@ -248,7 +354,10 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
         Expect("# Not made yet"),
         Say(json!({"good": true, "repairs": [], "unseen": ["The score is nine"]})),
         Expect("- The score is nine"),
-        Call("play", json!({"runs": [{"player": "starts late", "given": "score = 9", "busiest": true, "input": "", "ticks": 100}]})),
+        Call(
+            "play",
+            json!({"runs": [{"player": "starts late", "given": "score = 9", "busiest": true, "input": "", "ticks": 100}]}),
+        ),
         Expect("score: always 9"),
         direct(),
         Expect("The coin is hard to take"),
@@ -266,12 +375,18 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
         end("four"),
         say(8, json!([])),
         Expect("# This step: the interface"),
-        Call("draw", json!({"style": "Glass", "icons": [{"name": "Heart", "shows": "a full heart"}, {"name": "Lost", "shows": "a broken heart"}]})),
+        Call(
+            "draw",
+            json!({"style": "Glass", "icons": [{"name": "Heart", "shows": "a full heart"}, {"name": "Lost", "shows": "a broken heart"}]}),
+        ),
         Expect("assets/lost.png: a broken heart"),
         end("five"),
         say(8, json!([])),
         Expect("score: always 0"),
-        Call("play", json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}]})),
+        Call(
+            "play",
+            json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}]}),
+        ),
         Expect("score: 0 "),
         direct(),
         Expect("The coin is hard to take"),
@@ -285,29 +400,56 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
     session.send(Command::Request("a coin game".into(), vec![]));
     let text = shown(&rest(&session));
     assert!(script.lock().unwrap().is_empty(), "{text}");
-    assert!(forge::assets::describe("heart.png", &std::fs::read(game.join("assets/heart.png")).unwrap()).unwrap().contains("192x192"));
+    assert!(
+        forge::assets::describe(
+            "heart.png",
+            &std::fs::read(game.join("assets/heart.png")).unwrap()
+        )
+        .unwrap()
+        .contains("192x192")
+    );
     // What stays weak is told.
     assert!(text.contains("It is short."), "{text}");
-    assert!(std::fs::read_to_string(game.join("design.md")).unwrap().starts_with("Promise: Run and grab.\nControls: Arrows"));
+    assert!(
+        std::fs::read_to_string(game.join("design.md"))
+            .unwrap()
+            .starts_with("Promise: Run and grab.\nControls: Arrows")
+    );
 }
 
 #[test]
 fn the_fixed_prefix_fits_its_budget() {
     use forge::context::{PREFIX, estimate};
-    let size = estimate(forge::worker::instructions()) + estimate(&Value::from(forge::worker::tools().to_vec()).to_string());
+    let size = estimate(forge::worker::instructions())
+        + estimate(&Value::from(forge::worker::tools().to_vec()).to_string());
     assert!(size <= PREFIX, "{size}");
 }
 
 #[test]
 fn the_planner_knows_the_conversation_even_after_a_restart() {
     let game = game("talk");
-    let answer = |text: &str| Say(json!({"kind": "answer", "reply": text, "requirements": [], "questions": [], "tasks": []}));
-    let (session, _) = open(&game, vec![answer("Crystals, a timer and moving traps.")], true);
+    let answer = |text: &str| {
+        Say(
+            json!({"kind": "answer", "reply": text, "requirements": [], "questions": [], "tasks": []}),
+        )
+    };
+    let (session, _) = open(
+        &game,
+        vec![answer("Crystals, a timer and moving traps.")],
+        true,
+    );
     rest(&session);
     session.send(Command::Request("an idea?".into(), vec![]));
     rest(&session);
     drop(session);
-    let (session, script) = open(&game, vec![Expect("Forge: Crystals, a timer and moving traps."), answer("ok")], true);
+    let (session, script) = open(
+        &game,
+        vec![
+            Expect("Forge: Crystals, a timer and moving traps."),
+            answer("ok"),
+        ],
+        true,
+    );
     rest(&session);
     session.send(Command::Request("do that".into(), vec![]));
     let text = shown(&rest(&session));

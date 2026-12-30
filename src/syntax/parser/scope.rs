@@ -47,13 +47,19 @@ impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn expand_scopes(&mut self) {
         self.expand_time_scale();
         let lifetimes = std::mem::take(&mut self.lifetimes);
-        let known = |name: Name| lifetimes.scopes.iter().find(|(scope, _)| scope.symbol == name.symbol);
+        let known = |name: Name| {
+            lifetimes
+                .scopes
+                .iter()
+                .find(|(scope, _)| scope.symbol == name.symbol)
+        };
         let used = (lifetimes.asked.iter().map(|&(scope, _)| scope))
             .chain(lifetimes.kept.iter().map(|&(scope, ..)| scope));
         for name in used {
             if known(name).is_none() {
                 self.diagnostics.push(
-                    Diagnostic::new("E303", name.span, "this is not a scope").help("declare it: scope Run;"),
+                    Diagnostic::new("E303", name.span, "this is not a scope")
+                        .help("declare it: scope Run;"),
                 );
             }
         }
@@ -61,7 +67,10 @@ impl<T: TokenStream> Parser<'_, T> {
             if let Some(&(_, restart)) = known(scope)
                 && let Expr::Call { callee, .. } = self.ast.expression(call).kind
             {
-                let name = Name { span: scope.span, ..restart };
+                let name = Name {
+                    span: scope.span,
+                    ..restart
+                };
                 self.ast.expressions[callee.index()].kind = Expr::Name(name);
             }
         }
@@ -76,9 +85,15 @@ impl<T: TokenStream> Parser<'_, T> {
             let first = self.ast.declarations.len();
             self.scope_template(tree, &symbols, scope.span);
             let (_, body) = self.template_function(first, restart.symbol);
-            self.ast.hidden.extend((first..self.ast.declarations.len()).map(DeclId::from_index));
+            self.ast
+                .hidden
+                .extend((first..self.ast.declarations.len()).map(DeclId::from_index));
             let mut statements = Vec::new();
-            for &(_, variable, value) in lifetimes.kept.iter().filter(|(of, ..)| of.symbol == scope.symbol) {
+            for &(_, variable, value) in lifetimes
+                .kept
+                .iter()
+                .filter(|(of, ..)| of.symbol == scope.symbol)
+            {
                 let span = variable.span;
                 let target = self.node(span, Expr::Name(variable));
                 let buffer = matches!(self.ast.expression(value).kind, Expr::Array(items)
@@ -88,7 +103,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     let args = self.ast.args.store([]);
                     Stmt::Expr(self.method(span, variable, field, args))
                 } else {
-                    Stmt::Assign { target, op: Assign::Set, value }
+                    Stmt::Assign {
+                        target,
+                        op: Assign::Set,
+                        value,
+                    }
                 });
             }
             // The loop of the template comes last.
@@ -103,19 +122,33 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// A static entity exists once: it cannot leave and come back.
     fn scope_entities(&mut self, scope: Name) {
-        let roots: Vec<_> = self.scenes.roots.iter().map(|(_, scene)| scene.clone()).collect();
+        let roots: Vec<_> = self
+            .scenes
+            .roots
+            .iter()
+            .map(|(_, scene)| scene.clone())
+            .collect();
         for root in roots {
             let entity = self.ast.declarations.iter().any(|node| {
                 matches!(node.kind, Decl::Entity { name, .. } if name.symbol == root.name.symbol)
             });
-            let own = self.ast.entries.get(root.entries).iter().find_map(|entry| match entry.key {
-                WorldKey::Component(name) if name.symbol == scope.symbol => Some(name.span),
-                _ => None,
-            });
+            let own = self
+                .ast
+                .entries
+                .get(root.entries)
+                .iter()
+                .find_map(|entry| match entry.key {
+                    WorldKey::Component(name) if name.symbol == scope.symbol => Some(name.span),
+                    _ => None,
+                });
             if entity && let Some(span) = own {
                 self.diagnostics.push(
-                    Diagnostic::new("E303", span, "an entity of the scene cannot begin again with a scope")
-                        .help("spawn it where the scope starts, or give its values back there"),
+                    Diagnostic::new(
+                        "E303",
+                        span,
+                        "an entity of the scene cannot begin again with a scope",
+                    )
+                    .help("spawn it where the scope starts, or give its values back there"),
                 );
             }
         }
@@ -125,7 +158,11 @@ impl<T: TokenStream> Parser<'_, T> {
         self.ast.template_anchor.get_or_insert(span);
         let base = engine::SOURCE.find(engine::SCOPE).expect("the template");
         let half = base + engine::SCOPE.find("// The other form").unwrap();
-        let (start, end) = if tree { (base, half) } else { (half, base + engine::SCOPE.len()) };
+        let (start, end) = if tree {
+            (base, half)
+        } else {
+            (half, base + engine::SCOPE.len())
+        };
         let source = Source::new(engine::file(self.file), "<scope>", engine::SOURCE).unwrap();
         let mut p = Parser::new(&source, Lexer::range(&source, start, end));
         std::mem::swap(&mut self.ast, &mut p.ast);
@@ -136,14 +173,20 @@ impl<T: TokenStream> Parser<'_, T> {
         assert!(p.diagnostics.is_empty(), "invalid scope template");
         self.ast = p.ast;
         self.symbols = p.symbols;
-        self.symbols.retain(|text, _| !text.starts_with("__") || !symbols.iter().any(|(key, _)| key == text));
+        self.symbols.retain(|text, _| {
+            !text.starts_with("__") || !symbols.iter().any(|(key, _)| key == text)
+        });
     }
 
     fn expand_time_scale(&mut self) {
         let named = |p: &Self, name: Name, text| p.source.get(name.span.range()) == Some(text);
         let mut scale: Option<Name> = None;
         for index in 0..self.ast.expressions.len() {
-            let Node { span, kind: Expr::Member { base, field } } = self.ast.expressions[index] else {
+            let Node {
+                span,
+                kind: Expr::Member { base, field },
+            } = self.ast.expressions[index]
+            else {
                 continue;
             };
             let Expr::Name(time) = self.ast.expression(base).kind else {
@@ -163,8 +206,19 @@ impl<T: TokenStream> Parser<'_, T> {
             dims: Default::default(),
             buffer: false,
         };
-        let value = self.node(name.span, Expr::Number(Number::GeneratedF32(1f32.to_bits())));
+        let value = self.node(
+            name.span,
+            Expr::Number(Number::GeneratedF32(1f32.to_bits())),
+        );
         self.ast.time_scale = Some(name.symbol);
-        self.hide(name.span, Decl::Global { mutable: true, name, ty: Some(ty), value });
+        self.hide(
+            name.span,
+            Decl::Global {
+                mutable: true,
+                name,
+                ty: Some(ty),
+                value,
+            },
+        );
     }
 }

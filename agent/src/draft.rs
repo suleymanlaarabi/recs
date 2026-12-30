@@ -28,14 +28,22 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn entries(folder: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    let mut out: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
     out.sort();
     out
 }
 
 fn walk(root: &Path, folder: &str, out: &mut Files) -> io::Result<()> {
     for path in entries(&root.join(folder)) {
-        let name = format!("{folder}/{}", path.file_name().unwrap_or_default().to_string_lossy());
+        let name = format!(
+            "{folder}/{}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
         if path.is_dir() {
             walk(root, &name, out)?;
         } else if path.is_file() {
@@ -49,8 +57,13 @@ fn walk(root: &Path, folder: &str, out: &mut Files) -> io::Result<()> {
 pub fn read_game(root: &Path) -> io::Result<Files> {
     let mut out = Files::new();
     for path in entries(root) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let kept = path.extension().is_some_and(|ext| ext == "ecs") || matches!(&*name, "recs.toml" | "decisions.md" | "design.md");
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let kept = path.extension().is_some_and(|ext| ext == "ecs")
+            || matches!(&*name, "recs.toml" | "decisions.md" | "design.md");
         if path.is_file() && kept {
             out.insert(name, std::fs::read(&path)?);
         }
@@ -101,15 +114,26 @@ pub fn prepare(game: &Path) -> io::Result<()> {
     }
     let ignore = game.join(".gitignore");
     if let Ok(text) = std::fs::read_to_string(&ignore)
-        && !text.lines().any(|line| line.trim().trim_matches('/') == ".forge")
+        && !text
+            .lines()
+            .any(|line| line.trim().trim_matches('/') == ".forge")
     {
-        let end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let end = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
         write(&ignore, format!("{text}{end}.forge/\n").as_bytes())?;
     }
     let pending = folder.join("pending");
     if let Ok(id) = std::fs::read_to_string(&pending) {
         let history = History::open(game);
-        if let Some(entry) = id.trim().parse().ok().and_then(|id: usize| history.entries.get(id)) {
+        if let Some(entry) = id
+            .trim()
+            .parse()
+            .ok()
+            .and_then(|id: usize| history.entries.get(id))
+        {
             restore(game, &history.files(entry)?)?;
         }
         std::fs::remove_file(&pending)?;
@@ -127,14 +151,21 @@ impl Draft {
                 std::fs::remove_dir_all(old)?;
             }
         }
-        let files: Files = read_game(game)?.into_iter().filter(|(name, _)| worked(name)).collect();
+        let files: Files = read_game(game)?
+            .into_iter()
+            .filter(|(name, _)| worked(name))
+            .collect();
         for (name, bytes) in &files {
             write(&root.join(name), bytes)?;
             write(&base.join(name), bytes)?;
         }
         write(&base.join("ready"), b"")?;
         link(game, &root)?;
-        Ok(Self { game: game.to_owned(), root, base: files })
+        Ok(Self {
+            game: game.to_owned(),
+            root,
+            base: files,
+        })
     }
 
     /// The draft of an interrupted task.
@@ -146,7 +177,11 @@ impl Draft {
         let base = read_game(&folder.join("base"))?;
         let root = folder.join("draft");
         link(game, &root)?;
-        Ok(Some(Self { game: game.to_owned(), root, base }))
+        Ok(Some(Self {
+            game: game.to_owned(),
+            root,
+            base,
+        }))
     }
 
     /// Another folder with the same files, to try a change.
@@ -159,12 +194,20 @@ impl Draft {
             write(&root.join(file), &bytes)?;
         }
         link(&self.game, &root)?;
-        Ok(Self { game: self.game.clone(), root, base: self.base.clone() })
+        Ok(Self {
+            game: self.game.clone(),
+            root,
+            base: self.base.clone(),
+        })
     }
 
     /// The same draft, seen by someone else.
     pub fn again(&self) -> io::Result<Self> {
-        Ok(Self { game: self.game.clone(), root: self.root.clone(), base: self.base.clone() })
+        Ok(Self {
+            game: self.game.clone(),
+            root: self.root.clone(),
+            base: self.base.clone(),
+        })
     }
 
     /// The game when the task started.
@@ -179,7 +222,10 @@ impl Draft {
     }
 
     pub fn files(&self) -> io::Result<Files> {
-        Ok(read_game(&self.root)?.into_iter().filter(|(name, _)| worked(name)).collect())
+        Ok(read_game(&self.root)?
+            .into_iter()
+            .filter(|(name, _)| worked(name))
+            .collect())
     }
 
     pub fn write(&self, name: &str, text: Option<&str>) -> io::Result<()> {
@@ -195,7 +241,8 @@ impl Draft {
     /// draft only links to them. Gives its path in the game.
     pub fn asset(&self, name: &str, png: &[u8]) -> io::Result<String> {
         let free = |file: &String| !self.game.join(file).exists();
-        let mut names = std::iter::once(format!("assets/{name}.png")).chain((2..).map(|n| format!("assets/{name}_{n}.png")));
+        let mut names = std::iter::once(format!("assets/{name}.png"))
+            .chain((2..).map(|n| format!("assets/{name}_{n}.png")));
         let file = names.find(free).unwrap();
         write(&self.game.join(&file), png)?;
         link(&self.game, &self.root)?;
@@ -216,7 +263,10 @@ impl Draft {
 
     /// Bring in what the user changed since the start. Their work always wins.
     pub fn merge(&mut self) -> io::Result<Merge> {
-        let now: Files = read_game(&self.game)?.into_iter().filter(|(name, _)| worked(name)).collect();
+        let now: Files = read_game(&self.game)?
+            .into_iter()
+            .filter(|(name, _)| worked(name))
+            .collect();
         if now == self.base {
             return Ok(Merge::Clean);
         }
@@ -232,12 +282,17 @@ impl Draft {
                 merged.push((name, user.cloned()));
                 continue;
             }
-            let text = |bytes: Option<&Vec<u8>>| bytes.and_then(|bytes| String::from_utf8(bytes.clone()).ok());
+            let text = |bytes: Option<&Vec<u8>>| {
+                bytes.and_then(|bytes| String::from_utf8(bytes.clone()).ok())
+            };
             match (text(old), text(user), text(draft)) {
                 (Some(old), Some(user), Some(draft)) if name.ends_with(".ecs") => {
                     match merge(&old, &user, &draft) {
                         Ok(text) => merged.push((name, Some(text.into_bytes()))),
-                        Err(list) => conflicts.extend(list.into_iter().map(|item| format!("{}.{item}", name.trim_end_matches(".ecs")))),
+                        Err(list) => conflicts.extend(
+                            list.into_iter()
+                                .map(|item| format!("{}.{item}", name.trim_end_matches(".ecs"))),
+                        ),
                     }
                 }
                 _ => conflicts.push(name),
@@ -271,7 +326,10 @@ impl Draft {
     }
 
     fn put(&self, history: &mut History, note: Note) -> io::Result<Option<usize>> {
-        let now: Files = read_game(&self.game)?.into_iter().filter(|(name, _)| worked(name)).collect();
+        let now: Files = read_game(&self.game)?
+            .into_iter()
+            .filter(|(name, _)| worked(name))
+            .collect();
         if now != self.base {
             return Ok(None);
         }
@@ -280,7 +338,10 @@ impl Draft {
         files.retain(|name, _| !worked(name));
         files.extend(self.files()?);
         if let Some(design) = &note.design {
-            files.insert("design.md".into(), format!("{}\n", design.trim()).into_bytes());
+            files.insert(
+                "design.md".into(),
+                format!("{}\n", design.trim()).into_bytes(),
+            );
         }
         if let Some(decision) = &note.decision {
             let list = files.entry("decisions.md".into()).or_default();
@@ -309,23 +370,45 @@ fn link(game: &Path, root: &Path) -> io::Result<()> {
         Ok(())
     };
     for path in entries(&game) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         // `recs.toml` holds paths relative to itself: it stays above the draft.
         if !worked(&name) && !matches!(&*name, ".forge" | "tests" | "recs.toml" | ".git") {
             point(root.join(&name), path)?;
         }
     }
     // `../libs/x.ecs`, seen from the draft, is `.forge/libs/x.ecs`.
-    for path in entries(&game).iter().filter(|path| path.extension().is_some_and(|ext| ext == "ecs")) {
+    for path in entries(&game)
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ecs"))
+    {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        for item in scan(&text).unwrap_or_default().iter().filter(|item| item.kind == Kind::Import) {
-            let Some(target) = item.name.strip_prefix("use \"../") else { continue };
+        for item in scan(&text)
+            .unwrap_or_default()
+            .iter()
+            .filter(|item| item.kind == Kind::Import)
+        {
+            let Some(target) = item.name.strip_prefix("use \"../") else {
+                continue;
+            };
             let first = Path::new(target.trim_end_matches('"')).components().next();
             match (first, game.parent()) {
-                (Some(Component::Normal(first)), Some(parent)) if !["draft", "base", "trial", "before"].iter().any(|own| first == *own) => {
+                (Some(Component::Normal(first)), Some(parent))
+                    if !["draft", "base", "trial", "before"]
+                        .iter()
+                        .any(|own| first == *own) =>
+                {
                     point(forge(&game).join(first), parent.join(first))?;
                 }
-                _ => return Err(io::Error::other(format!("Forge cannot follow `{}`: declare this library in recs.toml", item.name))),
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "Forge cannot follow `{}`: declare this library in recs.toml",
+                        item.name
+                    )));
+                }
             }
         }
     }
@@ -335,16 +418,29 @@ fn link(game: &Path, root: &Path) -> io::Result<()> {
 /// Declarations changed by the user go in the draft when it left them alone.
 fn merge(old: &str, user: &str, draft: &str) -> Result<String, Vec<String>> {
     let all = || Err(vec!["*".to_owned()]);
-    let (Ok(old_items), Ok(user_items), Ok(mine)) = (scan(old), scan(user), scan(draft)) else { return all() };
-    let find = |items: &[crate::items::Item], text: &str, name: &str| {
-        items.iter().find(|item| item.name == name).map(|item| text[item.whole()].to_owned())
+    let (Ok(old_items), Ok(user_items), Ok(mine)) = (scan(old), scan(user), scan(draft)) else {
+        return all();
     };
-    let names: BTreeSet<_> = old_items.iter().chain(&user_items).map(|item| item.name.clone()).collect();
+    let find = |items: &[crate::items::Item], text: &str, name: &str| {
+        items
+            .iter()
+            .find(|item| item.name == name)
+            .map(|item| text[item.whole()].to_owned())
+    };
+    let names: BTreeSet<_> = old_items
+        .iter()
+        .chain(&user_items)
+        .map(|item| item.name.clone())
+        .collect();
     let mut out = draft.to_owned();
     let mut conflicts = Vec::new();
     let mut changes = Vec::new();
     for name in names {
-        let (a, b, c) = (find(&old_items, old, &name), find(&user_items, user, &name), find(&mine, draft, &name));
+        let (a, b, c) = (
+            find(&old_items, old, &name),
+            find(&user_items, user, &name),
+            find(&mine, draft, &name),
+        );
         if a == b || b == c {
             continue;
         }
@@ -364,10 +460,20 @@ fn merge(old: &str, user: &str, draft: &str) -> Result<String, Vec<String>> {
             (Some(item), None) => out.replace_range(item.whole(), ""),
             (None, Some(code)) => {
                 // Next to the declaration that precedes it for the user.
-                let index = user_items.iter().position(|item| item.name == name).unwrap_or(0);
-                let before = user_items[..index].iter().rev().find_map(|b| items.iter().find(|item| item.name == b.name));
+                let index = user_items
+                    .iter()
+                    .position(|item| item.name == name)
+                    .unwrap_or(0);
+                let before = user_items[..index]
+                    .iter()
+                    .rev()
+                    .find_map(|b| items.iter().find(|item| item.name == b.name));
                 let at = before.map_or(0, |item| item.span.end);
-                let text = if at == 0 { format!("{code}\n") } else { format!("\n\n{code}") };
+                let text = if at == 0 {
+                    format!("{code}\n")
+                } else {
+                    format!("\n\n{code}")
+                };
                 out.insert_str(at, &text);
             }
             (None, None) => {}
@@ -381,7 +487,9 @@ fn merge(old: &str, user: &str, draft: &str) -> Result<String, Vec<String>> {
 static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn change<T>(game: &Path, work: impl FnOnce(&mut History) -> T) -> T {
-    let _one = CHANGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = CHANGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     work(&mut History::open(game))
 }
 
@@ -439,7 +547,10 @@ impl History {
     pub fn open(game: &Path) -> Self {
         let folder = forge(game).join("snapshots");
         let text = std::fs::read_to_string(folder.join("index.jsonl")).unwrap_or_default();
-        let entries = text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).enumerate();
+        let entries = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .enumerate();
         let string = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let entries = entries
             .map(|(id, line)| Entry {
@@ -448,12 +559,26 @@ impl History {
                 time: line["time"].as_u64().unwrap_or(0),
                 request: string(&line["request"]),
                 summary: string(&line["summary"]),
-                images: line["images"].as_array().into_iter().flatten().map(string).collect(),
+                images: line["images"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(string)
+                    .collect(),
                 of: line["of"].as_u64().map_or(id, |of| of as usize),
-                files: line["files"].as_object().into_iter().flatten().map(|(name, hash)| (name.clone(), string(hash))).collect(),
+                files: line["files"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, hash)| (name.clone(), string(hash)))
+                    .collect(),
             })
             .collect();
-        Self { game: game.to_owned(), folder, entries }
+        Self {
+            game: game.to_owned(),
+            folder,
+            entries,
+        }
     }
 
     fn object(&self, hash: &str) -> PathBuf {
@@ -474,14 +599,20 @@ impl History {
     }
 
     pub fn files(&self, entry: &Entry) -> io::Result<Files> {
-        entry.files.iter().map(|(name, hash)| Ok((name.clone(), std::fs::read(self.object(hash))?))).collect()
+        entry
+            .files
+            .iter()
+            .map(|(name, hash)| Ok((name.clone(), std::fs::read(self.object(hash))?)))
+            .collect()
     }
 
     fn push(&mut self, kind: &str, files: &Files, note: Note) -> io::Result<usize> {
         let mut entry = Entry {
             id: self.entries.len(),
             kind: kind.into(),
-            time: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs()),
+            time: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs()),
             request: note.request,
             summary: note.summary,
             images: Vec::new(),
@@ -503,7 +634,10 @@ impl History {
             "kind": entry.kind, "time": entry.time, "request": entry.request, "summary": entry.summary,
             "images": entry.images, "of": entry.of, "files": entry.files,
         });
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.folder.join("index.jsonl"))?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.folder.join("index.jsonl"))?;
         file.write_all(format!("{line}\n").as_bytes())?;
         file.sync_all()?;
         self.entries.push(entry);
@@ -517,7 +651,11 @@ impl History {
             return Ok(());
         }
         let kept = &self.entries[self.entries.len() - KEPT..];
-        let used: BTreeSet<_> = kept.iter().flat_map(|entry| entry.files.values().chain(&entry.images)).cloned().collect();
+        let used: BTreeSet<_> = kept
+            .iter()
+            .flat_map(|entry| entry.files.values().chain(&entry.images))
+            .cloned()
+            .collect();
         for path in entries(&self.folder.join("objects")) {
             if !used.contains(&*path.file_name().unwrap_or_default().to_string_lossy()) {
                 std::fs::remove_file(path)?;
@@ -531,13 +669,26 @@ impl History {
         let files = read_game(&self.game)?;
         let same = |entry: &Entry| {
             entry.files.len() == files.len()
-                && files.iter().all(|(name, bytes)| entry.files.get(name) == Some(&hex(&Sha256::digest(bytes))))
+                && files.iter().all(|(name, bytes)| {
+                    entry.files.get(name) == Some(&hex(&Sha256::digest(bytes)))
+                })
         };
         if self.entries.last().is_some_and(same) {
             return Ok(());
         }
-        let kind = if self.entries.is_empty() { "start" } else { "manual" };
-        self.push(kind, &files, Note { summary: summary.into(), ..Note::default() })?;
+        let kind = if self.entries.is_empty() {
+            "start"
+        } else {
+            "manual"
+        };
+        self.push(
+            kind,
+            &files,
+            Note {
+                summary: summary.into(),
+                ..Note::default()
+            },
+        )?;
         Ok(())
     }
 
@@ -575,9 +726,15 @@ impl History {
     pub fn step(&mut self, redo: bool) -> io::Result<Option<Entry>> {
         self.keep_current("")?;
         let (line, at) = self.line();
-        let target = if redo { line.get(at + 1) } else { at.checked_sub(1).and_then(|at| line.get(at)) };
+        let target = if redo {
+            line.get(at + 1)
+        } else {
+            at.checked_sub(1).and_then(|at| line.get(at))
+        };
         match target.copied() {
-            Some(target) => self.go(target, if redo { "redo" } else { "undo" }).map(Some),
+            Some(target) => self
+                .go(target, if redo { "redo" } else { "undo" })
+                .map(Some),
             None => Ok(None),
         }
     }
@@ -599,7 +756,9 @@ impl History {
         entry.id = self.entries.len();
         entry.kind = kind.into();
         entry.of = target;
-        entry.time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
+        entry.time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs());
         let id = self.record(entry)?;
         self.apply(id)?;
         Ok(self.entries[target].clone())

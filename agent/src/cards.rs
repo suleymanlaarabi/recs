@@ -18,8 +18,16 @@ pub fn all() -> &'static [Card] {
             .filter(|(file, _)| file.ends_with(".md"))
             .map(|(file, text)| {
                 let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-                let words = first.trim_start_matches("words:").split(',').map(str::trim).filter(|word| !word.is_empty());
-                Card { name: file.trim_end_matches(".md"), words: words.collect(), text: rest.trim_start() }
+                let words = first
+                    .trim_start_matches("words:")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|word| !word.is_empty());
+                Card {
+                    name: file.trim_end_matches(".md"),
+                    words: words.collect(),
+                    text: rest.trim_start(),
+                }
             })
             .collect()
     })
@@ -30,7 +38,9 @@ pub fn names() -> Vec<&'static str> {
 }
 
 pub fn find(name: &str) -> Option<&'static Card> {
-    all().iter().find(|card| card.name == name.trim().trim_end_matches(".md"))
+    all()
+        .iter()
+        .find(|card| card.name == name.trim().trim_end_matches(".md"))
 }
 
 /// The cards for a piece of code or a request, the most relevant first.
@@ -41,7 +51,11 @@ pub fn choose(text: &str) -> Vec<&'static Card> {
             edge(text[..at].chars().next_back()) && edge(text[at + word.len()..].chars().next())
         })
     };
-    let mut found: Vec<_> = all().iter().map(|card| (card.words.iter().filter(|word| has(word)).count(), card)).filter(|(n, _)| *n > 0).collect();
+    let mut found: Vec<_> = all()
+        .iter()
+        .map(|card| (card.words.iter().filter(|word| has(word)).count(), card))
+        .filter(|(n, _)| *n > 0)
+        .collect();
     found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
     found.into_iter().map(|(_, card)| card).collect()
 }

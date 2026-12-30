@@ -24,7 +24,7 @@ RECS_GRAMMAR := editors/tree-sitter-recs/src
 
 help:
 	@printf '%s\n' \
-		'make check          Check compiler and LSP compilation' \
+		'make check          Check formatting and workspace compilation' \
 		'make test           Full test suite' \
 		'make scene          Run the Port Soleil demo scene' \
 		'make bench-persist  Measure persistent data and inventory snapshots' \
@@ -34,6 +34,7 @@ help:
 		'make install-zed    Build and install the RECS extension and language server for Zed'
 
 check:
+	cargo fmt --all --check
 	cargo check --workspace --all-targets
 
 test:

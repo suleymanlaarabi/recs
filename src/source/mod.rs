@@ -245,7 +245,9 @@ pub fn diagnostics_json(source: &Source<'_>, diagnostics: &[Diagnostic]) -> serd
         let at = floor_boundary(source.text, span.start as usize);
         let end = floor_boundary(source.text, span.end as usize).max(at);
         let line_start = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = source.text[at..].find('\n').map_or(source.text.len(), |i| at + i);
+        let line_end = source.text[at..]
+            .find('\n')
+            .map_or(source.text.len(), |i| at + i);
         let line = source.text[..at].bytes().filter(|&b| b == b'\n').count();
         let (file, number) = source.location(line_start, line);
         let index = source.files.partition_point(|file| file.start <= at);

@@ -22,9 +22,12 @@ impl Fixture {
     }
 
     fn build(&self, arguments: &[&str]) -> Output {
-        run(Command::new(env!("CARGO_BIN_EXE_recs"))
-            .args(["build", "game.ecs"])
-            .args(arguments), &self.0)
+        run(
+            Command::new(env!("CARGO_BIN_EXE_recs"))
+                .args(["build", "game.ecs"])
+                .args(arguments),
+            &self.0,
+        )
     }
 }
 
@@ -36,12 +39,25 @@ fn matches_linux(name: &str, source: &str, code: i32, expected: &str) {
     let fixture = Fixture::new(name, source);
     let arguments = ["--ticks", "4", "--tick-period", "4ms"];
     for opt in ["-O1", "-O3"] {
-        for flags in [&[opt, "-o", "game"][..], &[opt, "--target=web", "-o", "game.js"]] {
+        for flags in [
+            &[opt, "-o", "game"][..],
+            &[opt, "--target=web", "-o", "game.js"],
+        ] {
             let built = fixture.build(flags);
-            assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+            assert!(
+                built.status.success(),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
         }
-        let linux = run(Command::new(fixture.0.join("game")).args(arguments), &fixture.0);
-        let web = run(Command::new("node").arg("game.js").args(arguments), &fixture.0);
+        let linux = run(
+            Command::new(fixture.0.join("game")).args(arguments),
+            &fixture.0,
+        );
+        let web = run(
+            Command::new("node").arg("game.js").args(arguments),
+            &fixture.0,
+        );
         assert_eq!(web, linux, "{opt}");
         assert_eq!(web.status.code(), Some(code));
         let text = [web.stdout, web.stderr].concat();
@@ -94,7 +110,11 @@ fn a_scene_builds_into_one_page() {
     let fixture = Fixture::new("scene", include_str!("../../examples/cube-demo.ecs"));
     for opt in ["-O1", "-O3"] {
         let built = fixture.build(&[opt, "--target=web"]);
-        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
         let page = fs::read_to_string(fixture.0.join("game.html")).unwrap();
         assert!(page.contains("<canvas id=canvas"));
         fs::remove_file(fixture.0.join("game.html")).unwrap();

@@ -22,8 +22,8 @@ pub fn control(program: &mut Program) -> Result<(), String> {
         };
         let ast = crate::parse_compact(&source).map_err(failure)?;
         let hir = crate::lower_compact(&source).map_err(failure)?;
-        let (window, named) =
-            editor::window(&hir, &source).ok_or("recs: --control: the program needs a Window in its scene")?;
+        let (window, named) = editor::window(&hir, &source)
+            .ok_or("recs: --control: the program needs a Window in its scene")?;
         let mut edits: Vec<(usize, String)> = Vec::new();
         let mut origins = BTreeSet::new();
         marks(source.text(), &tokens(&source), &mut edits, &mut origins);
@@ -60,16 +60,32 @@ pub fn control(program: &mut Program) -> Result<(), String> {
         }
         // Only the components that the entities of the program can have.
         for (name, fields) in shown {
-            let used = hir.declaration_info.iter().zip(&hir.declarations).enumerate().any(|(i, (info, d))| {
-                matches!(info.kind, crate::ir::DeclarationKind::Component | crate::ir::DeclarationKind::Tag)
-                    && d.name.and_then(|span| source.text().get(span.range())) == Some(name)
-                    && crate::ir::Engine::can_have_component(&hir, crate::syntax::ast::DeclId::from_index(i))
-            });
+            let used = hir
+                .declaration_info
+                .iter()
+                .zip(&hir.declarations)
+                .enumerate()
+                .any(|(i, (info, d))| {
+                    matches!(
+                        info.kind,
+                        crate::ir::DeclarationKind::Component | crate::ir::DeclarationKind::Tag
+                    ) && d.name.and_then(|span| source.text().get(span.range())) == Some(name)
+                        && crate::ir::Engine::can_have_component(
+                            &hir,
+                            crate::syntax::ast::DeclId::from_index(i),
+                        )
+                });
             if name.is_empty() || name.starts_with("__") || !used {
                 continue;
             }
-            let value = fields.map_or(String::new(), |fields| format!(" {}", printer.record(fields, "__v", 0)));
-            let binding = if value.contains("{__v") { format!("&__v: {name}") } else { name.into() };
+            let value = fields.map_or(String::new(), |fields| {
+                format!(" {}", printer.record(fields, "__v", 0))
+            });
+            let binding = if value.contains("{__v") {
+                format!("&__v: {name}")
+            } else {
+                name.into()
+            };
             writeln!(
                 find,
                 "    for __id: entity, {binding} {{ if __ui_index(__id) == __slot {{ println(\"@control has {name}{value}\"); }} }}"
@@ -77,7 +93,10 @@ pub fn control(program: &mut Program) -> Result<(), String> {
             .unwrap();
         }
         let tags: String = origins.iter().map(|tag| format!("tag {tag}()\n")).collect();
-        let text = MODULE.replace("@TAGS@", &tags).replace("@FIND@", &find).replace("@SCREEN@", window);
+        let text = MODULE
+            .replace("@TAGS@", &tags)
+            .replace("@FIND@", &find)
+            .replace("@SCREEN@", window);
         if let Some((range, name)) = named {
             // The first window gets a name, before the tag of its own braces.
             edits.push((range.start, format!("\0{}\0{name}", range.end)));
@@ -86,7 +105,10 @@ pub fn control(program: &mut Program) -> Result<(), String> {
         (edits, text)
     };
     for (at, text) in edits.into_iter().rev() {
-        match text.strip_prefix('\0').and_then(|text| text.split_once('\0')) {
+        match text
+            .strip_prefix('\0')
+            .and_then(|text| text.split_once('\0'))
+        {
             Some((end, name)) => program.rewrite(at..end.parse().unwrap(), name),
             None => program.rewrite(at..at, &text),
         }
@@ -101,7 +123,12 @@ fn marks(
     edits: &mut Vec<(usize, String)>,
     origins: &mut BTreeSet<String>,
 ) {
-    let word = |i: usize| tokens.get(i).and_then(|t| text.get(t.start as usize..t.end as usize)).unwrap_or("");
+    let word = |i: usize| {
+        tokens
+            .get(i)
+            .and_then(|t| text.get(t.start as usize..t.end as usize))
+            .unwrap_or("")
+    };
     let kind = |i: usize| tokens.get(i).map_or(Kind::Eof, |t| t.kind);
     let (mut depth, mut start, mut places) = (0usize, 0, 0);
     for i in 0..tokens.len() {
@@ -118,7 +145,10 @@ fn marks(
                     let next = kind(head + 1);
                     let scene = kind(head) == Kind::Name
                         && matches!(next, Kind::Colon | Kind::LBrace | Kind::LParen)
-                        && !matches!(name, "mesh" | "machine" | "track" | "surface" | "animation" | "persist");
+                        && !matches!(
+                            name,
+                            "mesh" | "machine" | "track" | "surface" | "animation" | "persist"
+                        );
                     if name != "_" && (prefab || scene && next == Kind::Colon && places < PLACES) {
                         places += usize::from(!prefab);
                         let tag = format!("__From_{name}");

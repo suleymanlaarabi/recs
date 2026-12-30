@@ -311,7 +311,7 @@ fn limits_and_mistakes_name_their_part() {
     let polygons = |faces: &[i32]| Shape::Polygons {
         points: square.clone(),
         faces: faces.to_vec(),
-                colors: Vec::new(),
+        colors: Vec::new(),
     };
     assert_eq!(bad(polygons(&[0, 1, 9])).element, Some(2));
     assert!(
@@ -325,7 +325,7 @@ fn limits_and_mistakes_name_their_part() {
         bad(Shape::Polygons {
             points: bent,
             faces: vec![0, 1, 2, 3],
-                colors: Vec::new(),
+            colors: Vec::new(),
         })
         .message
         .contains("not flat")

@@ -34,7 +34,11 @@ impl Layout {
                 owned: true,
             },
             Type::Unit | Type::Bool | Type::Enum(_) => Self::plain(1),
-            Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile | Type::Texture => Self::plain(4),
+            Type::AudioClip
+            | Type::AvatarModel
+            | Type::AnimationClip
+            | Type::MeshFile
+            | Type::Texture => Self::plain(4),
             Type::Duration | Type::Entity => Self::plain(8),
             Type::Int { bits, .. } | Type::Float { bits } => Self::plain(u64::from(bits) / 8),
             Type::Simd { lanes } => Self::plain(u64::from(lanes) * 4),

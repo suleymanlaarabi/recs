@@ -527,11 +527,9 @@ impl Plan {
 
     pub fn needs_application_site(&self) -> bool {
         self.spawn
-            || self.commands.iter().any(|cmd| {
-                matches!(
-                    cmd.action,
-                    Action::Mutate { .. } | Action::Pair { .. }
-                )
-            })
+            || self
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd.action, Action::Mutate { .. } | Action::Pair { .. }))
     }
 }

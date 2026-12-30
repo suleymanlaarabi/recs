@@ -35,11 +35,19 @@ fn fixture(name: &str, game: &str) -> Fixture {
 }
 
 fn recs(folder: &Fixture, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_recs")).current_dir(&folder.0).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_recs"))
+        .current_dir(&folder.0)
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 #[test]
@@ -49,7 +57,9 @@ fn a_scenario_passes_fails_or_proves_nothing() {
         fs::write(folder.0.join("t.play"), code).unwrap();
         recs(&folder, &["play", "game.ecs", "t.play"])
     };
-    let good = play("scenario \"s\"\ngiven presses = 4;\ninput 3:Space\nat 6 expect presses == 5\nend 8\n");
+    let good = play(
+        "scenario \"s\"\ngiven presses = 4;\ninput 3:Space\nat 6 expect presses == 5\nend 8\n",
+    );
     assert!(good.status.success(), "{}", text(&good));
     let bad = play("scenario \"s\"\nat 6 expect presses == 5\nend 8\n");
     assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
@@ -57,39 +67,92 @@ fn a_scenario_passes_fails_or_proves_nothing() {
     let idle = play("scenario \"s\"\ninput 3:Space\nat 6 expect presses < 5\nend 8\n");
     assert_eq!(idle.status.code(), Some(1), "{}", text(&idle));
     let wrong = play("scenario \"s\"\nat 6 expect pressed == 5\nend 8\n");
-    assert!(!wrong.status.success() && text(&wrong).contains("pressed"), "{}", text(&wrong));
+    assert!(
+        !wrong.status.success() && text(&wrong).contains("pressed"),
+        "{}",
+        text(&wrong)
+    );
     // Together, each keeps its own preparation, checks and answer.
     for (name, code) in [
-        ("four", "scenario \"s\"\ngiven presses = 4;\nat 6 expect presses == 4\n"),
+        (
+            "four",
+            "scenario \"s\"\ngiven presses = 4;\nat 6 expect presses == 4\n",
+        ),
         ("stale", "scenario \"s\"\nat 6 expect pressed == 5\n"),
-        ("nine", "scenario \"s\"\ngiven presses = 9;\ninput 3:Space\nat 6 expect presses == 10\nat 7 image \"red\"\n"),
+        (
+            "nine",
+            "scenario \"s\"\ngiven presses = 9;\ninput 3:Space\nat 6 expect presses == 10\nat 7 image \"red\"\n",
+        ),
         ("false", "scenario \"s\"\nat 6 expect presses == 1\n"),
     ] {
         fs::write(folder.0.join(format!("{name}.play")), code).unwrap();
     }
-    let output = recs(&folder, &["play", "game.ecs", "four.play", "stale.play", "nine.play", "false.play", "--json", "--images", "."]);
-    let reports: Vec<serde_json::Value> = text(&output).lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
-    let report = |name: &str| reports.iter().find(|report| report["file"] == format!("{name}.play")).unwrap_or_else(|| panic!("{}", text(&output)));
-    assert!(report("four")["ok"] == true && report("nine")["ok"] == true, "{reports:?}");
+    let output = recs(
+        &folder,
+        &[
+            "play",
+            "game.ecs",
+            "four.play",
+            "stale.play",
+            "nine.play",
+            "false.play",
+            "--json",
+            "--images",
+            ".",
+        ],
+    );
+    let reports: Vec<serde_json::Value> = text(&output)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let report = |name: &str| {
+        reports
+            .iter()
+            .find(|report| report["file"] == format!("{name}.play"))
+            .unwrap_or_else(|| panic!("{}", text(&output)))
+    };
+    assert!(
+        report("four")["ok"] == true && report("nine")["ok"] == true,
+        "{reports:?}"
+    );
     assert_eq!(report("stale")["errors"][0]["at"]["line"], 2, "{reports:?}");
-    assert_eq!(report("false")["expectations"][0]["value"], "0", "{reports:?}");
+    assert_eq!(
+        report("false")["expectations"][0]["value"],
+        "0",
+        "{reports:?}"
+    );
     assert!(folder.0.join("2-0.png").is_file(), "{reports:?}");
 }
 
 #[test]
 fn surfaces_and_errors_are_data() {
-    let folder = fixture("data", &format!("{GAME}\nmesh_b : Cube {{ position: {{0.5, 0, 0}} color: #00ff00 }}\n"));
+    let folder = fixture(
+        "data",
+        &format!("{GAME}\nmesh_b : Cube {{ position: {{0.5, 0, 0}} color: #00ff00 }}\n"),
+    );
     let output = recs(&folder, &["surfaces", "game.ecs", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
     assert_eq!(report["solids"], 2);
-    assert!(!report["visible"].as_array().unwrap().is_empty(), "{report}");
+    assert!(
+        !report["visible"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
 
-    fs::write(folder.0.join("bad.ecs"), "mut n: u32 = 0;\nsystem S { m = 1; }\n").unwrap();
+    fs::write(
+        folder.0.join("bad.ecs"),
+        "mut n: u32 = 0;\nsystem S { m = 1; }\n",
+    )
+    .unwrap();
     let output = recs(&folder, &["check", "bad.ecs", "--json"]);
     assert!(!output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
     let shown = report.to_string();
-    assert!(shown.contains("\"line\":2") && shown.contains("`m`"), "{shown}");
+    assert!(
+        shown.contains("\"line\":2") && shown.contains("`m`"),
+        "{shown}"
+    );
 
     // The game goes before a library, which keeps its own. Generic declarations,
     // a scope, the time scale and the pairs of one source.
@@ -99,7 +162,11 @@ fn surfaces_and_errors_are_data() {
         "struct Room(size: f32 = 1, left: f32 = size)\nstruct Sum<K>(now: f32 = 0)\nsystem Fill<K> for (s: Sum<K>) { s.now += 1; }\nfn twice(r: &Room) -> f32 { return r.left * 2; }\n",
     )
     .unwrap();
-    fs::write(folder.0.join("recs.toml"), "[game]\nid = \"t.t\"\n[dependencies]\nplace = \"libs/place.ecs\"\n").unwrap();
+    fs::write(
+        folder.0.join("recs.toml"),
+        "[game]\nid = \"t.t\"\n[dependencies]\nplace = \"libs/place.ecs\"\n",
+    )
+    .unwrap();
     fs::write(
         folder.0.join("names.ecs"),
         "use place;
@@ -132,9 +199,16 @@ system End in Shutdown {
 ",
     )
     .unwrap();
-    let output = recs(&folder, &["run", "names.ecs", "--ticks", "30", "--tick-period", "50ms"]);
+    let output = recs(
+        &folder,
+        &["run", "names.ecs", "--ticks", "30", "--tick-period", "50ms"],
+    );
     assert!(output.status.success(), "{}", text(&output));
-    assert!(text(&output).contains("5 0 10 5 8 30 3 false"), "{}", text(&output));
+    assert!(
+        text(&output).contains("5 0 10 5 8 30 3 false"),
+        "{}",
+        text(&output)
+    );
 }
 
 #[test]
@@ -149,7 +223,9 @@ fn a_running_game_obeys_and_names_what_is_clicked() {
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let mut lines = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok);
     let mut until = |mark: &str| {
         let mut seen = String::new();
         for line in lines.by_ref() {
@@ -163,7 +239,10 @@ fn a_running_game_obeys_and_names_what_is_clicked() {
     until("@control ready");
     writeln!(input, "pick\nclick 160,100").unwrap();
     let picked = until("@control picked");
-    assert!(picked.contains("from mesh_a") && picked.contains("has Body") && !picked.contains("Hidden"), "{picked}");
+    assert!(
+        picked.contains("from mesh_a") && picked.contains("has Body") && !picked.contains("Hidden"),
+        "{picked}"
+    );
     writeln!(input, "pause\nstep\ncapture shot.png").unwrap();
     until("@control captured");
     assert!(folder.0.join("shot.png").metadata().unwrap().len() > 100);

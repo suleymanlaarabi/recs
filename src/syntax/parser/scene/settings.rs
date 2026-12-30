@@ -202,12 +202,16 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         match self.ast.expression(place).kind {
             Expr::Group(inner) => self.place_type(inner),
-            Expr::Name(name) => self.ast.declarations.iter().find_map(|node| match node.kind {
-                Decl::Global {
-                    name: found, ty, ..
-                } if found.symbol == name.symbol => ty,
-                _ => None,
-            }),
+            Expr::Name(name) => self
+                .ast
+                .declarations
+                .iter()
+                .find_map(|node| match node.kind {
+                    Decl::Global {
+                        name: found, ty, ..
+                    } if found.symbol == name.symbol => ty,
+                    _ => None,
+                }),
             Expr::Member { base, field } => {
                 let owner = self.place_type(base)?;
                 self.field_type(owner.name, field)
@@ -229,15 +233,24 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => None,
         }
     }
-    pub(in crate::syntax::parser) fn field_type(&self, owner: Name, field: Name) -> Option<TypeRef> {
-        self.ast.declarations.iter().find_map(|node| match node.kind {
-            Decl::Struct { name, fields } | Decl::Relation { name, fields, .. } if name.symbol == owner.symbol => {
-                (self.ast.fields(fields).iter())
-                    .find(|f| f.name.symbol == field.symbol)
-                    .map(|f| f.ty)
-            }
-            _ => None,
-        })
+    pub(in crate::syntax::parser) fn field_type(
+        &self,
+        owner: Name,
+        field: Name,
+    ) -> Option<TypeRef> {
+        self.ast
+            .declarations
+            .iter()
+            .find_map(|node| match node.kind {
+                Decl::Struct { name, fields } | Decl::Relation { name, fields, .. }
+                    if name.symbol == owner.symbol =>
+                {
+                    (self.ast.fields(fields).iter())
+                        .find(|f| f.name.symbol == field.symbol)
+                        .map(|f| f.ty)
+                }
+                _ => None,
+            })
     }
 
     /// The component of an entity that a place goes through.
@@ -320,7 +333,11 @@ impl<T: TokenStream> Parser<'_, T> {
         self.node(span, kind)
     }
 
-    pub(in crate::syntax::parser) fn bind_block(&mut self, span: Span, statements: Vec<Stmt>) -> BlockId {
+    pub(in crate::syntax::parser) fn bind_block(
+        &mut self,
+        span: Span,
+        statements: Vec<Stmt>,
+    ) -> BlockId {
         let first = self.ast.statements.len();
         (self.ast.statements).extend(statements.into_iter().map(|kind| Node { span, kind }));
         let ids = (first..self.ast.statements.len()).map(StmtId::from_index);
@@ -332,7 +349,13 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// `if let [&mut] alias = place { body }`
-    pub(in crate::syntax::parser) fn bind_let(&mut self, alias: Name, write: bool, value: ExprId, body: BlockId) -> Stmt {
+    pub(in crate::syntax::parser) fn bind_let(
+        &mut self,
+        alias: Name,
+        write: bool,
+        value: ExprId,
+        body: BlockId,
+    ) -> Stmt {
         Stmt::If {
             condition: Condition::Let {
                 binding: alias,
@@ -394,7 +417,10 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => None,
         };
         let Some(ty) = self.place_type(target).filter(|ty| !ty.buffer) else {
-            return self.bind_error(span, "`bind:` needs a global, a field or a component with a declared type");
+            return self.bind_error(
+                span,
+                "`bind:` needs a global, a field or a component with a declared type",
+            );
         };
         let variants = self.ast.declarations.iter().find_map(|d| match d.kind {
             Decl::Enum { name, variants } if name.symbol == ty.name.symbol => Some(variants),
@@ -517,7 +543,10 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let names = keys.unwrap().1;
         if names.len() > PLACE.len() {
-            return self.bind_error(span, "`bind:` reads at most three loop variables or parameters");
+            return self.bind_error(
+                span,
+                "`bind:` reads at most three loop variables or parameters",
+            );
         }
         let mut entries = self.ast.entries.get(scene.entries).to_vec();
         if !names.is_empty() {
@@ -569,7 +598,9 @@ impl<T: TokenStream> Parser<'_, T> {
 
         let mut generated = vec![(prop, display, true)];
         generated.extend(disabled.map(|value| ("disabled", value, true)));
-        if kind.starts_with("Slider") && let Some(f) = &setting {
+        if kind.starts_with("Slider")
+            && let Some(f) = &setting
+        {
             if let Some([min, max]) = f.bounds {
                 generated.extend([("min", min, false), ("max", max, false)]);
             }

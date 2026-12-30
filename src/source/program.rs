@@ -30,7 +30,10 @@ impl Program {
 
     /// Leaves a part of the text out, without moving the rest.
     pub fn blank(&mut self, range: std::ops::Range<usize>) {
-        let kept: String = self.text[range.clone()].bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }).collect();
+        let kept: String = self.text[range.clone()]
+            .bytes()
+            .map(|b| if b == b'\n' { '\n' } else { ' ' })
+            .collect();
         self.text.replace_range(range, &kept);
     }
 
@@ -100,10 +103,18 @@ impl Program {
             if !only.is_empty() && !only.iter().any(|name| *name == stem || name == library) {
                 continue;
             }
-            let end = self.files.get(index + 1).map_or(self.text.len(), |next| next.start - 1);
-            let text = crate::syntax::guide(&self.text[file.start..end], false).map_err(|error| error.message)?;
+            let end = self
+                .files
+                .get(index + 1)
+                .map_or(self.text.len(), |next| next.start - 1);
+            let text = crate::syntax::guide(&self.text[file.start..end], false)
+                .map_err(|error| error.message)?;
             if !text.is_empty() {
-                let name = if library == stem { library.to_owned() } else { format!("{library}, {stem}") };
+                let name = if library == stem {
+                    library.to_owned()
+                } else {
+                    format!("{library}, {stem}")
+                };
                 out += &format!("# {name}: {text}\n");
             }
         }
@@ -202,7 +213,8 @@ impl Program {
                         if !import.quoted {
                             owners.insert(key, import.target(&part).into());
                         } else if new
-                            && let Some(owner) = path.canonicalize().ok().and_then(|path| owners.get(&path))
+                            && let Some(owner) =
+                                path.canonicalize().ok().and_then(|path| owners.get(&path))
                         {
                             owners.insert(key, owner.clone());
                         }
@@ -234,7 +246,10 @@ impl Program {
             }
         }
         for (file, path) in files.iter_mut().zip(&paths) {
-            file.library = path.canonicalize().ok().and_then(|path| owners.get(&path).cloned());
+            file.library = path
+                .canonicalize()
+                .ok()
+                .and_then(|path| owners.get(&path).cloned());
         }
         Ok(Self {
             text,
@@ -417,15 +432,27 @@ mod tests {
             "private tag Cell()\nprivate mut open = 5u32;\n// The dot before a name.\nprivate fn step() -> u32 { open += 1; return open; }\nthing { Cell }\nstruct Door(open: bool = true)\nfn from_b() -> u32 { return step(); }",
         );
         let check = |text: &str| {
-            write("main.ecs", &format!("use \"./a.ecs\";\nuse \"./b.ecs\";\n{text}"));
+            write(
+                "main.ecs",
+                &format!("use \"./a.ecs\";\nuse \"./b.ecs\";\n{text}"),
+            );
             let program = Program::load(root.join("main.ecs")).unwrap();
             let source = program.source(FILE);
-            crate::lower(&source).map(|_| ()).map_err(|errors| format!("{errors:?}"))
+            crate::lower(&source)
+                .map(|_| ())
+                .map_err(|errors| format!("{errors:?}"))
         };
         check("gate { Door: {open: false} }\nprivate fn step() {}\nsystem R { step(); println(from_a() + from_b()); }").unwrap();
-        for wrong in ["system R { step(); }", "x { Cell }", "system R { println(open); }"] {
+        for wrong in [
+            "system R { step(); }",
+            "x { Cell }",
+            "system R { println(open); }",
+        ] {
             let shown = check(wrong).unwrap_err();
-            assert!(shown.contains("E302") && shown.contains("private to its file"), "{shown}");
+            assert!(
+                shown.contains("E302") && shown.contains("private to its file"),
+                "{shown}"
+            );
         }
         let shown = check("private fn f() {}\nfn g(f: i32) {}").unwrap_err();
         assert!(shown.contains("E202"), "{shown}");

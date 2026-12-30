@@ -63,7 +63,11 @@ pub fn numbers(world: &World) -> String {
         for decl in &world.decls[module.items.clone()] {
             if matches!(decl.item.kind, Kind::Const | Kind::Global) {
                 let code = squeeze(&module.text[decl.item.span.clone()]);
-                out += &format!("{}: {}\n", module.name, cut(code.trim_start_matches("private "), 200));
+                out += &format!(
+                    "{}: {}\n",
+                    module.name,
+                    cut(code.trim_start_matches("private "), 200)
+                );
             }
         }
     }
@@ -89,11 +93,26 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
                     }
                 }
                 Kind::State => {
-                    let inside = code.split_once('{').and_then(|(_, rest)| rest.split_once('}')).map_or("", |(inside, _)| inside);
-                    plain.extend(inside.split(',').map(str::trim).filter(|name| !name.is_empty()).map(|name| format!("{}.{name}", item.name)));
+                    let inside = code
+                        .split_once('{')
+                        .and_then(|(_, rest)| rest.split_once('}'))
+                        .map_or("", |(inside, _)| inside);
+                    plain.extend(
+                        inside
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(|name| format!("{}.{name}", item.name)),
+                    );
                 }
                 // A pair or a changed term has no count.
-                Kind::Query if !code.contains("changed ") && !code.contains(", (") && !code.contains(" of ") => counts.push(format!("{}.count", item.name)),
+                Kind::Query
+                    if !code.contains("changed ")
+                        && !code.contains(", (")
+                        && !code.contains(" of ") =>
+                {
+                    counts.push(format!("{}.count", item.name))
+                }
                 _ => {}
             }
         }
@@ -125,7 +144,15 @@ pub fn head(Start { given, input }: Start) -> String {
 
 /// The ticks to photograph: the start, just after a state changes, and the
 /// rest of the run at regular distances.
-fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], start: Start, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Vec<u64>, String> {
+fn turns(
+    sandbox: &Sandbox,
+    root: &Path,
+    plain: &[String],
+    start: Start,
+    ticks: u64,
+    pictures: usize,
+    stop: &AtomicBool,
+) -> Result<Vec<u64>, String> {
     let states: Vec<_> = plain.iter().filter(|name| name.contains('.')).collect();
     let probes: Vec<_> = (1..=PROBES).map(|n| (ticks * n / PROBES).max(1)).collect();
     let mut out = BTreeSet::from([AFTER.min(ticks), ticks]);
@@ -140,9 +167,18 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], start: Start, ticks: 
         let folder = Folder::new()?;
         std::fs::write(folder.0.join("turns.play"), &text).map_err(|e| e.to_string())?;
         let played = run::stage(sandbox, root, folder, "/out/turns.play", &[], SMALL, stop)?;
-        let checks: Vec<_> = played.report["expectations"].as_array().into_iter().flatten().map(|check| check["passed"] == true).collect();
+        let checks: Vec<_> = played.report["expectations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|check| check["passed"] == true)
+            .collect();
         let rows: Vec<_> = checks.chunks(states.len()).collect();
-        let changes = rows.windows(2).zip(&probes[1..]).filter(|(pair, _)| pair[0] != pair[1]).map(|(_, tick)| (tick + AFTER).min(ticks));
+        let changes = rows
+            .windows(2)
+            .zip(&probes[1..])
+            .filter(|(pair, _)| pair[0] != pair[1])
+            .map(|(_, tick)| (tick + AFTER).min(ticks));
         out.extend(changes.take(pictures - 2));
     }
     let mut part = 2;
@@ -154,7 +190,15 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], start: Start, ticks: 
 }
 
 /// Play `ticks` of the game with an input and tell what happened.
-pub fn film(sandbox: &Sandbox, root: &Path, world: &World, start: Start, ticks: u64, size: Size, stop: &AtomicBool) -> Result<Film, String> {
+pub fn film(
+    sandbox: &Sandbox,
+    root: &Path,
+    world: &World,
+    start: Start,
+    ticks: u64,
+    size: Size,
+    stop: &AtomicBool,
+) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
     let (plain, counts) = values(world);
     let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
@@ -167,7 +211,11 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, start: Start, ticks: 
         for tick in &moments {
             for name in names {
                 // A false comparison shows its left side.
-                let check = if name.contains('.') && !name.ends_with(".count") { name.clone() } else { format!("{name} != {name}") };
+                let check = if name.contains('.') && !name.ends_with(".count") {
+                    name.clone()
+                } else {
+                    format!("{name} != {name}")
+                };
                 text += &format!("at {tick} expect {check}\n");
             }
         }
@@ -177,18 +225,36 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, start: Start, ticks: 
         text += &format!("end {ticks}\n");
         let folder = Folder::new()?;
         std::fs::write(folder.0.join("film.play"), &text).map_err(|e| e.to_string())?;
-        let played = run::stage(sandbox, root, folder, "/out/film.play", &[], size.width, stop)?;
+        let played = run::stage(
+            sandbox,
+            root,
+            folder,
+            "/out/film.play",
+            &[],
+            size.width,
+            stop,
+        )?;
         let report = &played.report;
         if report["errors"].is_array() || report["error"].is_string() {
             last = played.text();
             continue;
         }
         // The player made a mistake, not the game.
-        if let Some(why) = report["runtime_error"].as_str().filter(|why| why.contains("--input step")) {
-            return Err(format!("this run did not start, its input is wrong: {}", cut(why, 300)));
+        if let Some(why) = report["runtime_error"]
+            .as_str()
+            .filter(|why| why.contains("--input step"))
+        {
+            return Err(format!(
+                "this run did not start, its input is wrong: {}",
+                cut(why, 300)
+            ));
         }
         let signs = run::signs(report);
-        return Ok(Film { text: table(report, names, &moments) + &signs, signs, pictures: played.images });
+        return Ok(Film {
+            text: table(report, names, &moments) + &signs,
+            signs,
+            pictures: played.images,
+        });
     }
     Err(last)
 }
@@ -197,25 +263,38 @@ pub fn film(sandbox: &Sandbox, root: &Path, world: &World, start: Start, ticks: 
 fn table(report: &Value, names: &[String], moments: &[u64]) -> String {
     let empty = Vec::new();
     let checks = report["expectations"].as_array().unwrap_or(&empty);
-    let seconds: Vec<_> = moments.iter().map(|tick| format!("{:.0}s", *tick as f64 * 0.016)).collect();
+    let seconds: Vec<_> = moments
+        .iter()
+        .map(|tick| format!("{:.0}s", *tick as f64 * 0.016))
+        .collect();
     let mut out = format!("time: {}\n", seconds.join(" "));
     for (index, name) in names.iter().enumerate() {
-        let course: Vec<_> = (0..moments.len()).map(|moment| {
-            let check = &checks.get(moment * names.len() + index).unwrap_or(&Value::Null);
-            match (check["value"].as_str(), check["passed"].as_bool()) {
-                (Some(value), _) => value.parse::<f64>().map_or(value.to_owned(), |n| format!("{}", (n * 100.0).round() / 100.0)),
-                (None, Some(true)) => "yes".into(),
-                (None, Some(false)) => "no".into(),
-                (None, None) => "-".into(),
-            }
-        }).collect();
+        let course: Vec<_> = (0..moments.len())
+            .map(|moment| {
+                let check = &checks
+                    .get(moment * names.len() + index)
+                    .unwrap_or(&Value::Null);
+                match (check["value"].as_str(), check["passed"].as_bool()) {
+                    (Some(value), _) => value.parse::<f64>().map_or(value.to_owned(), |n| {
+                        format!("{}", (n * 100.0).round() / 100.0)
+                    }),
+                    (None, Some(true)) => "yes".into(),
+                    (None, Some(false)) => "no".into(),
+                    (None, None) => "-".into(),
+                }
+            })
+            .collect();
         // A game that stopped before every moment has no course to show.
         if report["runtime_error"].is_string() && course.iter().all(|value| value == "-") {
             continue;
         }
         // A state that never comes is worth knowing, a constant is worth one word.
         let same = course.windows(2).all(|pair| pair[0] == pair[1]);
-        out += &if same { format!("{name}: always {}\n", course[0]) } else { format!("{name}: {}\n", course.join(" ")) };
+        out += &if same {
+            format!("{name}: always {}\n", course[0])
+        } else {
+            format!("{name}: {}\n", course.join(" "))
+        };
     }
     if let Some(error) = report["runtime_error"].as_str() {
         out += &format!("{STOPPED}: {}\n", cut(error, 600));

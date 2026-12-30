@@ -28,8 +28,17 @@ pub fn api() -> &'static Api {
     static API: OnceLock<Api> = OnceLock::new();
     API.get_or_init(|| {
         let texts = [include_str!("../../src/syntax/engine.ecs"), UI, PERSIST];
-        let items = texts.into_iter().flat_map(|text| scan(text).unwrap_or_default().into_iter().map(move |item| (text, item)));
-        Api { items: items.filter(|(_, item)| !item.name.starts_with("__")).collect() }
+        let items = texts.into_iter().flat_map(|text| {
+            scan(text)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |item| (text, item))
+        });
+        Api {
+            items: items
+                .filter(|(_, item)| !item.name.starts_with("__"))
+                .collect(),
+        }
     })
 }
 
@@ -38,13 +47,25 @@ impl Api {
         let (text, item) = self.items.iter().find(|(_, item)| item.name == name)?;
         let head = squeeze(&text[item.head.clone()]);
         let note = squeeze(&text[item.comment..item.span.start].replace("//", " "));
-        Some(if note.is_empty() { head } else { format!("{head} // {note}") })
+        Some(if note.is_empty() {
+            head
+        } else {
+            format!("{head} // {note}")
+        })
     }
 
     /// The names that need `use ui` or `use persist`, with the word to use.
     pub fn linked(&self) -> impl Iterator<Item = (&str, &'static str)> {
-        let word = |text| if text == UI { Some("ui") } else { (text == PERSIST).then_some("persist") };
-        self.items.iter().filter_map(move |(text, item)| Some((&*item.name, word(*text)?)))
+        let word = |text| {
+            if text == UI {
+                Some("ui")
+            } else {
+                (text == PERSIST).then_some("persist")
+            }
+        };
+        self.items
+            .iter()
+            .filter_map(move |(text, item)| Some((&*item.name, word(*text)?)))
     }
 
     pub fn len(&self) -> usize {
@@ -68,23 +89,41 @@ impl Api {
 
 /// `names` that share data, events or calls with a module, itself included.
 fn related(world: &World, focus: &BTreeSet<String>) -> BTreeSet<usize> {
-    let mut out: BTreeSet<_> = world.own().filter(|(_, m)| focus.contains(&m.name)).map(|(index, _)| index).collect();
+    let mut out: BTreeSet<_> = world
+        .own()
+        .filter(|(_, m)| focus.contains(&m.name))
+        .map(|(index, _)| index)
+        .collect();
     for index in out.clone() {
         for id in world.modules[index].items.clone() {
-            out.extend(world.uses(id).into_iter().chain(world.users(id)).map(|other| world.decls[other].module));
+            out.extend(
+                world
+                    .uses(id)
+                    .into_iter()
+                    .chain(world.users(id))
+                    .map(|other| world.decls[other].module),
+            );
         }
     }
     out
 }
 
 fn list<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
-    names.into_iter().map(|name| &**name).collect::<Vec<_>>().join(", ")
+    names
+        .into_iter()
+        .map(|name| &**name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The sentence at the top of a module.
 fn role(text: &str) -> Option<&str> {
-    let first = text.lines().find(|line| !line.trim().is_empty() && !line.starts_with("use "))?;
-    first.strip_prefix("//").map(|line| line.trim().trim_start_matches('/').trim())
+    let first = text
+        .lines()
+        .find(|line| !line.trim().is_empty() && !line.starts_with("use "))?;
+    first
+        .strip_prefix("//")
+        .map(|line| line.trim().trim_start_matches('/').trim())
 }
 
 pub fn cut(text: &str, bytes: usize) -> &str {
@@ -96,7 +135,11 @@ pub fn cut(text: &str, bytes: usize) -> &str {
 }
 
 fn short(text: &str, bytes: usize) -> String {
-    if text.len() <= bytes { text.into() } else { format!("{}...", cut(text, bytes)) }
+    if text.len() <= bytes {
+        text.into()
+    } else {
+        format!("{}...", cut(text, bytes))
+    }
 }
 
 /// One module: 0 is its whole interface, 1 its names, 2 its size only.
@@ -116,7 +159,18 @@ fn module(world: &World, index: usize, level: usize) -> String {
         return format!("{out}  ({} declarations)\n", public.len());
     }
     out.push('\n');
-    let is_name_only = |kind: Kind| level == 1 || matches!(kind, Kind::System | Kind::Handler | Kind::Entity | Kind::Scene | Kind::Track | Kind::Animation);
+    let is_name_only = |kind: Kind| {
+        level == 1
+            || matches!(
+                kind,
+                Kind::System
+                    | Kind::Handler
+                    | Kind::Entity
+                    | Kind::Scene
+                    | Kind::Track
+                    | Kind::Animation
+            )
+    };
     let mut names: Vec<(Kind, Vec<&str>)> = Vec::new();
     for &id in &public {
         let item = &world.decls[id].item;
@@ -131,8 +185,17 @@ fn module(world: &World, index: usize, level: usize) -> String {
     }
     for (kind, list) in names {
         let shown = if level == 0 { 24 } else { 12 };
-        let more = if list.len() > shown { format!(" and {} more", list.len() - shown) } else { String::new() };
-        let list: Vec<_> = list.iter().take(shown).copied().map(|name| short(name, 60)).collect();
+        let more = if list.len() > shown {
+            format!(" and {} more", list.len() - shown)
+        } else {
+            String::new()
+        };
+        let list: Vec<_> = list
+            .iter()
+            .take(shown)
+            .copied()
+            .map(|name| short(name, 60))
+            .collect();
         out += &format!("  {}: {}{more}\n", kind.word(), list.join(", "));
     }
     if level == 0 {
@@ -147,14 +210,21 @@ fn module(world: &World, index: usize, level: usize) -> String {
         let own = format!("{}.", module.name);
         // Data of the game that other modules own. The engine is everywhere.
         let game = |set: BTreeSet<String>| {
-            set.into_iter().filter(|name| name.contains('.') && !name.starts_with(&own)).collect::<BTreeSet<_>>()
+            set.into_iter()
+                .filter(|name| name.contains('.') && !name.starts_with(&own))
+                .collect::<BTreeSet<_>>()
         };
-        let parts: Vec<_> = [("writes", all.writes), ("transitions", all.transitions), ("emits", all.emits), ("reads", all.reads)]
-            .into_iter()
-            .map(|(word, set)| (word, game(set)))
-            .filter(|(_, set)| !set.is_empty())
-            .map(|(word, set)| format!("{word} {}", list(&set)))
-            .collect();
+        let parts: Vec<_> = [
+            ("writes", all.writes),
+            ("transitions", all.transitions),
+            ("emits", all.emits),
+            ("reads", all.reads),
+        ]
+        .into_iter()
+        .map(|(word, set)| (word, game(set)))
+        .filter(|(_, set)| !set.is_empty())
+        .map(|(word, set)| format!("{word} {}", list(&set)))
+        .collect();
         if !parts.is_empty() {
             out += &format!("  {}\n", short(&parts.join(" | "), 300));
         }
@@ -169,7 +239,11 @@ pub fn map(world: &World, focus: &BTreeSet<String>, budget: usize) -> String {
     let mut levels = vec![0; own.len()];
     let mut texts: Vec<_> = own.iter().map(|&index| module(world, index, 0)).collect();
     let libraries: Vec<_> = libraries(world);
-    let tail = if libraries.is_empty() { String::new() } else { format!("libraries in use: {}\n", libraries.join(", ")) };
+    let tail = if libraries.is_empty() {
+        String::new()
+    } else {
+        format!("libraries in use: {}\n", libraries.join(", "))
+    };
     while texts.iter().map(String::len).sum::<usize>() + tail.len() > budget * BYTES {
         let shrink = (0..own.len()).filter(|&i| levels[i] < 2).max_by_key(|&i| {
             let distance = if focus.contains(&world.modules[own[i]].name) {
@@ -203,12 +277,25 @@ pub fn map_module(world: &World, name: &str) -> Result<String, String> {
 
 /// What a file of a library in use offers: `kit.move`, or `panels`.
 pub fn library(world: &World, name: &str) -> Option<String> {
-    let (folder, file) = name.rsplit_once('.').map_or((None, name), |(folder, file)| (Some(folder), file));
+    let (folder, file) = name
+        .rsplit_once('.')
+        .map_or((None, name), |(folder, file)| (Some(folder), file));
     let index = world.modules.iter().position(|module| {
-        !module.own && module.name == file && folder.is_none_or(|folder| module.path.parent().is_some_and(|parent| parent.ends_with(folder)))
+        !module.own
+            && module.name == file
+            && folder.is_none_or(|folder| {
+                module
+                    .path
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with(folder))
+            })
     })?;
     let guide = recs::syntax::guide(&world.modules[index].text, false).ok()?;
-    Some(limit(format!("// {name}: {guide}"), MAP, "view with exact names"))
+    Some(limit(
+        format!("// {name}: {guide}"),
+        MAP,
+        "view with exact names",
+    ))
 }
 
 pub fn libraries(world: &World) -> Vec<String> {
@@ -235,7 +322,11 @@ pub fn limit(text: String, tokens: usize, call: &str) -> String {
 /// A whole module, without its links.
 pub fn module_source(world: &World, index: usize) -> String {
     let module = &world.modules[index];
-    let lines: Vec<_> = module.text.lines().filter(|line| !line.starts_with("use ")).collect();
+    let lines: Vec<_> = module
+        .text
+        .lines()
+        .filter(|line| !line.starts_with("use "))
+        .collect();
     format!("// module {}\n{}\n\n", module.name, lines.join("\n").trim())
 }
 
@@ -252,8 +343,16 @@ pub fn signatures(world: &World, ids: &[usize]) -> Vec<String> {
         for other in world.uses(id) {
             if seen.insert(other) {
                 let shown = match world.decls[other].item.kind {
-                    Kind::Const | Kind::Struct | Kind::Tag | Kind::Relation | Kind::Event | Kind::Global | Kind::State
-                    | Kind::Enum | Kind::Machine | Kind::Query => squeeze(world.code(other)),
+                    Kind::Const
+                    | Kind::Struct
+                    | Kind::Tag
+                    | Kind::Relation
+                    | Kind::Event
+                    | Kind::Global
+                    | Kind::State
+                    | Kind::Enum
+                    | Kind::Machine
+                    | Kind::Query => squeeze(world.code(other)),
                     _ => world.head(other),
                 };
                 let module = &world.modules[world.decls[other].module].name;
@@ -274,7 +373,11 @@ pub fn engine_signatures(world: &World, ids: &[usize]) -> Vec<String> {
         for range in &decl.item.names {
             let name = &text[range.clone()];
             if !world.names.contains_key(name) && seen.insert(name) {
-                out.extend(api().signature(name).map(|signature| short(&signature, 400)));
+                out.extend(
+                    api()
+                        .signature(name)
+                        .map(|signature| short(&signature, 400)),
+                );
             }
         }
     }

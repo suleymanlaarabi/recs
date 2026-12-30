@@ -6,9 +6,7 @@ pub(super) fn agrees(text: &str, ticks: u64, expected: &str) {
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, ticks, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, ticks, 1, 8, |_, _| {}).unwrap();
     assert_eq!(machine.stdout, expected);
     for output in run_llvm(text, &["--ticks", &ticks.to_string()]) {
         assert_eq!(success(output), expected.as_bytes());
@@ -71,7 +69,11 @@ system Show in Startup {
 }
 "#
     );
-    agrees(&text, 1, "false true true false\nleft\nclosed\ntrue 0 true\n");
+    agrees(
+        &text,
+        1,
+        "false true true false\nleft\nclosed\ntrue 0 true\n",
+    );
 }
 
 #[test]

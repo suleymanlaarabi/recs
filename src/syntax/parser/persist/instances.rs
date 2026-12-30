@@ -34,7 +34,9 @@ impl Section {
         let marks = [
             0,
             TEMPLATE.find("// Repeated for each prefab").unwrap(),
-            TEMPLATE.find("// Repeated for each saved component").unwrap(),
+            TEMPLATE
+                .find("// Repeated for each saved component")
+                .unwrap(),
             TEMPLATE.find("// Repeated for each buffer").unwrap(),
             TEMPLATE.len(),
         ];
@@ -84,8 +86,14 @@ impl<T: TokenStream> Parser<'_, T> {
                     self.ast.persist_api.push((key.to_owned(), id));
                 }
             }
-            let [spawn, fill] =
-                self.kept_prefab(anchor, group, prefab, prefabs[&prefab.symbol], components, hierarchy);
+            let [spawn, fill] = self.kept_prefab(
+                anchor,
+                group,
+                prefab,
+                prefabs[&prefab.symbol],
+                components,
+                hierarchy,
+            );
             spawns.push(spawn);
             fills.push(fill);
         }
@@ -138,7 +146,11 @@ impl<T: TokenStream> Parser<'_, T> {
         let of = |symbols: &[(&'static str, Symbol)], key| {
             symbols.iter().find(|(name, _)| *name == key).unwrap().1
         };
-        let drop = if hierarchy { "__kept_tree" } else { "__kept_alone" };
+        let drop = if hierarchy {
+            "__kept_tree"
+        } else {
+            "__kept_alone"
+        };
         symbols.push(("__kept_drop", self.symbols[drop]));
         symbols.push(("__Prefab", prefab.symbol));
         self.persist_template(anchor, Section::Prefab.range(), &symbols);
@@ -377,7 +389,11 @@ impl<T: TokenStream> Parser<'_, T> {
             };
             *ty = Some(field.ty);
             let name = |parser: &Self, name: Name| parser.source[name.span.range()].to_owned();
-            let key = format!(".{}.{}", name(self, saved.component), name(self, field.name));
+            let key = format!(
+                ".{}.{}",
+                name(self, saved.component),
+                name(self, field.name)
+            );
             self.kept_field(group, prefab, &key, items);
             self.kept_field(group, prefab, &format!("{key}.ends"), ends);
 
@@ -516,7 +532,10 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
     fn kept_statements(&self, body: BlockId) -> Vec<StmtId> {
-        self.ast.instructions.get(self.ast.block(body).kind).to_vec()
+        self.ast
+            .instructions
+            .get(self.ast.block(body).kind)
+            .to_vec()
     }
     fn kept_statement(&mut self, span: Span, kind: Stmt) -> StmtId {
         self.ast.statements.push(Node { span, kind });
@@ -593,12 +612,15 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn struct_fields(&self, symbol: Symbol) -> Option<Vec<Field>> {
-        self.ast.declarations.iter().find_map(|node| match node.kind {
-            Decl::Struct { name, fields } if name.symbol == symbol => {
-                Some(self.ast.fields(fields).to_vec())
-            }
-            _ => None,
-        })
+        self.ast
+            .declarations
+            .iter()
+            .find_map(|node| match node.kind {
+                Decl::Struct { name, fields } if name.symbol == symbol => {
+                    Some(self.ast.fields(fields).to_vec())
+                }
+                _ => None,
+            })
     }
 
     fn kept_layout(&mut self, prefab: Name, component: Name) -> Option<Saved> {
@@ -617,7 +639,10 @@ impl<T: TokenStream> Parser<'_, T> {
             links: Vec::new(),
         };
         let refused = if !saved.buffers.is_empty() && saved.plain.is_empty() {
-            Some((component.span, "a saved component needs a field beside its buffers"))
+            Some((
+                component.span,
+                "a saved component needs a field beside its buffers",
+            ))
         } else {
             let buffers = saved.buffers.clone();
             let plain = saved.plain.clone();
@@ -666,7 +691,10 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         for field in self.struct_fields(ty.name.symbol)? {
             if field.ty.buffer {
-                return Some((field.ty.span, "a saved prefab keeps buffers only in its components"));
+                return Some((
+                    field.ty.span,
+                    "a saved prefab keeps buffers only in its components",
+                ));
             }
             let inner = match &mut links {
                 Some((path, links)) if ty.dims == List::default() => {

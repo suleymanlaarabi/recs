@@ -328,7 +328,12 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         let fields = self.record()?;
         let span = self.span_from(start);
-        Ok(Some(self.machine_value(span, machine, variant, Some(fields))))
+        Ok(Some(self.machine_value(
+            span,
+            machine,
+            variant,
+            Some(fields),
+        )))
     }
 
     /// `A.B`, which can be a variant.
@@ -376,7 +381,13 @@ impl<T: TokenStream> Parser<'_, T> {
         self.node(span, Expr::Call { callee, args })
     }
 
-    pub(super) fn method(&mut self, span: Span, base: Name, field: Name, args: List<ExprId>) -> ExprId {
+    pub(super) fn method(
+        &mut self,
+        span: Span,
+        base: Name,
+        field: Name,
+        args: List<ExprId>,
+    ) -> ExprId {
         let base = self.node(span, Expr::Name(base));
         let callee = self.node(span, Expr::Member { base, field });
         self.node(span, Expr::Call { callee, args })
@@ -394,7 +405,8 @@ impl<T: TokenStream> Parser<'_, T> {
         let Expr::Name(component) = self.ast.expression(*self.ast.args(args).first()?).kind else {
             return None;
         };
-        (self.is(field, "add") || self.is(field, "remove")).then_some((base, field, component, args))
+        (self.is(field, "add") || self.is(field, "remove"))
+            .then_some((base, field, component, args))
     }
 
     /// `entity.add(Component, value) for delay [when condition]`, at `for`.
@@ -619,7 +631,13 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// In the expressions made since `from`, a payload name becomes its place.
-    pub(super) fn place_payload(&mut self, from: usize, binding: Name, base: ExprId, variant: Name) {
+    pub(super) fn place_payload(
+        &mut self,
+        from: usize,
+        binding: Name,
+        base: ExprId,
+        variant: Name,
+    ) {
         let kind = Expr::Member {
             base,
             field: variant,
@@ -761,8 +779,13 @@ impl<T: TokenStream> Parser<'_, T> {
             let hooks: Vec<&Hook> = (machines.hooks.iter())
                 .filter(|hook| hook.machine.symbol == name.symbol)
                 .collect();
-            let asked = requests.iter().any(|(machine, _)| machine.symbol == name.symbol);
-            let put = puts.iter().find(|(machine, _)| *machine == name.symbol).map(|p| p.1);
+            let asked = requests
+                .iter()
+                .any(|(machine, _)| machine.symbol == name.symbol);
+            let put = puts
+                .iter()
+                .find(|(machine, _)| *machine == name.symbol)
+                .map(|p| p.1);
             if hooks.is_empty() && !asked && put.is_none() && !ages {
                 continue;
             }
@@ -770,7 +793,11 @@ impl<T: TokenStream> Parser<'_, T> {
                 let go = self.fresh(name.span);
                 requests.push((name, go));
             }
-            let go = requests.iter().find(|(m, _)| m.symbol == name.symbol).unwrap().1;
+            let go = requests
+                .iter()
+                .find(|(m, _)| m.symbol == name.symbol)
+                .unwrap()
+                .1;
             let release = self.machine_functions(index, go, put, &hooks, ages);
             if released.contains(&name.symbol) {
                 releases.push((name, release));
@@ -831,7 +858,10 @@ impl<T: TokenStream> Parser<'_, T> {
             let Machine {
                 state, variants, ..
             } = &self.ast.machines[found];
-            if variants.iter().all(|(name, _)| name.symbol != variant.symbol) {
+            if variants
+                .iter()
+                .all(|(name, _)| name.symbol != variant.symbol)
+            {
                 continue;
             }
             let state = Name {
@@ -911,11 +941,8 @@ impl<T: TokenStream> Parser<'_, T> {
                 value,
             });
         } else if fields.is_some_and(|fields| !self.ast.values(fields).is_empty()) {
-            self.diagnostics.push(Diagnostic::new(
-                "E313",
-                span,
-                "this variant has no field",
-            ));
+            self.diagnostics
+                .push(Diagnostic::new("E313", span, "this variant has no field"));
         }
         let fields = self.ast.values.store(parts);
         self.ast.expressions[id.index()].kind = Expr::Record {
@@ -1080,8 +1107,20 @@ impl<T: TokenStream> Parser<'_, T> {
         let span = name.span;
         let mut symbols = self.templated(
             &[
-                "__Request", "__Pump", "__Even", "__Odd", "__requests", "__served", "__waiting",
-                "__ask", "__enter", "__exit", "__begin", "__serve", "__release", "__Living",
+                "__Request",
+                "__Pump",
+                "__Even",
+                "__Odd",
+                "__requests",
+                "__served",
+                "__waiting",
+                "__ask",
+                "__enter",
+                "__exit",
+                "__begin",
+                "__serve",
+                "__release",
+                "__Living",
                 "__put",
             ],
             span,
@@ -1155,12 +1194,15 @@ impl<T: TokenStream> Parser<'_, T> {
                 ));
             }
         }
-        let params = self.ast.fields.store(params.into_iter().map(|(name, ty)| Field {
-            name,
-            ty,
-            default: None,
-            constant: false,
-        }));
+        let params = self
+            .ast
+            .fields
+            .store(params.into_iter().map(|(name, ty)| Field {
+                name,
+                ty,
+                default: None,
+                constant: false,
+            }));
         self.ast.declarations.push(Node {
             span,
             kind: Decl::Function {
@@ -1248,7 +1290,9 @@ impl<T: TokenStream> Parser<'_, T> {
     ) -> Name {
         let span = hook.span;
         let mut symbols = self.templated(
-            &["__Due", "__due", "__first", "__arm", "__forget", "__fire", "__ring", "__DELAY"],
+            &[
+                "__Due", "__due", "__first", "__arm", "__forget", "__fire", "__ring", "__DELAY",
+            ],
             span,
         );
         symbols.push(("__Machine", hook.machine.symbol));
@@ -1387,10 +1431,17 @@ impl<T: TokenStream> Parser<'_, T> {
         left: &[(Name, Name)],
     ) {
         for (component, _) in left {
-            if !leases.iter().any(|lease| lease.component.symbol == component.symbol) {
+            if !leases
+                .iter()
+                .any(|lease| lease.component.symbol == component.symbol)
+            {
                 self.diagnostics.push(
-                    Diagnostic::new("E303", component.span, "nothing adds this component for a time")
-                        .help("write `id.add(Slowed, {0.5}) for 2s;`"),
+                    Diagnostic::new(
+                        "E303",
+                        component.span,
+                        "nothing adds this component for a time",
+                    )
+                    .help("write `id.add(Slowed, {0.5}) for 2s;`"),
                 );
             }
         }
@@ -1403,7 +1454,9 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut ends: Vec<(Symbol, Vec<(&'static str, Symbol)>)> = Vec::new();
         for (ring, lease) in leases.into_iter().enumerate() {
             let span = lease.component.span;
-            let known = ends.iter().find(|(name, _)| *name == lease.component.symbol);
+            let known = ends
+                .iter()
+                .find(|(name, _)| *name == lease.component.symbol);
             let mut symbols = match known {
                 Some((_, symbols)) => symbols.clone(),
                 None => {
@@ -1417,7 +1470,12 @@ impl<T: TokenStream> Parser<'_, T> {
                     symbols
                 }
             };
-            let own = self.templated(&["__RING", "__Lease", "__end", "__leases", "__settle", "__expire"], span);
+            let own = self.templated(
+                &[
+                    "__RING", "__Lease", "__end", "__leases", "__settle", "__expire",
+                ],
+                span,
+            );
             let number = own[0].1;
             symbols.extend(own);
             symbols.push(("__lend", lease.lend.symbol));

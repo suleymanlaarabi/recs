@@ -27,7 +27,16 @@ impl Item {
     fn value(&self, text: &str) -> bool {
         match self.kind {
             None => true,
-            Some(Kind::Const | Kind::Mut | Kind::Fn | Kind::Inline | Kind::Derive | Kind::System | Kind::Phase | Kind::On) => true,
+            Some(
+                Kind::Const
+                | Kind::Mut
+                | Kind::Fn
+                | Kind::Inline
+                | Kind::Derive
+                | Kind::System
+                | Kind::Phase
+                | Kind::On,
+            ) => true,
             Some(Kind::Name) => &text[self.word.clone()] == "track",
             _ => false,
         }
@@ -72,7 +81,11 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
     }
     let text = source.text();
     let span = |token: Token| token.start as usize..token.end as usize;
-    let word = |at: usize| tokens.get(at).map_or("", |&token| text.get(span(token)).unwrap_or(""));
+    let word = |at: usize| {
+        tokens
+            .get(at)
+            .map_or("", |&token| text.get(span(token)).unwrap_or(""))
+    };
     let kind = |at: usize| tokens.get(at).map_or(Kind::Eof, |token| token.kind);
     // The place after the group that opens here.
     let after_group = |mut at: usize| {
@@ -81,7 +94,9 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
             match kind(at) {
                 Kind::Eof => return at,
                 Kind::LParen | Kind::LBrace | Kind::LBracket | Kind::Interpolate => depth += 1,
-                Kind::RParen | Kind::RBrace | Kind::RBracket | Kind::InterpolationEnd => depth = depth.saturating_sub(1),
+                Kind::RParen | Kind::RBrace | Kind::RBracket | Kind::InterpolationEnd => {
+                    depth = depth.saturating_sub(1)
+                }
                 _ => {}
             }
             at += 1;
@@ -101,9 +116,25 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         let entity = kind(at) == Kind::Name && matches!(kind(at + 1), Kind::LBrace | Kind::Colon);
         let contextual = matches!(
             word(at),
-            "machine" | "mesh" | "surface" | "animation" | "track" | "scope" | "save" | "settings" | "profile" | "use"
+            "machine"
+                | "mesh"
+                | "surface"
+                | "animation"
+                | "track"
+                | "scope"
+                | "save"
+                | "settings"
+                | "profile"
+                | "use"
         );
-        if entity || !(contextual || declaration_keyword(kind(at)) || matches!(kind(at), Kind::Mut | Kind::Enum | Kind::Operator | Kind::After | Kind::For)) {
+        if entity
+            || !(contextual
+                || declaration_keyword(kind(at))
+                || matches!(
+                    kind(at),
+                    Kind::Mut | Kind::Enum | Kind::Operator | Kind::After | Kind::For
+                ))
+        {
             if !entity {
                 at += 1;
                 continue;
@@ -118,21 +149,43 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         let line = !entity
             && (matches!(kind(start), Kind::Mut | Kind::Phase)
                 || matches!(word(start), "scope" | "use")
-                || kind(start) == Kind::Const && !matches!(kind(start + 1), Kind::Fn | Kind::Operator)
+                || kind(start) == Kind::Const
+                    && !matches!(kind(start + 1), Kind::Fn | Kind::Operator)
                 || kind(start) == Kind::Derive && kind(at + 1) == Kind::Equal);
-        let fields = !entity && matches!(kind(start), Kind::Struct | Kind::Tag | Kind::Event | Kind::Relation | Kind::Query);
+        let fields = !entity
+            && matches!(
+                kind(start),
+                Kind::Struct | Kind::Tag | Kind::Event | Kind::Relation | Kind::Query
+            );
         let mut name = at;
         if kind(start) == Kind::On && !entity {
             // The name of a handler comes after `as`.
             while !matches!(kind(at), Kind::LBrace | Kind::Eof | Kind::As) {
-                at = if kind(at) == Kind::LParen { after_group(at) } else { at + 1 };
+                at = if kind(at) == Kind::LParen {
+                    after_group(at)
+                } else {
+                    at + 1
+                };
             }
-            name = if kind(at) == Kind::As { at + 1 } else { usize::MAX };
+            name = if kind(at) == Kind::As {
+                at + 1
+            } else {
+                usize::MAX
+            };
         }
-        let head = if kind(start) == Kind::On { start + 1 } else { name };
+        let head = if kind(start) == Kind::On {
+            start + 1
+        } else {
+            name
+        };
         let mut parameter = None;
         for from in [head, name] {
-            if from != usize::MAX && kind(from) == Kind::Name && kind(from + 1) == Kind::Less && kind(from + 2) == Kind::Name && kind(from + 3) == Kind::Greater {
+            if from != usize::MAX
+                && kind(from) == Kind::Name
+                && kind(from + 1) == Kind::Less
+                && kind(from + 2) == Kind::Name
+                && kind(from + 3) == Kind::Greater
+            {
                 parameter = Some(span(tokens[from + 2]));
             }
         }
@@ -165,8 +218,10 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         found.push(Item {
             kind: (!entity).then(|| kind(start)),
             word: span(tokens[start]),
-            name: (name != usize::MAX && kind(name) == Kind::Name && !matches!(word(start), "use" | "save" | "settings" | "profile"))
-                .then(|| span(tokens[name])),
+            name: (name != usize::MAX
+                && kind(name) == Kind::Name
+                && !matches!(word(start), "use" | "save" | "settings" | "profile"))
+            .then(|| span(tokens[name])),
             parameter,
             whole,
         });
@@ -179,7 +234,13 @@ fn signature(text: &str) -> Option<Vec<String>> {
     let inside = text.split_once('(')?.1.split_once(')')?.0;
     Some(
         (inside.split(',').filter(|part| !part.trim().is_empty()))
-            .map(|part| part.split_once(':').map_or(part, |(_, ty)| ty).chars().filter(|c| !c.is_whitespace()).collect())
+            .map(|part| {
+                part.split_once(':')
+                    .map_or(part, |(_, ty)| ty)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect()
+            })
             .collect(),
     )
 }
@@ -192,15 +253,26 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         let count = source.files.len().max(1);
         let range = |index: usize| {
             let start = source.files.get(index).map_or(0, |file| file.start);
-            start..source.files.get(index + 1).map_or(text.len(), |file| file.start - 1)
+            start
+                ..source
+                    .files
+                    .get(index + 1)
+                    .map_or(text.len(), |file| file.start - 1)
         };
         // Most programs need no list of their names.
         let libraries = source.files.iter().any(|file| file.library.is_some());
         if !libraries && !text.contains("<") {
             return;
         }
-        let library = |index: usize| source.files.get(index).and_then(|file| file.library.as_deref());
-        let lists: Vec<_> = (0..count).map(|index| items(&source, range(index))).collect();
+        let library = |index: usize| {
+            source
+                .files
+                .get(index)
+                .and_then(|file| file.library.as_deref())
+        };
+        let lists: Vec<_> = (0..count)
+            .map(|index| items(&source, range(index)))
+            .collect();
         // The public names of the libraries, with the signatures of functions.
         let mut owners: HashMap<&'a str, (&'a str, Vec<Option<Vec<String>>>)> = HashMap::default();
         let hidden = |item: &Item| text[item.whole.clone()].starts_with("private");
@@ -211,15 +283,22 @@ impl<'a, T: TokenStream> Parser<'a, T> {
             }
             let mut other: HashMap<&'a str, Symbol> = HashMap::default();
             for item in list.iter().filter(|item| !hidden(item)) {
-                let Some(name) = item.name.clone() else { continue };
+                let Some(name) = item.name.clone() else {
+                    continue;
+                };
                 let word = &text[name.clone()];
-                let types = (item.kind == Some(Kind::Fn) || item.kind == Some(Kind::Inline) || item.kind == Some(Kind::Const))
-                    .then(|| signature(&text[item.whole.clone()]))
-                    .flatten();
+                let types = (item.kind == Some(Kind::Fn)
+                    || item.kind == Some(Kind::Inline)
+                    || item.kind == Some(Kind::Const))
+                .then(|| signature(&text[item.whole.clone()]))
+                .flatten();
                 let span = self.place(&name);
                 match owners.get_mut(word) {
                     Some((first, signatures)) if *first != own => {
-                        if types.is_some() && !signatures.contains(&types) && !signatures.contains(&None) {
+                        if types.is_some()
+                            && !signatures.contains(&types)
+                            && !signatures.contains(&None)
+                        {
                             // Two functions with other parameters live together.
                             signatures.push(types);
                             continue;
@@ -253,14 +332,25 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         }
         // The game goes first in its own files.
         let mut taken: HashMap<&'a str, ()> = HashMap::default();
-        for (_, list) in lists.iter().enumerate().filter(|(index, _)| library(*index).is_none()) {
+        for (_, list) in lists
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| library(*index).is_none())
+        {
             for item in list.iter().filter(|item| !hidden(item)) {
-                let Some(name) = item.name.clone() else { continue };
+                let Some(name) = item.name.clone() else {
+                    continue;
+                };
                 let word = &text[name.clone()];
-                let Some((_, signatures)) = owners.get(word) else { continue };
+                let Some((_, signatures)) = owners.get(word) else {
+                    continue;
+                };
                 if matches!(item.kind, Some(Kind::Fn | Kind::Inline | Kind::Const)) {
                     let types = signature(&text[item.whole.clone()]);
-                    let function = text[item.whole.clone()].split('(').next().is_some_and(|head| head.contains("fn "));
+                    let function = text[item.whole.clone()]
+                        .split('(')
+                        .next()
+                        .is_some_and(|head| head.contains("fn "));
                     if function && !signatures.contains(&types) && !signatures.contains(&None) {
                         continue;
                     }
@@ -280,10 +370,16 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         for list in &lists {
             let mut family: Option<Generic> = None;
             for item in list {
-                let Some(parameter) = item.parameter.clone() else { continue };
+                let Some(parameter) = item.parameter.clone() else {
+                    continue;
+                };
                 // `on Full<Speed>(f) { ... }` of a game answers one instance.
                 let on = item.kind == Some(Kind::On);
-                if on && !family.as_ref().is_some_and(|family| text[family.parameter.clone()] == text[parameter.clone()]) {
+                if on
+                    && !family.as_ref().is_some_and(|family| {
+                        text[family.parameter.clone()] == text[parameter.clone()]
+                    })
+                {
                     continue;
                 }
                 let family = family.get_or_insert_with(|| Generic {
@@ -294,17 +390,27 @@ impl<'a, T: TokenStream> Parser<'a, T> {
                     let span = self.place(&parameter);
                     let first = self.place(&family.parameter);
                     self.diagnostics.push(
-                        Diagnostic::new("E205", span, "the generic declarations of a file share one parameter")
-                            .note(first, "the first one is here")
-                            .help("use the same name, or another file"),
+                        Diagnostic::new(
+                            "E205",
+                            span,
+                            "the generic declarations of a file share one parameter",
+                        )
+                        .note(first, "the first one is here")
+                        .help("use the same name, or another file"),
                     );
                     continue;
                 }
                 family.items.push(item.whole.clone());
                 if let Some(name) = item.name.clone() {
-                    let token = Token { kind: Kind::Name, start: name.start as u32, end: name.end as u32 };
+                    let token = Token {
+                        kind: Kind::Name,
+                        start: name.start as u32,
+                        end: name.end as u32,
+                    };
                     let symbol = self.intern(token).symbol;
-                    self.names.generics.insert(symbol, self.names.families.len());
+                    self.names
+                        .generics
+                        .insert(symbol, self.names.families.len());
                 }
             }
             self.names.families.extend(family);
@@ -312,11 +418,28 @@ impl<'a, T: TokenStream> Parser<'a, T> {
     }
 
     fn place(&self, range: &Range<usize>) -> Span {
-        Span { file: self.file, start: range.start as u32, end: range.end as u32 }
+        Span {
+            file: self.file,
+            start: range.start as u32,
+            end: range.end as u32,
+        }
     }
 
-    fn hide_name(&mut self, word: &'a str, file: Range<usize>, name: Span, symbol: Symbol, value: bool) {
-        let private = private::Private { file, name, symbol, value, shadow: true };
+    fn hide_name(
+        &mut self,
+        word: &'a str,
+        file: Range<usize>,
+        name: Span,
+        symbol: Symbol,
+        value: bool,
+    ) {
+        let private = private::Private {
+            file,
+            name,
+            symbol,
+            value,
+            shadow: true,
+        };
         self.privates.entry(word).or_default().push(private);
     }
 
@@ -327,17 +450,26 @@ impl<'a, T: TokenStream> Parser<'a, T> {
 
     /// `K` while a generic declaration is written for an argument.
     pub(super) fn bound_symbol(&self, text: &str) -> Option<Symbol> {
-        self.names.bound.filter(|(parameter, _)| *parameter == text).map(|(_, symbol)| symbol)
+        self.names
+            .bound
+            .filter(|(parameter, _)| *parameter == text)
+            .map(|(_, symbol)| symbol)
     }
 
     /// Two libraries declare this word, and the game did not say which.
     pub(super) fn ambiguous_name(&mut self, text: &'a str, span: Span) {
-        let Some(&[first, second]) = self.names.twice.get(text) else { return };
+        let Some(&[first, second]) = self.names.twice.get(text) else {
+            return;
+        };
         if self.synthetic.is_some() || self.library_at(span.start as usize) {
             return;
         }
         let before = self.source[..span.start as usize].trim_end_matches(' ');
-        if before.ends_with('.') || self.source[span.end as usize..].trim_start().starts_with(':') {
+        if before.ends_with('.')
+            || self.source[span.end as usize..]
+                .trim_start()
+                .starts_with(':')
+        {
             return;
         }
         self.diagnostics.push(
@@ -348,7 +480,8 @@ impl<'a, T: TokenStream> Parser<'a, T> {
     fn library_at(&self, at: usize) -> bool {
         let files = self.linked.files;
         let next = files.partition_point(|file| file.start <= at);
-        next.checked_sub(1).is_some_and(|index| files[index].library.is_some())
+        next.checked_sub(1)
+            .is_some_and(|index| files[index].library.is_some())
     }
 
     /// Read `kit.Health` and `Stat<Speed>` as one name.
@@ -367,10 +500,15 @@ impl<'a, T: TokenStream> Parser<'a, T> {
                 let name = self.lookahead[0];
                 let text = &source[name.span(self.file).range()];
                 let before = source[..self.current.start as usize].trim_end_matches(' ');
-                if !before.ends_with('.') && let Some(&symbol) = self.names.public.get(&(word, text)) {
+                if !before.ends_with('.')
+                    && let Some(&symbol) = self.names.public.get(&(word, text))
+                {
                     self.lookahead.pop_front();
                     self.current = name;
-                    self.next = self.lookahead.pop_front().unwrap_or_else(|| self.tokens.next(&mut self.diagnostics));
+                    self.next = self
+                        .lookahead
+                        .pop_front()
+                        .unwrap_or_else(|| self.tokens.next(&mut self.diagnostics));
                     self.names.chosen.insert(name.start, symbol);
                 }
             }
@@ -378,18 +516,25 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         if self.next.kind == Kind::Less && !self.names.generics.is_empty() {
             let name = self.current;
             let base = self.intern(name).symbol;
-            let Some(&family) = self.names.generics.get(&base) else { return };
+            let Some(&family) = self.names.generics.get(&base) else {
+                return;
+            };
             if self.ahead(2) != Kind::Name || !matches!(self.ahead(3), Kind::Greater | Kind::Shr) {
                 let span = name.span(self.file);
                 self.diagnostics.push(
-                    Diagnostic::new("E205", span, "a generic name takes the name of one type").help("write Stat<Speed>"),
+                    Diagnostic::new("E205", span, "a generic name takes the name of one type")
+                        .help("write Stat<Speed>"),
                 );
                 return;
             }
             let argument = self.lookahead[0];
             let close = self.lookahead[1];
             let argument = self.intern(argument).symbol;
-            let written = Span { file: self.file, start: name.start, end: close.start + 1 };
+            let written = Span {
+                file: self.file,
+                start: name.start,
+                end: close.start + 1,
+            };
             let symbol = self.generic_instance(base, argument, written);
             if !self.names.asked.contains(&(family, argument)) {
                 self.names.asked.push((family, argument));
@@ -397,9 +542,15 @@ impl<'a, T: TokenStream> Parser<'a, T> {
             self.lookahead.pop_front();
             self.lookahead.pop_front();
             self.next = if close.kind == Kind::Shr {
-                Token { kind: Kind::Greater, start: close.start + 1, end: close.end }
+                Token {
+                    kind: Kind::Greater,
+                    start: close.start + 1,
+                    end: close.end,
+                }
             } else {
-                self.lookahead.pop_front().unwrap_or_else(|| self.tokens.next(&mut self.diagnostics))
+                self.lookahead
+                    .pop_front()
+                    .unwrap_or_else(|| self.tokens.next(&mut self.diagnostics))
             };
             self.names.chosen.insert(name.start, symbol);
         }

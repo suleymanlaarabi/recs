@@ -111,10 +111,7 @@ impl Tree {
         {
             return None;
         }
-        let extent = leaves
-            .iter()
-            .map(reach)
-            .fold(0., f32::max);
+        let extent = leaves.iter().map(reach).fold(0., f32::max);
         let fields = set.fields();
         let mut items = Vec::with_capacity(set.count as usize);
         for row in 0..set.count {

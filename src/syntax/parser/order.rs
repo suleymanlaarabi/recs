@@ -25,7 +25,9 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         let body = ["push_min", "pop_min", "sort_by"]
             .iter()
-            .position(|method| self.synthetic.is_none() && self.source[field.span.range()] == **method);
+            .position(|method| {
+                self.synthetic.is_none() && self.source[field.span.range()] == **method
+            });
         let Some(body) = body else {
             return Ok(None);
         };
@@ -43,7 +45,13 @@ impl<T: TokenStream> Parser<'_, T> {
         // `-cost` puts the largest first.
         let (key, descending) = match key.map(|key| (key, self.ast.expression(key).kind)) {
             None => (Vec::new(), false),
-            Some((_, Expr::Unary { op: Unary::Negate, arg: key })) => (self.key_path(key, field)?, true),
+            Some((
+                _,
+                Expr::Unary {
+                    op: Unary::Negate,
+                    arg: key,
+                },
+            )) => (self.key_path(key, field)?, true),
             Some((key, _)) => (self.key_path(key, field)?, false),
         };
         let span = Span {
@@ -64,14 +72,17 @@ impl<T: TokenStream> Parser<'_, T> {
                     let path = self.path_value(None, &list);
                     self.ast.expressions[index].kind = self.ast.expression(path).kind;
                 }
-                Expr::Call { callee, args }
-                    if matches!(self.ast.expression(callee).kind, Expr::Name(name) if name.symbol == before) =>
+                Expr::Call { callee, args } if matches!(self.ast.expression(callee).kind, Expr::Name(name) if name.symbol == before) =>
                 {
                     let &[left, right] = self.ast.args(args) else {
                         unreachable!("the template compares two elements")
                     };
                     let [left, right] = [left, right].map(|side| self.path_value(Some(side), &key));
-                    let op = if descending { Binary::Greater } else { Binary::Less };
+                    let op = if descending {
+                        Binary::Greater
+                    } else {
+                        Binary::Less
+                    };
                     self.ast.expressions[index].kind = Expr::Binary { op, left, right };
                 }
                 _ => {}
@@ -81,18 +92,28 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(value) = item {
             let list = self.path_value(None, &list);
             let push = self.known_name("push", field.span);
-            let callee = self.node(field.span, Expr::Member { base: list, field: push });
+            let callee = self.node(
+                field.span,
+                Expr::Member {
+                    base: list,
+                    field: push,
+                },
+            );
             let args = self.ast.args.store([value]);
-            statements.push(Stmt::Expr(self.node(field.span, Expr::Call { callee, args })));
+            statements.push(Stmt::Expr(
+                self.node(field.span, Expr::Call { callee, args }),
+            ));
         }
         statements.push(Stmt::Block(block));
         Ok(Some(Stmt::Block(self.bind_block(span, statements))))
     }
 
     fn order_error<R>(&mut self, span: Span, message: &'static str) -> Parsed<R> {
-        self.diagnostics.push(Diagnostic::new("E205", span, message).help(
-            "write list.sort_by(field), list.push_min(item, field) or list.pop_min(field)",
-        ));
+        self.diagnostics.push(
+            Diagnostic::new("E205", span, message).help(
+                "write list.sort_by(field), list.push_min(item, field) or list.pop_min(field)",
+            ),
+        );
         Err(Failed)
     }
 
@@ -155,7 +176,8 @@ impl<T: TokenStream> Parser<'_, T> {
         assert!(p.diagnostics.is_empty(), "invalid ordering template");
         self.ast = p.ast;
         self.symbols = p.symbols;
-        self.symbols.retain(|text, _| !text.starts_with("__") || !NAMES.contains(text));
+        self.symbols
+            .retain(|text, _| !text.starts_with("__") || !NAMES.contains(text));
         let Decl::Function { body, .. } = self.ast.declarations[declarations + body].kind else {
             unreachable!("the template holds functions")
         };

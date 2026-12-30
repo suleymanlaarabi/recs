@@ -46,7 +46,10 @@ fn main() {
     let web = out.join("web");
     fs::create_dir_all(&web).unwrap();
     if let Some(sysroot) = emscripten_sysroot() {
-        let platform = Platform { sysroot: Some(sysroot), ..WEB };
+        let platform = Platform {
+            sysroot: Some(sysroot),
+            ..WEB
+        };
         core(&runtime, &web, &platform);
         engine_web(&runtime, &web, &platform);
     } else {
@@ -110,7 +113,11 @@ fn core(runtime: &Path, out: &Path, platform: &Platform) {
         ("core.c", "core.o", &[]),
         ("tween_unit.c", "tween.o", &[]),
         ("transition_unit.c", "edges.o", &[]),
-        ("transition_unit.c", "tracked_edges.o", &["-DRECS_MIGRATING_CHANGES".into()]),
+        (
+            "transition_unit.c",
+            "tracked_edges.o",
+            &["-DRECS_MIGRATING_CHANGES".into()],
+        ),
         ("change_unit.c", "changes.o", &[]),
         ("batch_unit.c", "batches.o", &[]),
         ("profile.c", "profile.o", &[]),
@@ -140,7 +147,12 @@ fn empty_engine(out: &Path, variant: u8) {
 /// The variants without UI, over WebGPU. The first build downloads the SDL and
 /// WebGPU ports of Emscripten.
 fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
-    let ports = emcc(&["-sMEMORY64=1", "--use-port=sdl3", "--use-port=emdawnwebgpu", "--cflags"]);
+    let ports = emcc(&[
+        "-sMEMORY64=1",
+        "--use-port=sdl3",
+        "--use-port=emdawnwebgpu",
+        "--cflags",
+    ]);
     // The renderer names formats and states as Vulkan does. Its headers sit
     // next to those of the system libc, which must stay hidden.
     let headers = out.join("headers");
@@ -152,7 +164,9 @@ fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
         found &= system.is_dir() && std::os::unix::fs::symlink(system, headers.join(name)).is_ok();
     }
     let (true, Some(ports)) = (found, ports) else {
-        println!("cargo:warning=web engine unavailable: it needs the Vulkan headers and Emscripten ports");
+        println!(
+            "cargo:warning=web engine unavailable: it needs the Vulkan headers and Emscripten ports"
+        );
         (0..8).for_each(|variant| empty_engine(out, variant));
         return;
     };
@@ -191,10 +205,15 @@ fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
 
 /// The output of `emcc`. The Arch package only extends the PATH of new login shells.
 fn emcc(arguments: &[&str]) -> Option<String> {
-    ["emcc", "/usr/lib/emscripten/emcc"].iter().find_map(|emcc| {
-        let output = Command::new(emcc).args(arguments).output().ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    })
+    ["emcc", "/usr/lib/emscripten/emcc"]
+        .iter()
+        .find_map(|emcc| {
+            let output = Command::new(emcc).args(arguments).output().ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        })
 }
 
 /// The headers of Emscripten, which `emcc` prepares in its cache.
@@ -227,7 +246,12 @@ fn compile(source: &Path, object: &Path, extra: &[String], platform: &Platform) 
         .args(platform.machine)
         .args(FLAGS)
         .args(platform.pic)
-        .args(platform.sysroot.iter().map(|path| format!("--sysroot={}", path.display())))
+        .args(
+            platform
+                .sysroot
+                .iter()
+                .map(|path| format!("--sysroot={}", path.display())),
+        )
         .args(extra)
         .arg("-c")
         .arg(source)
@@ -276,7 +300,10 @@ fn publish_engine(library: &Path, object: &Path) {
             .arg(output)
             .status()
             .expect("cannot start llvm-extract");
-        assert!(status.success(), "the hot engine functions have changed names");
+        assert!(
+            status.success(),
+            "the hot engine functions have changed names"
+        );
     };
     extract(&library.with_extension("hot.bc"), false);
     let rest = object.with_extension("rest.o");

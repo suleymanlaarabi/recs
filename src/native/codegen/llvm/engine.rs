@@ -699,7 +699,9 @@ impl Gen<'_> {
             (
                 "eng_add_light",
                 VOID,
-                vec![U64, pose, color, F32, I32, U64, BOOL, F32, F32, color, color],
+                vec![
+                    U64, pose, color, F32, I32, U64, BOOL, F32, F32, color, color,
+                ],
             ),
             ("eng_add_contact", VOID, vec![U64, U64, F32, F32]),
             ("eng_add_fog", VOID, vec![U64, pose, U64, color, F32, F32]),

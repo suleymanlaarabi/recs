@@ -146,7 +146,10 @@ impl Checker<'_, '_> {
 
     /// Whether an entity known before the loop chooses the pairs it follows.
     pub(super) fn chosen(&mut self, terms: &[QueryTerm]) -> bool {
-        terms.iter().any(|term| matches!(term.selector, Selector::From(_))) || self.sought(terms)
+        terms
+            .iter()
+            .any(|term| matches!(term.selector, Selector::From(_)))
+            || self.sought(terms)
     }
 
     pub(super) fn sought(&mut self, terms: &[QueryTerm]) -> bool {
@@ -178,7 +181,10 @@ impl Checker<'_, '_> {
         after: FlowId,
         body: impl FnOnce(&mut Self, FlowId, FlowId, FlowId, usize),
     ) -> Flow {
-        if let Some(at) = terms.iter().position(|term| matches!(term.selector, Selector::From(_))) {
+        if let Some(at) = terms
+            .iter()
+            .position(|term| matches!(term.selector, Selector::From(_)))
+        {
             return self.outgoing(span, &terms[..at], terms[at], filter, after, body);
         }
         if self.sought(terms) {
@@ -216,18 +222,26 @@ impl Checker<'_, '_> {
         let Selector::From(source) = from.selector else {
             unreachable!("the clause of the loop")
         };
-        let pairs = terms.iter().filter(|term| matches!(term.selector, Selector::Pair { .. })).count();
+        let pairs = terms
+            .iter()
+            .filter(|term| matches!(term.selector, Selector::Pair { .. }))
+            .count();
         let fits = |term: &QueryTerm| match term.selector {
             Selector::Pair { target, .. } => {
-                term.filter == Filter::Required && matches!(target, QueryTarget::Binding(_) | QueryTarget::Any)
+                term.filter == Filter::Required
+                    && matches!(target, QueryTarget::Binding(_) | QueryTarget::Any)
             }
             Selector::Lookup { .. } => true,
             _ => false,
         };
         if pairs != 1 || !terms.iter().all(fits) {
             self.diagnostics.push(
-                Diagnostic::new("E314", from.span, "from takes one relation and what its targets hold")
-                    .help("write for need: (Needs, as kind), price: Price of Needs from recipe"),
+                Diagnostic::new(
+                    "E314",
+                    from.span,
+                    "from takes one relation and what its targets hold",
+                )
+                .help("write for need: (Needs, as kind), price: Price of Needs from recipe"),
             );
             return Flow::Jump(after);
         }
@@ -429,7 +443,9 @@ impl Checker<'_, '_> {
         }
         let base = self.read_local(span, source);
         let (key, base) = match term.selector {
-            Selector::From(_) => return self.sought_error(span, "write from after a pair with as or _"),
+            Selector::From(_) => {
+                return self.sought_error(span, "write from after a pair with as or _");
+            }
             Selector::Name(name) => (self.world_key(WorldKey::Component(name), true)?, base),
             Selector::Pair {
                 relation,
@@ -632,7 +648,13 @@ impl Checker<'_, '_> {
 
     /// Run `left && right` or `left || right` from `at`, with the searches of
     /// `right` at their place.
-    fn hoist_logic(&mut self, id: ExprId, and: bool, [left, right]: [ExprId; 2], mut at: FlowId) -> FlowId {
+    fn hoist_logic(
+        &mut self,
+        id: ExprId,
+        and: bool,
+        [left, right]: [ExprId; 2],
+        mut at: FlowId,
+    ) -> FlowId {
         let span = self.ast.expression(id).span;
         for search in self.searches_in(Stmt::Expr(left)) {
             at = self.hoist(search, at);
@@ -779,9 +801,16 @@ impl Checker<'_, '_> {
                 }
                 let mutable = matches!(borrow, Some(PassMode::Exclusive));
                 if mutable
-                    && !matches!(self.get(place).place, Place::Addressable { mutable: true, .. })
+                    && !matches!(
+                        self.get(place).place,
+                        Place::Addressable { mutable: true, .. }
+                    )
                 {
-                    self.error("E306", binding.span, "an exclusive borrow needs writable data");
+                    self.error(
+                        "E306",
+                        binding.span,
+                        "an exclusive borrow needs writable data",
+                    );
                 }
                 // The name has no storage: it reads and writes the place.
                 let local = self.bind(binding, U32, FIXED, Origin::Owned);

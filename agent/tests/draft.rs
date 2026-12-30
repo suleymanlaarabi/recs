@@ -10,7 +10,11 @@ fn game(name: &str) -> PathBuf {
     std::fs::write(path.join("../libs/l.ecs"), "tag Lib()\n").unwrap();
     std::fs::write(path.join("assets/a.bin"), [1, 2]).unwrap();
     std::fs::write(path.join(".gitignore"), "main").unwrap();
-    std::fs::write(path.join("main.ecs"), "use \"../libs/l.ecs\";\nmut a: u32 = 1;\nmut b: u32 = 1;\nmut c: u32 = 1;\n").unwrap();
+    std::fs::write(
+        path.join("main.ecs"),
+        "use \"../libs/l.ecs\";\nmut a: u32 = 1;\nmut b: u32 = 1;\nmut c: u32 = 1;\n",
+    )
+    .unwrap();
     prepare(&path).unwrap();
     path
 }
@@ -26,25 +30,40 @@ fn set(path: &Path, from: &str, to: &str) {
 }
 
 fn note(summary: &str) -> Note {
-    Note { summary: summary.into(), decision: Some(summary.into()), ..Note::default() }
+    Note {
+        summary: summary.into(),
+        decision: Some(summary.into()),
+        ..Note::default()
+    }
 }
 
 #[test]
 fn an_accepted_draft_can_be_undone_and_redone_after_a_restart() {
     let game = game("undo");
-    assert_eq!(std::fs::read_to_string(game.join(".gitignore")).unwrap(), "main\n.forge/\n");
+    assert_eq!(
+        std::fs::read_to_string(game.join(".gitignore")).unwrap(),
+        "main\n.forge/\n"
+    );
     for value in ["2", "3"] {
         let draft = Draft::start(&game).unwrap();
         // Its libraries and assets work from the draft.
         assert!(forge::world::World::load(&draft.root).ok());
         assert!(draft.root.join("assets/a.bin").exists());
         let old = read(&draft.root);
-        draft.write("main.ecs", Some(&old.replace("mut a: u32 = ", &format!("mut a: u32 = {value}")))).unwrap();
+        draft
+            .write(
+                "main.ecs",
+                Some(&old.replace("mut a: u32 = ", &format!("mut a: u32 = {value}"))),
+            )
+            .unwrap();
         assert_eq!(read(&game), old);
         draft.accept(note(value)).unwrap().unwrap();
         draft.close().unwrap();
     }
-    assert!(read(&game).contains("= 321") && std::fs::read_to_string(game.join("decisions.md")).unwrap() == "- 2\n- 3\n");
+    assert!(
+        read(&game).contains("= 321")
+            && std::fs::read_to_string(game.join("decisions.md")).unwrap() == "- 2\n- 3\n"
+    );
     assert!(History::open(&game).step(false).unwrap().is_some());
     assert!(read(&game).contains("a: u32 = 21"));
     // A change by hand is kept before anything moves.
@@ -70,10 +89,16 @@ fn the_work_of_the_user_wins() {
     let mut draft = Draft::resume(&game).unwrap().unwrap();
     assert_eq!(draft.merge().unwrap(), Merge::Merged);
     let text = read(&draft.root);
-    assert!(text.contains("a: u32 = 2") && text.contains("c: u32 = 5;\n\nmut d: u32 = 7;"), "{text}");
+    assert!(
+        text.contains("a: u32 = 2") && text.contains("c: u32 = 5;\n\nmut d: u32 = 7;"),
+        "{text}"
+    );
     assert_eq!(draft.merge().unwrap(), Merge::Clean);
     set(&game, "mut a: u32 = 1", "mut a: u32 = 4");
-    assert_eq!(draft.merge().unwrap(), Merge::Conflict(vec!["main.a".into()]));
+    assert_eq!(
+        draft.merge().unwrap(),
+        Merge::Conflict(vec!["main.a".into()])
+    );
 }
 
 #[test]

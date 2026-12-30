@@ -273,12 +273,22 @@ impl Gen<'_> {
         let rest = self.array(U8, stride - head);
         let row = self.struct_ty(
             &format!("recs_row_shape_{stride}_{width}"),
-            &[("entity", U64), ("seen", U64), ("targets", keys), ("rest", rest)],
+            &[
+                ("entity", U64),
+                ("seen", U64),
+                ("targets", keys),
+                ("rest", rest),
+            ],
         );
         let row = self.ptr(row);
         let state = self.struct_ty(
             &format!("recs_row_index_{stride}_{width}"),
-            &[("rows", row), ("capacity", SIZE), ("used", SIZE), ("live", SIZE)],
+            &[
+                ("rows", row),
+                ("capacity", SIZE),
+                ("used", SIZE),
+                ("live", SIZE),
+            ],
         );
         let state = self.ptr(state);
         let targets = self.ptr(U64);

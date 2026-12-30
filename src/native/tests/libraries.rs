@@ -35,8 +35,16 @@ system Run in Startup {
         assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
     }
     let list = "struct P(a: i32) mut b: Buffer<P> = []; system R";
-    refused(&format!("{list} {{ b.sort_by(a + 1); }}"), "E205", "field of the elements");
-    refused(&format!("{list} {{ b.push_min(); }}"), "E205", "number of arguments");
+    refused(
+        &format!("{list} {{ b.sort_by(a + 1); }}"),
+        "E205",
+        "field of the elements",
+    );
+    refused(
+        &format!("{list} {{ b.push_min(); }}"),
+        "E205",
+        "number of arguments",
+    );
     refused(&format!("{list} {{ b.sort_by(z); }}"), "E308", "");
 }
 
@@ -65,9 +73,21 @@ system Watch when changed gap { println("gap {gap}"); }
     for output in run_llvm(empty, &["--ticks", "1"]) {
         assert!(String::from_utf8_lossy(&output.stderr).contains("N111"));
     }
-    refused("const K: f32 = 1; system R { let p = place K; }", "E306", "mut global");
-    refused("mut l: Buffer<f32> = []; system R { let p = place l; }", "E306", "one value");
-    refused("mut a: i32 = 1; mut b: f32 = 1; fn f(s: place f32) {} system R { f(place a); f(place b); }", "E305", "place f32");
+    refused(
+        "const K: f32 = 1; system R { let p = place K; }",
+        "E306",
+        "mut global",
+    );
+    refused(
+        "mut l: Buffer<f32> = []; system R { let p = place l; }",
+        "E306",
+        "one value",
+    );
+    refused(
+        "mut a: i32 = 1; mut b: f32 = 1; fn f(s: place f32) {} system R { f(place a); f(place b); }",
+        "E305",
+        "place f32",
+    );
 }
 
 #[test]
@@ -95,8 +115,24 @@ system Run in Startup {
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
     }
-    refused("use engine; track A -> f32 { 2s: 0, 1s: 1 }", "E205", "must increase");
-    refused("use engine; track A(cycle: 1s) -> f32 { 2s: 0 }", "E205", "end of the cycle");
-    refused("use engine; track A -> bool { 2s: true }", "E205", "a track gives");
-    refused("use engine; mut v = 1.0f32; track A -> f32 { 2s: v }", "E3", "");
+    refused(
+        "use engine; track A -> f32 { 2s: 0, 1s: 1 }",
+        "E205",
+        "must increase",
+    );
+    refused(
+        "use engine; track A(cycle: 1s) -> f32 { 2s: 0 }",
+        "E205",
+        "end of the cycle",
+    );
+    refused(
+        "use engine; track A -> bool { 2s: true }",
+        "E205",
+        "a track gives",
+    );
+    refused(
+        "use engine; mut v = 1.0f32; track A -> f32 { 2s: v }",
+        "E3",
+        "",
+    );
 }

@@ -1,8 +1,8 @@
 //! Static columns, entity locations and component routes.
 use super::super::bindings::{column, scan_column};
 use super::super::data;
-use super::{Gen, Value};
 use super::cg::*;
+use super::{Gen, Value};
 use crate::ir::{LocalId, Site, Type};
 use crate::native::low::Presence;
 use crate::native::world::{Availability, Column, Initial, Location, record};
@@ -149,12 +149,17 @@ impl Gen<'_> {
         let rows = self.table_global(&format!("{name}_rows"), U32, &rows, true);
         let target = self.var(&name);
         let size = self.size(self.size_of(element));
-        self.range(U32, self.u32(0), self.u32(col.values.len() as u64), |g, row| {
-            let from = g.load(g.elem(rows, row));
-            let from = g.addr(g.elem(palette, from));
-            let to = g.addr(g.elem(target, row));
-            g.memcpy(to, from, size);
-        });
+        self.range(
+            U32,
+            self.u32(0),
+            self.u32(col.values.len() as u64),
+            |g, row| {
+                let from = g.load(g.elem(rows, row));
+                let from = g.addr(g.elem(palette, from));
+                let to = g.addr(g.elem(target, row));
+                g.memcpy(to, from, size);
+            },
+        );
     }
 
     pub(super) fn world_drop(&mut self) {

@@ -840,12 +840,7 @@ fn surface(grid: &Grid, matrix: &Matrix, error: f64) -> Result<Raw, Fault> {
     Ok(raw)
 }
 
-fn polygons(
-    points: &[V3],
-    faces: &[i32],
-    colors: &[[u8; 3]],
-    smooth: f64,
-) -> Result<Raw, Fault> {
+fn polygons(points: &[V3], faces: &[i32], colors: &[[u8; 3]], smooth: f64) -> Result<Raw, Fault> {
     if !colors.is_empty() && colors.len() != points.len() {
         return fault(
             None,

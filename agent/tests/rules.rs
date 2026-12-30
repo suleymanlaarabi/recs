@@ -20,8 +20,19 @@ const COINS: &str = "mut score: u32 = 0 in Round;\nevent Lost()\nfn gain() { sco
 const HUD: &str = "derive label = \"{score}\";\n";
 
 fn rules(name: &str, main: &str, coins: &str, hud: &str) -> Vec<String> {
-    let world = world(name, &[("main.ecs", &format!("{LINKS}{main}")), ("game.ecs", GAME), ("coins.ecs", &format!("{COINS}{coins}")), ("hud.ecs", &format!("{HUD}{hud}"))]);
-    violations(&world).into_iter().map(|found| found.key).collect()
+    let world = world(
+        name,
+        &[
+            ("main.ecs", &format!("{LINKS}{main}")),
+            ("game.ecs", GAME),
+            ("coins.ecs", &format!("{COINS}{coins}")),
+            ("hud.ecs", &format!("{HUD}{hud}")),
+        ],
+    );
+    violations(&world)
+        .into_iter()
+        .map(|found| found.key)
+        .collect()
 }
 
 #[test]
@@ -31,20 +42,98 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
         for (name, main, coins, hud, expected) in [
             ("clean", "", "", "system Beep { emit Lost(); }\n", None),
             ("long", "", &*long, "", Some("R1 coins.long")),
-            ("phase", "phase Late after Update\n", "system Tick in Late { score += 1; }\n", "", None),
-            ("hud", "", "", "system Cheat { score += 1; }\n", Some("R4 hud.Cheat coins.score")),
-            ("hudcall", "", "", "system Cheat { gain(); }\n", Some("R4 hud.Cheat coins.gain")),
-            ("hudstate", "", "", "system Cheat { transition Game.Over; }\n", Some("R4 hud.Cheat game.Game")),
-            ("reset", "", "", "on enter Game.Over as Wipe { score = 0; }\n", Some("R3 hud.Wipe coins.score")),
-            ("main", "mut speed: u32 = 0;\n", "", "", Some("R6 main.speed")),
-            ("depends", "const TOP: u32 = 9;\n", "fn top() -> u32 { return TOP; }\n", "", Some("R6 coins.top main.TOP")),
+            (
+                "phase",
+                "phase Late after Update\n",
+                "system Tick in Late { score += 1; }\n",
+                "",
+                None,
+            ),
+            (
+                "hud",
+                "",
+                "",
+                "system Cheat { score += 1; }\n",
+                Some("R4 hud.Cheat coins.score"),
+            ),
+            (
+                "hudcall",
+                "",
+                "",
+                "system Cheat { gain(); }\n",
+                Some("R4 hud.Cheat coins.gain"),
+            ),
+            (
+                "hudstate",
+                "",
+                "",
+                "system Cheat { transition Game.Over; }\n",
+                Some("R4 hud.Cheat game.Game"),
+            ),
+            (
+                "reset",
+                "",
+                "",
+                "on enter Game.Over as Wipe { score = 0; }\n",
+                Some("R3 hud.Wipe coins.score"),
+            ),
+            (
+                "main",
+                "mut speed: u32 = 0;\n",
+                "",
+                "",
+                Some("R6 main.speed"),
+            ),
+            (
+                "depends",
+                "const TOP: u32 = 9;\n",
+                "fn top() -> u32 { return TOP; }\n",
+                "",
+                Some("R6 coins.top main.TOP"),
+            ),
             ("cycle", "", "", "", None),
-            ("order", "", "system A { score += 1; }\nsystem B { let x = score; }\n", "", Some("R9 coins.A coins.B")),
-            ("ordered", "", "system A { score += 1; }\nsystem B after A { let x = score; }\n", "", None),
-            ("list", "", "mut bag: Buffer<entity> = [];\n", "", Some("R11 coins.bag")),
-            ("helper", "", "fn total(list: &Buffer<u32>) -> u32 { return list.count; }\n", "", Some("R11 coins.total")),
-            ("cells", "", "mut cells: Buffer<u32> = [];\nsystem Fill in Startup { cells.push(1); }\n", "", None),
-            ("unnamed", "", "on enter Game.Over { score = 1; }\n", "", Some("R10 coins.on enter Game.Over")),
+            (
+                "order",
+                "",
+                "system A { score += 1; }\nsystem B { let x = score; }\n",
+                "",
+                Some("R9 coins.A coins.B"),
+            ),
+            (
+                "ordered",
+                "",
+                "system A { score += 1; }\nsystem B after A { let x = score; }\n",
+                "",
+                None,
+            ),
+            (
+                "list",
+                "",
+                "mut bag: Buffer<entity> = [];\n",
+                "",
+                Some("R11 coins.bag"),
+            ),
+            (
+                "helper",
+                "",
+                "fn total(list: &Buffer<u32>) -> u32 { return list.count; }\n",
+                "",
+                Some("R11 coins.total"),
+            ),
+            (
+                "cells",
+                "",
+                "mut cells: Buffer<u32> = [];\nsystem Fill in Startup { cells.push(1); }\n",
+                "",
+                None,
+            ),
+            (
+                "unnamed",
+                "",
+                "on enter Game.Over { score = 1; }\n",
+                "",
+                Some("R10 coins.on enter Game.Over"),
+            ),
         ] {
             scope.spawn(move || {
                 let found = rules(name, main, coins, hud);
@@ -61,9 +150,15 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
 fn a_module_that_writes_the_data_of_another_is_refused_only_once_it_is_new() {
     let files = |extra: &str| {
         [
-            ("main.ecs", "use \"./a.ecs\";\nuse \"./b.ecs\";\n".to_owned()),
+            (
+                "main.ecs",
+                "use \"./a.ecs\";\nuse \"./b.ecs\";\n".to_owned(),
+            ),
             ("a.ecs", "use \"./b.ecs\";\nmut gold: u32 = 0;\n".to_owned()),
-            ("b.ecs", format!("use \"./a.ecs\";\nsystem Steal {{ gold += 37; }}\n{extra}")),
+            (
+                "b.ecs",
+                format!("use \"./a.ecs\";\nsystem Steal {{ gold += 37; }}\n{extra}"),
+            ),
         ]
     };
     let load = |name: &str, extra: &str| {
@@ -72,13 +167,19 @@ fn a_module_that_writes_the_data_of_another_is_refused_only_once_it_is_new() {
     };
     let old = load("old", "");
     let before = keys(&old);
-    assert!(before.contains("R2 b.Steal a.gold") && before.contains("R7 a+b"), "{before:?}");
+    assert!(
+        before.contains("R2 b.Steal a.gold") && before.contains("R7 a+b"),
+        "{before:?}"
+    );
     assert_eq!(numbers(&old, "b.Steal"), ["37"]);
     assert!(fresh(&old, &before).is_empty());
     let new = load("new", "system Again after Steal { gold += 1; }\n");
     let found: Vec<_> = fresh(&new, &before).into_iter().map(|f| f.text).collect();
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("R2: `b.Again` writes `a.gold`, which belongs to `a`"), "{found:?}");
+    assert!(
+        found[0].starts_with("R2: `b.Again` writes `a.gold`, which belongs to `a`"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -86,11 +187,19 @@ fn a_game_that_does_not_compile_still_shows_what_breaks_the_architecture() {
     let path = std::env::temp_dir().join(format!("forge-rules-{}-broken", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     let coins = format!("{COINS}system Wrong {{ scroe += 1; }}\n");
-    for (file, text) in [("main.ecs", LINKS), ("game.ecs", GAME), ("coins.ecs", &coins), ("hud.ecs", "system Cheat { score += 1; }\n")] {
+    for (file, text) in [
+        ("main.ecs", LINKS),
+        ("game.ecs", GAME),
+        ("coins.ecs", &coins),
+        ("hud.ecs", "system Cheat { score += 1; }\n"),
+    ] {
         std::fs::write(path.join(file), text).unwrap();
     }
     let world = World::load(&path);
-    let found: Vec<_> = violations(&world).into_iter().map(|found| found.key).collect();
+    let found: Vec<_> = violations(&world)
+        .into_iter()
+        .map(|found| found.key)
+        .collect();
     assert!(!world.ok() && world.errors.len() == 1, "{:?}", world.errors);
     assert_eq!(found, ["R4 hud.Cheat coins.score"]);
 }

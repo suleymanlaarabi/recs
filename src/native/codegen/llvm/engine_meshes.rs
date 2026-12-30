@@ -21,8 +21,10 @@ impl Catalog {
             mesh.indices.len(),
             self.vertices.len() / geometry::VERTEX_BYTES,
         ];
-        self.vertices.extend(mesh.vertices.iter().flat_map(|v| v.encode()));
-        self.indices.extend(mesh.indices.iter().flat_map(|i| i.to_le_bytes()));
+        self.vertices
+            .extend(mesh.vertices.iter().flat_map(|v| v.encode()));
+        self.indices
+            .extend(mesh.indices.iter().flat_map(|i| i.to_le_bytes()));
         range.map(|value| u32::try_from(value).expect("mesh catalog fits in 32 bits"))
     }
 
@@ -63,18 +65,24 @@ impl Gen<'_> {
         const UNIT: [f32; 10] = [0., 0., 0., 0., -0.5, -0.5, -0.5, 0.5, 0.5, 0.5];
         for shape in 0..primitives {
             ranges.push(catalog.levels(LEVELS.iter().map(|&segments| {
-                enabled[shape].then(|| geometry::primitive(shape, segments)).flatten()
+                enabled[shape]
+                    .then(|| geometry::primitive(shape, segments))
+                    .flatten()
             })));
             shapes.push(UNIT);
         }
         let custom = self.module.engine.map_or(&[][..], |engine| &engine.shapes);
         let coarse = geometry::coarse_all(custom);
         for (shape, coarse) in custom.iter().zip(coarse) {
-            ranges.push(catalog.levels(
-                std::iter::once(Some(shape.fine.mesh.clone())).chain(coarse),
-            ));
+            ranges
+                .push(catalog.levels(std::iter::once(Some(shape.fine.mesh.clone())).chain(coarse)));
             let fine = &shape.fine;
-            let values = fine.center.iter().chain([&fine.radius]).chain(&fine.min).chain(&fine.max);
+            let values = fine
+                .center
+                .iter()
+                .chain([&fine.radius])
+                .chain(&fine.min)
+                .chain(&fine.max);
             let mut row = UNIT;
             row.iter_mut().zip(values).for_each(|(slot, &v)| *slot = v);
             shapes.push(row);
@@ -106,7 +114,9 @@ impl Gen<'_> {
         }
         assert!(ranges.len() <= 1 << 16, "mesh indices fit in a short");
         let least = 3 * geometry::VERTEX_BYTES;
-        catalog.vertices.resize(catalog.vertices.len().max(least), 0);
+        catalog
+            .vertices
+            .resize(catalog.vertices.len().max(least), 0);
         catalog.indices.resize(catalog.indices.len().max(4), 0);
         let meshes = Meshes {
             vertex_bytes: catalog.vertices.len(),
@@ -125,7 +135,11 @@ impl Gen<'_> {
             .collect();
         let range_ty = self.named("eng_range");
         self.table_global("eng_mesh_ranges", range_ty, &range, true);
-        let shapes: Vec<u8> = shapes.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+        let shapes: Vec<u8> = shapes
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
         self.table_global("eng_shapes", F32, &shapes, true);
         meshes
     }

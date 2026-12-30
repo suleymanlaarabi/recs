@@ -21,12 +21,15 @@ struct Rect {
 impl Rect {
     fn meets(&self, other: &Self) -> bool {
         let over = |a: f32, n: f32, b: f32, m: f32| (a + n).min(b + m) - a.max(b);
-        over(self.x, self.w, other.x, other.w) > SLACK && over(self.y, self.h, other.y, other.h) > SLACK
+        over(self.x, self.w, other.x, other.w) > SLACK
+            && over(self.y, self.h, other.y, other.h) > SLACK
     }
 
     fn holds(&self, other: &Self) -> bool {
-        other.x >= self.x - SLACK && other.y >= self.y - SLACK
-            && other.x + other.w <= self.x + self.w + SLACK && other.y + other.h <= self.y + self.h + SLACK
+        other.x >= self.x - SLACK
+            && other.y >= self.y - SLACK
+            && other.x + other.w <= self.x + self.w + SLACK
+            && other.y + other.h <= self.y + self.h + SLACK
     }
 }
 
@@ -72,14 +75,22 @@ impl Interface {
             "box" => {
                 let words: Vec<_> = rest.split(' ').collect();
                 let n = |index: usize| words.get(index)?.parse::<f32>().ok();
-                moment.nodes.insert(id, Node {
-                    up: number(words.first()?)?,
-                    rect: Rect { x: n(1)?, y: n(2)?, w: n(3)?, h: n(4)? },
-                    extent: (n(7)?, n(8)?),
-                    opacity: n(9)?,
-                    level: words.get(10)?.parse().ok()?,
-                    visible: *words.get(11)? == "true",
-                });
+                moment.nodes.insert(
+                    id,
+                    Node {
+                        up: number(words.first()?)?,
+                        rect: Rect {
+                            x: n(1)?,
+                            y: n(2)?,
+                            w: n(3)?,
+                            h: n(4)?,
+                        },
+                        extent: (n(7)?, n(8)?),
+                        opacity: n(9)?,
+                        level: words.get(10)?.parse().ok()?,
+                        visible: *words.get(11)? == "true",
+                    },
+                );
             }
             "back" => drop(moment.backs.insert(id)),
             "text" => drop(moment.texts.insert(id, rest.into())),
@@ -90,10 +101,13 @@ impl Interface {
 
     /// The faults of each moment, and the words that it shows.
     pub fn faults(&self) -> Vec<(u64, Vec<String>, usize)> {
-        self.moments.iter().map(|(&tick, moment)| {
-            let (faults, words) = moment.faults();
-            (tick, faults, words)
-        }).collect()
+        self.moments
+            .iter()
+            .map(|(&tick, moment)| {
+                let (faults, words) = moment.faults();
+                (tick, faults, words)
+            })
+            .collect()
     }
 }
 
@@ -114,7 +128,11 @@ impl Moment {
     /// The node, then those that hold it, up to the root.
     fn chain(&self, id: u64) -> Vec<u64> {
         let mut out = vec![id];
-        while let Some(node) = self.nodes.get(out.last().unwrap()).filter(|node| self.nodes.contains_key(&node.up)) {
+        while let Some(node) = self
+            .nodes
+            .get(out.last().unwrap())
+            .filter(|node| self.nodes.contains_key(&node.up))
+        {
             if out.len() > 64 {
                 break;
             }
@@ -124,20 +142,39 @@ impl Moment {
     }
 
     fn place(&self, chain: &[u64]) -> Rect {
-        let (x, y) = chain.iter().map(|id| &self.nodes[id].rect).fold((0.0, 0.0), |(x, y), r| (x + r.x, y + r.y));
-        Rect { x, y, ..self.nodes[&chain[0]].rect }
+        let (x, y) = chain
+            .iter()
+            .map(|id| &self.nodes[id].rect)
+            .fold((0.0, 0.0), |(x, y), r| (x + r.x, y + r.y));
+        Rect {
+            x,
+            y,
+            ..self.nodes[&chain[0]].rect
+        }
     }
 
     fn faults(&self) -> (Vec<String>, usize) {
         let mut out = Vec::new();
         let mut words = 0;
-        let shown: Vec<_> = self.nodes.keys().map(|&id| self.chain(id)).filter(|chain| {
-            chain.iter().all(|id| { let n = &self.nodes[id]; n.visible && n.opacity > 0.3 && n.level < OVERLAY })
-                && self.nodes[&chain[0]].rect.w > 0.0 && self.nodes[&chain[0]].rect.h > 0.0
-        }).collect();
+        let shown: Vec<_> = self
+            .nodes
+            .keys()
+            .map(|&id| self.chain(id))
+            .filter(|chain| {
+                chain.iter().all(|id| {
+                    let n = &self.nodes[id];
+                    n.visible && n.opacity > 0.3 && n.level < OVERLAY
+                }) && self.nodes[&chain[0]].rect.w > 0.0
+                    && self.nodes[&chain[0]].rect.h > 0.0
+            })
+            .collect();
         // A screen over the game covers what is under it: its root comes last.
         let covers = |id: &u64| self.backs.contains(id);
-        let cover = shown.iter().filter(|chain| chain.len() == 1 && covers(&chain[0])).map(|chain| chain[0]).max();
+        let cover = shown
+            .iter()
+            .filter(|chain| chain.len() == 1 && covers(&chain[0]))
+            .map(|chain| chain[0])
+            .max();
         let mut boxes: Vec<(Vec<u64>, Rect, Option<&str>)> = Vec::new();
         for chain in shown {
             let root = *chain.last().unwrap();
@@ -148,7 +185,10 @@ impl Moment {
             let window = self.nodes[&root].rect;
             let text = self.texts.get(&chain[0]).map(|text| &**text);
             if let Some(text) = text {
-                words += text.split_whitespace().filter(|word| word.chars().any(char::is_alphabetic)).count();
+                words += text
+                    .split_whitespace()
+                    .filter(|word| word.chars().any(char::is_alphabetic))
+                    .count();
                 let line = short(text);
                 if node.extent.1 > 0.0 && node.extent.1 < TINY {
                     out.push(format!("`{line}` is too small to read"));
@@ -163,7 +203,9 @@ impl Moment {
                 if !window.holds(&rect) {
                     out.push(format!("`{line}` is cut by the edge of the window"));
                 }
-                if let Some(at) = chain[1..].iter().position(|id| self.backs.contains(id) && *id != root)
+                if let Some(at) = chain[1..]
+                    .iter()
+                    .position(|id| self.backs.contains(id) && *id != root)
                     && !self.place(&chain[at + 1..]).holds(&rect)
                 {
                     out.push(format!("`{line}` leaves its panel"));
@@ -176,14 +218,19 @@ impl Moment {
         // Two things that do not hold each other.
         let name = |(chain, _, text): &(Vec<u64>, Rect, Option<&str>)| match text {
             Some(text) => Some(short(text)),
-            None => boxes.iter().find(|(inside, _, text)| text.is_some() && inside.contains(&chain[0])).and_then(|(_, _, text)| text.map(short)),
+            None => boxes
+                .iter()
+                .find(|(inside, _, text)| text.is_some() && inside.contains(&chain[0]))
+                .and_then(|(_, _, text)| text.map(short)),
         };
         let mut pairs = BTreeSet::new();
         for (index, a) in boxes.iter().enumerate() {
             for b in &boxes[index + 1..] {
                 let family = a.0.contains(&b.0[0]) || b.0.contains(&a.0[0]);
                 if !family && a.1.meets(&b.1) {
-                    let of = |found: Option<String>| found.unwrap_or_else(|| "a panel without text".into());
+                    let of = |found: Option<String>| {
+                        found.unwrap_or_else(|| "a panel without text".into())
+                    };
                     let (a, b) = (of(name(a)), of(name(b)));
                     if a != b {
                         pairs.insert(if a < b { (a, b) } else { (b, a) });
@@ -191,7 +238,12 @@ impl Moment {
                 }
             }
         }
-        out.extend(pairs.into_iter().take(6).map(|(a, b)| format!("`{a}` and `{b}` are over each other")));
+        out.extend(
+            pairs
+                .into_iter()
+                .take(6)
+                .map(|(a, b)| format!("`{a}` and `{b}` are over each other")),
+        );
         (out, words)
     }
 }
@@ -220,8 +272,13 @@ mod tests {
         }
         let (tick, faults, words) = found.faults().remove(0);
         assert_eq!((tick, words), (5, 6));
-        assert_eq!(faults, [
-            "`A long title` leaves its panel", "`Cut` is cut by the edge of the window", "`A long title` and `Over it` are over each other",
-        ]);
+        assert_eq!(
+            faults,
+            [
+                "`A long title` leaves its panel",
+                "`Cut` is cut by the edge of the window",
+                "`A long title` and `Over it` are over each other",
+            ]
+        );
     }
 }

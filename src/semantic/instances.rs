@@ -280,12 +280,7 @@ impl Checker<'_, '_> {
                             None => return false,
                         }
                     }
-                    _ => eval::compute(
-                        self,
-                        value,
-                        |_, child| result(child),
-                        |_, _| valid = false,
-                    ),
+                    _ => eval::compute(self, value, |_, child| result(child), |_, _| valid = false),
                 };
                 // The full expansion reports the failing instance.
                 if output.is_none() {

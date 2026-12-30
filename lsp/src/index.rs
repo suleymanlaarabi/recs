@@ -609,8 +609,9 @@ impl<'a, 's> Walk<'a, 's> {
                 && !(self.ast.machines.iter()).any(|machine| {
                     name.is_some_and(|name| {
                         machine.state.symbol == name.symbol
-                            || (machine.variants.iter())
-                                .any(|(_, payload)| payload.is_some_and(|p| p.symbol == name.symbol))
+                            || (machine.variants.iter()).any(|(_, payload)| {
+                                payload.is_some_and(|p| p.symbol == name.symbol)
+                            })
                     })
                 })
                 && (!generated || name_text == "ChildOf")
@@ -2310,10 +2311,16 @@ impl<'a, 's> Walk<'a, 's> {
         let terms = match search.query {
             None => search.terms,
             Some(query) => {
-                let Some(terms) = self.ast.declarations().find_map(|(_, node)| match node.kind {
-                    Decl::Query { name, terms, .. } if name.symbol == query.symbol => Some(terms),
-                    _ => None,
-                }) else {
+                let Some(terms) = self
+                    .ast
+                    .declarations()
+                    .find_map(|(_, node)| match node.kind {
+                        Decl::Query { name, terms, .. } if name.symbol == query.symbol => {
+                            Some(terms)
+                        }
+                        _ => None,
+                    })
+                else {
                     return Vec::new();
                 };
                 terms
@@ -2328,9 +2335,7 @@ impl<'a, 's> Walk<'a, 's> {
                 | Selector::Lookup {
                     component: name, ..
                 }
-                | Selector::Pair { relation: name, .. } => {
-                    self.ix.type_name(self.name_text(name))
-                }
+                | Selector::Pair { relation: name, .. } => self.ix.type_name(self.name_text(name)),
             };
             names.extend(term.binding.map(|name| (name, ty)));
             if let Selector::Pair {
@@ -2725,7 +2730,12 @@ impl<'a, 's> Walk<'a, 's> {
             Expr::Member { base, .. } if self.hidden(base) => {
                 let name = self.slice(sp(node.span));
                 if let Some(local) = self.find_local(name) {
-                    self.push(sp(node.span), Target::Local(local), Access::Read, Want::Value);
+                    self.push(
+                        sp(node.span),
+                        Target::Local(local),
+                        Access::Read,
+                        Want::Value,
+                    );
                 }
             }
             Expr::Member { base, field }

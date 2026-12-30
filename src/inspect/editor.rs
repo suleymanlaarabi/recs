@@ -107,12 +107,21 @@ pub(super) fn window<'a>(
     source: &Source<'a>,
 ) -> Option<(&'a str, Option<(Range<usize>, &'static str)>)> {
     let fields = HashMap::new();
-    let (name, edit) = Writer { hir, source, fields }.window()?;
+    let (name, edit) = Writer {
+        hir,
+        source,
+        fields,
+    }
+    .window()?;
     // The text belongs to the source, which outlives the writer.
     let at = name.as_ptr() as usize;
     let text = source.text();
     let start = at.wrapping_sub(text.as_ptr() as usize);
-    Some((text.get(start..start + name.len()).unwrap_or("__insp_screen"), edit))
+    Some((
+        text.get(start..start + name.len())
+            .unwrap_or("__insp_screen"),
+        edit,
+    ))
 }
 
 struct Writer<'a> {

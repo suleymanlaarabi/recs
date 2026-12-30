@@ -515,18 +515,31 @@ impl Checker<'_, '_> {
             self.owned(value, Some(element), true)
         } else {
             if !self.pure_place(base) {
-                self.error("E344", span, "a compound update needs a place in a plain variable or field");
+                self.error(
+                    "E344",
+                    span,
+                    "a compound update needs a place in a plain variable or field",
+                );
             }
             let current = self.expression(target, None);
             let binary = update_operator(op);
             if matches!(element, Type::Record(_)) {
                 self.binary_operator(span, binary, current, value, None)
             } else {
-                if !(if op.is_bitwise() { element.is_integer() } else { element.is_numeric() }) {
+                if !(if op.is_bitwise() {
+                    element.is_integer()
+                } else {
+                    element.is_numeric()
+                }) {
                     self.error("E305", span, "this type has no such compound assignment");
                 }
                 let value = self.owned(value, Some(element), true);
-                self.value(span, element, Place::Owned, Operation::Binary(binary, current, value))
+                self.value(
+                    span,
+                    element,
+                    Place::Owned,
+                    Operation::Binary(binary, current, value),
+                )
             }
         };
         let call = self.call_operator(span, set, &[place, value]);
@@ -1171,17 +1184,19 @@ impl Checker<'_, '_> {
                 filter,
                 body,
                 ..
-            } if let Some(source) = elements => {
-                self.each(span, terms, source, filter, body, after)
-            }
+            } if let Some(source) = elements => self.each(span, terms, source, filter, body, after),
             Stmt::For {
                 terms,
                 query: None,
                 filter,
                 body,
                 ..
-            } if self.chosen(self.ast.terms(terms)) => {
-                self.rows(span, self.ast.terms(terms), filter, after, |checker, start, next, end, scopes| {
+            } if self.chosen(self.ast.terms(terms)) => self.rows(
+                span,
+                self.ast.terms(terms),
+                filter,
+                after,
+                |checker, start, next, end, scopes| {
                     checker.loops.push(Loop {
                         next,
                         exit: end,
@@ -1190,8 +1205,8 @@ impl Checker<'_, '_> {
                     });
                     checker.block_in_scope(body, start, next);
                     checker.loops.pop();
-                })
-            }
+                },
+            ),
             Stmt::For {
                 terms,
                 query,

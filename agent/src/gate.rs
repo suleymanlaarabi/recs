@@ -16,7 +16,10 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub enum Verdict {
-    Accepted { images: Vec<Vec<u8>>, warnings: Vec<String> },
+    Accepted {
+        images: Vec<Vec<u8>>,
+        warnings: Vec<String>,
+    },
     Refused(String),
     Stop(Failure),
 }
@@ -54,15 +57,24 @@ pub fn forget(draft: &Draft, failed: &mut Broke) -> Result<Broke, String> {
         let file = format!("tests/{name}.play");
         std::fs::read(draft.root.join(&file)).ok().as_ref() == draft.base().get(&file)
     };
-    (gone, *failed) = std::mem::take(failed).into_iter().partition(|(name, why)| why.stale && earlier(name));
+    (gone, *failed) = std::mem::take(failed)
+        .into_iter()
+        .partition(|(name, why)| why.stale && earlier(name));
     for (name, _) in &gone {
-        draft.write(&format!("tests/{name}.play"), None).map_err(|e| e.to_string())?;
+        draft
+            .write(&format!("tests/{name}.play"), None)
+            .map_err(|e| e.to_string())?;
     }
     Ok(gone)
 }
 
 /// Play several scenarios. Gives each failure.
-pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<Broke, String> {
+pub fn play_all(
+    sandbox: &Sandbox,
+    root: &Path,
+    names: &[String],
+    stop: &AtomicBool,
+) -> Result<Broke, String> {
     play_seen(sandbox, root, names, stop).map(|(failed, _)| failed)
 }
 
@@ -71,13 +83,27 @@ type Seen = Vec<(String, Vec<(String, Vec<u8>)>)>;
 
 /// Play several scenarios together. Gives the text of each failure, and the
 /// pictures of the others.
-fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<(Broke, Seen), String> {
+fn play_seen(
+    sandbox: &Sandbox,
+    root: &Path,
+    names: &[String],
+    stop: &AtomicBool,
+) -> Result<(Broke, Seen), String> {
     let (mut failed, mut seen) = (Vec::new(), Vec::new());
-    for (name, played) in names.iter().zip(run::play_all(sandbox, root, names, &[], stop)?) {
+    for (name, played) in names
+        .iter()
+        .zip(run::play_all(sandbox, root, names, &[], stop)?)
+    {
         if played.passed() {
             seen.push((name.clone(), played.images));
         } else {
-            failed.push((name.clone(), Broken { text: played.text(), stale: played.report["errors"].is_array() }));
+            failed.push((
+                name.clone(),
+                Broken {
+                    text: played.text(),
+                    stale: played.report["errors"].is_array(),
+                },
+            ));
         }
     }
     failed.sort();
@@ -92,10 +118,20 @@ const MEASURED: u64 = 625;
 /// with its interface.
 fn photo(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Option<(Vec<u8>, BTreeSet<String>)> {
     let folder = Folder::new().ok()?;
-    std::fs::write(folder.0.join("photo.play"), "scenario \"Photo\"\nat 60 image \"start\"\nat 600 image \"later\"\n").ok()?;
+    std::fs::write(
+        folder.0.join("photo.play"),
+        "scenario \"Photo\"\nat 60 image \"start\"\nat 600 image \"later\"\n",
+    )
+    .ok()?;
     let played = run::stage(sandbox, root, folder, "/out/photo.play", &[], 512, stop).ok()?;
-    let faults = played.report["interface"].as_array().into_iter().flatten().flat_map(|moment| moment["faults"].as_array().into_iter().flatten());
-    let faults = faults.filter_map(|fault| Some(fault.as_str()?.to_owned())).collect();
+    let faults = played.report["interface"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|moment| moment["faults"].as_array().into_iter().flatten());
+    let faults = faults
+        .filter_map(|fault| Some(fault.as_str()?.to_owned()))
+        .collect();
     Some((played.images.into_iter().next()?.1, faults))
 }
 
@@ -109,47 +145,87 @@ impl Gate<'_> {
     }
 
     #[allow(clippy::type_complexity)]
-    fn steps(&mut self, model: &mut dyn Model) -> Result<(Vec<Vec<u8>>, Vec<String>), Result<String, Failure>> {
+    fn steps(
+        &mut self,
+        model: &mut dyn Model,
+    ) -> Result<(Vec<Vec<u8>>, Vec<String>), Result<String, Failure>> {
         let no = |why: String| Err(Ok(why));
         let root = self.draft.root.clone();
         let world = World::load(&root);
         if !world.ok() {
-            return no(format!("the game does not compile:\n{}", diagnostics(&world, 12)));
+            return no(format!(
+                "the game does not compile:\n{}",
+                diagnostics(&world, 12)
+            ));
         }
-        let broken: Vec<_> = rules::fresh(&world, self.allowed).into_iter().map(|found| found.text).collect();
+        let broken: Vec<_> = rules::fresh(&world, self.allowed)
+            .into_iter()
+            .map(|found| found.text)
+            .collect();
         if !broken.is_empty() {
-            return no(format!("the architecture is broken:\n{}", broken.join("\n")));
+            return no(format!(
+                "the architecture is broken:\n{}",
+                broken.join("\n")
+            ));
         }
         let mine = scenarios(self.draft);
-        let idle: Vec<_> = rules::idle(&world).into_iter().filter(|found| !self.allowed.contains(&found.key)).map(|found| found.text).collect();
+        let idle: Vec<_> = rules::idle(&world)
+            .into_iter()
+            .filter(|found| !self.allowed.contains(&found.key))
+            .map(|found| found.text)
+            .collect();
         if !idle.is_empty() && !std::mem::replace(self.idle, true) {
-            return no(format!("the player never meets these parts. Connect what the design wants, delete the rest:\n{}", idle.join("\n")));
+            return no(format!(
+                "the player never meets these parts. Connect what the design wants, delete the rest:\n{}",
+                idle.join("\n")
+            ));
         }
         let touched = changed(self.draft, &world);
-        let behaves = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| matches!(world.decls[id].item.kind, Kind::System | Kind::Handler));
+        let behaves = touched
+            .iter()
+            .filter_map(|address| world.resolve(address).ok())
+            .any(|id| matches!(world.decls[id].item.kind, Kind::System | Kind::Handler));
         if mine.is_empty() && behaves && !self.task.requirements.is_empty() {
-            return no("no scenario proves the new behavior: add one to three with the op `test`".into());
+            return no(
+                "no scenario proves the new behavior: add one to three with the op `test`".into(),
+            );
         }
-        let earlier: Vec<_> = run::scenarios(&root).into_iter().filter(|name| !mine.contains(name)).collect();
-        let geometry = touched.iter().filter_map(|address| world.resolve(address).ok()).any(|id| {
-            matches!(world.decls[id].item.kind, Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const)
-        });
+        let earlier: Vec<_> = run::scenarios(&root)
+            .into_iter()
+            .filter(|name| !mine.contains(name))
+            .collect();
+        let geometry = touched
+            .iter()
+            .filter_map(|address| world.resolve(address).ok())
+            .any(|id| {
+                matches!(
+                    world.decls[id].item.kind,
+                    Kind::Entity | Kind::Prefab | Kind::Mesh | Kind::Scene | Kind::Const
+                )
+            });
         let all: Vec<_> = mine.iter().chain(&earlier).cloned().collect();
         let (sandbox, stop, current) = (self.sandbox, self.stop, trace::current());
         // What can refuse the work runs together.
         let (played, surfaces) = std::thread::scope(|scope| {
-            let surfaces = geometry.then(|| scope.spawn(|| {
-                trace::follow(current.clone());
-                run::surfaces(sandbox, &root, stop)
-            }));
-            (play_seen(sandbox, &root, &all, stop), surfaces.map(|thread| thread.join().unwrap()))
+            let surfaces = geometry.then(|| {
+                scope.spawn(|| {
+                    trace::follow(current.clone());
+                    run::surfaces(sandbox, &root, stop)
+                })
+            });
+            (
+                play_seen(sandbox, &root, &all, stop),
+                surfaces.map(|thread| thread.join().unwrap()),
+            )
         });
         let (mut failed, seen) = played.map_err(Ok)?;
         let mut warnings = Vec::new();
         for (name, _) in forget(self.draft, &mut failed).map_err(Ok)? {
             // While a whole game is built, its rules come and go.
             if !self.task.design.starts_with(crate::plan::WHOLE) {
-                warnings.push(format!("the check `{name}` no longer fits the game and is removed"));
+                warnings.push(format!(
+                    "the check `{name}` no longer fits the game and is removed"
+                ));
             }
         }
         if let Some((name, why)) = failed.iter().find(|(name, _)| mine.contains(name)) {
@@ -158,23 +234,46 @@ impl Gate<'_> {
         for (name, why) in &failed {
             let text = &why.text;
             // A scenario that the game already failed is not the fault of the task.
-            let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
+            let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop)
+                .is_ok_and(|played| !played.passed());
             if !old {
-                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game if this rule still holds. If the task changes the rule, send the scenario again as it must be now, or delete `tests.{name}`:\n{text}\n{}", std::fs::read_to_string(root.join("tests").join(format!("{name}.play"))).unwrap_or_default().trim()));
+                return no(format!(
+                    "the change breaks the earlier scenario `{name}`. Repair the game if this rule still holds. If the task changes the rule, send the scenario again as it must be now, or delete `tests.{name}`:\n{text}\n{}",
+                    std::fs::read_to_string(root.join("tests").join(format!("{name}.play")))
+                        .unwrap_or_default()
+                        .trim()
+                ));
             }
         }
         if let Some(after) = surfaces {
             let after = after.map_err(Ok)?;
             let count = |report: &Value| report["visible"].as_array().map_or(0, Vec::len);
             if count(&after) > 0 {
-                let before = run::surfaces(self.sandbox, &self.draft.game, self.stop).unwrap_or(Value::Null);
-                let known: BTreeSet<_> = before["visible"].as_array().into_iter().flatten().map(Value::to_string).collect();
-                let new: Vec<_> = after["visible"].as_array().into_iter().flatten().map(Value::to_string).filter(|c| !known.contains(c)).collect();
+                let before =
+                    run::surfaces(self.sandbox, &self.draft.game, self.stop).unwrap_or(Value::Null);
+                let known: BTreeSet<_> = before["visible"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(Value::to_string)
+                    .collect();
+                let new: Vec<_> = after["visible"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(Value::to_string)
+                    .filter(|c| !known.contains(c))
+                    .collect();
                 if count(&after) > count(&before) {
-                    let list: Vec<_> = new.iter().take(4).map(|conflict| crate::context::cut(conflict, 400)).collect();
+                    let list: Vec<_> = new
+                        .iter()
+                        .take(4)
+                        .map(|conflict| crate::context::cut(conflict, 400))
+                        .collect();
                     return no(format!(
                         "{} faces share a plane and flicker. One part must overhang the other, or stand 5 mm proud:\n{}",
-                        count(&after) - count(&before), list.join("\n")
+                        count(&after) - count(&before),
+                        list.join("\n")
                     ));
                 }
             }
@@ -187,10 +286,14 @@ impl Gate<'_> {
                     let refusals = self.images.entry(sentence.clone()).or_insert(0);
                     *refusals += 1;
                     if *refusals < 2 {
-                        return no(format!("the image of `{name}` does not show \"{sentence}\": {why}"));
+                        return no(format!(
+                            "the image of `{name}` does not show \"{sentence}\": {why}"
+                        ));
                     }
                     if !(self.ask)(&sentence, &png) {
-                        return no(format!("the user looked at the image of `{name}`: \"{sentence}\" is not true"));
+                        return no(format!(
+                            "the user looked at the image of `{name}`: \"{sentence}\" is not true"
+                        ));
                     }
                 }
                 images.push(png);
@@ -206,14 +309,23 @@ impl Gate<'_> {
                 trace::follow(current.clone());
                 photo(sandbox, &root, stop)
             });
-            (run::speed(sandbox, &root, None, "", MEASURED, stop), old.join().unwrap(), photo.join().unwrap())
+            (
+                run::speed(sandbox, &root, None, "", MEASURED, stop),
+                old.join().unwrap(),
+                photo.join().unwrap(),
+            )
         });
         if let Some((png, mut faults)) = photo {
-            if !faults.is_empty() && let Some((_, known)) = self::photo(self.sandbox, &self.draft.game, self.stop) {
+            if !faults.is_empty()
+                && let Some((_, known)) = self::photo(self.sandbox, &self.draft.game, self.stop)
+            {
                 faults.retain(|fault| !known.contains(fault));
             }
             if !faults.is_empty() {
-                return no(format!("the interface has faults:\n{}", faults.into_iter().take(6).collect::<Vec<_>>().join("\n")));
+                return no(format!(
+                    "the interface has faults:\n{}",
+                    faults.into_iter().take(6).collect::<Vec<_>>().join("\n")
+                ));
             }
             if images.is_empty() {
                 images.push(png);
@@ -223,18 +335,29 @@ impl Gate<'_> {
         if let Ok((old, _)) = old {
             // Small games change by a few microseconds without meaning.
             if now > old * 1.2 && now - old > 200.0 {
-                warnings.push(format!("the systems of the game take {:.1} ms per tick, it was {:.1} ms", now / 1000.0, old / 1000.0));
+                warnings.push(format!(
+                    "the systems of the game take {:.1} ms per tick, it was {:.1} ms",
+                    now / 1000.0,
+                    old / 1000.0
+                ));
             }
         }
         Ok((images, warnings))
     }
 
     /// A separate look, by a call that never saw the code.
-    fn look(&mut self, model: &mut dyn Model, sentence: &str, png: &[u8]) -> Result<(bool, String), Failure> {
+    fn look(
+        &mut self,
+        model: &mut dyn Model,
+        sentence: &str,
+        png: &[u8],
+    ) -> Result<(bool, String), Failure> {
         let schema = json!({"type": "object", "additionalProperties": false, "required": ["seen", "why"],
             "properties": {"seen": {"type": "boolean"}, "why": {"type": "string"}}});
         let question = format!("Is this sentence true in the picture? \"{sentence}\"");
-        let input = [json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": question}, picture(png)]})];
+        let input = [
+            json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": question}, picture(png)]}),
+        ];
         let request = Request {
             instructions: "You look at one picture of a video game and check one sentence. Answer only from what is visible. `why` says in one short sentence what you see instead when it is not true.",
             input: &input,
@@ -246,6 +369,9 @@ impl Gate<'_> {
         *self.usage += answer.usage;
         let text = answer.text();
         let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
-        Ok((value["seen"] == true, value["why"].as_str().unwrap_or(&text).to_owned()))
+        Ok((
+            value["seen"] == true,
+            value["why"].as_str().unwrap_or(&text).to_owned(),
+        ))
     }
 }

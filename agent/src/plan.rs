@@ -43,7 +43,16 @@ pub struct Plan {
 
 /// How the design of a whole game starts.
 pub const WHOLE: &str = "Promise: ";
-const DESIGN: [&str; 8] = ["promise", "controls", "rules", "tension", "moments", "look", "signature", "interface"];
+const DESIGN: [&str; 8] = [
+    "promise",
+    "controls",
+    "rules",
+    "tension",
+    "moments",
+    "look",
+    "signature",
+    "interface",
+];
 
 /// The steps of a whole game: it is played and repaired before it is dressed.
 /// Each has its own conversation, with only the code that it changes, and its
@@ -78,10 +87,16 @@ fn poor(design: &Value) -> Vec<String> {
         Value::Array(list) => list.is_empty(),
         other => text(other).trim().is_empty(),
     };
-    let mut out: Vec<_> = DESIGN.iter().filter(|name| empty(name)).map(|name| format!("`{name}` of the design is empty")).collect();
+    let mut out: Vec<_> = DESIGN
+        .iter()
+        .filter(|name| empty(name))
+        .map(|name| format!("`{name}` of the design is empty"))
+        .collect();
     let moments = strings(&design["moments"]).len();
     if (1..MOMENTS).contains(&moments) {
-        out.push(format!("the design has {moments} moments, {MOMENTS} at least"));
+        out.push(format!(
+            "the design has {moments} moments, {MOMENTS} at least"
+        ));
     }
     out
 }
@@ -94,11 +109,18 @@ fn design(value: &Value) -> String {
     let mut out = Vec::new();
     for name in DESIGN {
         let shown = match &value[name] {
-            Value::Array(list) => list.iter().map(|line| format!("\n- {}", text(line))).collect(),
+            Value::Array(list) => list
+                .iter()
+                .map(|line| format!("\n- {}", text(line)))
+                .collect(),
             other => text(other),
         };
         if !shown.trim().is_empty() {
-            out.push(format!("{}{}: {shown}", name[..1].to_uppercase(), &name[1..]));
+            out.push(format!(
+                "{}{}: {shown}",
+                name[..1].to_uppercase(),
+                &name[1..]
+            ));
         }
     }
     out.join("\n")
@@ -110,7 +132,13 @@ pub fn kept(game: &Path) -> String {
 }
 
 fn strings(value: &Value) -> Vec<String> {
-    value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn text(value: &Value) -> String {
@@ -125,7 +153,12 @@ impl Task {
             modules: strings(&value["modules"]),
             new_modules: strings(&value["new_modules"]),
             cards: strings(&value["cards"]),
-            requirements: value["requirements"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_u64()? as usize)).collect(),
+            requirements: value["requirements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| Some(n.as_u64()? as usize))
+                .collect(),
             decision: text(&value["decision"]),
             design: text(&value["design"]),
             stage: text(&value["stage"]),
@@ -144,7 +177,10 @@ impl Task {
 
     /// What makes this step of a whole game good.
     pub fn page(&self) -> &'static str {
-        STAGES.iter().find(|(name, _)| *name == self.stage).map_or("", |(_, page)| page)
+        STAGES
+            .iter()
+            .find(|(name, _)| *name == self.stage)
+            .map_or("", |(_, page)| page)
     }
 
     /// Whether the art director looks at the result: once, then the work goes on.
@@ -154,7 +190,11 @@ impl Task {
 
     /// Every module that the task may write.
     pub fn scope(&self) -> BTreeSet<String> {
-        self.modules.iter().chain(&self.new_modules).cloned().collect()
+        self.modules
+            .iter()
+            .chain(&self.new_modules)
+            .cloned()
+            .collect()
     }
 }
 
@@ -169,19 +209,29 @@ impl Plan {
         let mut plan = Self {
             reply: text(&value["reply"]),
             requirements: strings(&value["requirements"]),
-            questions: questions.map(|entry| (text(&entry["question"]), text(&entry["default"]))).collect(),
-            tasks: value["tasks"].as_array().into_iter().flatten().map(|task| {
-                let mut task = Task::read(task);
-                if task.design.is_empty() {
-                    task.design = design(&value["design"]);
-                }
-                task
-            }).collect(),
+            questions: questions
+                .map(|entry| (text(&entry["question"]), text(&entry["default"])))
+                .collect(),
+            tasks: value["tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|task| {
+                    let mut task = Task::read(task);
+                    if task.design.is_empty() {
+                        task.design = design(&value["design"]);
+                    }
+                    task
+                })
+                .collect(),
         };
         // Some answers count the requirements from 1.
         let used = || plan.tasks.iter().flat_map(|task| &task.requirements);
         if used().max() == Some(&plan.requirements.len()) && !used().any(|n| *n == 0) {
-            plan.tasks.iter_mut().flat_map(|task| &mut task.requirements).for_each(|n| *n -= 1);
+            plan.tasks
+                .iter_mut()
+                .flat_map(|task| &mut task.requirements)
+                .for_each(|n| *n -= 1);
         }
         plan
     }
@@ -206,11 +256,20 @@ pub fn slug(name: &str) -> String {
         }
     }
     let out = cut(out.trim_end_matches('_'), 48).to_owned();
-    if out.is_empty() { "scenario".into() } else { out }
+    if out.is_empty() {
+        "scenario".into()
+    } else {
+        out
+    }
 }
 
 fn object(fields: Value) -> Value {
-    let names: Vec<_> = fields.as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect();
+    let names: Vec<_> = fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name.clone())
+        .collect();
     json!({"type": "object", "properties": fields, "required": names, "additionalProperties": false})
 }
 
@@ -237,7 +296,13 @@ fn schema() -> Value {
 
 fn instructions() -> String {
     let card = |name| cards::find(name).map_or("", |card| card.text);
-    [include_str!("prompt/planner.md"), include_str!("prompt/architecture.md"), card("kit"), card("arcade")].join("\n")
+    [
+        include_str!("prompt/planner.md"),
+        include_str!("prompt/architecture.md"),
+        card("kit"),
+        card("arcade"),
+    ]
+    .join("\n")
 }
 
 pub fn user(text: &str) -> Value {
@@ -262,7 +327,11 @@ fn broken(why: String) -> Failure {
 /// Which of the four takes becomes the game. Left to itself, a model always
 /// develops the first, which is what everyone would make: it is never drawn.
 fn draw() -> u32 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.subsec_micros()) % 3 + 2
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.subsec_micros())
+        % 3
+        + 2
 }
 
 /// What every planning call shares.
@@ -279,27 +348,46 @@ pub struct Planner<'a> {
 /// The state of the game for the planner.
 pub fn situation(game: &Path, world: &World) -> String {
     let history = History::open(game);
-    let mut out = format!("# The game\n\n{}\n", context::map(world, &BTreeSet::new(), context::MAP));
+    let mut out = format!(
+        "# The game\n\n{}\n",
+        context::map(world, &BTreeSet::new(), context::MAP)
+    );
     let design = kept(game);
     if !design.is_empty() {
-        out += &format!("# Design that the game follows\n\n{}\n\n", cut(&design, 8_000));
+        out += &format!(
+            "# Design that the game follows\n\n{}\n\n",
+            cut(&design, 8_000)
+        );
     }
     let decisions = std::fs::read_to_string(game.join("decisions.md")).unwrap_or_default();
     let recent: Vec<_> = decisions.lines().rev().take(12).collect();
     if !recent.is_empty() {
         out += &format!("# Decisions, the latest first\n\n{}\n\n", recent.join("\n"));
     }
-    let last: Vec<_> = history.entries.iter().rev().filter(|entry| entry.kind == "task").take(3).collect();
+    let last: Vec<_> = history
+        .entries
+        .iter()
+        .rev()
+        .filter(|entry| entry.kind == "task")
+        .take(3)
+        .collect();
     if !last.is_empty() {
         out += "# Latest accepted work\n\n";
         for entry in last {
-            out += &format!("- asked: {}; done: {}\n", cut(&squeeze(&entry.request), 200), cut(&squeeze(&entry.summary), 200));
+            out += &format!(
+                "- asked: {}; done: {}\n",
+                cut(&squeeze(&entry.request), 200),
+                cut(&squeeze(&entry.summary), 200)
+            );
         }
         out.push('\n');
     }
     let scenarios = run::scenarios(game);
     if !scenarios.is_empty() {
-        out += &format!("# Existing scenarios\n\n{}\n\n", cut(&scenarios.join(", "), 900));
+        out += &format!(
+            "# Existing scenarios\n\n{}\n\n",
+            cut(&scenarios.join(", "), 900)
+        );
     }
     let assets = assets(game);
     if !assets.is_empty() {
@@ -311,9 +399,15 @@ pub fn situation(game: &Path, world: &World) -> String {
 /// Name, kind and size of each asset, never its contents.
 pub fn assets(game: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(game.join("assets")).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(game.join("assets"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
         out.push(match crate::assets::describe(&name, &bytes) {
             Ok(what) => format!("assets/{name}: {what}"),
             Err(_) => continue,
@@ -325,8 +419,21 @@ pub fn assets(game: &Path) -> Vec<String> {
 }
 
 impl Planner<'_> {
-    fn ask(&mut self, input: &[Value], instructions: &str, effort: Effort, name: &str, schema: &Value) -> Result<(Answer, Value), Failure> {
-        let request = Request { instructions, input, tools: &[], effort, schema: Some((name, schema)) };
+    fn ask(
+        &mut self,
+        input: &[Value],
+        instructions: &str,
+        effort: Effort,
+        name: &str,
+        schema: &Value,
+    ) -> Result<(Answer, Value), Failure> {
+        let request = Request {
+            instructions,
+            input,
+            tools: &[],
+            effort,
+            schema: Some((name, schema)),
+        };
         self.send(&request)
     }
 
@@ -335,17 +442,27 @@ impl Planner<'_> {
         let answer = self.model.respond(request, self.stop)?;
         *self.usage += answer.usage;
         let used = answer.usage;
-        (self.note)(json!({"turn": {"seconds": start.elapsed().as_secs_f32(), "input": used.input, "cached": used.cached, "output": used.output}}));
+        (self.note)(
+            json!({"turn": {"seconds": start.elapsed().as_secs_f32(), "input": used.input, "cached": used.cached, "output": used.output}}),
+        );
         let text = answer.text();
         // Without strict schemas, the JSON can sit in a code block.
         let start = text.find('{').unwrap_or(0);
         let end = text.rfind('}').map_or(text.len(), |end| end + 1);
-        let value = text.get(start..end).and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
+        let value = text
+            .get(start..end)
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or(Value::Null);
         Ok((answer, value))
     }
 
     /// A plan that passes every check, or why there is none.
-    pub fn plan(&mut self, request: &str, extra: &str, images: &[Vec<u8>]) -> Result<Result<Plan, String>, Failure> {
+    pub fn plan(
+        &mut self,
+        request: &str,
+        extra: &str,
+        images: &[Vec<u8>],
+    ) -> Result<Result<Plan, String>, Failure> {
         let world = World::load(&self.draft.root);
         let names: Vec<_> = self.cards(&(request.to_owned() + extra));
         let first = format!(
@@ -362,7 +479,8 @@ impl Planner<'_> {
         let (instructions, schema) = (instructions(), schema());
         let mut last = String::new();
         for _ in 0..4 {
-            let (answer, value) = self.ask(&input, &instructions, Effort::Medium, "plan", &schema)?;
+            let (answer, value) =
+                self.ask(&input, &instructions, Effort::Medium, "plan", &schema)?;
             if value.is_null() {
                 last = "the answer is not the JSON of the schema".into();
             } else {
@@ -372,11 +490,18 @@ impl Planner<'_> {
                     for (task, (stage, _)) in plan.tasks.iter_mut().zip(STAGES) {
                         task.stage = stage.into();
                         // Only rules are proved by a scenario.
-                        task.requirements = if stage == "play" { all.clone() } else { Vec::new() };
+                        task.requirements = if stage == "play" {
+                            all.clone()
+                        } else {
+                            Vec::new()
+                        };
                     }
                 }
                 if value["kind"] == "answer" && plan.tasks.is_empty() {
-                    return Ok(Ok(Plan { requirements: Vec::new(), ..plan }));
+                    return Ok(Ok(Plan {
+                        requirements: Vec::new(),
+                        ..plan
+                    }));
                 }
                 match self.verify(&plan, &value["design"]) {
                     Ok(()) => return Ok(Ok(plan)),
@@ -385,13 +510,19 @@ impl Planner<'_> {
             }
             (self.note)(json!({"refused": last, "plan": value}));
             input.extend(answer.items);
-            input.push(user(&format!("Forge refuses this plan. Send the whole corrected plan.\n{last}")));
+            input.push(user(&format!(
+                "Forge refuses this plan. Send the whole corrected plan.\n{last}"
+            )));
         }
         Ok(Err(last))
     }
 
     fn cards(&self, text: &str) -> Vec<&'static str> {
-        cards::choose(&text.to_lowercase()).into_iter().take(8).map(|card| card.name).collect()
+        cards::choose(&text.to_lowercase())
+            .into_iter()
+            .take(8)
+            .map(|card| card.name)
+            .collect()
     }
 
     /// Everything that code can check before the work.
@@ -401,10 +532,15 @@ impl Planner<'_> {
             return Err("work needs at least one requirement and one task".into());
         }
         if plan.whole() && plan.tasks.len() != STAGES.len() {
-            wrong.push(format!("a whole game has {} tasks in this order: {}", STAGES.len(), STAGES.map(|(name, _)| name).join(", ")));
+            wrong.push(format!(
+                "a whole game has {} tasks in this order: {}",
+                STAGES.len(),
+                STAGES.map(|(name, _)| name).join(", ")
+            ));
         }
         let world = World::load(&self.draft.root);
-        let mut known: BTreeSet<String> = world.own().map(|(_, module)| module.name.clone()).collect();
+        let mut known: BTreeSet<String> =
+            world.own().map(|(_, module)| module.name.clone()).collect();
         for (index, task) in plan.tasks.iter().enumerate() {
             if task.title.trim().is_empty() {
                 wrong.push(format!("task {index} has no title"));
@@ -416,19 +552,34 @@ impl Planner<'_> {
             }
             for name in &task.modules {
                 if !known.contains(name) && !task.new_modules.contains(name) {
-                    wrong.push(format!("task {index}: there is no module `{name}`, add it to new_modules"));
+                    wrong.push(format!(
+                        "task {index}: there is no module `{name}`, add it to new_modules"
+                    ));
                 }
             }
             known.extend(task.new_modules.iter().cloned());
             if task.scope().len() > 6 {
-                wrong.push(format!("task {index} changes {} modules, six at most: split it", task.scope().len()));
+                wrong.push(format!(
+                    "task {index} changes {} modules, six at most: split it",
+                    task.scope().len()
+                ));
             }
-            if let Some(bad) = task.requirements.iter().find(|n| **n >= plan.requirements.len()) {
-                wrong.push(format!("task {index}: requirement {bad} does not exist, they start at 0"));
+            if let Some(bad) = task
+                .requirements
+                .iter()
+                .find(|n| **n >= plan.requirements.len())
+            {
+                wrong.push(format!(
+                    "task {index}: requirement {bad} does not exist, they start at 0"
+                ));
             }
         }
         for (index, sentence) in plan.requirements.iter().enumerate() {
-            if !plan.tasks.iter().any(|task| task.requirements.contains(&index)) {
+            if !plan
+                .tasks
+                .iter()
+                .any(|task| task.requirements.contains(&index))
+            {
                 wrong.push(format!("no task covers requirement {index}: {sentence}"));
             }
         }
@@ -441,17 +592,45 @@ impl Planner<'_> {
     /// Play the game after these steps and say what to repair, with what is still
     /// weak in words for the user. None when the game is good. `early` judges the
     /// rules alone, before the place, the light and the interface are made.
-    pub fn direct(&mut self, request: &str, tasks: &[Task], early: bool) -> Result<Option<(Task, String)>, Failure> {
+    pub fn direct(
+        &mut self,
+        request: &str,
+        tasks: &[Task],
+        early: bool,
+    ) -> Result<Option<(Task, String)>, Failure> {
         let world = World::load(&self.draft.root);
         let design = &tasks[0].design;
-        let done: Vec<_> = tasks.iter().enumerate().map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 700))).collect();
+        let done: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 700)))
+            .collect();
         let mut message = user(&format!(
             "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n{}# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
-            situation(&self.draft.game, &world), done.join("\n"), if early { UNDRESSED } else { "" }, film::numbers(&world)
+            situation(&self.draft.game, &world),
+            done.join("\n"),
+            if early { UNDRESSED } else { "" },
+            film::numbers(&world)
         ));
-        let show = |start: film::Start, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, start, ticks, film::Size { pictures, width: film::SMALL }, self.stop);
+        let show = |start: film::Start, ticks: u64, pictures: usize| {
+            film::film(
+                self.sandbox,
+                &self.draft.root,
+                &world,
+                start,
+                ticks,
+                film::Size {
+                    pictures,
+                    width: film::SMALL,
+                },
+                self.stop,
+            )
+        };
         let idle = show(film::Start::default(), IDLE, film::FEW).map_err(broken)?;
-        message["content"].as_array_mut().unwrap().extend(idle.content());
+        message["content"]
+            .as_array_mut()
+            .unwrap()
+            .extend(idle.content());
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
@@ -475,7 +654,13 @@ impl Planner<'_> {
         let mut rounds = 0;
         let value = loop {
             let tools: &[Value] = if rounds < ROUNDS { &play } else { &[] };
-            let request = Request { instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("director", &schema)) };
+            let request = Request {
+                instructions,
+                input: &input,
+                tools,
+                effort: Effort::Medium,
+                schema: Some(("director", &schema)),
+            };
             let (answer, value) = self.send(&request)?;
             let calls = answer.calls();
             if calls.is_empty() {
@@ -496,17 +681,37 @@ impl Planner<'_> {
                     _ if rounds > ROUNDS => json!("no run is left: give your judgement"),
                     Err(why) => json!(why),
                     Ok(arguments) => {
-                        let runs: Vec<_> = arguments["runs"].as_array().into_iter().flatten().take(PLAYERS).collect();
+                        let runs: Vec<_> = arguments["runs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .take(PLAYERS)
+                            .collect();
                         let trace = crate::trace::current();
                         fn start(run: &Value) -> film::Start<'_> {
-                            film::Start { given: run["given"].as_str().unwrap_or(""), input: run["input"].as_str().unwrap_or("") }
+                            film::Start {
+                                given: run["given"].as_str().unwrap_or(""),
+                                input: run["input"].as_str().unwrap_or(""),
+                            }
                         }
                         let films: Vec<_> = std::thread::scope(|scope| {
-                            let threads: Vec<_> = runs.iter().map(|run| scope.spawn(|| {
-                                crate::trace::follow(trace.clone());
-                                show(start(run), run["ticks"].as_u64().unwrap_or(IDLE), film::SOME)
-                            })).collect();
-                            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+                            let threads: Vec<_> = runs
+                                .iter()
+                                .map(|run| {
+                                    scope.spawn(|| {
+                                        crate::trace::follow(trace.clone());
+                                        show(
+                                            start(run),
+                                            run["ticks"].as_u64().unwrap_or(IDLE),
+                                            film::SOME,
+                                        )
+                                    })
+                                })
+                                .collect();
+                            threads
+                                .into_iter()
+                                .map(|thread| thread.join().unwrap())
+                                .collect()
                         });
                         let mut content = Vec::new();
                         for (run, film) in runs.iter().zip(films) {
@@ -522,23 +727,52 @@ impl Planner<'_> {
                                 }
                             }
                             if run["busiest"] == true {
-                                let ticks = run["ticks"].as_u64().unwrap_or(IDLE).clamp(60, MEASURED);
-                                let head = film::head(film::Start { input: "", ..start(run) });
-                                let speed = run::speed(self.sandbox, &self.draft.root, Some(&head), start(run).input, ticks, self.stop);
-                                if let Some(failure) = speed.as_ref().err().and_then(|why| Failure::halt(why)) {
+                                let ticks =
+                                    run["ticks"].as_u64().unwrap_or(IDLE).clamp(60, MEASURED);
+                                let head = film::head(film::Start {
+                                    input: "",
+                                    ..start(run)
+                                });
+                                let speed = run::speed(
+                                    self.sandbox,
+                                    &self.draft.root,
+                                    Some(&head),
+                                    start(run).input,
+                                    ticks,
+                                    self.stop,
+                                );
+                                if let Some(failure) =
+                                    speed.as_ref().err().and_then(|why| Failure::halt(why))
+                                {
                                     return Err(failure);
                                 }
-                                let text = speed.map_or_else(|why| why, |(total, systems)| {
-                                    let heavy: Vec<_> = systems.iter().map(|(name, time)| format!("{name} {time:.0} us")).collect();
-                                    format!("the systems take {:.2} ms per tick, the heaviest: {}", total / 1000.0, heavy.join(", "))
-                                });
+                                let text = speed.map_or_else(
+                                    |why| why,
+                                    |(total, systems)| {
+                                        let heavy: Vec<_> = systems
+                                            .iter()
+                                            .map(|(name, time)| format!("{name} {time:.0} us"))
+                                            .collect();
+                                        format!(
+                                            "the systems take {:.2} ms per tick, the heaviest: {}",
+                                            total / 1000.0,
+                                            heavy.join(", ")
+                                        )
+                                    },
+                                );
                                 content.push(json!({"type": "input_text", "text": text}));
                             }
                         }
-                        if content.is_empty() { json!("send at least one run") } else { json!(content) }
+                        if content.is_empty() {
+                            json!("send at least one run")
+                        } else {
+                            json!(content)
+                        }
                     }
                 };
-                input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
+                input.push(
+                    json!({"type": "function_call_output", "call_id": call.id, "output": output}),
+                );
             }
         };
         (self.note)(json!({"director": value}));
@@ -546,14 +780,36 @@ impl Planner<'_> {
         if value["good"] == true || repairs.is_empty() {
             return Ok(None);
         }
-        let goal = format!("Someone played the game. Repair what they met, the worst first, and add nothing else:\n- {}\n", repairs.join("\n- "));
+        let goal = format!(
+            "Someone played the game. Repair what they met, the worst first, and add nothing else:\n- {}\n",
+            repairs.join("\n- ")
+        );
         // Words of the design are not names of modules.
-        let named: Vec<_> = strings(&value["modules"]).into_iter().filter(|name| edit::identifier(name)).take(6).collect();
-        let (mut modules, new_modules): (Vec<_>, Vec<_>) = named.into_iter().partition(|name| world.module(name).is_some());
+        let named: Vec<_> = strings(&value["modules"])
+            .into_iter()
+            .filter(|name| edit::identifier(name))
+            .take(6)
+            .collect();
+        let (mut modules, new_modules): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .partition(|name| world.module(name).is_some());
         if modules.is_empty() {
-            modules = world.own().map(|(_, module)| module.name.clone()).take(6).collect();
+            modules = world
+                .own()
+                .map(|(_, module)| module.name.clone())
+                .take(6)
+                .collect();
         }
-        let task = Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), stage: if early { EARLY } else { FINISH }.into(), ..Task::default() };
+        let task = Task {
+            title: text(&value["title"]),
+            goal,
+            modules,
+            new_modules,
+            cards: strings(&value["cards"]),
+            design: design.clone(),
+            stage: if early { EARLY } else { FINISH }.into(),
+            ..Task::default()
+        };
         Ok(Some((task, text(&value["note"]))))
     }
 
@@ -561,33 +817,84 @@ impl Planner<'_> {
     /// goes back once to who made it, with what to change.
     pub fn criticize(&mut self, request: &str, task: &Task) -> Result<Option<Task>, Failure> {
         let world = World::load(&self.draft.root);
-        let size = film::Size { pictures: film::FEW, width: film::LARGE };
-        let shot = film::film(self.sandbox, &self.draft.root, &world, film::Start { input: &task.played, ..film::Start::default() }, SHOWN, size, self.stop);
+        let size = film::Size {
+            pictures: film::FEW,
+            width: film::LARGE,
+        };
+        let shot = film::film(
+            self.sandbox,
+            &self.draft.root,
+            &world,
+            film::Start {
+                input: &task.played,
+                ..film::Start::default()
+            },
+            SHOWN,
+            size,
+            self.stop,
+        );
         let film = match shot {
             Ok(film) => film,
             // The gate already accepted the game: a picture less stops nothing.
             Err(why) => return Failure::halt(&why).map_or(Ok(None), Err),
         };
-        let parts: Vec<_> = task.design.lines().skip_while(|line| !line.starts_with("Look: ")).collect();
-        let mut message = user(&format!("# Request\n\n{request}\n\n# Intention\n\n{}\n\n# This step: {}\n\n{}\n\n# Pictures\n\n{}", parts.join("\n"), task.stage, task.goal, film.signs));
-        message["content"].as_array_mut().unwrap().extend(film.pictures.iter().map(|(_, png)| crate::worker::picture(png)));
+        let parts: Vec<_> = task
+            .design
+            .lines()
+            .skip_while(|line| !line.starts_with("Look: "))
+            .collect();
+        let mut message = user(&format!(
+            "# Request\n\n{request}\n\n# Intention\n\n{}\n\n# This step: {}\n\n{}\n\n# Pictures\n\n{}",
+            parts.join("\n"),
+            task.stage,
+            task.goal,
+            film.signs
+        ));
+        message["content"].as_array_mut().unwrap().extend(
+            film.pictures
+                .iter()
+                .map(|(_, png)| crate::worker::picture(png)),
+        );
         let string = json!({"type": "string"});
         let mut fields = json!({"title": string, "faults": {"type": "array", "items": string}});
         for mark in MARKS {
             fields[mark] = json!({"type": "number"});
         }
-        let (_, value) = self.ask(&[message], include_str!("prompt/critic.md"), Effort::Medium, "critic", &object(fields))?;
+        let (_, value) = self.ask(
+            &[message],
+            include_str!("prompt/critic.md"),
+            Effort::Medium,
+            "critic",
+            &object(fields),
+        )?;
         (self.note)(json!({"critic": value, "stage": task.stage}));
         let faults = strings(&value["faults"]);
-        let weak: Vec<_> = MARKS.iter().filter_map(|mark| Some((mark, value[mark].as_f64()?))).filter(|(_, mark)| *mark < PASS).map(|(name, mark)| format!("{name} {mark}/10")).collect();
+        let weak: Vec<_> = MARKS
+            .iter()
+            .filter_map(|mark| Some((mark, value[mark].as_f64()?)))
+            .filter(|(_, mark)| *mark < PASS)
+            .map(|(name, mark)| format!("{name} {mark}/10"))
+            .collect();
         if weak.is_empty() || faults.is_empty() {
             return Ok(None);
         }
         let goal = format!(
             "An art director who saw only the pictures sends this step back: {}. Redo what they name, boldly: a small correction is not seen.\n- {}\n",
-            weak.join(", "), faults.join("\n- ")
+            weak.join(", "),
+            faults.join("\n- ")
         );
-        let title = Some(text(&value["title"])).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| task.title.clone());
-        Ok(Some(Task { title, goal, again: true, new_modules: Vec::new(), modules: task.scope().into_iter().collect(), requirements: Vec::new(), decision: String::new(), ..task.clone() }))
+        let title = Some(text(&value["title"]))
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| task.title.clone());
+        Ok(Some(Task {
+            title,
+            goal,
+            again: true,
+            new_modules: Vec::new(),
+            modules: task.scope().into_iter().collect(),
+            requirements: Vec::new(),
+            decision: String::new(),
+            ..task.clone()
+        }))
     }
 }

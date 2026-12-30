@@ -35,7 +35,9 @@ impl Effort {
     }
 
     pub fn read(name: &str) -> Option<Self> {
-        [Self::Low, Self::Medium, Self::High].into_iter().find(|effort| effort.name() == name)
+        [Self::Low, Self::Medium, Self::High]
+            .into_iter()
+            .find(|effort| effort.name() == name)
     }
 }
 
@@ -49,7 +51,9 @@ pub struct Choice {
 
 /// The model to use when the user did not choose.
 pub fn preferred(models: &[String]) -> Option<&str> {
-    let known = [MODEL, SECOND].into_iter().find(|name| models.iter().any(|model| model == name));
+    let known = [MODEL, SECOND]
+        .into_iter()
+        .find(|name| models.iter().any(|model| model == name));
     known.or_else(|| models.first().map(String::as_str))
 }
 
@@ -96,21 +100,31 @@ pub struct Call {
 
 impl Answer {
     pub fn text(&self) -> String {
-        let parts = self.items.iter().filter(|item| item["type"] == "message").filter_map(|m| m["content"].as_array());
-        parts.flatten().filter_map(|part| part["text"].as_str()).collect()
+        let parts = self
+            .items
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .filter_map(|m| m["content"].as_array());
+        parts
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect()
     }
 
     pub fn calls(&self) -> Vec<Call> {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        (self.items.iter().filter(|item| item["type"] == "function_call"))
-            .map(|item| Call {
-                id: text(&item["call_id"]),
-                // Some models repeat the namespace in the name.
-                name: text(&item["name"]).trim_start_matches("game.").to_owned(),
-                arguments: serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                    .map_err(|e| format!("the arguments are not JSON: {e}")),
-            })
-            .collect()
+        (self
+            .items
+            .iter()
+            .filter(|item| item["type"] == "function_call"))
+        .map(|item| Call {
+            id: text(&item["call_id"]),
+            // Some models repeat the namespace in the name.
+            name: text(&item["name"]).trim_start_matches("game.").to_owned(),
+            arguments: serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
+                .map_err(|e| format!("the arguments are not JSON: {e}")),
+        })
+        .collect()
     }
 }
 
@@ -189,11 +203,18 @@ pub struct Quota {
 /// The service tells it with each answer, when it does.
 fn quotas(header: impl Fn(&str) -> Option<String>) -> Vec<Quota> {
     let read = |name: &str| {
-        let used = header(&format!("x-codex-{name}-used-percent"))?.parse().ok()?;
-        let minutes = header(&format!("x-codex-{name}-window-minutes"))?.parse().ok()?;
+        let used = header(&format!("x-codex-{name}-used-percent"))?
+            .parse()
+            .ok()?;
+        let minutes = header(&format!("x-codex-{name}-window-minutes"))?
+            .parse()
+            .ok()?;
         (minutes > 0).then_some(Quota { used, minutes })
     };
-    ["primary", "secondary"].into_iter().filter_map(read).collect()
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(read)
+        .collect()
 }
 
 /// What an answer shows before its end.
@@ -274,7 +295,13 @@ struct Marks {
 }
 
 /// One line of the trace for one try on the network.
-fn tried(what: &str, start: Instant, marks: &Marks, trouble: Option<&Trouble>, wait: Option<Duration>) {
+fn tried(
+    what: &str,
+    start: Instant,
+    marks: &Marks,
+    trouble: Option<&Trouble>,
+    wait: Option<Duration>,
+) {
     let why = trouble.map(|trouble| match trouble {
         Trouble::Retry(why) => format!("service: {why}"),
         Trouble::Broken(why) => format!("network: {why}"),
@@ -335,8 +362,17 @@ impl Client {
         out.models = loop {
             let start = Instant::now();
             let result = out.list();
-            let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
-            tried("models", start, &Marks::default(), result.as_ref().err(), wait);
+            let wait = result
+                .as_ref()
+                .err()
+                .and_then(|trouble| patience.next(trouble));
+            tried(
+                "models",
+                start,
+                &Marks::default(),
+                result.as_ref().err(),
+                wait,
+            );
             match (result, wait) {
                 (Ok(list), _) => break list,
                 (Err(_), Some(wait)) => out.rest(wait, stop)?,
@@ -361,22 +397,31 @@ impl Client {
     }
 
     fn patience(&self) -> Patience {
-        Patience { service: self.delays.clone().into_iter(), network: BLINKS.map(Duration::from_millis).to_vec().into_iter() }
+        Patience {
+            service: self.delays.clone().into_iter(),
+            network: BLINKS.map(Duration::from_millis).to_vec().into_iter(),
+        }
     }
 
     fn list(&self) -> Result<Vec<String>, Trouble> {
         let mut refused: Option<String> = None;
         loop {
             let access = self.auth.access(&self.source, refused.as_deref())?;
-            let mut request = self.http.get(format!("{}/models", access.api)).header("Authorization", format!("Bearer {}", access.token));
+            let mut request = self
+                .http
+                .get(format!("{}/models", access.api))
+                .header("Authorization", format!("Bearer {}", access.token));
             if let Some(account) = &access.account {
-                request = request.header("ChatGPT-Account-ID", account).query("client_version", CODEX);
+                request = request
+                    .header("ChatGPT-Account-ID", account)
+                    .query("client_version", CODEX);
             }
-            let mut answer = request
-                .call()
-                .map_err(|e| Trouble::Broken(e.to_string()))?;
+            let mut answer = request.call().map_err(|e| Trouble::Broken(e.to_string()))?;
             let status = answer.status().as_u16();
-            let text = answer.body_mut().read_to_string().map_err(|e| Trouble::Broken(e.to_string()))?;
+            let text = answer
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| Trouble::Broken(e.to_string()))?;
             match status {
                 200 => {
                     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -388,7 +433,12 @@ impl Client {
                         .collect());
                 }
                 401 if refused.is_none() => refused = Some(access.token),
-                _ => return Err(trouble(status, &serde_json::from_str(&text).unwrap_or(Value::Null))),
+                _ => {
+                    return Err(trouble(
+                        status,
+                        &serde_json::from_str(&text).unwrap_or(Value::Null),
+                    ));
+                }
             }
         }
     }
@@ -411,12 +461,16 @@ impl Client {
             body["prompt_cache_key"] = json!(self.session);
         }
         if !request.tools.is_empty() {
-            let tools: Vec<_> = request.tools.iter().map(|tool| {
-                let mut tool = tool.clone();
-                tool["type"] = json!("function");
-                tool["strict"] = json!(self.strict);
-                tool
-            }).collect();
+            let tools: Vec<_> = request
+                .tools
+                .iter()
+                .map(|tool| {
+                    let mut tool = tool.clone();
+                    tool["type"] = json!("function");
+                    tool["strict"] = json!(self.strict);
+                    tool
+                })
+                .collect();
             body["tools"] = json!([{
                 "type": "namespace", "name": "game", "description": "Read, change and play the game", "tools": tools,
             }]);
@@ -436,7 +490,13 @@ impl Client {
         body
     }
 
-    fn once(&self, body: &str, access: &Access, stop: &AtomicBool, marks: &mut Marks) -> Result<Answer, Trouble> {
+    fn once(
+        &self,
+        body: &str,
+        access: &Access,
+        stop: &AtomicBool,
+        marks: &mut Marks,
+    ) -> Result<Answer, Trouble> {
         let begin = Instant::now();
         let (send, receive) = channel::<Result<Value, Trouble>>();
         let mut request = self
@@ -464,12 +524,18 @@ impl Client {
                 return drop(send.send(Err(trouble(status, &body))));
             }
             let quotas = quotas(|name| Some(answer.headers().get(name)?.to_str().ok()?.to_owned()));
-            let quotas: Vec<_> = quotas.iter().map(|quota| json!([quota.used, quota.minutes])).collect();
+            let quotas: Vec<_> = quotas
+                .iter()
+                .map(|quota| json!([quota.used, quota.minutes]))
+                .collect();
             let _ = send.send(Ok(json!({"type": "headers", "quotas": quotas})));
             for line in std::io::BufReader::new(answer.into_body().into_reader()).lines() {
                 let event = match line {
                     Err(e) => broken(e.to_string()),
-                    Ok(line) => match line.strip_prefix("data:").map(|data| serde_json::from_str(data.trim())) {
+                    Ok(line) => match line
+                        .strip_prefix("data:")
+                        .map(|data| serde_json::from_str(data.trim()))
+                    {
                         Some(Ok(event)) => Ok(event),
                         _ => continue,
                     },
@@ -497,8 +563,17 @@ impl Client {
             let kind = event["type"].as_str().unwrap_or_default();
             if kind == "headers" {
                 marks.headers = Some(begin.elapsed().as_secs_f64());
-                let quotas: Vec<_> = event["quotas"].as_array().into_iter().flatten()
-                    .filter_map(|quota| Some(Quota { used: quota[0].as_f64()? as f32, minutes: quota[1].as_u64()? })).collect();
+                let quotas: Vec<_> = event["quotas"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|quota| {
+                        Some(Quota {
+                            used: quota[0].as_f64()? as f32,
+                            minutes: quota[1].as_u64()?,
+                        })
+                    })
+                    .collect();
                 if !quotas.is_empty() {
                     trace::note(json!({"quota": event["quotas"]}));
                     (self.ear)(Live::Quota(quotas));
@@ -516,9 +591,13 @@ impl Client {
                     let usage = &response["usage"];
                     out.usage = Usage {
                         input: usage["input_tokens"].as_u64().unwrap_or(0),
-                        cached: usage["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
+                        cached: usage["input_tokens_details"]["cached_tokens"]
+                            .as_u64()
+                            .unwrap_or(0),
                         output: usage["output_tokens"].as_u64().unwrap_or(0),
-                        reasoning: usage["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
+                        reasoning: usage["output_tokens_details"]["reasoning_tokens"]
+                            .as_u64()
+                            .unwrap_or(0),
                     };
                     (self.ear)(Live::Cost(out.usage));
                     return Ok(out);
@@ -527,9 +606,13 @@ impl Client {
                 "response.failed" => return Err(trouble(0, &event["response"])),
                 "error" => return Err(trouble(0, &event)),
                 "response.reasoning_summary_part.added" => (self.ear)(Live::Thought("\n\n".into())),
-                "response.reasoning_summary_text.delta" => (self.ear)(Live::Thought(event["delta"].as_str().unwrap_or_default().into())),
+                "response.reasoning_summary_text.delta" => (self.ear)(Live::Thought(
+                    event["delta"].as_str().unwrap_or_default().into(),
+                )),
                 _ if kind.ends_with(".delta") => {
-                    (self.ear)(Live::Text(event["delta"].as_str().unwrap_or_default().into()));
+                    (self.ear)(Live::Text(
+                        event["delta"].as_str().unwrap_or_default().into(),
+                    ));
                     length += event["delta"].as_str().map_or(0, str::len);
                     if length > ANSWER * 3 {
                         return Err(Trouble::Stop(Failure::TooLong));
@@ -544,13 +627,22 @@ impl Client {
 /// Sort a failure by its code, then by its status. Status 0 is inside a stream.
 fn trouble(status: u16, body: &Value) -> Trouble {
     // An event `error` carries its fields itself.
-    let error = if body["error"].is_object() { &body["error"] } else { body };
+    let error = if body["error"].is_object() {
+        &body["error"]
+    } else {
+        body
+    };
     let code = error["code"].as_str().unwrap_or_default();
-    let message = [&error["message"], &body["detail"]].into_iter().find_map(Value::as_str).unwrap_or("without a reason");
+    let message = [&error["message"], &body["detail"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("without a reason");
     match code {
         "subscription_sharing_usage_limit_exceeded" => return Trouble::Stop(Failure::PlanLimit),
         "subscription_sharing_user_not_eligible" => return Trouble::Stop(Failure::NotEligible),
-        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" | "server_error"
+        "subscription_sharing_usage_unavailable"
+        | "subscription_sharing_user_unavailable"
+        | "server_error"
         | "rate_limit_exceeded" => return Trouble::Retry(message.into()),
         "subscription_sharing_invalid_user" => return Trouble::Token,
         "subscription_sharing_unsupported_capability" => {
@@ -564,11 +656,17 @@ fn trouble(status: u16, body: &Value) -> Trouble {
     }
     match status {
         // Some accounts must be verified before they read summaries.
-        400 if error["param"] == "reasoning.summary" || message.contains("reasoning summar") => Trouble::Unsupported("reasoning.summary".into()),
-        400 if message.contains("prompt_cache_key") => Trouble::Unsupported("prompt_cache_key".into()),
+        400 if error["param"] == "reasoning.summary" || message.contains("reasoning summar") => {
+            Trouble::Unsupported("reasoning.summary".into())
+        }
+        400 if message.contains("prompt_cache_key") => {
+            Trouble::Unsupported("prompt_cache_key".into())
+        }
         401 => Trouble::Token,
         429 | 500.. => Trouble::Retry(format!("{status} {message}")),
-        _ => Trouble::Stop(Failure::Other(format!("OpenAI refused the request: {message} ({status} {code})"))),
+        _ => Trouble::Stop(Failure::Other(format!(
+            "OpenAI refused the request: {message} ({status} {code})"
+        ))),
     }
 }
 
@@ -610,12 +708,20 @@ impl Client {
     }
 
     /// Send until an answer comes or no try is left.
-    fn send(&mut self, what: &str, body: &dyn Fn(&Self) -> Value, stop: &AtomicBool) -> Result<Answer, Failure> {
+    fn send(
+        &mut self,
+        what: &str,
+        body: &dyn Fn(&Self) -> Value,
+        stop: &AtomicBool,
+    ) -> Result<Answer, Failure> {
         let mut refused: Option<String> = None;
         let mut patience = self.patience();
         loop {
             let (start, mut marks) = (Instant::now(), Marks::default());
-            let access = self.auth.access(&self.source, refused.as_deref()).map_err(Trouble::from);
+            let access = self
+                .auth
+                .access(&self.source, refused.as_deref())
+                .map_err(Trouble::from);
             let result = access.and_then(|access| {
                 marks.token = Some(start.elapsed().as_secs_f64());
                 let result = self.once(&body(self).to_string(), &access, stop, &mut marks);
@@ -628,7 +734,10 @@ impl Client {
                 }
                 result
             });
-            let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
+            let wait = result
+                .as_ref()
+                .err()
+                .and_then(|trouble| patience.next(trouble));
             tried(what, start, &marks, result.as_ref().err(), wait);
             match result {
                 Ok(answer) => return Ok(answer),
@@ -641,14 +750,20 @@ impl Client {
                         self.summary = false;
                     } else if self.effort && what.contains("reasoning") {
                         self.effort = false;
-                    } else if self.strict && (what.contains("strict") || what.contains("tools") || what.contains("text")) {
+                    } else if self.strict
+                        && (what.contains("strict")
+                            || what.contains("tools")
+                            || what.contains("text"))
+                    {
                         self.strict = false;
                     } else {
                         return Err(Trouble::Unsupported(what).failure());
                     }
                 }
                 Err(trouble) => {
-                    let Some(wait) = wait else { return Err(trouble.failure()) };
+                    let Some(wait) = wait else {
+                        return Err(trouble.failure());
+                    };
                     self.rest(wait, stop)?;
                 }
             }
@@ -663,9 +778,16 @@ impl Model for Client {
 
     fn draw(&mut self, sentence: &str, stop: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
         let answer = self.send("picture", &|client| client.picture(sentence), stop)?;
-        let data = answer.items.iter().find(|item| item["type"] == "image_generation_call").and_then(|item| item["result"].as_str());
+        let data = answer
+            .items
+            .iter()
+            .find(|item| item["type"] == "image_generation_call")
+            .and_then(|item| item["result"].as_str());
         let png = data.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
-        Ok((png.ok_or_else(|| Failure::Other("the service gave no picture".into()))?, answer.usage))
+        Ok((
+            png.ok_or_else(|| Failure::Other("the service gave no picture".into()))?,
+            answer.usage,
+        ))
     }
 
     fn name(&self) -> String {
@@ -678,9 +800,15 @@ impl Model for Client {
 
     fn choose(&mut self, choice: &Choice) -> Result<(), Failure> {
         let model = match &choice.model {
-            Some(name) if !self.models.contains(name) => return Err(Failure::Other(format!("this account does not have {name}: choose another model"))),
+            Some(name) if !self.models.contains(name) => {
+                return Err(Failure::Other(format!(
+                    "this account does not have {name}: choose another model"
+                )));
+            }
             Some(name) => name.clone(),
-            None => preferred(&self.models).ok_or_else(|| Failure::Other("this account has no model".into()))?.into(),
+            None => preferred(&self.models)
+                .ok_or_else(|| Failure::Other("this account has no model".into()))?
+                .into(),
         };
         if model != self.model {
             // What one model refuses, another can accept.
@@ -694,6 +822,12 @@ impl Model for Client {
     /// The choice of the user is about writing code. The design and the judgement
     /// of a game are short and decide of everything: they keep at least what they ask.
     fn effort(&self, asked: Effort) -> Effort {
-        self.chosen.map_or(asked, |chosen| if asked == Effort::Low { chosen } else { chosen.max(asked) })
+        self.chosen.map_or(asked, |chosen| {
+            if asked == Effort::Low {
+                chosen
+            } else {
+                chosen.max(asked)
+            }
+        })
     }
 }

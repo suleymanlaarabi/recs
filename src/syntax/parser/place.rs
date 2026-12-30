@@ -82,7 +82,10 @@ impl<T: TokenStream> Parser<'_, T> {
             (None, 0)
         } else {
             let same = |known: &[Name]| {
-                known.iter().map(|n| n.symbol).eq(path.iter().map(|n| n.symbol))
+                known
+                    .iter()
+                    .map(|n| n.symbol)
+                    .eq(path.iter().map(|n| n.symbol))
             };
             let index = match self.places.paths.iter().position(|(known, _)| same(known)) {
                 Some(index) => index,
@@ -134,10 +137,18 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn global_type(&self, global: Name) -> Option<TypeRef> {
-        self.ast.declarations.iter().find_map(|node| match node.kind {
-            Decl::Global { mutable: true, name, ty, .. } if name.symbol == global.symbol => ty,
-            _ => None,
-        })
+        self.ast
+            .declarations
+            .iter()
+            .find_map(|node| match node.kind {
+                Decl::Global {
+                    mutable: true,
+                    name,
+                    ty,
+                    ..
+                } if name.symbol == global.symbol => ty,
+                _ => None,
+            })
     }
 
     /// Declare what the places of the program need, once all of them are read.
@@ -197,7 +208,10 @@ impl<T: TokenStream> Parser<'_, T> {
         let number = self.known_name("u32", span);
         let index = self.known_name("index", span);
         let fields = self.ast.fields.store([field(index, plain(number))]);
-        let kind = Decl::Struct { name: ty.name, fields };
+        let kind = Decl::Struct {
+            name: ty.name,
+            fields,
+        };
         self.hide(span, kind);
         let [place, value] = [self.hidden(span), self.hidden(span)];
         for write in [false, true] {
@@ -235,7 +249,12 @@ impl<T: TokenStream> Parser<'_, T> {
             let stop = self.node(span, Expr::Index { base, index: past });
             statements.push(if write {
                 let name = self.fresh(span);
-                Stmt::Bind { mutable: false, name, ty: None, value: stop }
+                Stmt::Bind {
+                    mutable: false,
+                    name,
+                    ty: None,
+                    value: stop,
+                }
             } else {
                 Stmt::Return(Some(stop))
             });

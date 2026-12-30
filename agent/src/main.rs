@@ -39,7 +39,9 @@ fn main() -> ExitCode {
         ["new", game] => forge::game::create(Path::new(game), &title(game)),
         ["chat", game] => chat(Path::new(game)),
         ["do", game, request] => once(Path::new(game), request, false),
-        ["do", game, request, "--json"] | ["do", game, "--json", request] => once(Path::new(game), request, true),
+        ["do", game, request, "--json"] | ["do", game, "--json", request] => {
+            once(Path::new(game), request, true)
+        }
         ["trace", game] => show_trace(Path::new(game), "1"),
         ["trace", game, "--json"] => costs(Path::new(game)),
         ["trace", game, number] => show_trace(Path::new(game), number),
@@ -63,12 +65,18 @@ fn main() -> ExitCode {
 }
 
 fn title(game: &str) -> String {
-    Path::new(game).file_name().unwrap_or_default().to_string_lossy().into_owned()
+    Path::new(game)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn login() -> Result<(), String> {
     let show = |url: &str| {
-        println!("Sign in with ChatGPT in your browser. If it does not open, use this address:\n{url}");
+        println!(
+            "Sign in with ChatGPT in your browser. If it does not open, use this address:\n{url}"
+        );
         open_browser(url);
     };
     let stop = AtomicBool::new(false);
@@ -83,9 +91,22 @@ fn accounts() -> Result<(), String> {
         return Err("no account yet: sign in with `forge login`, or sign in to Codex".into());
     }
     for account in all {
-        let mark = if now.as_ref() == Some(&account.source) { "*" } else { " " };
-        let state = if account.expired { ", expired: use Codex once" } else { "" };
-        println!("{mark} {}  {} {}{state}", account.origin(), account.name(), account.plan.unwrap_or_default());
+        let mark = if now.as_ref() == Some(&account.source) {
+            "*"
+        } else {
+            " "
+        };
+        let state = if account.expired {
+            ", expired: use Codex once"
+        } else {
+            ""
+        };
+        println!(
+            "{mark} {}  {} {}{state}",
+            account.origin(),
+            account.name(),
+            account.plan.unwrap_or_default()
+        );
     }
     Ok(())
 }
@@ -93,21 +114,29 @@ fn accounts() -> Result<(), String> {
 /// By its origin or its address.
 fn account(name: &str) -> Result<(), String> {
     let all = auth().accounts();
-    let found = all.iter().find(|account| account.origin().eq_ignore_ascii_case(name) || account.email.as_deref() == Some(name));
-    let found = found.ok_or_else(|| format!("no account is named {name}. `forge account` lists them"))?;
+    let found = all.iter().find(|account| {
+        account.origin().eq_ignore_ascii_case(name) || account.email.as_deref() == Some(name)
+    });
+    let found =
+        found.ok_or_else(|| format!("no account is named {name}. `forge account` lists them"))?;
     auth().choose(&found.source).map_err(|e| e.to_string())?;
     accounts()
 }
 
 fn welcome() -> Result<(), String> {
-    let client = Client::connect(auth(), &AtomicBool::new(false), std::sync::Arc::new(|_| {})).map_err(|e| e.to_string())?;
+    let client = Client::connect(auth(), &AtomicBool::new(false), std::sync::Arc::new(|_| {}))
+        .map_err(|e| e.to_string())?;
     println!("Signed in. Forge works with {}.", client.name());
     Ok(())
 }
 
 fn draw(sentence: &str, file: &Path) -> Result<(), String> {
     let stop = AtomicBool::new(false);
-    let hear = std::sync::Arc::new(|live| if let Live::Quota(quotas) = live { println!("{quotas:?}") });
+    let hear = std::sync::Arc::new(|live| {
+        if let Live::Quota(quotas) = live {
+            println!("{quotas:?}")
+        }
+    });
     let mut client = Client::connect(auth(), &stop, hear).map_err(|e| e.to_string())?;
     let (png, usage) = client.draw(sentence, &stop).map_err(|e| e.to_string())?;
     println!("{usage:?}");
@@ -117,7 +146,9 @@ fn draw(sentence: &str, file: &Path) -> Result<(), String> {
 fn logout() -> Result<(), String> {
     match auth().logout().map_err(|e| e.to_string())? {
         true => println!("Signed out."),
-        false => println!("Signed out here, but OpenAI did not confirm. You can disconnect RECS Forge in the settings of ChatGPT."),
+        false => println!(
+            "Signed out here, but OpenAI did not confirm. You can disconnect RECS Forge in the settings of ChatGPT."
+        ),
     }
     Ok(())
 }
@@ -140,8 +171,15 @@ fn once(game: &Path, request: &str, machine: bool) -> Result<(), String> {
 /// The Nth recorded request from the end.
 fn recorded(game: &Path, number: &str) -> Result<PathBuf, String> {
     let runs = trace::runs(game);
-    let back = number.parse::<usize>().ok().filter(|n| *n > 0).ok_or(USAGE)?;
-    runs.len().checked_sub(back).map(|at| runs[at].clone()).ok_or_else(|| format!("{} has {} recorded requests", game.display(), runs.len()))
+    let back = number
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(USAGE)?;
+    runs.len()
+        .checked_sub(back)
+        .map(|at| runs[at].clone())
+        .ok_or_else(|| format!("{} has {} recorded requests", game.display(), runs.len()))
 }
 
 fn show_trace(game: &Path, number: &str) -> Result<(), String> {
@@ -155,7 +193,9 @@ fn costs(game: &Path) -> Result<(), String> {
     for run in trace::runs(game) {
         let lines = trace::lines(&run);
         let mut line = trace::cost(&lines).json();
-        line["request"] = lines.first().map_or(json!(null), |line| line["run"].clone());
+        line["request"] = lines
+            .first()
+            .map_or(json!(null), |line| line["run"].clone());
         line["trace"] = json!(run);
         println!("{line}");
     }
@@ -174,7 +214,13 @@ fn bench(args: &[&str]) -> Result<(), String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match *arg {
-            "--runs" => runs = args.next().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0).ok_or(USAGE)?,
+            "--runs" => {
+                runs = args
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or(USAGE)?
+            }
             "--against" => {
                 let text = std::fs::read(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?;
                 before = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
@@ -184,24 +230,50 @@ fn bench(args: &[&str]) -> Result<(), String> {
         }
     }
     let mut cases = forge::bench::cases(Path::new("agent/bench"))?;
-    if let Some(name) = names.iter().find(|name| !cases.iter().any(|case| case.name == **name)) {
-        return Err(format!("there is no case `{name}`: {}", cases.iter().map(|case| &*case.name).collect::<Vec<_>>().join(", ")));
+    if let Some(name) = names
+        .iter()
+        .find(|name| !cases.iter().any(|case| case.name == **name))
+    {
+        return Err(format!(
+            "there is no case `{name}`: {}",
+            cases
+                .iter()
+                .map(|case| &*case.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     cases.retain(|case| names.is_empty() || names.contains(&&*case.name));
-    let at = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_secs());
-    let folder = std::path::absolute(format!("target/forge-bench/{at}")).map_err(|e| e.to_string())?;
+    let at = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |now| now.as_secs());
+    let folder =
+        std::path::absolute(format!("target/forge-bench/{at}")).map_err(|e| e.to_string())?;
     let file = folder.join("results.json");
     let mut results = Vec::new();
     for case in &cases {
         for run in 1..=runs {
             eprintln!("{} {run}/{runs}", case.name);
-            results.push(forge::bench::measure(case, &folder.join(format!("{}-{run}", case.name)), connect())?);
+            results.push(forge::bench::measure(
+                case,
+                &folder.join(format!("{}-{run}", case.name)),
+                connect(),
+            )?);
             // A stopped bench keeps what it measured.
-            forge::draft::write(&file, format!("{:#}\n", json!(results)).as_bytes()).map_err(|e| e.to_string())?;
+            forge::draft::write(&file, format!("{:#}\n", json!(results)).as_bytes())
+                .map_err(|e| e.to_string())?;
         }
     }
-    println!("{}{}", forge::bench::table(&results, &before), file.display());
-    if results.iter().all(|row| row["ok"] == true) { Ok(()) } else { Err(String::new()) }
+    println!(
+        "{}{}",
+        forge::bench::table(&results, &before),
+        file.display()
+    );
+    if results.iter().all(|row| row["ok"] == true) {
+        Ok(())
+    } else {
+        Err(String::new())
+    }
 }
 
 fn print_event(event: &Event) {
@@ -225,16 +297,28 @@ fn print_event(event: &Event) {
         Event::Task { index, attempt } => println!("· task {}, attempt {attempt}", index + 1),
         Event::Tool { name, subject } => println!("  {name} {subject}"),
         Event::Live(Live::Quota(_)) => {}
-        Event::Live(Live::Wait(delay)) => println!("· OpenAI does not answer, next try in {} s", delay.as_secs()),
+        Event::Live(Live::Wait(delay)) => println!(
+            "· OpenAI does not answer, next try in {} s",
+            delay.as_secs()
+        ),
         Event::Live(_) | Event::Sight(_) | Event::Context(_) => {}
-        Event::Usage(usage) => println!("· {} tokens in, {} of them cached, {} out", usage.input, usage.cached, usage.output),
-        Event::Accepted { summary, warnings, .. } => {
+        Event::Usage(usage) => println!(
+            "· {} tokens in, {} of them cached, {} out",
+            usage.input, usage.cached, usage.output
+        ),
+        Event::Accepted {
+            summary, warnings, ..
+        } => {
             println!("✓ {summary}");
             for warning in warnings {
                 println!("  warning: {warning}");
             }
         }
-        Event::Failed { works, fails, proposals } => {
+        Event::Failed {
+            works,
+            fails,
+            proposals,
+        } => {
             println!("✗ This does not work yet: {}", fails.join("; "));
             if !works.is_empty() {
                 println!("  This works: {}", works.join("; "));
@@ -245,7 +329,9 @@ fn print_event(event: &Event) {
         }
         Event::Paused(Failure::Cancelled) => println!("Stopped. /resume continues."),
         Event::Paused(failure) => println!("Paused: {failure}. /resume continues."),
-        Event::Interrupted(request) => println!("Unfinished work: {request}\n/resume continues, /discard forgets it."),
+        Event::Interrupted(request) => {
+            println!("Unfinished work: {request}\n/resume continues, /discard forgets it.")
+        }
         Event::Look { sentence, .. } => println!("Is this true in the picture? {sentence} (y/n)"),
         Event::Moved(what) => println!("The game is now at: {what}"),
         Event::Error(why) => println!("{why}"),
@@ -270,9 +356,17 @@ fn chat(game: &Path) -> Result<(), String> {
                 let answers = list.iter().map(|_| read("?").unwrap_or_default()).collect();
                 session.send(Command::Answers(answers));
             }
-            Event::Plan { plan, waiting: true } => {
-                let Some(line) = read("Start? Enter, or the numbers to leave out:") else { return Ok(()) };
-                let out: Vec<usize> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+            Event::Plan {
+                plan,
+                waiting: true,
+            } => {
+                let Some(line) = read("Start? Enter, or the numbers to leave out:") else {
+                    return Ok(());
+                };
+                let out: Vec<usize> = line
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
                 let mut plan = plan;
                 let mut number = 0;
                 plan.tasks.retain(|_| {
@@ -285,7 +379,9 @@ fn chat(game: &Path) -> Result<(), String> {
                 let file = std::env::temp_dir().join("forge-look.png");
                 let _ = std::fs::write(&file, image);
                 println!("{}", file.display());
-                session.send(Command::Decide(read("y/n:").is_some_and(|line| line.starts_with(['y', 'o']))));
+                session.send(Command::Decide(
+                    read("y/n:").is_some_and(|line| line.starts_with(['y', 'o'])),
+                ));
             }
             Event::Idle => loop {
                 let Some(line) = read(">") else { return Ok(()) };

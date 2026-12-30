@@ -402,7 +402,10 @@ system Show in Startup {
     for output in run_llvm(text, &["--ticks", "0"]) {
         let text = String::from_utf8(success(output)).unwrap();
         let lines: Vec<_> = text.lines().collect();
-        assert!(lines[0].starts_with("Blue ") && lines[0] == lines[1], "{text}");
+        assert!(
+            lines[0].starts_with("Blue ") && lines[0] == lines[1],
+            "{text}"
+        );
     }
 }
 
@@ -718,10 +721,10 @@ mod meshes;
 mod optimizations;
 
 mod commands;
-mod relations;
 mod frictions;
 mod libraries;
 mod machines;
+mod relations;
 mod search;
 mod watches;
 

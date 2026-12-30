@@ -196,7 +196,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 if let Some(guard) = guard {
                     // `for (...) where cond` leaves the row when it is false.
                     let span = self.ast.expression(guard).span;
-                    let not = self.node(span, Expr::Unary { op: Unary::Not, arg: guard });
+                    let not = self.node(
+                        span,
+                        Expr::Unary {
+                            op: Unary::Not,
+                            arg: guard,
+                        },
+                    );
                     let leave = self.bind_block(span, vec![Stmt::Return(None)]);
                     let test = Stmt::If {
                         condition: Condition::Value(not),
@@ -569,7 +575,8 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => {
                 let event = self.name()?;
-                let (binding, filters) = if self.at(Kind::LParen) && self.next.kind == Kind::RParen {
+                let (binding, filters) = if self.at(Kind::LParen) && self.next.kind == Kind::RParen
+                {
                     self.bump();
                     self.bump();
                     (self.fresh(event.span), List::default())

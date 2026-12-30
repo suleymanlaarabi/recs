@@ -281,11 +281,12 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             // Editors complete the name of a part before its block.
             let unfinished = self.partial && matches!(self.next.kind, Kind::Name | Kind::RBrace);
-            let property = !unfinished && match self.next.kind {
-                Kind::Colon => self.ahead(2) != Kind::Name || !self.child_base(),
-                Kind::Name | Kind::RBrace => true,
-                _ => false,
-            };
+            let property = !unfinished
+                && match self.next.kind {
+                    Kind::Colon => self.ahead(2) != Kind::Name || !self.child_base(),
+                    Kind::Name | Kind::RBrace => true,
+                    _ => false,
+                };
             if property {
                 self.diagnostics.push(
                     Diagnostic::new(
@@ -352,7 +353,10 @@ impl<T: TokenStream> Parser<'_, T> {
         self.require(Kind::RParen, "expected ) after the mesh arguments")?;
         const HELP: &str = "write .size, .min or .max after the mesh arguments";
         self.require(Kind::Dot, HELP)?;
-        if !["min", "max", "size"].into_iter().any(|word| self.word(word)) {
+        if !["min", "max", "size"]
+            .into_iter()
+            .any(|word| self.word(word))
+        {
             return self.expected(HELP);
         }
         let field = self.name()?;
@@ -370,7 +374,8 @@ impl<T: TokenStream> Parser<'_, T> {
         let key = (
             extent.mesh.symbol,
             extent.field.symbol,
-            args.map(|arg| (arg.name.unwrap().symbol, arg.value)).collect(),
+            args.map(|arg| (arg.name.unwrap().symbol, arg.value))
+                .collect(),
         );
         let next = self.ast.extents.len() as u32;
         let index = *self.scenes.extents.entry(key).or_insert(next);
@@ -608,8 +613,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.bump();
             }
             self.scenes.bindable = !reactive
-                && (self.at(Kind::LBrace)
-                    || self.at(Kind::Name) && self.next.kind == Kind::LBrace);
+                && (self.at(Kind::LBrace) || self.at(Kind::Name) && self.next.kind == Kind::LBrace);
             let value = self.expr();
             self.scenes.bindable = false;
             let value = value?;

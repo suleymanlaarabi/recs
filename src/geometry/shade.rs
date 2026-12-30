@@ -56,7 +56,12 @@ impl Shade {
         }
         let at = self.nodes.len();
         let count = to - from;
-        self.nodes.push(Node { low, high, first: from as u32, count: count as u32 });
+        self.nodes.push(Node {
+            low,
+            high,
+            first: from as u32,
+            count: count as u32,
+        });
         if count <= LEAF {
             return;
         }
@@ -118,7 +123,11 @@ impl Shade {
 
     /// The share of light that reaches a point, from zero to one.
     pub fn light(&self, point: V3, normal: V3) -> f64 {
-        let side = if normal[0].abs() < 0.6 { [1., 0., 0.] } else { [0., 1., 0.] };
+        let side = if normal[0].abs() < 0.6 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
         let x = unit(cross(side, normal));
         let y = cross(normal, x);
         let from = std::array::from_fn(|i| point[i] + normal[i] * self.start);
@@ -137,9 +146,17 @@ impl Shade {
 pub(super) fn darken(color: [u8; 3], light: f64) -> [u8; 3] {
     color.map(|v| {
         let c = f64::from(v) / 255.;
-        let linear = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let linear = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
         let v = linear * light;
-        let c = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+        let c = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        };
         (c * 255.).round() as u8
     })
 }

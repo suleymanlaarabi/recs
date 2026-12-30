@@ -4,7 +4,10 @@ use super::*;
 
 /// The oracle has no buffer: the levels check each other.
 fn runs(text: &str, ticks: u64, expected: &str) {
-    for output in run_llvm(text, &["--ticks", &ticks.to_string(), "--tick-period", "10ms"]) {
+    for output in run_llvm(
+        text,
+        &["--ticks", &ticks.to_string(), "--tick-period", "10ms"],
+    ) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
     }
 }
@@ -78,7 +81,10 @@ system Change {
 }
 "#
     );
-    let text = text.replace("Waiting(k) | Eating(k) => { println(\"x\"); }", "Waiting(k) => { println(k.ticket); } Eating => {}");
+    let text = text.replace(
+        "Waiting(k) | Eating(k) => { println(\"x\"); }",
+        "Waiting(k) => { println(k.ticket); } Eating => {}",
+    );
     agrees(&text, 1, "true 51\n21 true 2\n22\n21\ntrue true\n");
 }
 
@@ -174,11 +180,31 @@ system Look after Run {
 #[test]
 fn machines_refuse_what_they_cannot_keep() {
     let show = |body: &str| format!("{TRIP}a {{ Trip }}\nsystem S {{ {body} }}");
-    refused(&show("transition a -> Trip.Gone;"), "E308", "unknown variant");
-    refused(&show("transition a -> Desk.Home;"), "E303", "machine Trip {");
-    refused(&show("transition a -> Trip.Waiting {desk};"), "E313", "missing");
-    refused(&show("transition a -> Trip.Home {desk};"), "E313", "no field");
-    refused(&show("if let t = a[Trip] { println(t.ticket); }"), "E308", "unknown field");
+    refused(
+        &show("transition a -> Trip.Gone;"),
+        "E308",
+        "unknown variant",
+    );
+    refused(
+        &show("transition a -> Desk.Home;"),
+        "E303",
+        "machine Trip {",
+    );
+    refused(
+        &show("transition a -> Trip.Waiting {desk};"),
+        "E313",
+        "missing",
+    );
+    refused(
+        &show("transition a -> Trip.Home {desk};"),
+        "E313",
+        "no field",
+    );
+    refused(
+        &show("if let t = a[Trip] { println(t.ticket); }"),
+        "E308",
+        "unknown field",
+    );
     refused(&show("println(a[Trip.Waiting].ticket);"), "E306", "if let");
     refused(
         &show("if let t = a[Trip] { match t { Home => {} Waiting(w) => {} } }"),

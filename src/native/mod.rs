@@ -14,10 +14,10 @@ mod persist;
 mod pose;
 pub use persist::persistence_schema;
 mod publication;
-mod surfaces;
 mod relations;
 mod rows;
 mod support;
+mod surfaces;
 mod verify;
 mod world;
 
@@ -27,8 +27,8 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Target, Unit, WebRuntime,
-    publish_explained_unit, publish_unit,
+    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Target, Unit,
+    WebRuntime, publish_explained_unit, publish_unit,
 };
 
 use crate::{
@@ -94,8 +94,16 @@ pub fn compile_with_diagnostics(
         if target == Target::Web {
             check_web(verified.module(), artifact)?;
         }
-        codegen::emit(source, verified, target, limit, artifact, optimization, diagnostics)
-            .map_err(CompileError::Defect)
+        codegen::emit(
+            source,
+            verified,
+            target,
+            limit,
+            artifact,
+            optimization,
+            diagnostics,
+        )
+        .map_err(CompileError::Defect)
     })?;
     Ok(unit.with_warnings(warnings))
 }
@@ -104,7 +112,9 @@ pub fn compile_with_diagnostics(
 fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), CompileError> {
     use crate::ir::Engine;
     let graphics = module.engine_graphics;
-    let ui = module.engine.is_some_and(|engine| engine.host_work[Engine::UI].is_some());
+    let ui = module
+        .engine
+        .is_some_and(|engine| engine.host_work[Engine::UI].is_some());
     // Each effect is accepted once its web version has been checked.
     let effects = module.engine_effects & !Engine::VISIBLE;
     let missing = [
@@ -122,7 +132,11 @@ fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), Compile
     match missing.iter().find(|(used, _)| *used) {
         Some((_, service)) => Err(CompileError::Unsupported(vec![Diagnostic::new(
             "N029",
-            crate::source::Span { file: crate::source::FileId(0), start: 0, end: 0 },
+            crate::source::Span {
+                file: crate::source::FileId(0),
+                start: 0,
+                end: 0,
+            },
             format!("the web target does not support {service} yet"),
         )])),
         None => Ok(()),

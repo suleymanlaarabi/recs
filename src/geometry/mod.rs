@@ -609,9 +609,7 @@ impl Soup {
             (c.point, c.graded, color, c.material, side(c.normal))
         };
         for (corner, _) in self.corners.iter().zip(&live).filter(|(_, l)| **l) {
-            let sum = sums
-                .entry(group(corner))
-                .or_insert(([0.; 3], [0.; 3], 0.));
+            let sum = sums.entry(group(corner)).or_insert(([0.; 3], [0.; 3], 0.));
             sum.0 = add(sum.0, corner.normal);
             sum.1 = add(sum.1, corner.color.unwrap_or_default().map(f64::from));
             sum.2 += 1.;

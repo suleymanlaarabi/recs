@@ -2,10 +2,10 @@
 //! handles escape into the frontend or the object. The emitter follows the
 //! structure of the program plan: one module per planned service.
 mod archetype_queries;
-mod batches;
 mod archetypes;
 mod artifact;
 mod audio;
+mod batches;
 mod cadences;
 mod cg;
 mod changes;
@@ -360,7 +360,11 @@ impl Object {
                         Type::String => string,
                         Type::Buffer(_) => record(&mut [ptr, self.int(32), self.int(32)]),
                         Type::Duration | Type::Entity => self.int(64),
-                        Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile | Type::Texture => self.int(32),
+                        Type::AudioClip
+                        | Type::AvatarModel
+                        | Type::AnimationClip
+                        | Type::MeshFile
+                        | Type::Texture => self.int(32),
                         Type::Int { bits, .. } => self.int(bits.into()),
                         Type::Float { bits: 32 } => LLVMFloatTypeInContext(self.context),
                         Type::Float { bits: 64 } => LLVMDoubleTypeInContext(self.context),
@@ -575,7 +579,10 @@ pub(in crate::native) fn emit(
     } else {
         Code::Module(object)
     };
-    let inline = if target == Target::Linux && explanation.is_some() && matches!(artifact, Artifact::Executable) {
+    let inline = if target == Target::Linux
+        && explanation.is_some()
+        && matches!(artifact, Artifact::Executable)
+    {
         module
             .module()
             .functions
@@ -601,10 +608,7 @@ pub(in crate::native) fn emit(
 }
 
 impl Unit {
-    pub(in crate::native) fn with_warnings(
-        self,
-        warnings: Vec<crate::source::Diagnostic>,
-    ) -> Self {
+    pub(in crate::native) fn with_warnings(self, warnings: Vec<crate::source::Diagnostic>) -> Self {
         Self { warnings, ..self }
     }
 
@@ -643,8 +647,14 @@ impl Unit {
             Artifact::Object => artifact::Output::Relocatable,
             _ => artifact::Output::Executable,
         };
-        let requirements = artifact::Requirements::new(runtime, target, self.engine.as_ref(), self.audio, self.opt)
-            .map_err(BuildError::Link)?;
+        let requirements = artifact::Requirements::new(
+            runtime,
+            target,
+            self.engine.as_ref(),
+            self.audio,
+            self.opt,
+        )
+        .map_err(BuildError::Link)?;
         let remarks = self
             .link_remarks
             .then(|| stage.0.join("vectorization.yaml"));
@@ -655,7 +665,12 @@ impl Unit {
             let libraries = matches!(output, artifact::Output::Executable)
                 .then(|| scope.spawn(|| requirements.libraries()));
             let objects = object
-                .compile(self.opt, &requirements.archives, requirements.hot, remarks.as_deref())
+                .compile(
+                    self.opt,
+                    &requirements.archives,
+                    requirements.hot,
+                    remarks.as_deref(),
+                )
                 .map_err(BuildError::Backend)?;
             let has_data = data.is_some();
             if let Some(job) = data {
@@ -664,8 +679,17 @@ impl Unit {
             let libraries = libraries
                 .map_or(Ok(Vec::new()), |job| job.join().unwrap())
                 .map_err(BuildError::Link)?;
-            let path = artifact::link(stage, target, self.script, &objects, has_data, &requirements.native, output, &libraries)
-                .map_err(BuildError::Link)?;
+            let path = artifact::link(
+                stage,
+                target,
+                self.script,
+                &objects,
+                has_data,
+                &requirements.native,
+                output,
+                &libraries,
+            )
+            .map_err(BuildError::Link)?;
             Ok(Staged {
                 path,
                 partitions: objects.len(),

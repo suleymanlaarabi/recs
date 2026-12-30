@@ -296,9 +296,12 @@ impl Gen<'_> {
     ) {
         let module = self.module;
         // A parallel loop marks the tables it fills before it starts.
-        let filled = self.parallel_done.is_some() && self.filled_table(crate::native::low::PlaceId(place)).is_some();
-        let writes = (module.host.writes.get(&place).filter(|_| !filled))
-            .map_or(&[][..], Vec::as_slice);
+        let filled = self.parallel_done.is_some()
+            && self
+                .filled_table(crate::native::low::PlaceId(place))
+                .is_some();
+        let writes =
+            (module.host.writes.get(&place).filter(|_| !filled)).map_or(&[][..], Vec::as_slice);
         self.check_bound_store(place, address, span);
         self.persist_before_store(place, address);
         let ty = module.ty(input);
@@ -419,10 +422,11 @@ impl Gen<'_> {
                 .scans
                 .iter()
                 .find(|scan| scan.bindings.iter().any(|&(bound, _)| bound == local))
-            && scan
-                .tables
-                .iter()
-                .all(|&table| !tags.iter().any(|&tag| module.world.tables[table].contains(tag)))
+            && scan.tables.iter().all(|&table| {
+                !tags
+                    .iter()
+                    .any(|&tag| module.world.tables[table].contains(tag))
+            })
         {
             return;
         }
@@ -436,12 +440,7 @@ impl Gen<'_> {
         let at = self.addr(address);
         let at = self.cast(at, U64);
         let bound = self.call(&name, &[at]);
-        self.fail_if(
-            bound,
-            "R018",
-            "write conflicts with a bound property",
-            span,
-        );
+        self.fail_if(bound, "R018", "write conflicts with a bound property", span);
     }
 
     /// Whether an address lies in a `data` column of a table with a bound row.
@@ -605,7 +604,11 @@ impl Gen<'_> {
                             g.assign(g.member(w, "before"), version);
                             let start = if table { g.null(PVOID) } else { pointer };
                             g.assign(g.member(w, "address"), start);
-                            let bytes = if table { i64::MAX as u64 } else { g.size_of(address.t) };
+                            let bytes = if table {
+                                i64::MAX as u64
+                            } else {
+                                g.size_of(address.t)
+                            };
                             let size = g.size(bytes);
                             g.assign(g.member(w, "size"), size);
                         }

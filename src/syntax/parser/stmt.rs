@@ -36,8 +36,8 @@ impl<T: TokenStream> Parser<'_, T> {
 
     fn statement(&mut self) -> Parsed<StmtId> {
         let start = self.current.start;
-        let several = self.at(Kind::Let)
-            && (self.next.kind == Kind::Amp || self.ahead(2) == Kind::Comma);
+        let several =
+            self.at(Kind::Let) && (self.next.kind == Kind::Amp || self.ahead(2) == Kind::Comma);
         let kind = match self.current.kind {
             Kind::LBrace => Stmt::Block(self.block()?),
             Kind::If => {
@@ -459,12 +459,7 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// `let name = value`: an optional access, of a component or a variant.
-    fn let_value(
-        &mut self,
-        binding: Name,
-        borrow: Option<PassMode>,
-        value: ExprId,
-    ) -> Condition {
+    fn let_value(&mut self, binding: Name, borrow: Option<PassMode>, value: ExprId) -> Condition {
         self.tagged_condition(binding, borrow, value)
             .unwrap_or(Condition::Let {
                 binding,
@@ -510,7 +505,11 @@ impl<T: TokenStream> Parser<'_, T> {
         if views.is_empty() {
             return first;
         }
-        Condition::Chain(self.ast.conditions.store(std::iter::once(first).chain(views)))
+        Condition::Chain(
+            self.ast
+                .conditions
+                .store(std::iter::once(first).chain(views)),
+        )
     }
 
     /// The condition of an `if`: a value, or a chain that binds names.

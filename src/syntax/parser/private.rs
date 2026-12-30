@@ -104,7 +104,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if before.ends_with('.') && !before.ends_with("..") {
             return None;
         }
-        let named = self.source[span.end as usize..].trim_start().starts_with(':');
+        let named = self.source[span.end as usize..]
+            .trim_start()
+            .starts_with(':');
         let local = ["let", "mut"].iter().any(|word| before.ends_with(word));
         (!(private.value && named) || local).then_some(private.symbol)
     }
@@ -117,8 +119,8 @@ impl<T: TokenStream> Parser<'_, T> {
         let text = &self.source[name.span.range()];
         if self.synthetic.is_none()
             && let Some(list) = self.privates.get(text)
-            && let Some(private) = (list.iter())
-                .find(|private| private.file.contains(&(name.span.start as usize)))
+            && let Some(private) =
+                (list.iter()).find(|private| private.file.contains(&(name.span.start as usize)))
         {
             let what = if private.shadow {
                 "this is the name of a declaration that goes before one of a library"
@@ -143,10 +145,16 @@ impl<T: TokenStream> Parser<'_, T> {
             return Ok(());
         }
         let at = self.bump().span(self.file);
-        let line = self.source[..at.range().start].rfind('\n').map_or(0, |end| end + 1);
+        let line = self.source[..at.range().start]
+            .rfind('\n')
+            .map_or(0, |end| end + 1);
         let word = &self.source[self.current.span(self.file).range()];
         if !self.source[line..at.range().start].trim().is_empty() {
-            return self.error("E203", "private begins a line", "put this declaration on its own line");
+            return self.error(
+                "E203",
+                "private begins a line",
+                "put this declaration on its own line",
+            );
         }
         if !WORDS.iter().any(|(known, _)| *known == word) {
             return self.error(

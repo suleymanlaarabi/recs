@@ -9,7 +9,11 @@ use crate::source::Program;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-const MESHES: [(&str, &str); 3] = [("BoxMesh", "Cube"), ("CylinderMesh", "Cylinder"), ("ConeMesh", "Cone")];
+const MESHES: [(&str, &str); 3] = [
+    ("BoxMesh", "Cube"),
+    ("CylinderMesh", "Cylinder"),
+    ("ConeMesh", "Cone"),
+];
 const CELL: f64 = 4.;
 const SIDES: usize = 24;
 
@@ -50,7 +54,11 @@ pub fn probe(program: &mut Program) -> Result<(), String> {
     for (tag, _) in MESHES {
         text.push_str(&LOOP.replace("@TERM@", tag).replace("@LABEL@", tag));
     }
-    text.push_str(&LOOP.replace("@TERM@", "shape: __Shape").replace("@LABEL@", "{shape.id}"));
+    text.push_str(
+        &LOOP
+            .replace("@TERM@", "shape: __Shape")
+            .replace("@LABEL@", "{shape.id}"),
+    );
     text.push_str("}\n");
     program.link_generated("surfaces", &text)
 }
@@ -60,7 +68,11 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 
 fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// A `mesh` of the program, in half units like the other solids.
@@ -76,7 +88,11 @@ impl Shape {
         let mut above = 0;
         for (corners, _) in &self.triangles {
             let [u, v, w] = corners.map(|q| [q[0] - p[0], q[2] - p[2]]);
-            let s = [u[0] * v[1] - u[1] * v[0], v[0] * w[1] - v[1] * w[0], w[0] * u[1] - w[1] * u[0]];
+            let s = [
+                u[0] * v[1] - u[1] * v[0],
+                v[0] * w[1] - v[1] * w[0],
+                w[0] * u[1] - w[1] * u[0],
+            ];
             let total: f64 = s.iter().sum();
             if total != 0. && (s.iter().all(|&x| x >= 0.) || s.iter().all(|&x| x <= 0.)) {
                 let [a, b, c] = corners;
@@ -125,15 +141,33 @@ impl Solid {
         }
         let [x, y, z, w] = [v[3], v[4], v[5], v[6]];
         let axes = [
-            [1. - 2. * (y * y + z * z), 2. * (x * y + z * w), 2. * (x * z - y * w)],
-            [2. * (x * y - z * w), 1. - 2. * (x * x + z * z), 2. * (y * z + x * w)],
-            [2. * (x * z + y * w), 2. * (y * z - x * w), 1. - 2. * (x * x + y * y)],
+            [
+                1. - 2. * (y * y + z * z),
+                2. * (x * y + z * w),
+                2. * (x * z - y * w),
+            ],
+            [
+                2. * (x * y - z * w),
+                1. - 2. * (x * x + z * z),
+                2. * (y * z + x * w),
+            ],
+            [
+                2. * (x * z + y * w),
+                2. * (y * z - x * w),
+                1. - 2. * (x * x + y * y),
+            ],
         ];
         let shape = match form {
             Form::Mesh(index) => Some(&shapes[index]),
             _ => None,
         };
-        let half = [v[7], v[8], v[9]].map(|s: f64| if shape.is_some() { s / 2. } else { s.abs() / 2. });
+        let half = [v[7], v[8], v[9]].map(|s: f64| {
+            if shape.is_some() {
+                s / 2.
+            } else {
+                s.abs() / 2.
+            }
+        });
         let size: Vec3 = std::array::from_fn(|k| half[k].abs() * shape.map_or(1., |s| s.reach[k]));
         let mut color = String::from("#");
         for channel in &fields[18..21] {
@@ -173,7 +207,11 @@ impl Solid {
         if self.form == Form::Cube {
             return q[0].abs() <= 1. && q[2].abs() <= 1.;
         }
-        let limit = if self.form == Form::Cylinder { 1. } else { (1. - q[1]) / 2. };
+        let limit = if self.form == Form::Cylinder {
+            1.
+        } else {
+            (1. - q[1]) / 2.
+        };
         q[0] * q[0] + q[2] * q[2] <= limit * limit
     }
 
@@ -185,12 +223,19 @@ impl Solid {
                 for (triangle, color) in &shapes[index].triangles {
                     let polygon = triangle.map(|p| self.point(p));
                     let [a, b, c] = polygon;
-                    let n = cross(std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+                    let n = cross(
+                        std::array::from_fn(|i| b[i] - a[i]),
+                        std::array::from_fn(|i| c[i] - a[i]),
+                    );
                     let size = dot(n, n).sqrt();
                     if size > 1e-12 {
                         // A mirrored entity turns its triangles around.
                         let size = size.copysign(self.half[0] * self.half[1] * self.half[2]);
-                        face(n.map(|x| x / size), polygon.to_vec(), color.as_deref().unwrap_or(&self.color));
+                        face(
+                            n.map(|x| x / size),
+                            polygon.to_vec(),
+                            color.as_deref().unwrap_or(&self.color),
+                        );
                     }
                 }
             }
@@ -207,7 +252,11 @@ impl Solid {
                 }
             }
             Form::Cylinder | Form::Cone => {
-                let ends: &[f64] = if self.form == Form::Cylinder { &[-1., 1.] } else { &[-1.] };
+                let ends: &[f64] = if self.form == Form::Cylinder {
+                    &[-1., 1.]
+                } else {
+                    &[-1.]
+                };
                 for &s in ends {
                     let ring = (0..SIDES).map(|i| {
                         let turn = i as f64 * std::f64::consts::TAU / SIDES as f64;
@@ -226,7 +275,12 @@ impl Solid {
             Form::Cylinder => MESHES[1].1,
             Form::Cone => MESHES[2].1,
         };
-        format!("{name} position: {} scale: {} color: {}", triple(self.local), triple(self.size), self.color)
+        format!(
+            "{name} position: {} scale: {} color: {}",
+            triple(self.local),
+            triple(self.size),
+            self.color
+        )
     }
 }
 
@@ -238,13 +292,21 @@ fn triple(v: Vec3) -> String {
         }
         let places = (3 - x.abs().log10().floor() as i32).clamp(0, 9) as usize;
         let text = format!("{x:.places$}");
-        if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
     };
     format!("{{{}}}", v.map(short).join(","))
 }
 
 fn basis(n: Vec3) -> (Vec3, Vec3) {
-    let helper = if n[1].abs() < 0.9 { [0., 1., 0.] } else { [1., 0., 0.] };
+    let helper = if n[1].abs() < 0.9 {
+        [0., 1., 0.]
+    } else {
+        [1., 0., 0.]
+    };
     let u = cross(helper, n);
     let size = dot(u, u).sqrt();
     let u = u.map(|x| x / size);
@@ -256,7 +318,10 @@ fn edges(poly: &[Point]) -> impl Iterator<Item = (Point, Point)> {
 }
 
 fn area(poly: &[Point]) -> f64 {
-    edges(poly).map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum::<f64>() / 2.
+    edges(poly)
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>()
+        / 2.
 }
 
 fn clip(subject: &[Point], window: &[Point]) -> Vec<Point> {
@@ -292,13 +357,20 @@ struct Cover<'a> {
 
 impl<'a> Cover<'a> {
     fn new(solids: &'a [Solid], shapes: &'a [Shape], all: bool) -> Self {
-        let mut out = Self { solids, shapes, cells: HashMap::new(), large: Vec::new() };
+        let mut out = Self {
+            solids,
+            shapes,
+            cells: HashMap::new(),
+            large: Vec::new(),
+        };
         for (index, s) in solids.iter().enumerate().filter(|(_, s)| all || s.shown) {
             if s.reach.iter().any(|&r| r > 8. * CELL) {
                 out.large.push(index);
                 continue;
             }
-            let end = |d: f64| -> [i64; 3] { std::array::from_fn(|i| ((s.at[i] + d * s.reach[i]) / CELL).floor() as i64) };
+            let end = |d: f64| -> [i64; 3] {
+                std::array::from_fn(|i| ((s.at[i] + d * s.reach[i]) / CELL).floor() as i64)
+            };
             let (lo, hi) = (end(-1.), end(1.));
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
@@ -351,9 +423,16 @@ pub fn conflicts(shapes: &str, run: &str, gap: f64, near: Option<([f64; 2], f64)
     let mut list: Vec<Shape> = Vec::new();
     let mut numbers = HashMap::new();
     for line in shapes.lines() {
-        if let Some((number, name)) = line.strip_prefix("mesh ").and_then(|rest| rest.split_once(' ')) {
+        if let Some((number, name)) = line
+            .strip_prefix("mesh ")
+            .and_then(|rest| rest.split_once(' '))
+        {
             numbers.insert(number, list.len());
-            list.push(Shape { name: name.into(), triangles: Vec::new(), reach: [0.; 3] });
+            list.push(Shape {
+                name: name.into(),
+                triangles: Vec::new(),
+                reach: [0.; 3],
+            });
         } else if let Some(shape) = list.last_mut() {
             let fields: Vec<_> = line.split_whitespace().collect();
             let v = |i: usize| 2. * fields[i].parse::<f64>().unwrap_or(0.);
@@ -364,7 +443,9 @@ pub fn conflicts(shapes: &str, run: &str, gap: f64, near: Option<([f64; 2], f64)
             for corner in corners {
                 (0..3).for_each(|i| shape.reach[i] = shape.reach[i].max(corner[i].abs()));
             }
-            shape.triangles.push((corners, (fields[9] != "-").then(|| fields[9].into())));
+            shape
+                .triangles
+                .push((corners, (fields[9] != "-").then(|| fields[9].into())));
         }
     }
     let solids: Vec<Solid> = run
@@ -386,7 +467,14 @@ pub fn conflicts(shapes: &str, run: &str, gap: f64, near: Option<([f64; 2], f64)
         let group = &mut groups[usize::from(solids[a].shown && solids[b].shown)];
         group
             .entry(parts.clone())
-            .or_insert(Conflict { parts, count: 0, at, facing, area, gap: apart })
+            .or_insert(Conflict {
+                parts,
+                count: 0,
+                at,
+                facing,
+                area,
+                gap: apart,
+            })
             .count += 1;
     });
     let [hidden, visible] = groups.map(|group| {
@@ -394,7 +482,11 @@ pub fn conflicts(shapes: &str, run: &str, gap: f64, near: Option<([f64; 2], f64)
         found.sort_by(|a, b| (b.count as f64 * b.area).total_cmp(&(a.count as f64 * a.area)));
         found
     });
-    Conflicts { solids: solids.len(), visible, hidden }
+    Conflicts {
+        solids: solids.len(),
+        visible,
+        hidden,
+    }
 }
 
 fn pairs(
@@ -418,12 +510,26 @@ fn pairs(
             }
             let mut bounds = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
             for p in &flat {
-                bounds = [bounds[0].min(p[0]), bounds[1].max(p[0]), bounds[2].min(p[1]), bounds[3].max(p[1])];
+                bounds = [
+                    bounds[0].min(p[0]),
+                    bounds[1].max(p[0]),
+                    bounds[2].min(p[1]),
+                    bounds[3].max(p[1]),
+                ];
             }
-            faces.push(Face { depth: dot(polygon[0], normal), bounds, flat, solid: index, color });
+            faces.push(Face {
+                depth: dot(polygon[0], normal),
+                bounds,
+                flat,
+                solid: index,
+                color,
+            });
         });
     }
-    let (everything, shown) = (Cover::new(solids, shapes, true), Cover::new(solids, shapes, false));
+    let (everything, shown) = (
+        Cover::new(solids, shapes, true),
+        Cover::new(solids, shapes, false),
+    );
     for (n, u, v, mut faces) in planes.into_values() {
         faces.sort_by(|a, b| a.depth.total_cmp(&b.depth));
         // Slabs of faces within the gap, swept along u.
@@ -457,7 +563,11 @@ fn pairs(
                     }
                     let count = shared.len() as f64;
                     let centre = [0, 1].map(|i| shared.iter().map(|p| p[i]).sum::<f64>() / count);
-                    let cover = if a.shown && b.shown { &shown } else { &everything };
+                    let cover = if a.shown && b.shown {
+                        &shown
+                    } else {
+                        &everything
+                    };
                     let level = other.depth.max(face.depth);
                     let samples = std::iter::once((0., shared[0]))
                         .chain(shared.iter().flat_map(|&p| [(0.5, p), (0.95, p)]));
@@ -468,8 +578,16 @@ fn pairs(
                             std::array::from_fn(|i| u[i] * x + v[i] * y + n[i] * (level + d))
                         });
                         let (first, second) = (other.solid, face.solid);
-                        if !cover.hides(world, first, second) && !cover.hides(above, first, second) {
-                            found(first, second, world, size, (other.depth - face.depth).abs(), n);
+                        if !cover.hides(world, first, second) && !cover.hides(above, first, second)
+                        {
+                            found(
+                                first,
+                                second,
+                                world,
+                                size,
+                                (other.depth - face.depth).abs(),
+                                n,
+                            );
                             break;
                         }
                     }

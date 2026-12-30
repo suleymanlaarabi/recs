@@ -50,13 +50,17 @@ impl Scenario {
             let rest = rest.trim();
             let wrong = |what: &str| format!("line {line}: {what}");
             match word {
-                "scenario" => out.title = quoted(rest).ok_or_else(|| wrong("expected scenario \"title\""))?,
+                "scenario" => {
+                    out.title = quoted(rest).ok_or_else(|| wrong("expected scenario \"title\""))?
+                }
                 "requirement" => {
                     out.requirement =
                         quoted(rest).ok_or_else(|| wrong("expected requirement \"sentence\""))?
                 }
                 "step" => {
-                    if !rest.starts_with(|c: char| c.is_ascii_digit()) || rest.contains(char::is_whitespace) {
+                    if !rest.starts_with(|c: char| c.is_ascii_digit())
+                        || rest.contains(char::is_whitespace)
+                    {
                         return Err(wrong("expected a duration such as step 16ms"));
                     }
                     out.step = rest.into();
@@ -84,7 +88,10 @@ impl Scenario {
                         .ok()
                         .filter(|&tick| tick > 0)
                         .ok_or_else(|| wrong("expected a tick from 1 after at"))?;
-                    let (what, rest) = rest.trim().split_once(char::is_whitespace).unwrap_or(("", ""));
+                    let (what, rest) = rest
+                        .trim()
+                        .split_once(char::is_whitespace)
+                        .unwrap_or(("", ""));
                     let rest = rest.trim();
                     match what {
                         "expect" if !rest.is_empty() => out.expect.push(Expectation {
@@ -95,9 +102,14 @@ impl Scenario {
                         "image" => out.images.push(Image {
                             line,
                             tick,
-                            sentence: quoted(rest).ok_or_else(|| wrong("expected at N image \"sentence\""))?,
+                            sentence: quoted(rest)
+                                .ok_or_else(|| wrong("expected at N image \"sentence\""))?,
                         }),
-                        _ => return Err(wrong("expected at N expect condition, or at N image \"sentence\"")),
+                        _ => {
+                            return Err(wrong(
+                                "expected at N expect condition, or at N image \"sentence\"",
+                            ));
+                        }
                     }
                 }
                 "end" => {
@@ -118,7 +130,12 @@ impl Scenario {
         if out.expect.is_empty() && out.images.is_empty() {
             return Err("a scenario needs at least one `at N expect condition`".into());
         }
-        let last = out.expect.iter().map(|e| e.tick).chain(out.images.iter().map(|i| i.tick)).max();
+        let last = out
+            .expect
+            .iter()
+            .map(|e| e.tick)
+            .chain(out.images.iter().map(|i| i.tick))
+            .max();
         out.end = end.unwrap_or(0).max(last.unwrap_or(1));
         Ok(out)
     }
@@ -146,7 +163,9 @@ fn left_side(condition: &str) -> Option<&str> {
                 found = found.or(Some(i));
                 i += 1;
             }
-            b'<' | b'>' if depth == 0 && bytes.get(i + 1) != Some(&bytes[i]) => found = found.or(Some(i)),
+            b'<' | b'>' if depth == 0 && bytes.get(i + 1) != Some(&bytes[i]) => {
+                found = found.or(Some(i))
+            }
             b'<' | b'>' if depth == 0 => i += 1,
             _ => {}
         }
@@ -171,7 +190,9 @@ fn has_interface(program: &Program) -> bool {
     let source = program.source(crate::source::FileId(0));
     crate::parse_compact(&source).is_ok_and(|ast| {
         ast.declarations().any(|(_, node)| match node.kind {
-            crate::syntax::ast::Decl::Struct { name, .. } => ast.spelling(&source, name.symbol) == Some("UiLayout"),
+            crate::syntax::ast::Decl::Struct { name, .. } => {
+                ast.spelling(&source, name.symbol) == Some("UiLayout")
+            }
             _ => false,
         })
     })
@@ -181,7 +202,11 @@ fn has_interface(program: &Program) -> bool {
 /// program runs the one whose index is in `RECS_CHOSEN`, else the first. Each
 /// check prints `@play NUMBER true|false`, and with `values`, `@value NUMBER LEFT`
 /// for a comparison. Returns the scenario and its line for each generated line.
-pub fn stage(program: &mut Program, scenarios: &[&Scenario], values: bool) -> Result<Vec<(usize, usize)>, String> {
+pub fn stage(
+    program: &mut Program,
+    scenarios: &[&Scenario],
+    values: bool,
+) -> Result<Vec<(usize, usize)>, String> {
     let mut out = String::new();
     let mut lines = Vec::new();
     let mut put = |case: usize, origin: usize, text: &str| {
@@ -195,21 +220,31 @@ pub fn stage(program: &mut Program, scenarios: &[&Scenario], values: bool) -> Re
         for (index, (line, statement)) in scenario.given.iter().enumerate() {
             let name = format!("__PlayGiven{case}_{index}");
             let after = before.map_or(String::new(), |before| format!(" after {before}"));
-            put(case, *line, &format!("system {name} in Startup{after} {{ if __chosen(0u32) == {case}u32 {{"));
+            put(
+                case,
+                *line,
+                &format!("system {name} in Startup{after} {{ if __chosen(0u32) == {case}u32 {{"),
+            );
             put(case, *line, statement);
             put(case, *line, "} }");
             before = Some(name);
         }
     }
     let interface = has_interface(program);
-    put(0, 0, "system __PlayRun in __PlayCheck {\n    __play_tick += 1;");
+    put(
+        0,
+        0,
+        "system __PlayRun in __PlayCheck {\n    __play_tick += 1;",
+    );
     for (case, scenario) in scenarios.iter().enumerate() {
         put(case, 0, &format!("    if __chosen(0u32) == {case}u32 {{"));
         for (index, expect) in scenario.expect.iter().enumerate() {
             let mut put = |text: &str| put(case, expect.line, text);
             put(&format!("    if __play_tick == {} {{", expect.tick));
             put(&format!("if {}", expect.condition));
-            put(&format!("{{ println(\"@play {index} true\"); }} else {{ println(\"@play {index} false\");"));
+            put(&format!(
+                "{{ println(\"@play {index} true\"); }} else {{ println(\"@play {index} false\");"
+            ));
             if values && let Some(left) = left_side(&expect.condition) {
                 put(&format!("println(\"@value {index} {{{left}}}\");"));
             }
@@ -249,7 +284,11 @@ mod tests {
         assert_eq!(scenario.input, "5-9:Right 12:Space");
         assert_eq!(scenario.expect[0].condition, "score == 1");
         assert_eq!(scenario.end, 70);
-        for (text, line) in [("at 0 expect a", "line 1"), ("end 5\nat x", "line 2"), ("scenario x", "line 1")] {
+        for (text, line) in [
+            ("at 0 expect a", "line 1"),
+            ("end 5\nat x", "line 2"),
+            ("scenario x", "line 1"),
+        ] {
             assert!(Scenario::parse(text).unwrap_err().contains(line), "{text}");
         }
         assert!(Scenario::parse("scenario \"x\"").is_err());

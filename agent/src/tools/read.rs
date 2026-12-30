@@ -5,7 +5,11 @@ use crate::items::Kind;
 use crate::world::World;
 use std::collections::BTreeSet;
 
-pub fn map(world: &World, module: Option<&str>, focus: &BTreeSet<String>) -> Result<String, String> {
+pub fn map(
+    world: &World,
+    module: Option<&str>,
+    focus: &BTreeSet<String>,
+) -> Result<String, String> {
     match module.filter(|name| !name.is_empty()) {
         Some(name) => context::map_module(world, name),
         None => Ok(context::map(world, focus, MAP)),
@@ -18,7 +22,8 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
     if names.is_empty() {
         return Err("give at least one name".into());
     }
-    let (mut out, mut ids, mut errors, mut left) = (String::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut out, mut ids, mut errors, mut left) =
+        (String::new(), Vec::new(), Vec::new(), Vec::new());
     for name in names {
         let text = match world.resolve(name) {
             Ok(id) if ids.contains(&id) => continue,
@@ -28,15 +33,28 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
             }
             // A module name shows its code, or its interface when it is long.
             Err(_) if world.module(name).is_some() => {
-                let source = world.module(name).map(|index| context::module_source(world, index)).unwrap_or_default();
-                if source.len() < 2_000 * BYTES { source } else { context::map_module(world, name)? }
+                let source = world
+                    .module(name)
+                    .map(|index| context::module_source(world, index))
+                    .unwrap_or_default();
+                if source.len() < 2_000 * BYTES {
+                    source
+                } else {
+                    context::map_module(world, name)?
+                }
             }
-            Err(_) if context::library(world, name).is_some() => context::library(world, name).unwrap_or_default(),
+            Err(_) if context::library(world, name).is_some() => {
+                context::library(world, name).unwrap_or_default()
+            }
             Err(why) => match api().signature(name) {
                 Some(signature) => format!("// engine\n{signature}\n"),
                 None => {
                     let close = api().close(name);
-                    let more = if close.is_empty() { String::new() } else { format!(". Engine: {}", close.join(", ")) };
+                    let more = if close.is_empty() {
+                        String::new()
+                    } else {
+                        format!(". Engine: {}", close.join(", "))
+                    };
                     errors.push(format!("{why}{more}"));
                     continue;
                 }
@@ -55,7 +73,10 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
     if out.len() > LIMIT {
         out = context::limit(out, 3_000, "replace_in with a piece you see, or uses");
     }
-    for line in context::signatures(world, &ids).into_iter().chain(context::engine_signatures(world, &ids)) {
+    for line in context::signatures(world, &ids)
+        .into_iter()
+        .chain(context::engine_signatures(world, &ids))
+    {
         if out.len() + line.len() > LIMIT {
             break;
         }
@@ -74,7 +95,11 @@ pub fn view(world: &World, names: &[String]) -> Result<String, String> {
 /// Who reads, writes, emits, handles, spawns and orders a name.
 pub fn uses(world: &World, name: &str) -> Result<String, String> {
     let (address, users, plain) = match world.resolve(name) {
-        Ok(id) => (world.address(id), world.users(id), world.decls[id].item.name.clone()),
+        Ok(id) => (
+            world.address(id),
+            world.users(id),
+            world.decls[id].item.name.clone(),
+        ),
         Err(why) => {
             let plain = name.split('.').next().unwrap_or(name).to_owned();
             if api().signature(&plain).is_none() {
@@ -83,20 +108,40 @@ pub fn uses(world: &World, name: &str) -> Result<String, String> {
             let users = (0..world.decls.len()).filter(|&id| {
                 let decl = &world.decls[id];
                 let text = &world.modules[decl.module].text;
-                world.modules[decl.module].own && decl.item.names.iter().any(|range| text[range.clone()] == plain)
+                world.modules[decl.module].own
+                    && decl
+                        .item
+                        .names
+                        .iter()
+                        .any(|range| text[range.clone()] == plain)
             });
             (plain.clone(), users.collect(), plain)
         }
     };
-    let mut groups: Vec<(&str, Vec<String>)> =
-        ["writes", "reads", "emits", "transitions", "handles", "spawns", "orders", "uses"].map(|word| (word, Vec::new())).into();
+    let mut groups: Vec<(&str, Vec<String>)> = [
+        "writes",
+        "reads",
+        "emits",
+        "transitions",
+        "handles",
+        "spawns",
+        "orders",
+        "uses",
+    ]
+    .map(|word| (word, Vec::new()))
+    .into();
     for id in users {
         let decl = &world.decls[id];
         let code = world.code(id);
         let head = world.head(id);
         let effects = &decl.effects;
         let mut words = Vec::new();
-        for (word, set) in [("writes", &effects.writes), ("reads", &effects.reads), ("emits", &effects.emits), ("transitions", &effects.transitions)] {
+        for (word, set) in [
+            ("writes", &effects.writes),
+            ("reads", &effects.reads),
+            ("emits", &effects.emits),
+            ("transitions", &effects.transitions),
+        ] {
             if set.contains(&address) {
                 words.push(word);
             }
@@ -107,7 +152,10 @@ pub fn uses(world: &World, name: &str) -> Result<String, String> {
         if code.contains(&format!("spawn {plain}")) {
             words.push("spawns");
         }
-        if ["after", "before"].iter().any(|word| head.contains(&format!("{word} {plain}"))) {
+        if ["after", "before"]
+            .iter()
+            .any(|word| head.contains(&format!("{word} {plain}")))
+        {
             words.push("orders");
         }
         if words.is_empty() {
@@ -130,6 +178,11 @@ pub fn uses(world: &World, name: &str) -> Result<String, String> {
 }
 
 pub fn doc(topic: &str) -> Result<String, String> {
-    let card = cards::find(topic).ok_or_else(|| format!("no card is named `{topic}`. Cards: {}", cards::names().join(", ")))?;
+    let card = cards::find(topic).ok_or_else(|| {
+        format!(
+            "no card is named `{topic}`. Cards: {}",
+            cards::names().join(", ")
+        )
+    })?;
     Ok(card.text.into())
 }

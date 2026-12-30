@@ -11,10 +11,10 @@ mod graph;
 mod instances;
 pub(crate) mod numeric;
 pub(crate) mod persist;
-pub(crate) mod texture;
 mod projection;
 mod query;
 mod search;
+pub(crate) mod texture;
 mod world;
 
 use crate::hash::HashMap;
@@ -1036,14 +1036,18 @@ impl Checker<'_, '_> {
 
     pub(super) fn unknown_name(&mut self, name: Name) {
         let text = self.spelling(name);
-        let mut diagnostic =
-            Diagnostic::new("E302", name.span, format!("unknown name `{text}`"));
+        let mut diagnostic = Diagnostic::new("E302", name.span, format!("unknown name `{text}`"));
         let mut privates = self.ast.privates.iter();
         if let Some(&symbol) = privates.find(|&&symbol| {
-            self.source.text().get(self.ast.symbols[symbol.index()].range()) == Some(text)
+            self.source
+                .text()
+                .get(self.ast.symbols[symbol.index()].range())
+                == Some(text)
         }) {
-            diagnostic = diagnostic
-                .note(self.ast.symbols[symbol.index()], "this one is private to its file");
+            diagnostic = diagnostic.note(
+                self.ast.symbols[symbol.index()],
+                "this one is private to its file",
+            );
         }
         self.diagnostics.push(diagnostic);
     }
@@ -1542,16 +1546,25 @@ impl Checker<'_, '_> {
                 {
                     // The engine keeps its name, so only the other one is wrong.
                     let taken = decl_name(ast.declaration(first).kind).unwrap().span;
-                    self.error("E301", taken, format!("`{builtin}` is a name of the engine: choose another one"));
+                    self.error(
+                        "E301",
+                        taken,
+                        format!("`{builtin}` is a name of the engine: choose another one"),
+                    );
                     self.symbols[name.symbol.index()] = Some(id);
                 } else if let Some(first) = self.find(name) {
-                    self.duplicate(name.span, decl_name(ast.declaration(first).kind).unwrap().span);
+                    self.duplicate(
+                        name.span,
+                        decl_name(ast.declaration(first).kind).unwrap().span,
+                    );
                 } else {
                     self.symbols[name.symbol.index()] = Some(id);
                 }
             }
         }
-        self.hir.time_scale = ast.time_scale.and_then(|symbol| self.symbols[symbol.index()]);
+        self.hir.time_scale = ast
+            .time_scale
+            .and_then(|symbol| self.symbols[symbol.index()]);
         for &(alias, ty) in &ast.place_aliases {
             self.symbols[alias.index()] = self.symbols[ty.index()];
         }
@@ -1624,14 +1637,22 @@ impl Checker<'_, '_> {
                         if let Some(mut expr) = field.default {
                             // `most: f32 = value` takes what the record gives to `value`.
                             while let Expr::Name(name) = ast.expression(expr).kind
-                                && let Some(from) = ast.fields(fields)[..at].iter().position(|other| other.name.symbol == name.symbol)
+                                && let Some(from) = ast.fields(fields)[..at]
+                                    .iter()
+                                    .position(|other| other.name.symbol == name.symbol)
                             {
                                 let first = fid.index() - at;
-                                self.mirrors.entry(fid.index() as u32).or_insert((first + from) as u32);
+                                self.mirrors
+                                    .entry(fid.index() as u32)
+                                    .or_insert((first + from) as u32);
                                 let Some(default) = ast.fields(fields)[from].default else {
                                     self.diagnostics.push(
-                                        Diagnostic::new("E304", name.span, "this field has no default to fall back on")
-                                            .help("give it one: value: f32 = 3, most: f32 = value"),
+                                        Diagnostic::new(
+                                            "E304",
+                                            name.span,
+                                            "this field has no default to fall back on",
+                                        )
+                                        .help("give it one: value: f32 = 3, most: f32 = value"),
                                     );
                                     break;
                                 };
@@ -1874,9 +1895,11 @@ impl Checker<'_, '_> {
     fn require(&mut self, span: Span, actual: Type, expected: Type) {
         if actual != expected && actual != Type::Error && expected != Type::Error {
             let (wanted, given) = (self.type_label(expected), self.type_label(actual));
-            let mut found = Diagnostic::new("E305", span, format!("expected {wanted}, got {given}"));
+            let mut found =
+                Diagnostic::new("E305", span, format!("expected {wanted}, got {given}"));
             if wanted == "Color" && given == "UiPaint" {
-                found = found.help("a mesh is opaque: write `#rrggbb`, without the two digits of alpha");
+                found = found
+                    .help("a mesh is opaque: write `#rrggbb`, without the two digits of alpha");
             }
             self.diagnostics.push(found);
         }

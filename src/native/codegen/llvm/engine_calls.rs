@@ -138,10 +138,15 @@ impl Gen<'_> {
             }
             "__engine_mesh_load" | "__engine_mesh_bone" => self.mesh_file(&call),
             "__engine_texel" => self.texel(&call),
-            "mesh_cut" | "mesh_refine" | "__engine_mesh_rims" | "mesh_relax" | "mesh_append"
-            | "mesh_tube" | "__engine_mesh_point" | "__engine_mesh_at" | "__engine_mesh_bake" => {
-                self.mesh_tool(&call)
-            }
+            "mesh_cut"
+            | "mesh_refine"
+            | "__engine_mesh_rims"
+            | "mesh_relax"
+            | "mesh_append"
+            | "mesh_tube"
+            | "__engine_mesh_point"
+            | "__engine_mesh_at"
+            | "__engine_mesh_bake" => self.mesh_tool(&call),
             "__engine_shape_of" => self.window_function(&call),
             _ if name.starts_with("__engine_rows_") => self.table_function(&call),
             _ if name.starts_with("__engine_ui_") => self.ui_function(&call),
@@ -262,7 +267,11 @@ impl Gen<'_> {
             }
             "__engine_mesh_hit" => {
                 let ty = self.struct_ty("recs_mesh_cross", &[("face", U32), ("distance", F32)]);
-                self.runtime("recs_mesh_hit", ty, &[PVOID, F32, F32, F32, F32, F32, F32, BOOL]);
+                self.runtime(
+                    "recs_mesh_hit",
+                    ty,
+                    &[PVOID, F32, F32, F32, F32, F32, F32, BOOL],
+                );
                 for vector in 1..3 {
                     args.extend((0..3).map(|axis| call.scalar(self, vector, axis)));
                 }
@@ -511,13 +520,21 @@ impl Gen<'_> {
             "__engine_ui_inspect" => {
                 self.call(
                     "ui_inspect_input",
-                    &[call.value(self, 0), call.value(self, 1), call.value(self, 2)],
+                    &[
+                        call.value(self, 0),
+                        call.value(self, 1),
+                        call.value(self, 2),
+                    ],
                 );
             }
             "__engine_ui_aim" => {
                 self.call(
                     "ui_aim",
-                    &[call.value(self, 0), call.value(self, 1), call.value(self, 2)],
+                    &[
+                        call.value(self, 0),
+                        call.value(self, 1),
+                        call.value(self, 2),
+                    ],
                 );
             }
             "__engine_ui_aimed" => {

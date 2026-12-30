@@ -17,7 +17,14 @@ pub struct Options {
 
 impl Options {
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Self> {
-        let mut out = Self { json: false, ticks: 3, gap: 0.001, near: None, radius: 20., limit: 60 };
+        let mut out = Self {
+            json: false,
+            ticks: 3,
+            gap: 0.001,
+            near: None,
+            radius: 20.,
+            limit: 60,
+        };
         while let Some(flag) = args.next() {
             if flag == "--json" {
                 out.json = true;
@@ -47,9 +54,15 @@ pub fn surfaces(path: &Path, options: &Options) -> Result<u8, ()> {
     let shapes = triangles(&program.source(FILE)).map_err(|error| eprint!("{error}"))?;
     probe(&mut program).map_err(|error| eprintln!("{error}"))?;
     let folder = Folder::new().map_err(|error| eprintln!("{error}"))?;
-    let game = build_in(&folder.0, &program).map_err(|error| failure(&program.source(FILE), error))?;
+    let game =
+        build_in(&folder.0, &program).map_err(|error| failure(&program.source(FILE), error))?;
     let output = Command::new(&game)
-        .args(["--ticks", &options.ticks.to_string(), "--tick-period", "16ms"])
+        .args([
+            "--ticks",
+            &options.ticks.to_string(),
+            "--tick-period",
+            "16ms",
+        ])
         .output()
         .map_err(|error| eprintln!("{error}"))?;
     if !output.status.success() {
@@ -57,7 +70,12 @@ pub fn surfaces(path: &Path, options: &Options) -> Result<u8, ()> {
         return Err(());
     }
     let near = options.near.map(|at| (at, options.radius));
-    let found = conflicts(&shapes, &String::from_utf8_lossy(&output.stdout), options.gap, near);
+    let found = conflicts(
+        &shapes,
+        &String::from_utf8_lossy(&output.stdout),
+        options.gap,
+        near,
+    );
     if options.json {
         let list = |found: &[Conflict]| -> Vec<_> {
             found

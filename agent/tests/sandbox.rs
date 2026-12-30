@@ -23,24 +23,47 @@ fn a_game_plays_with_images_and_reports_what_failed() {
     let sandbox = Sandbox::new().unwrap();
     let root = game(
         "good",
-        &format!("{WINDOW}mut score: u32 = 0;\nsystem Up {{ if key_pressed(Key.Space) {{ score += 1; }} }}\n"),
+        &format!(
+            "{WINDOW}mut score: u32 = 0;\nsystem Up {{ if key_pressed(Key.Space) {{ score += 1; }} }}\n"
+        ),
         "scenario \"s\"\nrequirement \"r\"\ninput 5:Space\nat 10 expect score == 1\nat 10 expect score == 7\nat 10 image \"A red ball\"\n",
     );
     let played = play(&sandbox, &root, "t", &["score".into()], &GO).unwrap();
-    assert!(!played.passed() && played.passing() == 1, "{}", played.report);
-    assert!(played.text().contains("FAIL at 10 expect score == 7   it was 1"), "{}", played.text());
+    assert!(
+        !played.passed() && played.passing() == 1,
+        "{}",
+        played.report
+    );
+    assert!(
+        played
+            .text()
+            .contains("FAIL at 10 expect score == 7   it was 1"),
+        "{}",
+        played.text()
+    );
     assert_eq!(played.images.len(), 1);
     assert!(shrink(&played.images[0].1, 100).unwrap().len() < played.images[0].1.len());
-    assert!(play(&sandbox, &root, "../t", &[], &GO).err().unwrap().contains("Scenarios: t"));
+    assert!(
+        play(&sandbox, &root, "../t", &[], &GO)
+            .err()
+            .unwrap()
+            .contains("Scenarios: t")
+    );
 }
 
 #[test]
 fn a_game_that_never_ends_or_fills_the_memory_is_stopped() {
     // Enough to compile, and small for the computer that runs the tests.
-    let sandbox = Sandbox { memory: 1024, ..Sandbox::new().unwrap() };
+    let sandbox = Sandbox {
+        memory: 1024,
+        ..Sandbox::new().unwrap()
+    };
     let scenario = "scenario \"s\"\nrequirement \"r\"\nat 10 expect n == 1\n";
     let games = [
-        ("memory", "mut list: Buffer<[u64; 64]> = [];\nsystem Fill { while true { list.push([1u64; 64]); n = 1; } }\n"),
+        (
+            "memory",
+            "mut list: Buffer<[u64; 64]> = [];\nsystem Fill { while true { list.push([1u64; 64]); n = 1; } }\n",
+        ),
         ("endless", "system Turn { while true { n = 1 - n; } }\n"),
     ];
     // Each one waits for its own limit.
@@ -71,26 +94,47 @@ fn a_game_that_never_ends_or_fills_the_memory_is_stopped() {
 fn the_sandbox_hides_the_network_and_the_home_folder() {
     let sandbox = Sandbox::new().unwrap();
     let root = game("escape", WINDOW, "");
-    let shell = Sandbox { memory: 512, recs: "/usr/bin/bash".into() };
+    let shell = Sandbox {
+        memory: 512,
+        recs: "/usr/bin/bash".into(),
+    };
     let home = std::env::var("HOME").unwrap();
     let state = forge::auth::state_folder();
-    let run = forge::sandbox::Run { root: &root, out: None, window: None };
+    let run = forge::sandbox::Run {
+        root: &root,
+        out: None,
+        window: None,
+    };
     let script = format!(
         "ls -A {home} 2>&1; cat {0}/auth.json 2>&1; ls {0} 2>&1; (exec 3<>/dev/tcp/1.1.1.1/53) 2>&1 && echo OPEN; \
          touch {1}/main.ecs 2>&1 && echo WROTE; echo pid $$; echo $HOME; ls /run 2>&1; env",
         state.display(),
         root.display()
     );
-    let out = shell.output(&run, &["-c", &script], forge::sandbox::TEST, &GO).unwrap();
+    let out = shell
+        .output(&run, &["-c", &script], forge::sandbox::TEST, &GO)
+        .unwrap();
     println!("{}{}", out.stdout, out.stderr);
     for leak in ["OPEN", "WROTE", ".ssh", "refresh_token", "DBUS", "SSH_"] {
         assert!(!out.stdout.contains(leak), "{leak}: {}", out.stdout);
     }
     assert!(out.stdout.contains("/tmp/home"));
     // A compiler that panics is not a mistake of the game.
-    let run = forge::sandbox::Run { root: &root, out: None, window: None };
+    let run = forge::sandbox::Run {
+        root: &root,
+        out: None,
+        window: None,
+    };
     let panic = "echo \"thread 'main' panicked at src/x.rs:1:2:\" >&2; echo boom >&2; exit 101";
-    let why = shell.output(&run, &["-c", panic], forge::sandbox::TEST, &GO).err().unwrap();
-    assert_eq!(forge::model::Failure::halt(&why), Some(forge::model::Failure::Compiler("panicked at src/x.rs:1:2: boom".into())));
+    let why = shell
+        .output(&run, &["-c", panic], forge::sandbox::TEST, &GO)
+        .err()
+        .unwrap();
+    assert_eq!(
+        forge::model::Failure::halt(&why),
+        Some(forge::model::Failure::Compiler(
+            "panicked at src/x.rs:1:2: boom".into()
+        ))
+    );
     drop(sandbox);
 }

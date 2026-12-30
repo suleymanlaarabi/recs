@@ -79,14 +79,12 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             _ => false,
         };
-        if let Some(reader) =
-            (self.readers.iter()).find(|r| {
-                r.component.symbol == component.symbol
-                    && r.pair == pair
-                    && tag(r.variant) == tag(variant)
-                    && same(&r.path)
-            })
-        {
+        if let Some(reader) = (self.readers.iter()).find(|r| {
+            r.component.symbol == component.symbol
+                && r.pair == pair
+                && tag(r.variant) == tag(variant)
+                && same(&r.path)
+        }) {
             return Name {
                 span: component.span,
                 ..reader.function
@@ -132,7 +130,10 @@ impl<T: TokenStream> Parser<'_, T> {
             && let Expr::Name(function) = self.ast.expression(callee).kind
             && let Some(component) = (self.readers.iter())
                 .find(|r| {
-                    r.function.symbol == function.symbol && r.path.is_none() && r.variant.is_none() && !r.pair
+                    r.function.symbol == function.symbol
+                        && r.path.is_none()
+                        && r.variant.is_none()
+                        && !r.pair
                 })
                 .map(|r| r.component)
         {
@@ -188,8 +189,10 @@ impl<T: TokenStream> Parser<'_, T> {
                     return Ok(self.reader_call(start, function, vec![base, target, default]));
                 }
                 Expr::Index { base, index }
-                    if let Expr::Member { base: of, field: variant } =
-                        self.ast.expression(index).kind
+                    if let Expr::Member {
+                        base: of,
+                        field: variant,
+                    } = self.ast.expression(index).kind
                         && let Expr::Name(machine) = self.ast.expression(of).kind =>
                 {
                     self.tag(machine, variant, None, None);
@@ -214,29 +217,60 @@ impl<T: TokenStream> Parser<'_, T> {
     /// program has a function of this name.
     pub(super) fn expand_rounding(&mut self) {
         for (text, up) in [("round", false), ("ceil", true)] {
-            let Some(&symbol) = self.symbols.get(text) else { continue };
+            let Some(&symbol) = self.symbols.get(text) else {
+                continue;
+            };
             let taken = self.ast.declarations.iter().any(
                 |node| matches!(node.kind, Decl::Function { name, .. } if name.symbol == symbol),
             );
             for index in 0..self.ast.expressions.len() {
-                let Node { span, kind: Expr::Call { callee, args } } = self.ast.expressions[index] else {
+                let Node {
+                    span,
+                    kind: Expr::Call { callee, args },
+                } = self.ast.expressions[index]
+                else {
                     continue;
                 };
                 let named = matches!(self.ast.expression(callee).kind, Expr::Name(name) if name.symbol == symbol);
-                let &[value] = self.ast.args(args) else { continue };
+                let &[value] = self.ast.args(args) else {
+                    continue;
+                };
                 if taken || !named {
                     continue;
                 }
                 let value = self.node(span, Expr::Group(value));
                 self.ast.expressions[index].kind = if up {
-                    let below = self.node(span, Expr::Unary { op: Unary::Negate, arg: value });
+                    let below = self.node(
+                        span,
+                        Expr::Unary {
+                            op: Unary::Negate,
+                            arg: value,
+                        },
+                    );
                     let arg = self.call_scene(span, "floor", vec![below]);
-                    Expr::Unary { op: Unary::Negate, arg }
+                    Expr::Unary {
+                        op: Unary::Negate,
+                        arg,
+                    }
                 } else {
                     let two = self.node(span, Expr::Number(Number::Generated(2)));
                     let one = self.node(span, Expr::Number(Number::Generated(1)));
-                    let half = self.node(span, Expr::Binary { op: Binary::Divide, left: one, right: two });
-                    let sum = self.node(span, Expr::Binary { op: Binary::Add, left: value, right: half });
+                    let half = self.node(
+                        span,
+                        Expr::Binary {
+                            op: Binary::Divide,
+                            left: one,
+                            right: two,
+                        },
+                    );
+                    let sum = self.node(
+                        span,
+                        Expr::Binary {
+                            op: Binary::Add,
+                            left: value,
+                            right: half,
+                        },
+                    );
                     let floor = self.call_scene(span, "floor", vec![sum]);
                     self.ast.expression(floor).kind
                 };
@@ -262,9 +296,11 @@ impl<T: TokenStream> Parser<'_, T> {
                     Some(ty) => result = ty,
                     None => {
                         // The check of the variants reports an unknown one.
-                        self.diagnostics.push(
-                            Diagnostic::new("E308", variant.span, "this variant has no field"),
-                        );
+                        self.diagnostics.push(Diagnostic::new(
+                            "E308",
+                            variant.span,
+                            "this variant has no field",
+                        ));
                         continue;
                     }
                 }
@@ -295,7 +331,10 @@ impl<T: TokenStream> Parser<'_, T> {
                 let to = self.fresh(span);
                 params.push((to, entity));
                 let target = self.node(span, Expr::Name(to));
-                WorldKey::Pair { relation: reader.component, target }
+                WorldKey::Pair {
+                    relation: reader.component,
+                    target,
+                }
             } else {
                 WorldKey::Component(reader.component)
             };
@@ -317,13 +356,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.node(span, Expr::Bool(false))
             };
             let base = self.node(span, Expr::Name(id));
-            let access = self.node(
-                span,
-                Expr::Access {
-                    base,
-                    key,
-                },
-            );
+            let access = self.node(span, Expr::Access { base, key });
             let mut body = self.bind_block(span, vec![Stmt::Return(Some(found))]);
             if let Some(variant) = reader.variant {
                 let hidden = self.node(span, Expr::Name(alias));

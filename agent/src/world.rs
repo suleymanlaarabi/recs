@@ -68,18 +68,31 @@ impl World {
         let mut program = match Program::load(root.join(ENTRY)) {
             Ok(program) => program,
             Err(message) => {
-                out.errors.push(json!({"code": "E003", "message": message.trim_end()}));
+                out.errors
+                    .push(json!({"code": "E003", "message": message.trim_end()}));
                 out.read_folder();
                 return out;
             }
         };
         let source = program.source(FILE);
-        let files: Vec<_> = program.files().map(|(path, start)| (path.to_owned(), start)).collect();
+        let files: Vec<_> = program
+            .files()
+            .map(|(path, start)| (path.to_owned(), start))
+            .collect();
         let place = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         for (index, (path, start)) in files.iter().enumerate() {
-            let end = files.get(index + 1).map_or(source.text().len(), |next| next.1 - 1);
-            let folder = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_owned));
-            out.add(path, &source.text()[*start..end], folder.as_deref() == Some(&*place));
+            let end = files
+                .get(index + 1)
+                .map_or(source.text().len(), |next| next.1 - 1);
+            let folder = path
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_owned));
+            out.add(
+                path,
+                &source.text()[*start..end],
+                folder.as_deref() == Some(&*place),
+            );
         }
         out.index();
         let starts: Vec<usize> = files.iter().map(|file| file.1).collect();
@@ -110,7 +123,9 @@ impl World {
         for _ in 0..5 {
             let before = gone.len();
             for error in &fresh {
-                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else { continue };
+                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else {
+                    continue;
+                };
                 let decl = &self.decls[id];
                 let start = starts[decl.module];
                 program.blank(start + decl.item.span.start..start + decl.item.span.end);
@@ -125,14 +140,21 @@ impl World {
                 // What compiles without them already shows its effects.
                 Ok(hir) => return self.analyze(&hir, starts),
             };
-            let Value::Array(found) = diagnostics_json(&source, &found) else { return };
+            let Value::Array(found) = diagnostics_json(&source, &found) else {
+                return;
+            };
             fresh = found;
             for error in &fresh {
-                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else { continue };
+                let Some(id) = self.at(&error["at"]).filter(|id| !gone.contains(id)) else {
+                    continue;
+                };
                 // What speaks of a declaration that was left out is no error.
                 let text = format!("{} {}", error["message"], error["at"]["text"]);
                 let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-                let echo = words.any(|word| gone.iter().any(|&other| other != id && self.decls[other].item.name == word));
+                let echo = words.any(|word| {
+                    gone.iter()
+                        .any(|&other| other != id && self.decls[other].item.name == word)
+                });
                 if !echo {
                     self.errors.push(error.clone());
                 }
@@ -142,10 +164,15 @@ impl World {
 
     /// The declaration of the game at the place of a diagnostic.
     pub fn at(&self, at: &Value) -> Option<usize> {
-        let file = Path::new(at["file"].as_str()?).file_stem()?.to_string_lossy();
+        let file = Path::new(at["file"].as_str()?)
+            .file_stem()?
+            .to_string_lossy();
         let start = at["start"].as_u64()? as usize;
         let module = &self.modules[self.module(&file)?];
-        module.items.clone().find(|&id| self.decls[id].item.span.contains(&start))
+        module
+            .items
+            .clone()
+            .find(|&id| self.decls[id].item.span.contains(&start))
     }
 
     /// Without a linked program, the files next to the entry still have text.
@@ -181,12 +208,17 @@ impl World {
                 }));
                 None
             }
-            Err((at, why)) => {
-                Some(format!("line {}: {why}", text[..at].matches('\n').count() + 1))
-            }
+            Err((at, why)) => Some(format!(
+                "line {}: {why}",
+                text[..at].matches('\n').count() + 1
+            )),
         };
         self.modules.push(Module {
-            name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            name: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             path: path.to_owned(),
             text: text.to_owned(),
             own,
@@ -198,20 +230,26 @@ impl World {
     fn index(&mut self) {
         for (id, decl) in self.decls.iter().enumerate() {
             if decl.item.kind != Kind::Import {
-                self.names.entry(decl.item.name.clone()).or_default().push(id);
+                self.names
+                    .entry(decl.item.name.clone())
+                    .or_default()
+                    .push(id);
             }
         }
     }
 
     fn analyze(&mut self, hir: &Hir, starts: &[usize]) {
         let find = |world: &Self, at: usize| -> Option<usize> {
-            let file = starts.partition_point(|&start| start <= at).checked_sub(1)?;
+            let file = starts
+                .partition_point(|&start| start <= at)
+                .checked_sub(1)?;
             let module = &world.modules[file];
             let at = at - starts[file];
             let items = &world.decls[module.items.clone()];
             let index = items.partition_point(|decl| decl.item.span.end <= at);
             let item = &items.get(index)?.item;
-            (item.span.start <= at && item.kind != Kind::Import).then_some(module.items.start + index)
+            (item.span.start <= at && item.kind != Kind::Import)
+                .then_some(module.items.start + index)
         };
         let owners: Vec<Option<usize>> = hir
             .declaration_info
@@ -229,17 +267,20 @@ impl World {
                 None => owners[id].map(|decl| world.address(decl)),
             }
         };
-        let data = |world: &Self, access: recs::ir::AccessId| {
-            match hir.analysis.accesses[access.index()].root {
-                AccessRoot::Global(id) | AccessRoot::Data { data: id, .. } => name(world, id.index()),
-                _ => None,
-            }
+        let data = |world: &Self, access: recs::ir::AccessId| match hir.analysis.accesses
+            [access.index()]
+        .root
+        {
+            AccessRoot::Global(id) | AccessRoot::Data { data: id, .. } => name(world, id.index()),
+            _ => None,
         };
         let gather = |world: &Self, range: std::ops::Range<u32>, out: &mut Effects| {
             for effect in hir.effects(range) {
                 match effect.kind {
                     EffectKind::Access(access, mode) | EffectKind::Acquire(access, mode, _) => {
-                        let Some(name) = data(world, access) else { continue };
+                        let Some(name) = data(world, access) else {
+                            continue;
+                        };
                         match mode {
                             AccessMode::Write => out.writes.insert(name),
                             AccessMode::Read => out.reads.insert(name),
@@ -250,7 +291,9 @@ impl World {
                         out.writes.extend(data(world, access));
                     }
                     EffectKind::Emit(event) => out.emits.extend(name(world, event.index())),
-                    EffectKind::Transition(state, _) => out.transitions.extend(name(world, state.index())),
+                    EffectKind::Transition(state, _) => {
+                        out.transitions.extend(name(world, state.index()))
+                    }
                     EffectKind::State(state) => out.reads.extend(name(world, state.index())),
                     _ => {}
                 }
@@ -259,7 +302,9 @@ impl World {
         let mut found: BTreeMap<usize, [Effects; 2]> = BTreeMap::new();
         for (id, owner) in owners.iter().enumerate() {
             let Some(owner) = *owner else { continue };
-            let Some(body) = hir.analysis.bodies.get(id) else { continue };
+            let Some(body) = hir.analysis.bodies.get(id) else {
+                continue;
+            };
             let [direct, reach] = found.entry(owner).or_default();
             gather(self, body.direct.clone(), direct);
             gather(self, body.effects.clone(), reach);
@@ -270,7 +315,9 @@ impl World {
             self.decls[decl].reach = reach;
         }
         for edge in &hir.analysis.orders {
-            if let (Some(before), Some(after)) = (owners[edge.before.index()], owners[edge.after.index()]) {
+            if let (Some(before), Some(after)) =
+                (owners[edge.before.index()], owners[edge.after.index()])
+            {
                 self.decls[after].after.push(before);
             }
         }
@@ -283,11 +330,16 @@ impl World {
     }
 
     pub fn own(&self) -> impl Iterator<Item = (usize, &Module)> {
-        self.modules.iter().enumerate().filter(|(_, module)| module.own)
+        self.modules
+            .iter()
+            .enumerate()
+            .filter(|(_, module)| module.own)
     }
 
     pub fn module(&self, name: &str) -> Option<usize> {
-        self.own().find(|(_, module)| module.name == name).map(|(index, _)| index)
+        self.own()
+            .find(|(_, module)| module.name == name)
+            .map(|(index, _)| index)
     }
 
     /// `module.name`, or the plain name of a library.
@@ -312,15 +364,27 @@ impl World {
     /// A failure lists the closest addresses.
     pub fn resolve(&self, address: &str) -> Result<usize, String> {
         let address = address.trim();
-        let candidates = |ids: &[usize]| ids.iter().map(|&id| self.address(id)).collect::<Vec<_>>().join(", ");
+        let candidates = |ids: &[usize]| {
+            ids.iter()
+                .map(|&id| self.address(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         if let Some((module, name)) = address.split_once('.') {
-            for (index, _) in self.modules.iter().enumerate().filter(|(_, m)| m.name == module) {
+            for (index, _) in self
+                .modules
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.name == module)
+            {
                 let items = self.modules[index].items.clone();
                 let found = items.clone().find(|&id| self.decls[id].item.name == name);
                 // `combat.Hit.amount` names a field of `combat.Hit`.
                 let parent = name.split_once('.').map(|(first, _)| first);
                 let found = found.or_else(|| {
-                    items.clone().find(|&id| Some(&*self.decls[id].item.name) == parent)
+                    items
+                        .clone()
+                        .find(|&id| Some(&*self.decls[id].item.name) == parent)
                 });
                 if let Some(id) = found {
                     return Ok(id);
@@ -332,7 +396,9 @@ impl World {
         for name in [address, plain] {
             let mut ids = self.names.get(name).cloned();
             if let Some(ids) = &mut ids
-                && ids.iter().any(|&id| self.modules[self.decls[id].module].own)
+                && ids
+                    .iter()
+                    .any(|&id| self.modules[self.decls[id].module].own)
             {
                 ids.retain(|&id| self.modules[self.decls[id].module].own);
             }
@@ -350,14 +416,23 @@ impl World {
             .iter()
             .enumerate()
             .filter(|(_, decl)| decl.item.kind != Kind::Import)
-            .filter_map(|(id, decl)| Some((near(wanted, &decl.item.name)?, !self.modules[decl.module].own, id)))
+            .filter_map(|(id, decl)| {
+                Some((
+                    near(wanted, &decl.item.name)?,
+                    !self.modules[decl.module].own,
+                    id,
+                ))
+            })
             .collect();
         close.sort();
         let ids: Vec<_> = close.iter().take(4).map(|(.., id)| *id).collect();
         Err(if ids.is_empty() {
             format!("nothing is named `{address}`; `map` lists the declarations")
         } else {
-            format!("nothing is named `{address}`; close names: {}", candidates(&ids))
+            format!(
+                "nothing is named `{address}`; close names: {}",
+                candidates(&ids)
+            )
         })
     }
 
@@ -380,10 +455,13 @@ impl World {
         // The game and a library can have the same name: each sees its own first.
         let own = self.modules[module].own;
         let ids = self.names.get(name).map_or(&[][..], Vec::as_slice);
-        let side = ids.iter().any(|&id| self.modules[self.decls[id].module].own == own);
+        let side = ids
+            .iter()
+            .any(|&id| self.modules[self.decls[id].module].own == own);
         ids.iter().filter(move |&&id| {
             let decl = &self.decls[id];
-            (!decl.item.private || decl.module == module) && (!side || self.modules[decl.module].own == own)
+            (!decl.item.private || decl.module == module)
+                && (!side || self.modules[decl.module].own == own)
         })
     }
 
@@ -397,9 +475,11 @@ impl World {
                 other != id
                     && user.item.kind != Kind::Import
                     && (!decl.item.private || user.module == decl.module)
-                    && user.item.names.iter().any(|range| {
-                        &self.modules[user.module].text[range.clone()] == name
-                    })
+                    && user
+                        .item
+                        .names
+                        .iter()
+                        .any(|range| &self.modules[user.module].text[range.clone()] == name)
             })
             .collect()
     }

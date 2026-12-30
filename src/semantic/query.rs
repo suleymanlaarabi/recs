@@ -30,7 +30,11 @@ impl Checker<'_, '_> {
             let mut target_name = None;
             let (selector, ty, mutable, key) = match term.selector {
                 Selector::From(_) => {
-                    self.error("E314", term.span, "from belongs in a for loop, or in any or count");
+                    self.error(
+                        "E314",
+                        term.span,
+                        "from belongs in a for loop, or in any or count",
+                    );
                     continue;
                 }
                 Selector::Lookup {
@@ -68,7 +72,10 @@ impl Checker<'_, '_> {
                         };
                         if !matches!(
                             self.ast.declaration(id).kind,
-                            Decl::Relation { exclusive: true, .. }
+                            Decl::Relation {
+                                exclusive: true,
+                                ..
+                            }
                         ) {
                             self.error(
                                 "E314",

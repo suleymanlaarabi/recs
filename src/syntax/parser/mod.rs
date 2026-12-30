@@ -5,14 +5,16 @@ mod machine;
 mod names;
 mod optional;
 mod order;
+mod persist;
 mod place;
 mod private;
-mod persist;
 mod scene;
 mod scope;
 
 pub use guide::guide;
-pub use scene::{Alias as SceneAlias, Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
+pub use scene::{
+    Alias as SceneAlias, Item as SceneItem, Iteration as SceneIteration, Scene, Scenes,
+};
 mod stmt;
 mod surface;
 mod track;
@@ -58,7 +60,7 @@ pub(crate) fn parse_selected<'a>(
         parser.expand_rounding();
         parser.expand_optional();
         parser.expand_machines();
-    parser.expand_scenes();
+        parser.expand_scenes();
         if parser.ast.expanded_ranges.is_empty() && parser.new_splits.is_empty() {
             return finish(parser);
         }
@@ -554,7 +556,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         let span = token.span(self.file);
         let text = &self.source[span.range()];
         if self.synthetic.is_none() {
-            if let Some(symbol) = self.chosen_symbol(span.start).or_else(|| self.bound_symbol(text)) {
+            if let Some(symbol) = self
+                .chosen_symbol(span.start)
+                .or_else(|| self.bound_symbol(text))
+            {
                 return Name { symbol, span };
             }
             if !self.privates.is_empty()
@@ -598,7 +603,12 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             Kind::Mut => true,
             Kind::Name => {
                 matches!(self.next.kind, Kind::LBrace | Kind::Colon)
-                    || (self.word("mesh") || self.word("surface") || self.word("machine") || self.word("track") || self.word("scope")) && self.next.kind == Kind::Name
+                    || (self.word("mesh")
+                        || self.word("surface")
+                        || self.word("machine")
+                        || self.word("track")
+                        || self.word("scope"))
+                        && self.next.kind == Kind::Name
             }
             kind => declaration_keyword(kind),
         }

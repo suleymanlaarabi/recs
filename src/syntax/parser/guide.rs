@@ -31,9 +31,14 @@ fn squeeze(text: &str) -> String {
 
 /// The comment lines that touch the start of a declaration.
 fn comment(text: &str, start: usize) -> String {
-    let mut lines: Vec<_> = (text[..start].trim_end_matches([' ', '\t']).strip_suffix('\n').unwrap_or("").lines().rev())
-        .map_while(|line| line.trim().strip_prefix("//").map(str::trim))
-        .collect();
+    let mut lines: Vec<_> = (text[..start]
+        .trim_end_matches([' ', '\t'])
+        .strip_suffix('\n')
+        .unwrap_or("")
+        .lines()
+        .rev())
+    .map_while(|line| line.trim().strip_prefix("//").map(str::trim))
+    .collect();
     lines.reverse();
     lines.join(" ")
 }
@@ -44,20 +49,28 @@ pub fn guide(text: &str, brief: bool) -> Result<String, Diagnostic> {
     let source = Source::new(FileId(0), "library", text)?;
     let found = items(&source, 0..text.len());
     // `emit Name(` and `on Name` in the file tell who acts first.
-    let code: Vec<_> = (text.lines().map(|line| line.split("//").next().unwrap_or(""))).collect();
+    let code: Vec<_> = (text
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or("")))
+    .collect();
     let follows = |keyword: &str, name: &str| {
         code.iter().any(|line| {
             line.match_indices(keyword).any(|(at, _)| {
                 let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
                 edge(line[..at].chars().next_back())
-                    && line[at + keyword.len()..].trim_start().strip_prefix(name).is_some_and(|rest| edge(rest.chars().next()))
+                    && line[at + keyword.len()..]
+                        .trim_start()
+                        .strip_prefix(name)
+                        .is_some_and(|rest| edge(rest.chars().next()))
             })
         })
     };
     let mut lines: Vec<String> = Vec::new();
     for item in found {
         let whole = &text[item.whole.clone()];
-        let Some(name) = item.name.clone().map(|name| &text[name]) else { continue };
+        let Some(name) = item.name.clone().map(|name| &text[name]) else {
+            continue;
+        };
         if whole.starts_with("private") || name.starts_with("__") {
             continue;
         }
@@ -73,22 +86,42 @@ pub fn guide(text: &str, brief: bool) -> Result<String, Diagnostic> {
             (Some(Kind::Event), _) => (Use::Emit, whole),
             (Some(Kind::Fn | Kind::Inline), _) => (Use::Call, &whole[..body(whole)]),
             (Some(Kind::Const), _) if head().contains("fn ") => (Use::Call, &whole[..body(whole)]),
-            (Some(Kind::Const | Kind::Mut | Kind::Derive | Kind::Enum | Kind::State | Kind::Phase), _) => (Use::Read, whole),
+            (
+                Some(
+                    Kind::Const | Kind::Mut | Kind::Derive | Kind::Enum | Kind::State | Kind::Phase,
+                ),
+                _,
+            ) => (Use::Read, whole),
             (Some(Kind::Name), "mesh") => (Use::Place, &whole[..body(whole)]),
             (Some(Kind::Name), "machine") => (Use::Place, whole),
             _ => continue,
         };
-        let shown: Vec<_> = shown.lines().map(|line| line.split("//").next().unwrap_or("")).collect();
-        let mut line = format!("{} {}", uses.word(), squeeze(&shown.join("\n")).trim_end_matches([';', ' ']));
-        let about = if brief { String::new() } else { comment(text, item.whole.start) };
+        let shown: Vec<_> = shown
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect();
+        let mut line = format!(
+            "{} {}",
+            uses.word(),
+            squeeze(&shown.join("\n")).trim_end_matches([';', ' '])
+        );
+        let about = if brief {
+            String::new()
+        } else {
+            comment(text, item.whole.start)
+        };
         // `place mesh PineModel, BushModel`: names alone share a line.
         let family = format!("{} {} ", uses.word(), &text[item.word.clone()]);
         if about.is_empty()
-            && let Some(alone) = line.strip_prefix(&family).filter(|rest| rest.trim_end_matches("()") == name)
+            && let Some(alone) = line
+                .strip_prefix(&family)
+                .filter(|rest| rest.trim_end_matches("()") == name)
             && let Some(last) = lines.last_mut()
             && last.starts_with(&family)
             && !last.contains(" // ")
-            && last[family.len()..].chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '(' | ')' | '_'))
+            && last[family.len()..]
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '(' | ')' | '_'))
             && !last.contains(": ")
         {
             *last += &format!(", {alone}");
@@ -103,18 +136,28 @@ pub fn guide(text: &str, brief: bool) -> Result<String, Diagnostic> {
         // One line per use: `emit: event Harm(...); event Heal(...)`.
         let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
         for line in &lines {
-            let Some((word, rest)) = line.split_once(' ') else { continue };
+            let Some((word, rest)) = line.split_once(' ') else {
+                continue;
+            };
             match groups.iter_mut().find(|(other, _)| *other == word) {
                 Some((_, all)) => all.push(rest),
                 None => groups.push((word, vec![rest])),
             }
         }
-        lines = groups.into_iter().map(|(word, all)| format!("{word}: {}", all.join("; "))).collect();
+        lines = groups
+            .into_iter()
+            .map(|(word, all)| format!("{word}: {}", all.join("; ")))
+            .collect();
     }
     if lines.is_empty() {
         return Ok(String::new());
     }
-    let title = text.lines().next().and_then(|line| line.strip_prefix("//")).unwrap_or("").trim();
+    let title = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("//"))
+        .unwrap_or("")
+        .trim();
     Ok(format!("{title}\n{}\n", lines.join("\n")))
 }
 

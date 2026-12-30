@@ -97,7 +97,11 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         let end = first + engine::SURFACE.len();
         let template = first + engine::SURFACE.find("// Repeated").unwrap();
         for index in 0..=self.ast.surfaces.len() {
-            let (from, to) = if index == 0 { (first, template) } else { (template, end) };
+            let (from, to) = if index == 0 {
+                (first, template)
+            } else {
+                (template, end)
+            };
             let mut p = Parser::new(&source, Lexer::range(&source, from, to));
             p.synthetic = Some(anchor);
             std::mem::swap(&mut self.ast, &mut p.ast);

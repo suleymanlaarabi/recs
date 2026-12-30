@@ -19,11 +19,14 @@ use crate::tuning::{self, Tuning};
 use crate::world::World;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex, window_corner_radii};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex, window_corner_radii,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, ClipboardItem, Context, Decorations, Entity, ExternalPaths, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
-    Task, Window, WindowBounds, WindowButton, WindowButtonLayout, WindowDecorations, WindowOptions, actions, div, px, size,
+    AnyElement, AnyWindowHandle, ClipboardItem, Context, Decorations, Entity, ExternalPaths,
+    FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions, Task, Window, WindowBounds,
+    WindowButton, WindowButtonLayout, WindowDecorations, WindowOptions, actions, div, px, size,
 };
 use picker::Picker;
 use project::Project;
@@ -45,8 +48,15 @@ pub enum Lang {
 
 impl Lang {
     pub fn system() -> Self {
-        let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| std::env::var(name).ok()).find(|value| !value.is_empty());
-        if set.is_some_and(|value| value.starts_with("fr")) { Self::Fr } else { Self::En }
+        let set = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.is_empty());
+        if set.is_some_and(|value| value.starts_with("fr")) {
+            Self::Fr
+        } else {
+            Self::En
+        }
     }
 
     pub fn t(self, en: &'static str, fr: &'static str) -> &'static str {
@@ -56,7 +66,12 @@ impl Lang {
     pub fn failure(self, failure: &Failure) -> String {
         // The journal keeps the technical reason.
         if let Failure::Network(_) = failure {
-            return self.t("OpenAI does not answer. Check your connection, then try again.", "OpenAI ne répond pas. Vérifie ta connexion, puis réessaie.").into();
+            return self
+                .t(
+                    "OpenAI does not answer. Check your connection, then try again.",
+                    "OpenAI ne répond pas. Vérifie ta connexion, puis réessaie.",
+                )
+                .into();
         }
         if self == Self::En {
             return failure.to_string();
@@ -75,9 +90,30 @@ impl Lang {
     }
 }
 
-actions!(forge, [
-    Play, Hold, Step, Pick, Stop, Undo, Redo, Approve, Resume, Fix, Import, Export, Open, Games, ShowTasks, ShowTuning, ShowHistory, ShowAssets, Accounts
-]);
+actions!(
+    forge,
+    [
+        Play,
+        Hold,
+        Step,
+        Pick,
+        Stop,
+        Undo,
+        Redo,
+        Approve,
+        Resume,
+        Fix,
+        Import,
+        Export,
+        Open,
+        Games,
+        ShowTasks,
+        ShowTuning,
+        ShowHistory,
+        ShowAssets,
+        Accounts
+    ]
+);
 
 /// Where the shortcuts work. The tooltips read them from here.
 pub const KEYS: Option<&str> = Some("Forge");
@@ -166,7 +202,16 @@ impl Jobs {
         let (queue, jobs) = channel::<Box<dyn FnOnce() + Send>>();
         let (bell, rings) = async_channel::bounded(1);
         std::thread::spawn(move || jobs.iter().for_each(|job| job()));
-        (Self { out, queue, bell, serial: 0 }, inbox, rings)
+        (
+            Self {
+                out,
+                queue,
+                bell,
+                serial: 0,
+            },
+            inbox,
+            rings,
+        )
     }
 
     /// Something waits for the drawing thread.
@@ -213,8 +258,18 @@ struct Recent {
 
 impl Recent {
     fn new(path: PathBuf) -> Self {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        Self { there: path.join(crate::world::ENTRY).is_file(), path, name, time: 0, cover: None }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            there: path.join(crate::world::ENTRY).is_file(),
+            path,
+            name,
+            time: 0,
+            cover: None,
+        }
     }
 }
 
@@ -254,9 +309,17 @@ pub fn picture(png: &[u8], width: u32) -> Option<Arc<Image>> {
 
 /// Ask the desktop for files or a folder.
 pub fn choose<V: 'static>(
-    files: bool, window: &Window, cx: &mut Context<V>, then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
+    files: bool,
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
 ) {
-    let answer = cx.prompt_for_paths(PathPromptOptions { files, directories: !files, multiple: files, prompt: None });
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files,
+        directories: !files,
+        multiple: files,
+        prompt: None,
+    });
     cx.spawn_in(window, async move |view, cx| {
         let Ok(answer) = answer.await else { return };
         let _ = view.update_in(cx, |view, window, cx| match answer {
@@ -269,22 +332,46 @@ pub fn choose<V: 'static>(
 }
 
 impl App {
-    pub fn new(lang: Lang, state: PathBuf, source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        lang: Lang,
+        state: PathBuf,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (jobs, inbox, rings) = Jobs::new();
         let listen = cx.spawn_in(window, async move |app, cx| {
             while rings.recv().await.is_ok() {
-                if app.update_in(cx, |app: &mut Self, window, cx| app.receive(window, cx)).is_err() {
+                if app
+                    .update_in(cx, |app: &mut Self, window, cx| app.receive(window, cx))
+                    .is_err()
+                {
                     return;
                 }
             }
         });
-        let saved: Value = std::fs::read(state.join("app.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
-        let recent = saved["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|path| Recent::new(path.into())).collect();
-        let picker = cx.new(|_| Picker::new(Choice { model: saved["model"].as_str().map(str::to_owned), effort: saved["effort"].as_str().and_then(Effort::read) }));
+        let saved: Value = std::fs::read(state.join("app.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let recent = saved["recent"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|path| Recent::new(path.into()))
+            .collect();
+        let picker = cx.new(|_| {
+            Picker::new(Choice {
+                model: saved["model"].as_str().map(str::to_owned),
+                effort: saved["effort"].as_str().and_then(Effort::read),
+            })
+        });
         cx.observe_in(&picker, window, |app, _, window, cx| {
             app.save(window, cx);
             cx.notify();
-        }).detach();
+        })
+        .detach();
         // The user may come back from Codex or from a browser.
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
@@ -295,12 +382,28 @@ impl App {
                 }
                 cx.notify();
             }
-        }).detach();
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut app = Self {
-            lang, source, jobs, inbox, focus, accounts: Vec::new(), active: None, choosing: false, login: None, picker, recent,
-            home: home::Home::new(lang, window, cx), opening: None, first: None, project: None, state, _listen: listen,
+            lang,
+            source,
+            jobs,
+            inbox,
+            focus,
+            accounts: Vec::new(),
+            active: None,
+            choosing: false,
+            login: None,
+            picker,
+            recent,
+            home: home::Home::new(lang, window, cx),
+            opening: None,
+            first: None,
+            project: None,
+            state,
+            _listen: listen,
         };
         app.account();
         app.covers();
@@ -313,7 +416,8 @@ impl App {
         if self.active.is_some() {
             let state = self.state.clone();
             self.jobs.thread(move |_| {
-                let client = Client::connect(session(&state), &AtomicBool::new(false), Arc::new(|_| {}));
+                let client =
+                    Client::connect(session(&state), &AtomicBool::new(false), Arc::new(|_| {}));
                 Message::Models(client.map(|client| client.models))
             });
         }
@@ -321,14 +425,27 @@ impl App {
 
     /// Read the images of the recent games.
     fn covers(&self) {
-        let games: Vec<_> = self.recent.iter().filter(|game| game.there).map(|game| game.path.clone()).collect();
+        let games: Vec<_> = self
+            .recent
+            .iter()
+            .filter(|game| game.there)
+            .map(|game| game.path.clone())
+            .collect();
         self.jobs.thread(move |jobs| {
             let mut last = None;
             for game in games {
                 let history = History::open(&game);
                 let time = history.entries.last().map_or(0, |entry| entry.time);
-                let image = history.entries.iter().rev().find_map(|entry| history.image(entry.images.first()?).ok());
-                if let Some(message) = last.replace(Message::Cover(game, time, image.and_then(|png| picture(&png, 640)))) {
+                let image = history
+                    .entries
+                    .iter()
+                    .rev()
+                    .find_map(|entry| history.image(entry.images.first()?).ok());
+                if let Some(message) = last.replace(Message::Cover(
+                    game,
+                    time,
+                    image.and_then(|png| picture(&png, 640)),
+                )) {
                     jobs.say(message);
                 }
             }
@@ -336,7 +453,12 @@ impl App {
         });
     }
 
-    fn fail(&self, why: impl Into<gpui_kit::SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+    fn fail(
+        &self,
+        why: impl Into<gpui_kit::SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.push_notification(Notification::error(why).autohide(false), cx);
     }
 
@@ -368,7 +490,10 @@ impl App {
 
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         let stop = Arc::new(AtomicBool::new(false));
-        self.login = Some(Login { stop: stop.clone(), address: String::new() });
+        self.login = Some(Login {
+            stop: stop.clone(),
+            address: String::new(),
+        });
         let state = self.state.clone();
         self.jobs.thread(move |jobs| {
             let show = |url: &str| {
@@ -392,7 +517,8 @@ impl App {
 
     fn sign_out(&mut self) {
         let state = self.state.clone();
-        self.jobs.thread(move |_| Message::SignedOut(session(&state).logout()));
+        self.jobs
+            .thread(move |_| Message::SignedOut(session(&state).logout()));
     }
 
     fn receive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -408,7 +534,9 @@ impl App {
                     self.login = None;
                     match result {
                         Ok(()) | Err(AuthError::Cancelled) => {}
-                        Err(AuthError::Network(why)) => self.fail(self.lang.failure(&Failure::Network(why)), window, cx),
+                        Err(AuthError::Network(why)) => {
+                            self.fail(self.lang.failure(&Failure::Network(why)), window, cx)
+                        }
                         Err(why) => self.fail(why.to_string(), window, cx),
                     }
                     self.account();
@@ -439,20 +567,43 @@ impl App {
                 }
                 Message::Trashed(path, result) => match result {
                     Ok(trashed) => {
-                        let place = self.recent.iter().position(|game| game.path == path).unwrap_or(0);
+                        let place = self
+                            .recent
+                            .iter()
+                            .position(|game| game.path == path)
+                            .unwrap_or(0);
                         self.forget(&path, window, cx);
                         self.offer_return(trashed, place, window, cx);
                     }
-                    Err(why) => self.fail(format!("{} {why}", self.lang.t("The game stays where it is:", "Le jeu reste à sa place :")), window, cx),
+                    Err(why) => self.fail(
+                        format!(
+                            "{} {why}",
+                            self.lang
+                                .t("The game stays where it is:", "Le jeu reste à sa place :")
+                        ),
+                        window,
+                        cx,
+                    ),
                 },
                 Message::Restored(path, place, result) => match result {
                     Ok(()) => {
                         self.recent.retain(|game| game.path != path);
-                        self.recent.insert(place.min(self.recent.len()), Recent::new(path));
+                        self.recent
+                            .insert(place.min(self.recent.len()), Recent::new(path));
                         self.save(window, cx);
                         self.covers();
                     }
-                    Err(why) => self.fail(format!("{} {why}", self.lang.t("The game stays in the trash:", "Le jeu reste dans la corbeille :")), window, cx),
+                    Err(why) => self.fail(
+                        format!(
+                            "{} {why}",
+                            self.lang.t(
+                                "The game stays in the trash:",
+                                "Le jeu reste dans la corbeille :"
+                            )
+                        ),
+                        window,
+                        cx,
+                    ),
                 },
                 _ if serial != self.jobs.serial => {}
                 Message::Opened(result) => {
@@ -460,8 +611,15 @@ impl App {
                     match *result {
                         Ok((root, session, shelf)) => {
                             self.remember(&root, window, cx);
-                            let (jobs, picker, lang, first) = (self.jobs.clone(), self.picker.clone(), self.lang, self.first.take());
-                            let project = cx.new(|cx| Project::new(root, session, shelf, jobs, picker, lang, window, cx));
+                            let (jobs, picker, lang, first) = (
+                                self.jobs.clone(),
+                                self.picker.clone(),
+                                self.lang,
+                                self.first.take(),
+                            );
+                            let project = cx.new(|cx| {
+                                Project::new(root, session, shelf, jobs, picker, lang, window, cx)
+                            });
                             // The title bar shows the state of the game.
                             cx.observe(&project, |_, _, cx| cx.notify()).detach();
                             if let Some(first) = first {
@@ -518,69 +676,142 @@ impl App {
     }
 
     /// No question before, a way back after.
-    fn offer_return(&self, trashed: Trashed, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn offer_return(
+        &self,
+        trashed: Trashed,
+        place: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (lang, app) = (self.lang, cx.weak_entity());
-        let name = trashed.from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let note = Notification::new().icon(gpui_kit::component::Icon::new(IconName::Trash)).message(format!("{name} {}", lang.t("is in the trash", "est dans la corbeille")));
+        let name = trashed
+            .from
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let note = Notification::new()
+            .icon(gpui_kit::component::Icon::new(IconName::Trash))
+            .message(format!(
+                "{name} {}",
+                lang.t("is in the trash", "est dans la corbeille")
+            ));
         let note = note.action(move |_, _, cx| {
             let (app, trashed) = (app.clone(), trashed.clone());
-            Button::new("untrash").small().label(lang.t("Undo", "Annuler")).on_click(cx.listener(move |note, _, window, cx| {
-                let trashed = trashed.clone();
-                let _ = app.update(cx, |app, _| app.jobs.thread(move |_| {
-                    let result = trashed.restore().map_err(|e| e.to_string());
-                    Message::Restored(trashed.from, place, result)
-                }));
-                note.dismiss(window, cx);
-            }))
+            Button::new("untrash")
+                .small()
+                .label(lang.t("Undo", "Annuler"))
+                .on_click(cx.listener(move |note, _, window, cx| {
+                    let trashed = trashed.clone();
+                    let _ = app.update(cx, |app, _| {
+                        app.jobs.thread(move |_| {
+                            let result = trashed.restore().map_err(|e| e.to_string());
+                            Message::Restored(trashed.from, place, result)
+                        })
+                    });
+                    note.dismiss(window, cx);
+                }))
         });
         window.push_notification(note.timeout(Some(std::time::Duration::from_secs(10))), cx);
     }
 
     fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
         let choice = &self.picker.read(cx).choice;
-        let list: Vec<_> = self.recent.iter().filter_map(|recent| recent.path.to_str()).collect();
+        let list: Vec<_> = self
+            .recent
+            .iter()
+            .filter_map(|recent| recent.path.to_str())
+            .collect();
         if let Err(e) = crate::draft::write(&self.state.join("app.json"), json!({"recent": list, "model": choice.model, "effort": choice.effort.map(Effort::name)}).to_string().as_bytes()) {
             self.fail(e.to_string(), window, cx);
         }
     }
 
     fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        choose(false, window, cx, |app, paths, _, cx| app.open(&paths[0], cx));
+        choose(false, window, cx, |app, paths, _, cx| {
+            app.open(&paths[0], cx)
+        });
     }
 
     fn bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
-        let open = theme::tool("open", IconName::FolderOpen, "").tooltip_with_action(lang.t("Open a game", "Ouvrir un jeu"), &Open, KEYS);
+        let open = theme::tool("open", IconName::FolderOpen, "").tooltip_with_action(
+            lang.t("Open a game", "Ouvrir un jeu"),
+            &Open,
+            KEYS,
+        );
         let open = open.on_click(cx.listener(|app, _, window, cx| app.ask_open(window, cx)));
         let (left, center, right) = match &self.project {
             None => (h_flex(), None, h_flex().child(open)),
             Some(project) => {
-                let games = theme::tool("games", IconName::House, "").tooltip_with_action(lang.t("Games", "Jeux"), &Games, KEYS);
+                let games = theme::tool("games", IconName::House, "").tooltip_with_action(
+                    lang.t("Games", "Jeux"),
+                    &Games,
+                    KEYS,
+                );
                 let name = project.read(cx).name();
-                let left = h_flex().gap_2().child(games.on_click(cx.listener(|app, _, _, cx| app.close(cx))));
+                let left = h_flex()
+                    .gap_2()
+                    .child(games.on_click(cx.listener(|app, _, _, cx| app.close(cx))));
                 let left = left.child(theme::title(name, 14.0));
-                let (transport, export) = project.update(cx, |project, cx| (project.transport(cx), project.exporter(cx)));
+                let (transport, export) = project.update(cx, |project, cx| {
+                    (project.transport(cx), project.exporter(cx))
+                });
                 (left, Some(transport), h_flex().child(export))
             }
         };
         // The bar takes its height from here, and the frame of the window its color.
-        TitleBar::new().window_controls(false).h(px(theme::BAR)).pl_3().bg(cx.theme().title_bar).border_0().child(
-            h_flex().size_full().gap_3().pr_2()
-                .child(left.flex_1().min_w_0())
-                .children(center)
-                .child(right.flex_1().justify_end().gap_1().child(self.person(cx)).children(controls(self.lang, window, cx))),
-        )
+        TitleBar::new()
+            .window_controls(false)
+            .h(px(theme::BAR))
+            .pl_3()
+            .bg(cx.theme().title_bar)
+            .border_0()
+            .child(
+                h_flex()
+                    .size_full()
+                    .gap_3()
+                    .pr_2()
+                    .child(left.flex_1().min_w_0())
+                    .children(center)
+                    .child(
+                        right
+                            .flex_1()
+                            .justify_end()
+                            .gap_1()
+                            .child(self.person(cx))
+                            .children(controls(self.lang, window, cx)),
+                    ),
+            )
     }
 
     fn person(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         if let Some(login) = &self.login {
             let (stop, address) = (login.stop.clone(), login.address.clone());
-            let row = h_flex().gap_1().child(gpui_kit::component::spinner::Spinner::new().small()).child(theme::muted(lang.t("In your browser", "Dans ton navigateur"), cx));
-            let copy = theme::tool("copy-address", IconName::Copy, lang.t("Copy the address", "Copier l'adresse")).small();
-            let row = row.when(!address.is_empty(), |row| row.child(copy.on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))));
-            let cancel = theme::tool("cancel-login", IconName::X, lang.t("Cancel", "Annuler")).small();
-            return row.child(cancel.on_click(move |_, _, _| stop.store(true, Ordering::Relaxed))).into_any_element();
+            let row = h_flex()
+                .gap_1()
+                .child(gpui_kit::component::spinner::Spinner::new().small())
+                .child(theme::muted(
+                    lang.t("In your browser", "Dans ton navigateur"),
+                    cx,
+                ));
+            let copy = theme::tool(
+                "copy-address",
+                IconName::Copy,
+                lang.t("Copy the address", "Copier l'adresse"),
+            )
+            .small();
+            let row = row.when(!address.is_empty(), |row| {
+                row.child(copy.on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
+                }))
+            });
+            let cancel =
+                theme::tool("cancel-login", IconName::X, lang.t("Cancel", "Annuler")).small();
+            return row
+                .child(cancel.on_click(move |_, _, _| stop.store(true, Ordering::Relaxed)))
+                .into_any_element();
         }
         account::view(self, cx)
     }
@@ -590,7 +821,11 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Without a focus, no shortcut would reach the app.
         if window.focused(cx).is_none() {
-            let focus = self.project.as_ref().map_or(&self.focus, |project| &project.read(cx).focus).clone();
+            let focus = self
+                .project
+                .as_ref()
+                .map_or(&self.focus, |project| &project.read(cx).focus)
+                .clone();
             window.focus(&focus, cx);
         }
         let corners = window_corner_radii(window, cx);
@@ -608,7 +843,11 @@ impl Render for App {
                 app.choosing = true;
                 cx.notify();
             }))
-            .on_action(cx.listener(|app, _: &Games, _, cx| if app.project.is_some() { app.close(cx) }))
+            .on_action(cx.listener(|app, _: &Games, _, cx| {
+                if app.project.is_some() {
+                    app.close(cx)
+                }
+            }))
             .on_drop(cx.listener(|app, files: &ExternalPaths, _, cx| {
                 if let Some(project) = &app.project {
                     project.update(cx, |project, _| project.import(files.paths().to_vec()));
@@ -628,29 +867,69 @@ impl Render for App {
 /// The buttons of the window, those that the desktop wants. They look like the
 /// other icons of the bar.
 fn controls(lang: Lang, window: &Window, cx: &Context<App>) -> Option<AnyElement> {
-    let Decorations::Client { .. } = window.window_decorations() else { return None };
-    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let Decorations::Client { .. } = window.window_decorations() else {
+        return None;
+    };
+    let layout = cx
+        .button_layout()
+        .unwrap_or_else(WindowButtonLayout::linux_default);
     let can = window.window_controls();
-    let buttons = layout.left.into_iter().chain(layout.right).flatten().filter_map(|button| match button {
-        WindowButton::Minimize => can.minimize.then(|| {
-            theme::tool("minimize", IconName::Minus, lang.t("Minimize", "Réduire")).small().on_click(|_, window, _| window.minimize_window())
-        }),
-        WindowButton::Maximize => can.maximize.then(|| {
-            let (icon, name) = if window.is_maximized() { (IconName::Minimize2, lang.t("Restore", "Restaurer")) } else { (IconName::Maximize2, lang.t("Maximize", "Agrandir")) };
-            theme::tool("maximize", icon, name).small().on_click(|_, window, _| window.zoom_window())
-        }),
-        WindowButton::Close => Some(theme::tool("close-window", IconName::X, lang.t("Close the window", "Fermer la fenêtre")).small().on_click(|_, window, _| window.remove_window())),
-    });
+    let buttons = layout
+        .left
+        .into_iter()
+        .chain(layout.right)
+        .flatten()
+        .filter_map(|button| match button {
+            WindowButton::Minimize => can.minimize.then(|| {
+                theme::tool("minimize", IconName::Minus, lang.t("Minimize", "Réduire"))
+                    .small()
+                    .on_click(|_, window, _| window.minimize_window())
+            }),
+            WindowButton::Maximize => can.maximize.then(|| {
+                let (icon, name) = if window.is_maximized() {
+                    (IconName::Minimize2, lang.t("Restore", "Restaurer"))
+                } else {
+                    (IconName::Maximize2, lang.t("Maximize", "Agrandir"))
+                };
+                theme::tool("maximize", icon, name)
+                    .small()
+                    .on_click(|_, window, _| window.zoom_window())
+            }),
+            WindowButton::Close => Some(
+                theme::tool(
+                    "close-window",
+                    IconName::X,
+                    lang.t("Close the window", "Fermer la fenêtre"),
+                )
+                .small()
+                .on_click(|_, window, _| window.remove_window()),
+            ),
+        });
     let rule = div().w(px(1.0)).h(px(16.0)).mx_1().bg(cx.theme().border);
-    Some(h_flex().flex_none().gap_1().child(rule).children(buttons).into_any_element())
+    Some(
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .child(rule)
+            .children(buttons)
+            .into_any_element(),
+    )
 }
 
 /// Open the window. Tests open the same one without a screen.
 pub fn window(
-    game: Option<PathBuf>, lang: Lang, state: PathBuf, source: Source, cx: &mut gpui_kit::App,
+    game: Option<PathBuf>,
+    lang: Lang,
+    state: PathBuf,
+    source: Source,
+    cx: &mut gpui_kit::App,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<App>)>> {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1240.0), px(820.0)), cx)),
+        window_bounds: Some(WindowBounds::centered(
+            None,
+            size(px(1240.0), px(820.0)),
+            cx,
+        )),
         window_min_size: Some(size(px(860.0), px(560.0))),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some("recs-forge".into()),
@@ -673,8 +952,20 @@ pub fn run(game: Option<&Path>) -> Result<(), String> {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         init(cx);
-        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
-        let source: Source = Box::new(|| Box::new(|stop, ear| Ok(Box::new(Client::connect(session(&state_folder()), stop, ear)?) as Box<dyn Model>)));
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let source: Source = Box::new(|| {
+            Box::new(|stop, ear| {
+                Ok(
+                    Box::new(Client::connect(session(&state_folder()), stop, ear)?)
+                        as Box<dyn Model>,
+                )
+            })
+        });
         window(game, Lang::system(), state_folder(), source, cx).detach_and_log_err(cx);
         cx.activate(true);
     });

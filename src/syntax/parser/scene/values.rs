@@ -255,13 +255,16 @@ impl<T: TokenStream> Parser<'_, T> {
                     if let Some((distance, name)) = nearest {
                         let light = ["emissive", "emission", "glow"].contains(&text);
                         let message = if light {
-                            format!("unknown property `{text}`, did you mean the component `Bloom: {{#ffd080, 1}}`?")
+                            format!(
+                                "unknown property `{text}`, did you mean the component `Bloom: {{#ffd080, 1}}`?"
+                            )
                         } else if distance <= (name.len().max(text.len()) / 2).max(1) {
                             format!("unknown property `{text}`, did you mean `{name}`?")
                         } else {
                             format!("unknown property `{text}`")
                         };
-                        self.diagnostics.push(Diagnostic::new("E209", key.span, message));
+                        self.diagnostics
+                            .push(Diagnostic::new("E209", key.span, message));
                     }
                 }
                 result.push(entry);

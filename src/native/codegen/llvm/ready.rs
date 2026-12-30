@@ -245,16 +245,19 @@ impl Gen<'_> {
             // A loop changes what the next reactions read.
             if let SlotKind::Work(id) = slot
                 && module.engine.is_some_and(|engine| {
-                    engine.bindings.iter().any(|b| b.writer == id && !b.reactive)
+                    engine
+                        .bindings
+                        .iter()
+                        .any(|b| b.writer == id && !b.reactive)
                 })
             {
                 observed = false;
             }
             if !observed
                 && let SlotKind::Work(id) = slot
-                && module
-                    .engine
-                    .is_some_and(|engine| engine.bindings.iter().any(|b| b.writer == id && b.reactive))
+                && module.engine.is_some_and(|engine| {
+                    engine.bindings.iter().any(|b| b.writer == id && b.reactive)
+                })
             {
                 if let Some(first) = pending.take() {
                     self.run_ready(first..rank);

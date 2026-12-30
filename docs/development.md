@@ -16,7 +16,7 @@ Start with the command, error, or behavior in the request. Find its entry point 
 | LSP and editor support | `lsp/src/`, `lsp/tests/`, `editors/` | Run the relevant request or session test with `cargo test -p recs-lsp <test_name>`. Check grammar rules, snippets and highlighting in the affected editor when an LSP test cannot cover them. |
 | Scenes and rendering | Affected scene, prefab or rendering system | Run `recs surfaces <file>` after geometry changes. Use `recs check <file>` for language errors, a headless run for simulation behavior, and `--input`, `--state` and `--screenshot` for input and visual changes. Keep the windowed entry point for feel, window management and frame rate. Measure frame intervals with rendering when FPS is the requested outcome. |
 
-`make check` checks workspace compilation. `make test` runs the full suite, only when the user asks for it. An expensive rerun should test a new hypothesis or confirm a meaningful edit. Keep large logs and generated IR on disk and inspect the relevant failure or symbol. While a command runs, do independent work or wait for its result.
+`make check` checks formatting (`cargo fmt --all`) and workspace compilation. `make test` runs the full suite, only when the user asks for it. An expensive rerun should test a new hypothesis or confirm a meaningful edit. Keep large logs and generated IR on disk and inspect the relevant failure or symbol. While a command runs, do independent work or wait for its result.
 
 For changes between two builds, reuse the same workload and keep a reference result. See the [performance workflow](performance.md) for the profiler, compiled plans and available benchmarks.
 

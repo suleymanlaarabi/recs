@@ -62,7 +62,14 @@ impl Plan {
         let mut values = Vec::new();
         for surface in &engine.surfaces {
             let start = values.len();
-            offsets(hir, layouts, color, Type::Record(surface.component), 0, &mut values);
+            offsets(
+                hir,
+                layouts,
+                color,
+                Type::Record(surface.component),
+                0,
+                &mut values,
+            );
             let first = 2 * engine.surfaces.len() + start;
             // The highest bit marks what lets light through.
             let count = (values.len() - start) as u32 | (u32::from(surface.sheer) << 31);
@@ -88,13 +95,15 @@ impl Plan {
                     _ => vertex[usize::from(4 + (lighting & 1))],
                 };
                 let words = vertex.as_chunks().0.iter().map(|&w| u32::from_le_bytes(w));
-                plan.shaders.extend([plan.code.len() as u32, words.len() as u32]);
+                plan.shaders
+                    .extend([plan.code.len() as u32, words.len() as u32]);
                 plan.code.extend(words);
                 let Ok(shader) = surface::translate(hir, engine, fragment[usize::from(lighting)])
                 else {
                     unreachable!("the semantic pass translated the surfaces");
                 };
-                plan.shaders.extend([plan.code.len() as u32, shader.words.len() as u32]);
+                plan.shaders
+                    .extend([plan.code.len() as u32, shader.words.len() as u32]);
                 plan.code.extend(shader.words);
             }
         }

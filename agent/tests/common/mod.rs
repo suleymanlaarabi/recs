@@ -27,19 +27,33 @@ pub struct Actor(pub Script, pub Ear);
 impl Model for Actor {
     fn respond(&mut self, request: &Request, _: &AtomicBool) -> Result<Answer, Failure> {
         let mut script = self.0.lock().unwrap();
-        let size = request.instructions.len() + Value::from(request.input.to_vec()).to_string().len() + Value::from(request.tools.to_vec()).to_string().len();
+        let size = request.instructions.len()
+            + Value::from(request.input.to_vec()).to_string().len()
+            + Value::from(request.tools.to_vec()).to_string().len();
         // A picture has a fixed price, whatever its bytes.
         let text = Value::from(request.input.to_vec()).to_string();
-        let pictures: usize = text.split("data:image/png;base64,").skip(1).map(|data| data.find('"').unwrap_or(0)).sum();
+        let pictures: usize = text
+            .split("data:image/png;base64,")
+            .skip(1)
+            .map(|data| data.find('"').unwrap_or(0))
+            .sum();
         let size = size - pictures;
         assert!(size / 3 < forge::context::TOTAL, "{size} bytes were sent");
         loop {
             let item = match script.pop_front().expect("the script is over") {
-                Say(value) => json!({"type": "message", "content": [{"type": "output_text", "text": value.to_string()}]}),
-                Call(name, arguments) => json!({"type": "function_call", "call_id": "c", "name": name, "arguments": arguments.to_string()}),
+                Say(value) => {
+                    json!({"type": "message", "content": [{"type": "output_text", "text": value.to_string()}]})
+                }
+                Call(name, arguments) => {
+                    json!({"type": "function_call", "call_id": "c", "name": name, "arguments": arguments.to_string()})
+                }
                 Expect(text) => {
                     let last = request.input.last().unwrap().to_string();
-                    assert!(last.contains(text), "expected {text} in:\n{}", last.replace("\\n", "\n"));
+                    assert!(
+                        last.contains(text),
+                        "expected {text} in:\n{}",
+                        last.replace("\\n", "\n")
+                    );
                     continue;
                 }
                 Hear(live) => {
@@ -55,21 +69,46 @@ impl Model for Actor {
                 Fail(failure) => return Err(failure),
             };
             let input = size as u64 / 3;
-            let usage = Usage { input, cached: input * 4 / 5, output: item.to_string().len() as u64 / 3, reasoning: 0 };
+            let usage = Usage {
+                input,
+                cached: input * 4 / 5,
+                output: item.to_string().len() as u64 / 3,
+                reasoning: 0,
+            };
             (self.1)(Live::Cost(usage));
-            return Ok(Answer { items: vec![item], usage });
+            return Ok(Answer {
+                items: vec![item],
+                usage,
+            });
         }
     }
 
     /// A sheet of two squares, for two icons.
     fn draw(&mut self, sentence: &str, _: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
-        assert!(sentence.contains("Row 1: a full heart; a broken heart."), "{sentence}");
-        let ink = |x: usize, y: usize| (20..40).contains(&y) && ((10..40).contains(&x) || (80..110).contains(&x));
-        let pixels: Vec<u8> = (0..120 * 60).flat_map(|at| if ink(at % 120, at / 120) { [200, 30, 80, 255] } else { [0; 4] }).collect();
+        assert!(
+            sentence.contains("Row 1: a full heart; a broken heart."),
+            "{sentence}"
+        );
+        let ink = |x: usize, y: usize| {
+            (20..40).contains(&y) && ((10..40).contains(&x) || (80..110).contains(&x))
+        };
+        let pixels: Vec<u8> = (0..120 * 60)
+            .flat_map(|at| {
+                if ink(at % 120, at / 120) {
+                    [200, 30, 80, 255]
+                } else {
+                    [0; 4]
+                }
+            })
+            .collect();
         let mut png = Vec::new();
         let mut encoder = png::Encoder::new(&mut png, 120, 60);
         encoder.set_color(png::ColorType::Rgba);
-        encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
         Ok((png, Usage::default()))
     }
 
@@ -109,7 +148,10 @@ pub fn good() -> Value {
 }
 
 pub fn edit(code: &str) -> Step {
-    Call("edit", json!({"operations": [{"op": "put", "module": "coins", "code": code, "address": null, "old": null, "new": null}]}))
+    Call(
+        "edit",
+        json!({"operations": [{"op": "put", "module": "coins", "code": code, "address": null, "old": null, "new": null}]}),
+    )
 }
 
 pub const RED_DONE: &str = "// How much a coin gives\nstruct Worth(points: u32 = 1)\nprefab RedCoin(at: Vec3) : CoinPiece(at: at) { Worth: {3} scale: 1.4 }\n\
@@ -120,11 +162,17 @@ fn operation(op: &str, module: Value, address: Value, code: &str) -> Value {
 }
 
 pub fn test(name: &str, text: &str) -> Step {
-    Call("edit", json!({"operations": [operation("test", Value::Null, json!(name), text)]}))
+    Call(
+        "edit",
+        json!({"operations": [operation("test", Value::Null, json!(name), text)]}),
+    )
 }
 
 /// The whole change, with its scenario.
 pub fn done() -> Step {
-    Call("edit", json!({"operations": [
-        operation("put", json!("coins"), Value::Null, RED_DONE), operation("test", Value::Null, json!("red_coin"), TEST)]}))
+    Call(
+        "edit",
+        json!({"operations": [
+        operation("put", json!("coins"), Value::Null, RED_DONE), operation("test", Value::Null, json!("red_coin"), TEST)]}),
+    )
 }

@@ -447,7 +447,15 @@ impl Machine<'_> {
                 unreachable!("verified seek local")
             };
             let outgoing = self.hir.queries[query.index()].outgoing;
-            matching.retain(|row| if outgoing { row.source == wanted } else { row.targets.iter().all(|&(_, target)| target == Some(wanted)) });
+            matching.retain(|row| {
+                if outgoing {
+                    row.source == wanted
+                } else {
+                    row.targets
+                        .iter()
+                        .all(|&(_, target)| target == Some(wanted))
+                }
+            });
         }
         matching.sort_unstable();
         matching

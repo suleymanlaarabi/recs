@@ -217,7 +217,11 @@ pub(super) fn link(
     let mut command = Command::new(driver);
     command.current_dir(dir);
     if target == Target::Web && !script {
-        fs::write(dir.join("page.html"), include_str!("../../runtime/page.html")).map_err(LinkError::Stage)?;
+        fs::write(
+            dir.join("page.html"),
+            include_str!("../../runtime/page.html"),
+        )
+        .map_err(LinkError::Stage)?;
         command.arg("--shell-file=page.html");
     }
     match output {

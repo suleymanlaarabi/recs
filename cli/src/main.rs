@@ -254,9 +254,9 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         action,
         Action::Build { run: Some(_), .. } | Action::Mesh { sheet: Some(_), .. }
     )
-        .then(|| native::Runner::start(RUNTIME))
-        .transpose()
-        .map_err(|error| eprintln!("{error}"))?;
+    .then(|| native::Runner::start(RUNTIME))
+    .transpose()
+    .map_err(|error| eprintln!("{error}"))?;
     if let Action::Play(options) = &action {
         return play::play(Path::new(&path), options);
     }
@@ -268,7 +268,10 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
     }
     let mut program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
     if let Action::Guide(only) = &action {
-        let only: Vec<_> = only.iter().map(|name| name.to_string_lossy().into_owned()).collect();
+        let only: Vec<_> = only
+            .iter()
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
         let guide = program.guide(&only).map_err(|error| eprintln!("{error}"))?;
         if guide.is_empty() {
             eprintln!("no library of {} has this name", path.to_string_lossy());
@@ -280,7 +283,10 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
     if let Action::Build { inspect: true, .. } = &action {
         recs::inspect::panel(&mut program).map_err(|error| eprintln!("{error}"))?;
     }
-    if let Action::Build { given: Some(file), .. } = &action {
+    if let Action::Build {
+        given: Some(file), ..
+    } = &action
+    {
         // The state that a scenario prepares, without its checks.
         std::fs::read_to_string(file)
             .map_err(|error| error.to_string())
@@ -291,7 +297,10 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             })
             .map_err(|error| eprintln!("{}: {error}", file.to_string_lossy()))?;
     }
-    if let Action::Build { control: Some(fd), .. } = &action {
+    if let Action::Build {
+        control: Some(fd), ..
+    } = &action
+    {
         recs::inspect::control(&mut program).map_err(|error| eprintln!("{error}"))?;
         // Read by the game. No other thread runs yet.
         unsafe { std::env::set_var("RECS_CONTROL", fd.to_string()) };
@@ -324,13 +333,19 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         )
         .map_err(|error| failure(&source, error))?;
         let status = runner
-            .run(unit, &["--ticks".into(), "2".into(), "--screenshot".into(), sheet], None)
+            .run(
+                unit,
+                &["--ticks".into(), "2".into(), "--screenshot".into(), sheet],
+                None,
+            )
             .map_err(|error| eprintln!("{error}"))?;
         return if status.success() { Ok(0) } else { Err(()) };
     }
     let source = program.source(FILE);
     match action {
-        Action::Mesh { .. } | Action::Guide(_) | Action::Play(_) | Action::Surfaces(_) => unreachable!("handled above"),
+        Action::Mesh { .. } | Action::Guide(_) | Action::Play(_) | Action::Surfaces(_) => {
+            unreachable!("handled above")
+        }
         Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
             destination,
@@ -348,9 +363,9 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| failure(&source, error);
-            let destination = run
-                .is_none()
-                .then(|| destination.map_or_else(|| artifact.destination(input, target), Into::into));
+            let destination = run.is_none().then(|| {
+                destination.map_or_else(|| artifact.destination(input, target), Into::into)
+            });
             let report = report_path
                 .map(|path| {
                     native::Report::new(program.paths(), Path::new(&path), destination.as_deref())
@@ -446,17 +461,26 @@ fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
 /// One object on the standard output. The status is 1 when an error remains.
 fn check_json(path: &Path) -> u8 {
     let (errors, warnings) = match Program::load(path) {
-        Err(message) => (serde_json::json!([{"code": "E003", "message": message.trim_end()}]), None),
+        Err(message) => (
+            serde_json::json!([{"code": "E003", "message": message.trim_end()}]),
+            None,
+        ),
         Ok(program) => {
             let source = program.source(FILE);
             match lower_compact(&source) {
-                Ok(hir) => (serde_json::json!([]), Some(diagnostics_json(&source, &hir.warnings))),
+                Ok(hir) => (
+                    serde_json::json!([]),
+                    Some(diagnostics_json(&source, &hir.warnings)),
+                ),
                 Err(diagnostics) => (diagnostics_json(&source, &diagnostics), None),
             }
         }
     };
     let ok = errors.as_array().is_some_and(Vec::is_empty);
-    println!("{}", serde_json::json!({"ok": ok, "errors": errors, "warnings": warnings.unwrap_or_default()}));
+    println!(
+        "{}",
+        serde_json::json!({"ok": ok, "errors": errors, "warnings": warnings.unwrap_or_default()})
+    );
     u8::from(!ok)
 }
 

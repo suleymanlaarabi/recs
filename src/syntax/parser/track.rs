@@ -4,7 +4,15 @@ use super::super::engine;
 use super::*;
 
 const CURVES: [&str; 9] = [
-    "__in", "__out", "__both", "__elastic", "__bounce", "__cubic", "__turn", "__long_turn", "__long",
+    "__in",
+    "__out",
+    "__both",
+    "__elastic",
+    "__bounce",
+    "__cubic",
+    "__turn",
+    "__long_turn",
+    "__long",
 ];
 
 struct Key {
@@ -57,8 +65,11 @@ impl<T: TokenStream> Parser<'_, T> {
                 return Err(Failed);
             }
             if cycle.is_some_and(|(_, cycle)| at > cycle) {
-                self.diagnostics
-                    .push(Diagnostic::new("E205", key, "this key is after the end of the cycle"));
+                self.diagnostics.push(Diagnostic::new(
+                    "E205",
+                    key,
+                    "this key is after the end of the cycle",
+                ));
                 return Err(Failed);
             }
             self.require(Kind::Colon, "expected : after the key time")?;
@@ -83,7 +94,12 @@ impl<T: TokenStream> Parser<'_, T> {
             if !self.partial {
                 self.hide(text, kind);
             }
-            keys.push(Key { at, value: value_name, text, curve });
+            keys.push(Key {
+                at,
+                value: value_name,
+                text,
+                curve,
+            });
             if !self.eat(Kind::Comma) {
                 self.require(Kind::RBrace, "expected , or } after a key")?;
                 break;
@@ -126,13 +142,23 @@ impl<T: TokenStream> Parser<'_, T> {
         let duration = self.known_name("duration", name.span);
         let second = self.track_function(name, long, duration, ty, body);
         // The one in seconds comes first: a bare number means seconds.
-        self.ast.declarations.push(Node { span: name.span, kind: first });
+        self.ast.declarations.push(Node {
+            span: name.span,
+            kind: first,
+        });
         let id = DeclId::from_index(self.ast.declarations.len());
         self.ast.hidden.insert(id);
         Ok(second)
     }
 
-    fn track_function(&mut self, name: Name, time: Name, of: Name, ty: TypeRef, body: BlockId) -> Decl {
+    fn track_function(
+        &mut self,
+        name: Name,
+        time: Name,
+        of: Name,
+        ty: TypeRef,
+        body: BlockId,
+    ) -> Decl {
         let params = self.ast.fields.store([Field {
             name: time,
             ty: TypeRef {
@@ -178,7 +204,12 @@ impl<T: TokenStream> Parser<'_, T> {
                 let cycle = self.track_number(span, seconds(cycle));
                 let value = self.track_call(span, "__turn", &[time, cycle]);
                 let name = self.fresh(span);
-                statements.push(Stmt::Bind { mutable: false, name, ty: None, value });
+                statements.push(Stmt::Bind {
+                    mutable: false,
+                    name,
+                    ty: None,
+                    value,
+                });
                 name
             }
             None => time,
@@ -204,7 +235,9 @@ impl<T: TokenStream> Parser<'_, T> {
                         let x = self.node(span, Expr::Binary { op, left, right });
                         let x = match key.curve {
                             0 => x,
-                            curve @ 1..=5 => self.track_call(span, CURVES[curve as usize - 1], &[x]),
+                            curve @ 1..=5 => {
+                                self.track_call(span, CURVES[curve as usize - 1], &[x])
+                            }
                             curve => {
                                 let mut args = vec![x];
                                 for value in self.ast.curves[curve as usize - 7] {
@@ -225,7 +258,14 @@ impl<T: TokenStream> Parser<'_, T> {
             let right = self.track_number(span, seconds(key.at));
             let op = Binary::Less;
             let condition = self.node(span, Expr::Binary { op, left, right });
-            value = self.node(span, Expr::If { condition, then, otherwise: value });
+            value = self.node(
+                span,
+                Expr::If {
+                    condition,
+                    then,
+                    otherwise: value,
+                },
+            );
         }
         statements.push(Stmt::Return(Some(value)));
         self.bind_block(span, statements)
@@ -238,13 +278,18 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         self.curves = CURVES.iter().map(|_| self.fresh(span).symbol).collect();
         self.ast.template_anchor.get_or_insert(span);
-        let base = engine::UI.len() + engine::SURFACE.len() + engine::MACHINE.len() + engine::ORDER.len();
+        let base =
+            engine::UI.len() + engine::SURFACE.len() + engine::MACHINE.len() + engine::ORDER.len();
         let source = Source::new(engine::file(self.file), "<track>", engine::SOURCE).unwrap();
-        let mut p = Parser::new(&source, Lexer::range(&source, base, base + engine::TRACK.len()));
+        let mut p = Parser::new(
+            &source,
+            Lexer::range(&source, base, base + engine::TRACK.len()),
+        );
         std::mem::swap(&mut self.ast, &mut p.ast);
         std::mem::swap(&mut self.symbols, &mut p.symbols);
         p.synthetic = Some(span);
-        p.symbols.extend(CURVES.into_iter().zip(self.curves.iter().copied()));
+        p.symbols
+            .extend(CURVES.into_iter().zip(self.curves.iter().copied()));
         p.declarations();
         assert!(p.diagnostics.is_empty(), "invalid track template");
         self.ast = p.ast;

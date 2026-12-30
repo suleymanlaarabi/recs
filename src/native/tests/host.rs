@@ -73,15 +73,9 @@ fn reference_trace(
     let mut machine = oracle::Machine::new(&module);
     let mut expected = String::new();
     machine
-        .run(
-            &module,
-            ticks,
-            period,
-            budget,
-            |boundary, machine| {
-                snapshot(&mut expected, boundary, machine, trace);
-            },
-        )
+        .run(&module, ticks, period, budget, |boundary, machine| {
+            snapshot(&mut expected, boundary, machine, trace);
+        })
         .unwrap();
     expected
 }

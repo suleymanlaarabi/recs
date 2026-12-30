@@ -36,9 +36,10 @@ impl Plan {
         path: &'a [FieldId],
     ) -> impl Iterator<Item = usize> + 'a {
         let own = move |field: &PersistField| field.id == global;
-        let inside = self.fields.iter().any(|field| {
-            own(field) && !field.path.is_empty() && path.starts_with(&field.path)
-        });
+        let inside = self
+            .fields
+            .iter()
+            .any(|field| own(field) && !field.path.is_empty() && path.starts_with(&field.path));
         self.fields
             .iter()
             .enumerate()
@@ -94,15 +95,13 @@ fn supported(hir: &Hir, ty: Type, place: Place, plan: &mut Plan, depth: u32) -> 
                     .all(|i| supported(hir, hir.fields[i as usize].ty, inner, plan, depth + 1))
         }
         Type::Buffer(_) if place == Place::Nested => false,
-        Type::Buffer(id) | Type::Array(id) => {
-            supported(
-                hir,
-                hir.arrays[id.index()].element,
-                Place::Nested,
-                plan,
-                depth + 1,
-            )
-        }
+        Type::Buffer(id) | Type::Array(id) => supported(
+            hir,
+            hir.arrays[id.index()].element,
+            Place::Nested,
+            plan,
+            depth + 1,
+        ),
         _ => false,
     }
 }
@@ -396,8 +395,10 @@ fn world(source: &Source<'_>, ast: &Ast<'_>, hir: &Hir, errors: &mut Diagnostics
         for (&component, &span) in &refused {
             if (entries.iter()).any(|e| e.key == StaticKey::Component(component)) {
                 errors.push(
-                    Diagnostic::new("E209", span, "unsupported persistent component field")
-                        .note(node.span, "only spawned instances keep buffers and entities"),
+                    Diagnostic::new("E209", span, "unsupported persistent component field").note(
+                        node.span,
+                        "only spawned instances keep buffers and entities",
+                    ),
                 );
             }
         }

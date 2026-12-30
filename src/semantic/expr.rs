@@ -406,7 +406,10 @@ impl Checker<'_, '_> {
                 let left = self.owned(condition, Some(Type::Bool), false);
                 // `if a { 0 } else { speed }`: the other branch types the number.
                 let typed = expected.is_none()
-                    && match (self.contextual_number(then), self.contextual_number(otherwise)) {
+                    && match (
+                        self.contextual_number(then),
+                        self.contextual_number(otherwise),
+                    ) {
                         (Some(_), None) => true,
                         (Some(Number::Decimal), _) | (None, _) => false,
                         (_, other) => other == Some(Number::Decimal),
@@ -737,7 +740,11 @@ impl Checker<'_, '_> {
             self.binary_stack
                 .push((span, op, right, context, right_value));
             let node = *self.ast.expression(left);
-            if let Expr::Binary { op, left: first, right } = node.kind
+            if let Expr::Binary {
+                op,
+                left: first,
+                right,
+            } = node.kind
                 && !self.searches.contains_key(&left)
             {
                 let left = first;
@@ -883,15 +890,33 @@ impl Checker<'_, '_> {
     }
 
     /// `1s * x` and `4s / rate` with a number that is not a duration.
-    fn scaled_duration(&mut self, span: Span, op: Binary, duration: ValueId, count: ValueId) -> ValueId {
-        let cast = |checker: &mut Self, value, ty| checker.value(span, ty, Place::Owned, Operation::Cast(value));
+    fn scaled_duration(
+        &mut self,
+        span: Span,
+        op: Binary,
+        duration: ValueId,
+        count: ValueId,
+    ) -> ValueId {
+        let cast = |checker: &mut Self, value, ty| {
+            checker.value(span, ty, Place::Owned, Operation::Cast(value))
+        };
         if matches!(self.get(count).ty, Type::Int { .. }) {
             let count = cast(self, count, Type::Duration);
-            return self.value(span, Type::Duration, Place::Owned, Operation::Binary(op, duration, count));
+            return self.value(
+                span,
+                Type::Duration,
+                Place::Owned,
+                Operation::Binary(op, duration, count),
+            );
         }
         let float = Type::Float { bits: 64 };
         let (left, right) = (cast(self, duration, float), cast(self, count, float));
-        let result = self.value(span, float, Place::Owned, Operation::Binary(op, left, right));
+        let result = self.value(
+            span,
+            float,
+            Place::Owned,
+            Operation::Binary(op, left, right),
+        );
         cast(self, result, Type::Duration)
     }
 
@@ -1683,18 +1708,26 @@ impl Checker<'_, '_> {
         }
         if self.spelling(field) == "age"
             && let Type::Record(owner) = ty
-            && self.ast.machine_state.is_some_and(|state| self.members.contains_key(&(owner, state)))
+            && self
+                .ast
+                .machine_state
+                .is_some_and(|state| self.members.contains_key(&(owner, state)))
         {
             return self.machine_age(span, base, owner);
         }
         if ty == Type::Entity {
             self.diagnostics.push(
-                Diagnostic::new("E308", field.span, "an entity has no fields")
-                    .help("its data is in components: `if let t = id[Transform3d] { t.scale = ...; }`"),
+                Diagnostic::new("E308", field.span, "an entity has no fields").help(
+                    "its data is in components: `if let t = id[Transform3d] { t.scale = ...; }`",
+                ),
             );
         } else if ty != Type::Error {
             let owner = self.type_label(ty).into_owned();
-            self.error("E308", field.span, format!("`{owner}` has no field `{}`", self.spelling(field)));
+            self.error(
+                "E308",
+                field.span,
+                format!("`{owner}` has no field `{}`", self.spelling(field)),
+            );
         }
         self.bad(span)
     }
@@ -1745,9 +1778,7 @@ impl Checker<'_, '_> {
             Type::Float { bits: 32 } => Operation::Literal(Constant::F32(0.0)),
             Type::Float { .. } => Operation::Literal(Constant::F64(0.0)),
             Type::Duration => Operation::Literal(Constant::Duration(0)),
-            Type::Int { .. } | Type::Enum(_) | Type::Entity => {
-                Operation::Literal(Constant::Int(0))
-            }
+            Type::Int { .. } | Type::Enum(_) | Type::Entity => Operation::Literal(Constant::Int(0)),
             Type::Record(owner) => {
                 let fields = self.hir.declarations[owner.index()].fields.clone();
                 let values: Vec<_> = fields
@@ -1777,8 +1808,12 @@ impl Checker<'_, '_> {
     fn frame_seconds(&mut self, span: Span, field: Name) -> ValueId {
         if self.function.is_some() {
             self.diagnostics.push(
-                Diagnostic::new("E305", field.span, "time.dt depends on the system that runs")
-                    .help("take it as a parameter: fn move(dt: f32)"),
+                Diagnostic::new(
+                    "E305",
+                    field.span,
+                    "time.dt depends on the system that runs",
+                )
+                .help("take it as a parameter: fn move(dt: f32)"),
             );
             return self.bad(span);
         }
@@ -1932,7 +1967,8 @@ impl Checker<'_, '_> {
         let scalar = Type::Float { bits: 32 };
         let vector = self.result(function);
         // Only numbers and counters need the scalar type as context.
-        let expected = (self.contextual_number(arg).is_some() || self.is_scalar(arg)).then_some(scalar);
+        let expected =
+            (self.contextual_number(arg).is_some() || self.is_scalar(arg)).then_some(scalar);
         let value = self.expression(arg, expected);
         if self.get(value).ty == vector {
             return value;
@@ -2020,9 +2056,7 @@ impl Checker<'_, '_> {
                 Unary::BorrowMut => PassMode::Exclusive,
                 _ => continue,
             };
-            let borrowed = |params: &[(Type, Origin)]| {
-                matches!(params[index].1, Origin::Parameter(passed) if passed == mode)
-            };
+            let borrowed = |params: &[(Type, Origin)]| matches!(params[index].1, Origin::Parameter(passed) if passed == mode);
             if candidates.iter().any(|(_, params)| borrowed(params)) {
                 candidates.retain(|(_, params)| borrowed(params));
             }
@@ -2896,8 +2930,12 @@ impl Checker<'_, '_> {
             {
                 if !self.repeats(given) {
                     self.diagnostics.push(
-                        Diagnostic::new("E313", self.ast.expression(given).span, "another field takes this value too, and a call runs once")
-                            .help("name the result with let first, or write both fields"),
+                        Diagnostic::new(
+                            "E313",
+                            self.ast.expression(given).span,
+                            "another field takes this value too, and a call runs once",
+                        )
+                        .help("name the result with let first, or write both fields"),
                     );
                     continue;
                 }
@@ -2931,12 +2969,20 @@ impl Checker<'_, '_> {
     }
 
     /// What a record gives to a field.
-    fn given(&self, owner: DeclId, mut field: u32, named: bool, fields: &[ValueField]) -> Option<ExprId> {
+    fn given(
+        &self,
+        owner: DeclId,
+        mut field: u32,
+        named: bool,
+        fields: &[ValueField],
+    ) -> Option<ExprId> {
         let first = self.hir.declarations[owner.index()].fields.start;
         loop {
             let value = if named {
                 fields.iter().find(|given| {
-                    given.name.is_some_and(|name| self.members.get(&(owner, name.symbol)) == Some(&field))
+                    given
+                        .name
+                        .is_some_and(|name| self.members.get(&(owner, name.symbol)) == Some(&field))
                 })
             } else {
                 fields.get((field - first) as usize)
@@ -2951,15 +2997,22 @@ impl Checker<'_, '_> {
     /// Whether reading an expression twice is the same as reading it once.
     fn repeats(&self, id: ExprId) -> bool {
         match self.ast.expression(id).kind {
-            Expr::Group(value) | Expr::Unary { arg: value, .. } | Expr::Cast { value, .. } | Expr::Member { base: value, .. } => {
-                self.repeats(value)
-            }
-            Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
-                self.repeats(left) && self.repeats(right)
-            }
+            Expr::Group(value)
+            | Expr::Unary { arg: value, .. }
+            | Expr::Cast { value, .. }
+            | Expr::Member { base: value, .. } => self.repeats(value),
+            Expr::Binary { left, right, .. }
+            | Expr::Index {
+                base: left,
+                index: right,
+            } => self.repeats(left) && self.repeats(right),
             Expr::Access { base, .. } => self.repeats(base),
             Expr::Array(items) => self.ast.args(items).iter().all(|&item| self.repeats(item)),
-            Expr::Record { fields, .. } => self.ast.values(fields).iter().all(|field| self.repeats(field.value)),
+            Expr::Record { fields, .. } => self
+                .ast
+                .values(fields)
+                .iter()
+                .all(|field| self.repeats(field.value)),
             Expr::Call { callee, args } => {
                 let pure = matches!(self.ast.expression(callee).kind, Expr::Name(name) if match self.find(name) {
                     Some(id) => matches!(self.ast.declaration(id).kind, Decl::Function { constant: true, .. }),
@@ -2987,8 +3040,12 @@ impl Checker<'_, '_> {
         let span = self.ast.expression(source).span;
         if !self.pure_place(source) {
             self.diagnostics.push(
-                Diagnostic::new("E305", span, ".. takes a variable, a constant or one of its fields")
-                    .help("name the value first: let base = ...;"),
+                Diagnostic::new(
+                    "E305",
+                    span,
+                    ".. takes a variable, a constant or one of its fields",
+                )
+                .help("name the value first: let base = ...;"),
             );
             return None;
         }

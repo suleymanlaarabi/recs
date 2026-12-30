@@ -72,7 +72,17 @@ impl Kind {
     }
 
     pub fn is_type(self) -> bool {
-        matches!(self, Self::Struct | Self::Tag | Self::Relation | Self::Event | Self::Enum | Self::State | Self::Machine | Self::Scope)
+        matches!(
+            self,
+            Self::Struct
+                | Self::Tag
+                | Self::Relation
+                | Self::Event
+                | Self::Enum
+                | Self::State
+                | Self::Machine
+                | Self::Scope
+        )
     }
 }
 
@@ -104,7 +114,11 @@ pub type Broken = (usize, &'static str);
 pub fn scan(text: &str) -> Result<Vec<Item>, Broken> {
     let source = Source::new(FileId(0), "", text).map_err(|_| (0, "the file is too large"))?;
     let tokens = tokens(&source);
-    let mut scanner = Scanner { text, tokens: &tokens, at: 0 };
+    let mut scanner = Scanner {
+        text,
+        tokens: &tokens,
+        at: 0,
+    };
     let mut items: Vec<Item> = Vec::new();
     let mut previous = 0;
     while scanner.kind(0) != K::Eof {
@@ -112,10 +126,18 @@ pub fn scan(text: &str) -> Result<Vec<Item>, Broken> {
         item.comment = comment(text, previous, item.span.start);
         previous = item.span.end;
         let same = |other: &&Item| {
-            other.name == item.name || other.name.strip_prefix(&*item.name).is_some_and(|r| r.starts_with('#'))
+            other.name == item.name
+                || other
+                    .name
+                    .strip_prefix(&*item.name)
+                    .is_some_and(|r| r.starts_with('#'))
         };
         // Copies of one name keep apart: `Cube`, `Cube#2`.
-        let copies = if item.kind == Kind::Import { 0 } else { items.iter().filter(same).count() };
+        let copies = if item.kind == Kind::Import {
+            0
+        } else {
+            items.iter().filter(same).count()
+        };
         if copies > 0 {
             item.name = format!("{}#{}", item.name, copies + 1);
         }
@@ -160,7 +182,9 @@ impl Scanner<'_> {
 
     fn word(&self, ahead: usize) -> &str {
         let token = self.token(ahead);
-        self.text.get(token.start as usize..token.end as usize).unwrap_or("")
+        self.text
+            .get(token.start as usize..token.end as usize)
+            .unwrap_or("")
     }
 
     fn start(&self) -> usize {
@@ -208,11 +232,19 @@ impl Scanner<'_> {
             K::Derive => (Kind::Derive, named(self, 1), End::Either),
             K::For | K::If => (Kind::Scene, String::new(), End::Brace),
             K::Name if contextual && word == "mesh" => (Kind::Mesh, named(self, 1), End::Brace),
-            K::Name if contextual && word == "machine" => (Kind::Machine, named(self, 1), End::Brace),
-            K::Name if contextual && word == "scope" => (Kind::Scope, named(self, 1), End::Semicolon),
-            K::Name if contextual && word == "surface" => (Kind::Surface, named(self, 1), End::Brace),
+            K::Name if contextual && word == "machine" => {
+                (Kind::Machine, named(self, 1), End::Brace)
+            }
+            K::Name if contextual && word == "scope" => {
+                (Kind::Scope, named(self, 1), End::Semicolon)
+            }
+            K::Name if contextual && word == "surface" => {
+                (Kind::Surface, named(self, 1), End::Brace)
+            }
             K::Name if contextual && word == "track" => (Kind::Track, named(self, 1), End::Brace),
-            K::Name if contextual && word == "animation" => (Kind::Animation, named(self, 1), End::Brace),
+            K::Name if contextual && word == "animation" => {
+                (Kind::Animation, named(self, 1), End::Brace)
+            }
             K::Name if contextual && matches!(&*word, "save" | "settings" | "profile") => {
                 (Kind::Persist, named(self, 1), End::Either)
             }
@@ -238,7 +270,9 @@ impl Scanner<'_> {
             name,
         };
         if item.name.is_empty() && kind != Kind::Import {
-            let own = (kind == Kind::Handler).then(|| self.alias(first, body)).flatten();
+            let own = (kind == Kind::Handler)
+                .then(|| self.alias(first, body))
+                .flatten();
             item.named = own.is_some() || kind != Kind::Handler;
             item.name = own.unwrap_or(header);
         } else if kind == Kind::Import {
@@ -260,7 +294,10 @@ impl Scanner<'_> {
                 K::RParen | K::RBracket => depth -= 1,
                 K::As if depth == 0 => {
                     let name = self.tokens.get(i + 1)?;
-                    return self.text.get(name.start as usize..name.end as usize).map(str::to_owned);
+                    return self
+                        .text
+                        .get(name.start as usize..name.end as usize)
+                        .map(str::to_owned);
                 }
                 _ => {}
             }
@@ -277,7 +314,10 @@ impl Scanner<'_> {
             }
             let dotted = i > 0 && self.tokens[i - 1].kind == K::Dot;
             // A label of a record or a field, `name: value`.
-            let label = self.tokens.get(i + 1).is_some_and(|next| next.kind == K::Colon);
+            let label = self
+                .tokens
+                .get(i + 1)
+                .is_some_and(|next| next.kind == K::Colon);
             let range = token.start as usize..token.end as usize;
             let field = label && self.text[range.clone()].starts_with(|c: char| !c.is_uppercase());
             if !dotted && !field {
@@ -356,13 +396,20 @@ impl Scanner<'_> {
     fn phase_ends(&self, start: usize) -> bool {
         let at = self.start();
         let line = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
-        line > start && self.text[line..at].trim().is_empty() && !matches!(self.kind(0), K::Before | K::After | K::Every)
+        line > start
+            && self.text[line..at].trim().is_empty()
+            && !matches!(self.kind(0), K::Before | K::After | K::Every)
     }
 
     fn starts_item(&self) -> bool {
         let at = self.start();
         let line = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
-        self.kind(0) == K::Eof || self.text[line..at].trim().is_empty() && !matches!(self.kind(0), K::Dot | K::Plus | K::Minus | K::Star | K::Slash | K::And | K::Or)
+        self.kind(0) == K::Eof
+            || self.text[line..at].trim().is_empty()
+                && !matches!(
+                    self.kind(0),
+                    K::Dot | K::Plus | K::Minus | K::Star | K::Slash | K::And | K::Or
+                )
     }
 }
 
@@ -394,7 +441,22 @@ mod tests {
         let names: Vec<_> = items.iter().map(|i| &*i.name).collect();
         assert_eq!(
             names,
-            ["use ui", "Sim", "Next", "Cube", "Cube#2", "Q", "low", "Bar", "on enter Game.Playing", "Hurt", "Of", "f", "operator +", "a"]
+            [
+                "use ui",
+                "Sim",
+                "Next",
+                "Cube",
+                "Cube#2",
+                "Q",
+                "low",
+                "Bar",
+                "on enter Game.Playing",
+                "Hurt",
+                "Of",
+                "f",
+                "operator +",
+                "a"
+            ]
         );
         assert!(text[items[1].whole()].starts_with("// Beat\nphase"));
         assert_eq!(&text[items[2].span.clone()], "phase Next\n    after Sim");

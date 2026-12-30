@@ -1348,7 +1348,8 @@ impl Gen<'_> {
         if self.module.persist.fields.is_empty() {
             return;
         }
-        let (Address::Global(id), path) = crate::native::publication::writes::root(self.module, place)
+        let (Address::Global(id), path) =
+            crate::native::publication::writes::root(self.module, place)
         else {
             return;
         };
@@ -1401,7 +1402,11 @@ impl Gen<'_> {
         match ty {
             Type::Unit | Type::Enum(_) => U8,
             Type::Bool => BOOL,
-            Type::AudioClip | Type::AvatarModel | Type::AnimationClip | Type::MeshFile | Type::Texture => U32,
+            Type::AudioClip
+            | Type::AvatarModel
+            | Type::AnimationClip
+            | Type::MeshFile
+            | Type::Texture => U32,
             Type::String => self.named("recs_string"),
             Type::Duration | Type::Entity => U64,
             Type::Int { signed, bits } => self.int_ty(bits, signed),

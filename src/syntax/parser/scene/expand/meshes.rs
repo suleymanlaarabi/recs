@@ -1,8 +1,8 @@
 //! Build the shapes that `mesh` declarations describe.
 use super::super::values::property_distance;
 use super::*;
-use crate::ir::Constant;
 use crate::geometry::{self, Custom, Failure, Fault, Grid, Matrix, Part, Section, Shape, V3};
+use crate::ir::Constant;
 use crate::semantic::{Data, Expect, NoConstant, SceneConstants};
 use crate::syntax::engine::{MESH_PARTS as PARTS, PART_PROPERTIES as PLACEMENT};
 
@@ -828,7 +828,10 @@ impl<T: TokenStream> Parser<'_, T> {
             && color.is_none()
             && !matches!(&shape, Shape::Polygons { colors, .. } if !colors.is_empty())
         {
-            self.issue(kind.span, "occlusion darkens the color of a part: give it one");
+            self.issue(
+                kind.span,
+                "occlusion darkens the color of a part: give it one",
+            );
             return None;
         }
         if expansion.constants.steps > MAX_STEPS {
@@ -872,13 +875,20 @@ impl<T: TokenStream> Parser<'_, T> {
             return None;
         };
         let data = self.data(expansion, value, Expect::Record(name.symbol))?;
-        let known = self.ast.materials.iter().position(|m| *m == (surface, data.clone()));
+        let known = self
+            .ast
+            .materials
+            .iter()
+            .position(|m| *m == (surface, data.clone()));
         let row = known.unwrap_or_else(|| {
             self.ast.materials.push((surface, data));
             self.ast.materials.len() - 1
         });
         if row >= 126 {
-            self.fail(entry.span, "the parts of meshes have more than 126 different surfaces");
+            self.fail(
+                entry.span,
+                "the parts of meshes have more than 126 different surfaces",
+            );
             return None;
         }
         Some(row as u8 + 1)

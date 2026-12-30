@@ -40,7 +40,13 @@ pub fn folder(game: &Path) -> PathBuf {
 
 /// The recorded requests of a game, the oldest first.
 pub fn runs(game: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<_> = std::fs::read_dir(folder(game)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.join("trace.jsonl").is_file()).collect();
+    let mut out: Vec<_> = std::fs::read_dir(folder(game))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("trace.jsonl").is_file())
+        .collect();
     out.sort();
     out
 }
@@ -51,7 +57,9 @@ pub fn begin(game: &Path, request: &str) {
     for path in old.iter().take(old.len().saturating_sub(KEPT - 1)) {
         let _ = std::fs::remove_dir_all(path);
     }
-    let at = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
+    let at = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |now| now.as_millis() as u64);
     let folder = folder(game).join(at.to_string());
     if std::fs::create_dir_all(&folder).is_err() {
         return;
@@ -64,10 +72,19 @@ pub fn begin(game: &Path, request: &str) {
             let _ = std::fs::write(path, bytes);
         }
     }
-    let Ok(file) = std::fs::File::create(folder.join("trace.jsonl")) else { return };
-    let trace = Trace(Arc::new(Run { folder, file: Mutex::new(file), start: Instant::now(), calls: AtomicUsize::new(0) }));
+    let Ok(file) = std::fs::File::create(folder.join("trace.jsonl")) else {
+        return;
+    };
+    let trace = Trace(Arc::new(Run {
+        folder,
+        file: Mutex::new(file),
+        start: Instant::now(),
+        calls: AtomicUsize::new(0),
+    }));
     follow(Some(trace));
-    note(json!({"run": request, "at": at, "version": env!("CARGO_PKG_VERSION"), "debug": cfg!(debug_assertions)}));
+    note(
+        json!({"run": request, "at": at, "version": env!("CARGO_PKG_VERSION"), "debug": cfg!(debug_assertions)}),
+    );
 }
 
 pub fn end(result: &str) {
@@ -105,9 +122,17 @@ pub fn span<T>(name: &str, work: impl FnOnce() -> T) -> T {
 fn lighten(value: &mut Value, folder: &Path) {
     match value {
         Value::String(text) => {
-            let Some(data) = text.strip_prefix("data:image/png;base64,") else { return };
-            let Ok(png) = base64::engine::general_purpose::STANDARD.decode(data) else { return };
-            let name: String = Sha256::digest(&png).iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+            let Some(data) = text.strip_prefix("data:image/png;base64,") else {
+                return;
+            };
+            let Ok(png) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                return;
+            };
+            let name: String = Sha256::digest(&png)
+                .iter()
+                .take(6)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
             let name = format!("{name}.png");
             let _ = std::fs::write(folder.join(&name), png);
             *text = name;
@@ -123,7 +148,9 @@ pub struct Recorded(pub Box<dyn Model>);
 
 impl Model for Recorded {
     fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure> {
-        let Some(Trace(run)) = current() else { return self.0.respond(request, stop) };
+        let Some(Trace(run)) = current() else {
+            return self.0.respond(request, stop);
+        };
         let number = run.calls.fetch_add(1, Ordering::Relaxed) + 1;
         let kind = request.schema.map_or("worker", |(name, _)| name);
         let mut sent = json!({
@@ -132,7 +159,10 @@ impl Model for Recorded {
         });
         let bytes = sent.to_string().len();
         lighten(&mut sent, &run.folder);
-        let _ = std::fs::write(run.folder.join(format!("{number:03}-request.json")), format!("{sent:#}"));
+        let _ = std::fs::write(
+            run.folder.join(format!("{number:03}-request.json")),
+            format!("{sent:#}"),
+        );
         let start = Instant::now();
         let result = self.0.respond(request, stop);
         let mut line = json!({"call": number, "kind": kind, "model": self.0.name(), "bytes": bytes, "seconds": start.elapsed().as_secs_f64()});
@@ -140,9 +170,18 @@ impl Model for Recorded {
             Ok(answer) => {
                 let usage = answer.usage;
                 line["usage"] = json!({"input": usage.input, "cached": usage.cached, "output": usage.output, "reasoning": usage.reasoning});
-                line["tools"] = json!(answer.calls().iter().map(|call| call.name.clone()).collect::<Vec<_>>());
+                line["tools"] = json!(
+                    answer
+                        .calls()
+                        .iter()
+                        .map(|call| call.name.clone())
+                        .collect::<Vec<_>>()
+                );
                 let text = json!({"items": answer.items, "usage": line["usage"]});
-                let _ = std::fs::write(run.folder.join(format!("{number:03}-answer.json")), format!("{text:#}"));
+                let _ = std::fs::write(
+                    run.folder.join(format!("{number:03}-answer.json")),
+                    format!("{text:#}"),
+                );
             }
             Err(failure) => line["failure"] = json!(failure.to_string()),
         }
@@ -154,9 +193,15 @@ impl Model for Recorded {
         let start = Instant::now();
         let result = self.0.draw(sentence, stop);
         let failure = result.as_ref().err().map(Failure::to_string);
-        note(json!({"picture": sentence, "seconds": start.elapsed().as_secs_f64(), "failure": failure}));
+        note(
+            json!({"picture": sentence, "seconds": start.elapsed().as_secs_f64(), "failure": failure}),
+        );
         if let (Some(Trace(run)), Ok((png, _))) = (current(), &result) {
-            let _ = std::fs::write(run.folder.join(format!("sheet-{}.png", run.calls.load(Ordering::Relaxed))), png);
+            let _ = std::fs::write(
+                run.folder
+                    .join(format!("sheet-{}.png", run.calls.load(Ordering::Relaxed))),
+                png,
+            );
         }
         result
     }
@@ -183,22 +228,46 @@ pub struct Replay(std::vec::IntoIter<Answer>);
 
 impl Replay {
     pub fn open(run: &Path) -> Self {
-        let mut names: Vec<_> = std::fs::read_dir(run).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        let mut names: Vec<_> = std::fs::read_dir(run)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
         names.retain(|path| path.to_string_lossy().ends_with("-answer.json"));
         names.sort();
         let read = |path: &PathBuf| -> Option<Answer> {
             let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
             let count = |name: &str| value["usage"][name].as_u64().unwrap_or(0);
-            let usage = Usage { input: count("input"), cached: count("cached"), output: count("output"), reasoning: count("reasoning") };
-            Some(Answer { items: value["items"].as_array()?.clone(), usage })
+            let usage = Usage {
+                input: count("input"),
+                cached: count("cached"),
+                output: count("output"),
+                reasoning: count("reasoning"),
+            };
+            Some(Answer {
+                items: value["items"].as_array()?.clone(),
+                usage,
+            })
         };
-        Self(names.iter().filter_map(read).collect::<Vec<_>>().into_iter())
+        Self(
+            names
+                .iter()
+                .filter_map(read)
+                .collect::<Vec<_>>()
+                .into_iter(),
+        )
     }
 }
 
 impl Model for Replay {
     fn respond(&mut self, _: &Request, _: &AtomicBool) -> Result<Answer, Failure> {
-        self.0.next().ok_or_else(|| Failure::Other("the recording has no more answers: Forge now asks for more than it did then".into()))
+        self.0.next().ok_or_else(|| {
+            Failure::Other(
+                "the recording has no more answers: Forge now asks for more than it did then"
+                    .into(),
+            )
+        })
     }
 
     fn name(&self) -> String {
@@ -234,7 +303,9 @@ impl Cost {
 
 pub fn lines(run: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(run.join("trace.jsonl")).unwrap_or_default();
-    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    text.lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 pub fn cost(lines: &[Value]) -> Cost {
@@ -246,7 +317,12 @@ pub fn cost(lines: &[Value]) -> Cost {
             let count = |name: &str| line["usage"][name].as_u64().unwrap_or(0);
             out.calls += 1;
             out.model += seconds;
-            out.usage += Usage { input: count("input"), cached: count("cached"), output: count("output"), reasoning: count("reasoning") };
+            out.usage += Usage {
+                input: count("input"),
+                cached: count("cached"),
+                output: count("output"),
+                reasoning: count("reasoning"),
+            };
         } else if line["try"].is_string() {
             if line["why"].is_string() {
                 let lost = seconds + line["wait"].as_f64().unwrap_or(0.0);
@@ -279,17 +355,46 @@ pub fn report(run: &Path) -> String {
         let at = line["t"].as_f64().unwrap_or(0.0) / 1000.0;
         let number = |value: &Value| value.as_f64().map_or("-".into(), |n| format!("{n:.1}"));
         let text = if let Some(request) = line["run"].as_str() {
-            let slow = if line["debug"] == true { " (debug build of Forge)" } else { "" };
+            let slow = if line["debug"] == true {
+                " (debug build of Forge)"
+            } else {
+                ""
+            };
             format!("{}{slow}", crate::context::cut(request, 200))
         } else if line["call"].is_u64() {
             let usage = &line["usage"];
-            let tools = line["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-            let end = line["failure"].as_str().map_or(tools, |why| format!("FAILED {why}"));
-            format!("call {} {} {seconds:.1}s, in {} ({} cached), out {} ({} reasoning) {end}", line["call"], line["kind"].as_str().unwrap_or(""), usage["input"], usage["cached"], usage["output"], usage["reasoning"])
+            let tools = line["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let end = line["failure"]
+                .as_str()
+                .map_or(tools, |why| format!("FAILED {why}"));
+            format!(
+                "call {} {} {seconds:.1}s, in {} ({} cached), out {} ({} reasoning) {end}",
+                line["call"],
+                line["kind"].as_str().unwrap_or(""),
+                usage["input"],
+                usage["cached"],
+                usage["output"],
+                usage["reasoning"]
+            )
         } else if let Some(name) = line["try"].as_str() {
-            let marks = format!("token {}s, headers {}s, first text {}s, longest silence {}s", number(&line["token"]), number(&line["headers"]), number(&line["first"]), number(&line["silence"]));
+            let marks = format!(
+                "token {}s, headers {}s, first text {}s, longest silence {}s",
+                number(&line["token"]),
+                number(&line["headers"]),
+                number(&line["first"]),
+                number(&line["silence"])
+            );
             match line["why"].as_str() {
-                Some(why) => format!("  ! try {name} lost {seconds:.1}s ({marks}): {why}, waits {}s", number(&line["wait"])),
+                Some(why) => format!(
+                    "  ! try {name} lost {seconds:.1}s ({marks}): {why}, waits {}s",
+                    number(&line["wait"])
+                ),
                 None => format!("  try {name} {seconds:.1}s ({marks})"),
             }
         } else if let Some(name) = line["span"].as_str() {
@@ -303,11 +408,26 @@ pub fn report(run: &Path) -> String {
     }
     let cost = cost(&lines);
     let other = (cost.total - cost.model - cost.network - cost.tools - cost.gate).max(0.0);
-    let share = |seconds: f64| format!("{seconds:7.1}s {:3.0}%", 100.0 * seconds / cost.total.max(0.001));
+    let share = |seconds: f64| {
+        format!(
+            "{seconds:7.1}s {:3.0}%",
+            100.0 * seconds / cost.total.max(0.001)
+        )
+    };
     out += &format!(
         "\nmodel    {}  {} calls\nnetwork  {}  {} failed tries\ntools    {}\ngate     {}\nother    {}\ntotal    {:7.1}s\ntokens   {} in, {} cached, {} out, {} of them reasoning\n",
-        share(cost.model), cost.calls, share(cost.network), cost.failed, share(cost.tools), share(cost.gate), share(other),
-        cost.total, cost.usage.input, cost.usage.cached, cost.usage.output, cost.usage.reasoning
+        share(cost.model),
+        cost.calls,
+        share(cost.network),
+        cost.failed,
+        share(cost.tools),
+        share(cost.gate),
+        share(other),
+        cost.total,
+        cost.usage.input,
+        cost.usage.cached,
+        cost.usage.output,
+        cost.usage.reasoning
     );
     out
 }

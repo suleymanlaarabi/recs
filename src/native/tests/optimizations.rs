@@ -32,9 +32,7 @@ system Change after Show {
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    let fault = machine
-        .run(&module, 4, 1, 8, |_, _| {})
-        .unwrap_err();
+    let fault = machine.run(&module, 4, 1, 8, |_, _| {}).unwrap_err();
     assert_eq!(machine.stdout, "true\n0 1\n2 3\n1 2\n");
 
     for output in run_llvm(source.text(), &["--ticks", "4"]) {
@@ -142,9 +140,7 @@ system Show {
     );
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, 1, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, 1, 1, 8, |_, _| {}).unwrap();
     assert_eq!(machine.stdout, "chosen 6 1 -2 0.5 0 0\n1 true\n");
 
     for output in run_llvm(source.text(), &["--ticks", "1"]) {
@@ -168,9 +164,7 @@ system Finish when Mode.Third after Continue { println("done"); }
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, 2, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, 2, 1, 8, |_, _| {}).unwrap();
     assert_eq!(machine.stdout, "Anextdone\nCdone\n");
     let code = unoptimized(&source);
     assert!(
@@ -215,9 +209,7 @@ system Step {
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, 3, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, 3, 1, 8, |_, _| {}).unwrap();
     assert_eq!(machine.stdout, "missing 1\n2 5 8\nmissing 3\n");
     for output in run_llvm(source.text(), &["--ticks", "3"]) {
         assert_eq!(success(output), machine.stdout.as_bytes());
@@ -461,9 +453,7 @@ system Joint after Move {
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, 24, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, 24, 1, 8, |_, _| {}).unwrap();
     for output in run_llvm(text, &["--ticks", "24"]) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), machine.stdout);
     }
@@ -568,9 +558,7 @@ system Out after Move {
     let hir = crate::lower(&source).unwrap();
     let module = ecs::Module::from_hir(&hir);
     let mut machine = oracle::Machine::new(&module);
-    machine
-        .run(&module, 20, 1, 8, |_, _| {})
-        .unwrap();
+    machine.run(&module, 20, 1, 8, |_, _| {}).unwrap();
     for output in run_llvm(text, &["--ticks", "20"]) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), machine.stdout);
     }

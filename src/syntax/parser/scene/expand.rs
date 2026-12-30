@@ -186,7 +186,10 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         self.scenes.reactive.clone_from(&scenes.reactive);
         // The prefabs of the engine come from their own parser.
-        self.scenes.exposes = scenes.roots.iter().any(|(_, scene)| !scene.exposed.is_empty());
+        self.scenes.exposes = scenes
+            .roots
+            .iter()
+            .any(|(_, scene)| !scene.exposed.is_empty());
         self.scenes.meshes = std::mem::take(&mut scenes.meshes);
         self.scenes.extents = std::mem::take(&mut scenes.extents);
         self.separate_bindings();
@@ -360,7 +363,12 @@ impl<T: TokenStream> Parser<'_, T> {
                     "an exposed child must be declared once, outside of a scene loop",
                 );
             }
-            if scene.aliases.iter().chain(&scene.exposed[..index]).any(|a| a.name.symbol == alias.name.symbol) {
+            if scene
+                .aliases
+                .iter()
+                .chain(&scene.exposed[..index])
+                .any(|a| a.name.symbol == alias.name.symbol)
+            {
                 self.issue(alias.name.span, "duplicate exposed property");
             }
         }
@@ -896,7 +904,10 @@ impl<T: TokenStream> Parser<'_, T> {
                             ));
                         }
                         if reactive.is_some() || alias.is_some_and(|a| a.field.is_some()) {
-                            self.issue(entry.span, "bind requires a component or an exposed property");
+                            self.issue(
+                                entry.span,
+                                "bind requires a component or an exposed property",
+                            );
                         }
                         continue;
                     }
@@ -1220,7 +1231,11 @@ impl<T: TokenStream> Parser<'_, T> {
             component.symbol,
             alias.field.map(|f| f.symbol),
             value,
-            context.own.iter().map(|name| name.symbol).collect::<Vec<_>>(),
+            context
+                .own
+                .iter()
+                .map(|name| name.symbol)
+                .collect::<Vec<_>>(),
         );
         if !private && let Some(&tag) = self.scenes.shared_bindings.get(&key) {
             entries.push(Entry {
@@ -1759,7 +1774,8 @@ impl<T: TokenStream> Parser<'_, T> {
             Expr::Number(_) | Expr::Bool(_) => return false,
             _ => {}
         }
-        self.ast.any_name(vec![expr], |name, _| matches(name.symbol))
+        self.ast
+            .any_name(vec![expr], |name, _| matches(name.symbol))
     }
 
     fn items(

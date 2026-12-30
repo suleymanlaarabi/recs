@@ -189,14 +189,25 @@ pub const MESH_PARTS: [(&str, &[&str]); 12] = [
     ("TriangularPrism", &[]),
     ("Lathe", &["profile", "curve", "facets", "smooth"]),
     ("Extrude", &["outline", "depth", "bevel", "curve", "smooth"]),
-    ("Sweep", &["path", "radius", "outline", "closed", "curve", "facets", "smooth"]),
+    (
+        "Sweep",
+        &[
+            "path", "radius", "outline", "closed", "curve", "facets", "smooth",
+        ],
+    ),
     ("Surface", &["at"]),
     ("Polygons", &["points", "faces", "colors", "smooth"]),
 ];
 
 /// Properties of every part of a mesh.
-pub const PART_PROPERTIES: [&str; 6] =
-    ["position", "rotation", "scale", "look_at", "color", "occlusion"];
+pub const PART_PROPERTIES: [&str; 6] = [
+    "position",
+    "rotation",
+    "scale",
+    "look_at",
+    "color",
+    "occlusion",
+];
 
 /// Components whose fields are available directly on engine scene instances.
 pub fn scene_properties(mut is: impl FnMut(&str) -> bool) -> &'static [&'static str] {
