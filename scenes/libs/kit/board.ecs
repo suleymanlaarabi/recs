@@ -1,0 +1,94 @@
+// Boards of tiles: puzzles, tactics, building, farming, mazes. Tiles are entities
+use engine;
+
+// `board : Board(wide: 8, deep: 6, size: 1.5) {}`. Its tiles are its children.
+struct BoardSize(wide: u32, deep: u32, size: f32 = 1)
+struct Tile(x: u32, z: u32)
+prefab Board(const wide: u32, const deep: u32, const size: f32 = 1) : Spatial {
+    BoardSize: {wide, deep, size}
+    for z in 0..deep { for x in 0..wide {
+        Spatial { Tile: {x, z} Steps Suit Cluster position: {(x as f32 - (wide - 1) as f32 * 0.5) * size, 0, (z as f32 - (deep - 1) as f32 * 0.5) * size} }
+    } }
+}
+// What stands on a tile: `(On, tile)`, read with `for id: entity, (On, = tile)`.
+relation On() exclusive
+// The four neighbors of a tile: `for next: entity, (Beside, = tile)`. Link tiles
+// of your own the same way, for hexagons, bridges or doors.
+relation Beside()
+query Tiles(id: entity, tile: Tile, place: Transform3d)
+
+private tag KitLinked()
+private query KitFresh(Tile, !KitLinked)
+private mut kit_tiles: Buffer<entity> = [];
+system KitLink when KitFresh.count > 0u32 {
+    for board: entity, &b: BoardSize {
+        kit_tiles.clear();
+        for i in 0..b.wide * b.deep { kit_tiles.push(board); }
+        for id: entity, &t: Tile, (ChildOf, = board), !KitLinked { kit_tiles[t.z * b.wide + t.x] = id; id.add(KitLinked); }
+        for i, id in kit_tiles {
+            if id == board { continue; }
+            if i % b.wide > 0 { let left = kit_tiles[i - 1]; if left != board { id.add((Beside, left)); left.add((Beside, id)); } }
+            if i >= b.wide { let back = kit_tiles[i - b.wide]; if back != board { id.add((Beside, back)); back.add((Beside, id)); } }
+        }
+    }
+}
+
+// Nothing crosses a tile with `Wall`. Ways lead to the tiles with `Exit`. After a
+// change of either, every tile knows its `Steps` to the closest exit, `FAR`
+// without a way, and the next tile, `(Leads, next)`.
+tag Wall()
+tag Exit()
+const FAR: u32 = 1000000;
+struct Steps(count: u32 = FAR)
+relation Leads() exclusive
+query KitWalls(id: entity, Tile, Wall)
+query KitExits(id: entity, Tile, Exit)
+private mut kit_ways: bool = false;
+on enter KitWalls(id) as KitWallIn { kit_ways = true; }
+on leave KitWalls(id) as KitWallOut { kit_ways = true; }
+on enter KitExits(id) as KitExitIn { kit_ways = true; }
+on leave KitExits(id) as KitExitOut { kit_ways = true; }
+private mut kit_open: Buffer<entity> = [];
+system KitFlood when kit_ways after KitLink {
+    kit_ways = false;
+    for &mut s: Steps { s.count = FAR; }
+    kit_open.clear();
+    for id: entity, &mut s: Steps, Exit { s.count = 0; kit_open.push(id); }
+    mut next = 0u32;
+    while next < kit_open.count {
+        let here = kit_open[next];
+        let far = (here[Steps].count ?? 0) + 1;
+        for id: entity, &mut s: Steps, (Beside, = here), !Wall {
+            if s.count == FAR { s.count = far; id.add((Leads, here)); kit_open.push(id); }
+        }
+        next += 1;
+    }
+}
+
+// Tiles of one `Suit` that join form a cluster. Each member has `(Joined, head)`
+// and the `Cluster` size: `for id: entity, (Joined, = head)`. Suit 0 joins nothing.
+struct Suit(kind: u32 = 0)
+struct Cluster(size: u32 = 0)
+relation Joined() exclusive
+private mut kit_suits: bool = false;
+system KitSuit for (s: Suit, c: Cluster) when changed s { kit_suits = true; }
+system KitJoin when kit_suits after KitSuit after KitLink {
+    kit_suits = false;
+    for &mut c: Cluster { c.size = 0; }
+    for id: entity, &s: Suit, (Joined, as head) where s.kind == 0 { id.remove((Joined, head)); }
+    for head: entity, &s: Suit, &c: Cluster {
+        if s.kind == 0 || c.size > 0 { continue; }
+        kit_open.clear();
+        kit_open.push(head);
+        if let &mut own = head[Cluster] { own.size = 1; }
+        mut next = 0u32;
+        while next < kit_open.count {
+            let here = kit_open[next];
+            for id: entity, &other: Suit, &mut found: Cluster, (Beside, = here) where other.kind == s.kind {
+                if found.size == 0 { found.size = 1; kit_open.push(id); }
+            }
+            next += 1;
+        }
+        for id in kit_open { id.add((Joined, head)); if let &mut m = id[Cluster] { m.size = kit_open.count; } }
+    }
+}

@@ -1,0 +1,44 @@
+// What can be hurt, healed, broken or used up. Each component adds one behavior
+use engine;
+
+struct Health(value: f32 = 3, most: f32 = 3)
+const fn health(value: f32) -> Health { return Health {value, value}; }
+// Health that comes back, per second.
+struct Regen(rate: f32 = 1)
+// Time after a wound before the next one counts.
+struct Grace(time: duration = 500ms, ends: duration = 0ns)
+// Nothing hurts it. For a time: `id.add(Invulnerable) for 3s;`.
+tag Invulnerable()
+
+event Harm(target: entity, amount: f32)
+event Heal(target: entity, amount: f32)
+// The wound counted: the moment for a flash and a sound.
+event Harmed(target: entity, amount: f32)
+// Once per life. The game removes the entity, or not.
+event Killed(target: entity)
+
+on Harm(h) as KitHarm {
+    if h.target.has(Invulnerable) { return; }
+    let &mut life = h.target[Health] else { return; };
+    if life.value <= 0 { return; }
+    if let &mut g = h.target[Grace] {
+        if time.elapsed < g.ends { return; }
+        g.ends = time.elapsed + g.time;
+    }
+    life.value = max(life.value - h.amount, 0);
+    emit Harmed(h.target, h.amount);
+    if life.value <= 0 { emit Killed(h.target); }
+}
+on Heal(h) as KitHeal { if let &mut life = h.target[Health] { if life.value > 0 { life.value = min(life.value + h.amount, life.most); } } }
+system KitRegen for (life: Health, r: Regen) { if life.value > 0 && life.value < life.most { life.value = min(life.value + r.rate * time.dt, life.most); } }
+
+// A child of what has the `Health`. Hidden while it is full.
+prefab LifeBar(height: f32 = 1.4, color: Color = #6fe36a) : Spatial {
+    Billboard position: {0, height, 0} Visible: {bind Health.value < Health.most}
+    Cube { scale: {0.86, 0.14, 0.02} color: #1a1d2b NoShadowCast }
+    Cube {
+        position: bind Vec3 {0.4 * Health.value / Health.most - 0.4, 0, 0.02}
+        scale: bind Vec3 {max(0.8 * Health.value / Health.most, 0.001), 0.09, 0.02}
+        color: color NoShadowCast
+    }
+}

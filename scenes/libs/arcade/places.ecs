@@ -1,0 +1,59 @@
+// Parts of a place of your own: sky, weather, land, sea, hills, room
+use engine;
+
+// The sun, the haze of the far and the air. One per game, `clear` of the window
+// takes the color of the haze. A low `height` gives an evening with long shadows.
+prefab Sky(const haze: Color = #a8dcf0, const light: Color = #fff2d0, const power: f32 = 1, const ambient: f32 = 0.42, const density: f32 = 0.014, const height: f32 = 55deg, const side: f32 = 35deg) : Spatial {
+    sun : Spatial { DirectionalLight: {color: light, intensity: power, ambient: ambient, shadows: true} ContactShadow rotation: {-height, side, 0} }
+    air : Spatial { Fog: {color: haze, density: density, height: 10} }
+}
+
+enum Climate { Snow, Rain, Dust, Embers, Fireflies, Stars, Petals }
+prefab Weather(const kind: Climate) : Spatial {
+    if kind == Climate.Snow { ParticleVolume { scale: {40, 18, 40} position: {0, 6, 0} count: 5000 velocity: {0.6, -1.5, 0} turbulence: 0.6 size: 0.05 } }
+    if kind == Climate.Rain { ParticleVolume { scale: {40, 18, 40} position: {0, 6, 0} count: 6000 velocity: {0.8, -14, 0} size: 0.03 stretch: 0.03 color: #c4dcf0 opacity: 0.5 } }
+    if kind == Climate.Dust { ParticleVolume { scale: {40, 8, 40} position: {0, 3, 0} count: 900 velocity: {1.6, 0.1, 0.3} turbulence: 0.8 size: 0.05 color: #f0d8a8 opacity: 0.6 } }
+    if kind == Climate.Embers { ParticleVolume { scale: {34, 8, 30} position: {0, 3, 0} count: 500 velocity: {0, 0.9, 0} turbulence: 0.5 size: 0.07 color: #ff8a30 glow: 1 } }
+    if kind == Climate.Fireflies { ParticleVolume { scale: {30, 5, 24} position: {0, 2, 0} count: 160 turbulence: 0.6 size: 0.09 color: #d0ff60 glow: 1 } }
+    if kind == Climate.Stars { ParticleVolume { scale: {60, 24, 60} position: {0, 0, 0} count: 900 size: 0.07 color: #dfe6ff glow: 1 } }
+    if kind == Climate.Petals { ParticleVolume { scale: {36, 12, 36} position: {0, 4, 0} count: 500 velocity: {0.9, -0.6, 0.2} turbulence: 0.9 size: 0.1 color: #ffc2d8 } }
+}
+
+const fn ragged(i: u32, seed: u32) -> f32 { return rand01(hash(i * 31 + seed * 977 + 5)); }
+// The same between neighbors, around a shore of 40 points.
+const fn shore(i: u32, seed: u32) -> f32 { return (ragged(i, seed) + ragged((i + 1) % 40, seed) + ragged((i + 2) % 40, seed)) / 3; }
+
+// Land with an irregular shore. The top is flat at y = 0 and the sides go down
+// to -`depth`: an island, a plateau, a clearing, a floating rock. `rough` at 0 is an oval.
+mesh LandMass(const half: Vec2, const top: Color, const side: Color, const depth: f32 = 1, const seed: u32 = 1, const rough: f32 = 0.25) {
+    Extrude { position: {0, -0.1, 0} rotation: {-90deg, 0, 0} depth: 0.2 bevel: 0.04 color: top
+        outline: [for i in 0..40 { Vec2 {cos(i as f32 * 360deg / 40) * half.x * (1 - rough * shore(i, seed)), sin(i as f32 * 360deg / 40) * half.y * (1 - rough * shore(i, seed))} }] }
+    Extrude { position: {0, -0.19 - depth / 2, 0} rotation: {-90deg, 0, 0} depth: depth bevel: 0.1 color: side
+        outline: [for i in 0..40 { Vec2 {cos(i as f32 * 360deg / 40) * half.x * 0.97 * (1 - rough * shore(i, seed)), sin(i as f32 * 360deg / 40) * half.y * 0.97 * (1 - rough * shore(i, seed))} }] }
+}
+
+// A flat ground that goes on to the haze.
+mesh FlatGround(const color: Color, const reach: f32 = 60) { Cube { position: {0, -0.3, 0} scale: {reach * 2, 0.6, reach * 2} color: color } }
+
+// Water up to the haze, its surface at the height of the entity.
+prefab SeaWater(const shallow: Color = #48dad2, const deep: Color = #1588b3, const waves: f32 = 0.06) : Spatial {
+    Spatial { Water: {shallow_color: shallow, deep_color: deep, wave_height: waves, wave_length: 3, foam_width: 0.1} scale: {160, 1, 160} }
+}
+
+// Round hills far around the field, which leave the front open. `reach` is the
+// distance of the closest ones.
+mesh FarHills(const color: Color, const reach: f32 = 20, const height: f32 = 5, const seed: u32 = 1) {
+    for i in 0..18 {
+        Sphere { position: {cos(i as f32 * 14deg - 29deg) * (reach + ragged(i, seed) * 9), -0.8, -sin(i as f32 * 14deg - 29deg) * (reach + ragged(i, seed) * 9)}
+            scale: {9 + ragged(i + 40, seed) * 9, height * (0.6 + ragged(i + 80, seed)) * 2, 8 + ragged(i + 60, seed) * 6} color: color }
+    }
+}
+
+// Three walls and a floor, open towards the camera: a shop, a lab, a cabin, a stage.
+mesh RoomShell(const half: Vec2, const height: f32, const floor: Color, const wall: Color, const trim: Color) {
+    Cube { position: {0, -0.15, 0} scale: {half.x * 2, 0.3, half.y * 2} color: floor }
+    Cube { position: {0, height / 2 - 0.16, -half.y - 0.1} scale: {half.x * 2 + 0.4, height + 0.3, 0.2} color: wall }
+    for s in [-1, 1] { Cube { position: {s * (half.x + 0.1), height / 2 - 0.17, 0.01} scale: {0.2, height + 0.26, half.y * 2 + 0.02} color: wall } }
+    Cube { position: {0, 0.12, -half.y + 0.02} scale: {half.x * 2 - 0.1, 0.24, 0.06} color: trim }
+    for s in [-1, 1] { Cube { position: {s * (half.x - 0.02), 0.115, 0.03} scale: {0.06, 0.22, half.y * 2 - 0.1} color: trim } }
+}

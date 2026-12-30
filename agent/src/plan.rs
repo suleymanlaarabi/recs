@@ -6,7 +6,7 @@ use crate::draft::{Draft, History};
 use crate::items::squeeze;
 use crate::model::{Answer, Effort, Failure, Model, Request, Usage};
 use crate::sandbox::Sandbox;
-use crate::tools::{edit, run};
+use crate::tools::{edit, film, run};
 use crate::world::World;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -33,6 +33,33 @@ pub struct Plan {
     pub requirements: Vec<String>,
     pub questions: Vec<(String, String)>,
     pub tasks: Vec<Task>,
+}
+
+/// How the design of a whole game starts.
+pub const WHOLE: &str = "Promise: ";
+const DESIGN: [&str; 8] = ["promise", "choice", "rules", "arc", "balance", "place", "signature", "feedback"];
+
+/// The fields of a design, as one text for every task.
+fn design(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.into();
+    }
+    let mut out = Vec::new();
+    for name in DESIGN {
+        let text = match &value[name] {
+            Value::Array(list) => list.iter().filter_map(Value::as_str).map(|line| format!("\n- {line}")).collect(),
+            other => text(other),
+        };
+        if !text.trim().is_empty() {
+            out.push(format!("{}{}: {text}", name[..1].to_uppercase(), &name[1..]));
+        }
+    }
+    out.join("\n")
+}
+
+/// The design that the game keeps between requests.
+pub fn kept(game: &Path) -> String {
+    std::fs::read_to_string(game.join("design.md")).unwrap_or_default()
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -80,7 +107,7 @@ impl Plan {
             tasks: value["tasks"].as_array().into_iter().flatten().map(|task| {
                 let mut task = Task::read(task);
                 if task.design.is_empty() {
-                    task.design = text(&value["design"]);
+                    task.design = design(&value["design"]);
                 }
                 task
             }).collect(),
@@ -131,19 +158,39 @@ fn schema() -> Value {
     }));
     object(json!({
         "kind": {"type": "string", "enum": ["work", "answer"]},
-        "reply": string, "design": string, "requirements": list(&string),
+        "takes": list(&object(json!({"idea": string, "odds": {"type": "number"}}))),
+        "design": object(json!({
+            "promise": string, "choice": string, "rules": list(&string), "arc": string,
+            "balance": string, "place": string, "signature": list(&string), "feedback": string,
+        })),
+        "reply": string, "requirements": list(&string),
         "questions": list(&object(json!({"question": string, "default": string}))),
         "tasks": list(&task),
     }))
 }
 
 fn instructions() -> String {
-    let card = cards::find("arcade").map_or("", |card| card.text);
-    [include_str!("prompt/planner.md"), include_str!("prompt/architecture.md"), card].join("\n")
+    let card = |name| cards::find(name).map_or("", |card| card.text);
+    [include_str!("prompt/planner.md"), include_str!("prompt/architecture.md"), card("design"), card("kit"), card("arcade")].join("\n")
 }
 
 pub fn user(text: &str) -> Value {
     json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
+}
+
+/// Runs that the playtester may ask for.
+const RUNS: usize = 2;
+/// Ticks of a run without a player: 45 s.
+const IDLE: u64 = 2_800;
+
+fn broken(why: String) -> Failure {
+    if why == "stopped" { Failure::Cancelled } else { Failure::Other(why) }
+}
+
+/// Which of the four takes becomes the game. Left to itself, a model always
+/// develops the first, which is what everyone would make: it is never drawn.
+fn draw() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.subsec_micros()) % 3 + 2
 }
 
 /// What every planning call shares.
@@ -161,6 +208,10 @@ pub struct Planner<'a> {
 pub fn situation(game: &Path, world: &World) -> String {
     let history = History::open(game);
     let mut out = format!("# The game\n\n{}\n", context::map(world, &BTreeSet::new(), context::MAP));
+    let design = kept(game);
+    if !design.is_empty() {
+        out += &format!("# Design that the game follows\n\n{}\n\n", cut(&design, 5_000));
+    }
     let decisions = std::fs::read_to_string(game.join("decisions.md")).unwrap_or_default();
     let recent: Vec<_> = decisions.lines().rev().take(12).collect();
     if !recent.is_empty() {
@@ -204,8 +255,12 @@ pub fn assets(game: &Path) -> Vec<String> {
 impl Planner<'_> {
     fn ask(&mut self, input: &[Value], instructions: &str, effort: Effort, name: &str, schema: &Value) -> Result<(Answer, Value), Failure> {
         let request = Request { instructions, input, tools: &[], effort, schema: Some((name, schema)) };
+        self.send(&request)
+    }
+
+    fn send(&mut self, request: &Request) -> Result<(Answer, Value), Failure> {
         let start = std::time::Instant::now();
-        let answer = self.model.respond(&request, self.stop)?;
+        let answer = self.model.respond(request, self.stop)?;
         *self.usage += answer.usage;
         let used = answer.usage;
         (self.note)(json!({"turn": {"seconds": start.elapsed().as_secs_f32(), "input": used.input, "cached": used.cached, "output": used.output}}));
@@ -222,9 +277,10 @@ impl Planner<'_> {
         let world = World::load(&self.draft.root);
         let names: Vec<_> = self.cards(&(request.to_owned() + extra));
         let first = format!(
-            "{}{extra}# Request\n\n{request}\n\n(Cards that seem close: {})\n",
+            "{}{extra}# Request\n\n{request}\n\n(Cards that seem close: {}. If this is a new or whole game, Forge draws take {}.)\n",
             situation(&self.draft.game, &world),
-            names.join(", ")
+            names.join(", "),
+            draw()
         );
         let mut message = user(&first);
         if let Some(content) = message["content"].as_array_mut() {
@@ -299,28 +355,55 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Look at the finished game, and say what still makes it poor.
+    /// Play the finished game, and say what still keeps it from being good.
     pub fn review(&mut self, request: &str, design: &str) -> Result<Option<Task>, Failure> {
-        const PLAY: &str = "30-90:Right 60-150:Up 150-240:Left 200-300:Down 300-380:Right 20-600:Space 40-600:MouseLeft@800,260";
         let world = World::load(&self.draft.root);
         let mut message = user(&format!(
-            "{}# Request\n\n{request}\n\n# Design\n\n{design}\n\nThe pictures show the game at its start, after 4 s and after 10 s, played by a robot that presses keys at random.\n",
-            situation(&self.draft.game, &world)
+            "{}# Request\n\n{request}\n\n# Design\n\n{design}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
+            situation(&self.draft.game, &world), film::numbers(&world)
         ));
-        for tick in [30, 250, 620] {
-            let (_, image) = run::look(self.sandbox, &self.draft.root, tick, PLAY, self.stop).map_err(Failure::Other)?;
-            if let (Some(png), Some(content)) = (image, message["content"].as_array_mut()) {
-                content.push(crate::worker::picture(&png));
-            }
-        }
+        let show = |input: &str, ticks: u64| film::film(self.sandbox, &self.draft.root, &world, input, ticks, self.stop);
+        let idle = show("", IDLE).map_err(broken)?;
+        message["content"].as_array_mut().unwrap().extend(idle.content());
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
             "title": string, "defects": list(&string), "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
-        let card = cards::find("arcade").map_or("", |card| card.text);
-        let instructions = [include_str!("prompt/reviewer.md"), card].join("\n");
-        let (_, value) = self.ask(&[message], &instructions, Effort::Medium, "review", &schema)?;
+        let play = [json!({
+            "type": "function", "name": "play", "description": "Play one run from the start of the game, and see it",
+            "parameters": object(json!({
+                "input": {"type": "string", "description": "every step of the run: 5-60:Right 40:Space 50:MouseLeft@640,300 80-120:Move@700,200"},
+                "ticks": {"type": "integer", "description": "length of the run in ticks of 16 ms, at most 5600"},
+            })),
+        })];
+        let card = |name| cards::find(name).map_or("", |card| card.text);
+        let instructions = [include_str!("prompt/reviewer.md"), card("design")].join("\n");
+        let mut input = vec![message];
+        let mut runs = 0;
+        let value = loop {
+            let tools: &[Value] = if runs < RUNS { &play } else { &[] };
+            let request = Request { instructions: &instructions, input: &input, tools, effort: Effort::Medium, schema: Some(("review", &schema)) };
+            let (answer, value) = self.send(&request)?;
+            let calls = answer.calls();
+            if calls.is_empty() {
+                break value;
+            }
+            input.extend(answer.items);
+            for call in calls {
+                runs += 1;
+                let output = match call.arguments {
+                    _ if runs > RUNS => json!("no run is left: give your judgement"),
+                    Err(why) => json!(why),
+                    Ok(arguments) => match show(arguments["input"].as_str().unwrap_or(""), arguments["ticks"].as_u64().unwrap_or(IDLE)) {
+                        Ok(run) => json!(run.content()),
+                        Err(why) if why == "stopped" => return Err(Failure::Cancelled),
+                        Err(why) => json!(why),
+                    },
+                };
+                input.push(json!({"type": "function_call_output", "call_id": call.id, "output": output}));
+            }
+        };
         (self.note)(json!({"review": value}));
         let defects = strings(&value["defects"]);
         if defects.is_empty() {
@@ -334,7 +417,7 @@ impl Planner<'_> {
         modules.truncate(6);
         Ok(Some(Task {
             title: text(&value["title"]),
-            goal: format!("The game works. Correct what a player noticed:\n- {}", defects.join("\n- ")),
+            goal: format!("The game works. Correct what a playtester noticed. Refuse what contradicts the design:\n- {}", defects.join("\n- ")),
             modules, cards: strings(&value["cards"]), design: design.into(), ..Task::default()
         }))
     }

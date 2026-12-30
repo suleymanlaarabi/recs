@@ -5,7 +5,6 @@ words: Buffer, list, array, push, sort, grid, inventory, cells, map, path, stack
 const W: u32 = 8;
 const LEVEL: [u32; 8] = [0, 1, 1, 0, 0, 1, 0, 0];
 mut cells: Buffer<u32> = [];
-mut bag: Buffer<entity> = [];
 mut open: u32 = 0;
 fn cell(x: u32, y: u32) -> u32 { return cells[y * W + x]; }
 system Fill in Startup {
@@ -24,4 +23,4 @@ system Toggle {
 - An index is `u32` and under `.count`, or the program stops. A constant array has no `.count`: keep its length in a `const`.
 - `push(v)`, `insert(i, v)`, `remove(i)`, `swap_remove(i)`, `clear()`, `sort_by(-score)`, `push_min(v, cost)`, `pop_min(cost)`.
 - An enum indexes an array: `const PRICE: [u32; Kind] = [10, 25];` then `PRICE[kind]`.
-- Entities on a map stay entities: a list holds cells, not objects that move.
+- Things are entities, not rows: a bag is `(In, bag)`, a tile of a board is a `Tile` of `kit`. A list holds plain values that one module works on. Never a `Buffer<entity>`, never a `Buffer` passed to a function.

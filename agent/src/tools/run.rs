@@ -79,18 +79,22 @@ fn json(output: &Output) -> Value {
 
 /// Play `tests/NAME.play` of a game.
 pub fn play(sandbox: &Sandbox, root: &Path, scenario: &str, state: &[String], stop: &AtomicBool) -> Result<Played, String> {
-    let folder = Folder::new()?;
     let file = root.join("tests").join(format!("{scenario}.play"));
     if scenario.contains(['/', '.']) || !file.is_file() {
         let mut names = scenarios(root);
         names.truncate(30);
         return Err(format!("there is no scenario `{scenario}`. Scenarios: {}", names.join(", ")));
     }
+    stage(sandbox, root, Folder::new()?, text(&file)?, state, stop)
+}
+
+/// Play a scenario file, seen from inside the sandbox where `folder` is `/out`.
+pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: &[String], stop: &AtomicBool) -> Result<Played, String> {
     let entry = root.join(crate::world::ENTRY);
     // `game.lives` is `lives` for the compiler.
     let names: Vec<_> = state.iter().map(|name| name.rsplit('.').next().unwrap_or(name)).collect();
     let names = names.join(",");
-    let mut args = vec!["play", text(&entry)?, text(&file)?, "--json", "--images", "/out"];
+    let mut args = vec!["play", text(&entry)?, file, "--json", "--images", "/out"];
     if !names.is_empty() {
         args.extend(["--state", &names]);
     }

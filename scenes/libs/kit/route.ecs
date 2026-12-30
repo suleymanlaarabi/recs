@@ -1,0 +1,62 @@
+// Roads, rails, patrols, conveyors: stops linked together, that walkers follow
+use "./move.ecs";
+
+// A stop comes after another one: `b : Stop { (After, a) position: ... }`. Two
+// stops after the same one make a fork, `Closed` shuts one of them, and a stop
+// after two others joins their ways.
+tag RouteStop()
+prefab Stop : Spatial { RouteStop }
+relation After()
+tag Closed()
+
+// The stop that a walker goes to. Without an open stop after it, `RouteEnded`.
+relation Heads() exclusive
+// Metres walked on the route. The walker in front has the most.
+struct Walked(metres: f32 = 0)
+event Passed(walker: entity, mark: entity)
+event RouteEnded(walker: entity, mark: entity)
+system KitTravel {
+    for id: entity, &mut t: Transform3d, &w: Walk, &goal: Transform3d of Heads, (Heads, as mark) {
+        let way = goal.position - t.position;
+        let far = length(way);
+        let step = w.speed * time.dt;
+        if far > step { t.position += way * (step / far); } else { t.position = goal.position; emit Passed(id, mark); }
+        t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
+    }
+}
+system KitCount for (m: Walked, w: Walk, (Heads, _)) { m.metres += w.speed * time.dt; }
+// At a fork the walkers spread evenly over the open ways.
+on Passed(p) as KitTurn {
+    if let next = first for next: entity, (After, = p.mark), !Closed by hash(next) ^ hash(p.walker) {
+        p.walker.add((Heads, next));
+    } else { p.walker.remove((Heads, p.mark)); emit RouteEnded(p.walker, p.mark); }
+}
+
+// Draws the way that comes to a stop: `Paved: {1.4, #d7bd85}` on each stop.
+struct Paved(width: f32 = 1.2, color: Color = #d7bd85)
+private tag KitLaid()
+private mut kit_strips: u32 = 0;
+// Two strips that meet are laid one after the other: each has its own level, and
+// the discs that round the corners are under them all.
+system KitPave {
+    for id: entity, &p: Paved, !KitLaid {
+        id.add(KitLaid);
+        spawn Cylinder { (ChildOf, id) position: {0, 0.01, 0} scale: {p.width, 0.03, p.width} color: p.color NoShadowCast };
+    }
+    for id: entity, &p: Paved, &here: Transform3d, &from: Transform3d of After, !KitLaid {
+        let way = from.position - here.position;
+        let level = 0.017 + 0.006 * (kit_strips % 7) as f32;
+        kit_strips += 1;
+        spawn Cube { (ChildOf, id) position: way * 0.5 + Vec3 {0, level, 0} rotation: rotation_y(atan2(way.x, way.z)) scale: {p.width, 0.03, length(way)} color: p.color NoShadowCast };
+    }
+}
+// Metres on the ground between a place and the closest route.
+fn route_gap(at: Vec3) -> f32 {
+    mut gap: f32 = 1000000;
+    for &here: Transform3d, RouteStop, &from: Transform3d of After {
+        let way = Vec3 {here.position.x - from.position.x, 0, here.position.z - from.position.z};
+        let to = Vec3 {at.x - from.position.x, 0, at.z - from.position.z};
+        gap = min(gap, length(to - way * clamp(dot(to, way) / max(dot(way, way), 0.0001), 0, 1)));
+    }
+    return gap;
+}

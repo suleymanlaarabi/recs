@@ -21,6 +21,7 @@ system Alarm when Foes.count > 0u32 {
 }
 ```
 
+- After `if let`, only the names, in the order of the terms: `if let id, &u, tile = first for id: entity, &u: Unit, (On, as tile) where ... { ... }`. A search is a statement of its own: `let full = any for ...; return full;`.
 - `first ... by key` takes the smallest key. Never keep a `mut best` in a loop.
 - `for id: entity, &a: Comp, &mut b: Other, Tag, !Excluded { ... }` is a query written in place. `&mut` is needed to write.
 - `system X for (a: Comp)` runs once per row, and `a` can be written.

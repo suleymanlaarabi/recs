@@ -13,6 +13,7 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 | `cli/` | CLI (`recs check`, `recs build`, `recs run`) and its end-to-end tests. Embeds the runtime archives |
 | `native-runtime/`, `native-llvm/` | Build of the embedded C runtime, parallel LLVM backend that merges it with the program |
 | `lsp/`, `editors/` | Language server, Tree-sitter grammar and Zed extension |
+| `scenes/libs/` | Shared libraries. [`kit`](scenes/libs/kit/README.md) has the bricks of motion, contact, life, routes and boards |
 | `examples/`, `scenes/port-soleil/` | Small programs and the demo scene |
 | `agent/` | Forge, the desktop app that builds RECS games with an AI agent. [Specification](docs/agent.md) |
 | `docs/rfc.md` | Language specification |
@@ -26,9 +27,12 @@ RECS is an ECS language. The compiler is written in Rust and compiles a closed-w
 - Write in English. Update the RFC when the language contract changes.
 - One implementation per behavior: no toggles, experimental modes or compatibility paths.
 - Nothing here is in production. Never preserve legacy code, old formats, saves or existing projects: no migration, fallback or compatibility layer. Always dare a breaking change when it is justified, update every use of it in the repository, and reset the local data that no longer fits.
-- Editors (`scenes/studio` first) never limit or frustrate the user, who is the designer. No cap on a setting, a point, a color or a view because a value looks odd: the ends of a slider are only the usual range, and the user can always go past them, down to 1 mm or 0 as much as up. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
+- Editors (`scenes/studio` first) never limit or frustrate the user, who is the designer. The ends of a slider are only the usual range: the user can always go past them. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
+- RECS code is ECS first, in libraries, scenes, tests, benchmarks and examples alike. Read "Think in ECS" of `.agents/skills/recs-game-dev/SKILL.md` before writing `.ecs`, and apply it.
+- When RECS lacks something or has a bug that forces a detour, fix RECS (compiler, runtime or library) with a test. Do not work around it in the scene.
+- A brick of a shared library that runs every tick is measured with 1,000 and 10,000 entities before it stays.
 - Generated LLVM IR: resolve at compile time what is known, keep runtime work proportional to the data touched.
-- After any scene geometry change, run `recs surfaces <scene>/main.ecs` and fix every overlapping surface you introduced. Read `.agents/skills/recs-game-dev/SKILL.md` before writing `.ecs` scenes.
+- After any scene geometry change, run `recs surfaces <scene>/main.ecs` and fix every overlapping surface you introduced.
 - See a scene without opening a window: `recs run <file> --ticks N --screenshot out.png`, with `--input` to play and `--state` to print components.
 - Start at the affected symbols. Reuse existing tests, diagnostics and measurements. Choose the smallest check that exercises the changed behavior.
 - Track the requested outcomes and finish every unblocked item. When a task may span sessions, record what works, what was verified and the next action in the existing plan or session handoff.

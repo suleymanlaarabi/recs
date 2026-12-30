@@ -161,7 +161,7 @@ impl Gate<'_> {
             // A scenario that the game already failed is not the fault of the task.
             let old = run::play(self.sandbox, &self.draft.game, name, &[], self.stop).is_ok_and(|played| !played.passed());
             if !old {
-                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game, or dispute the scenario if the task asks for this change:\n{text}"));
+                return no(format!("the change breaks the earlier scenario `{name}`. Repair the game, or send the scenario again with a setup that follows the game, or dispute it if the task changes its rule:\n{text}\n{}", std::fs::read_to_string(root.join("tests").join(format!("{name}.play"))).unwrap_or_default().trim()));
             }
         }
         if let Some(after) = surfaces {

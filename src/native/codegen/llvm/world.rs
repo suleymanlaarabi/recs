@@ -249,6 +249,8 @@ impl Gen<'_> {
                         g.store(memo, input);
                         g.profile_query_row(super::profile::POINT_PROBES);
                         let found = g.call(&format!("recs_find_{index}"), &[input]);
+                        // Without a use of its fields, the search only tells the presence.
+                        let found = if address { found } else { g.cast(found, U64) };
                         let found = g.cast(found, PVOID);
                         g.store(at, found);
                     });

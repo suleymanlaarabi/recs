@@ -15,7 +15,7 @@ This page is enough for a small game. Read a reference only when the task needs 
 | [references/meshes.md](references/meshes.md) | Custom objects: `mesh`, one recipe per part, `recs mesh` previews |
 | [references/engine.md](references/engine.md) | Lights, water, particles, trails, audio, math, input codes, tweens, physics |
 | [references/ui.md](references/ui.md) | Controls, layout, themes, lists, UI events |
-| [references/patterns.md](references/patterns.md) | Ready code: round cleanup, fixed step, weapons, damage, AI, picking, waves |
+| [references/patterns.md](references/patterns.md) | Ready code: round cleanup, fixed step, rigid bodies, waves, HUD lists, `bind` |
 
 ## Design rules
 
@@ -25,6 +25,30 @@ Gameplay over UI. Details and example in [references/design.md](references/desig
 - State shows on the object: light, movement, sound, particles, quantity.
 - HUD: 3 permanent elements at most, in the corners, icon + number. The view stays free.
 - Text: icons first, then a word. 5 words at most outside dialogue. Never explain what the scene shows.
+
+## Think in ECS
+
+Before any code, write one line per need: which entity, component or relation, and system.
+
+| Need | In RECS | Never |
+| --- | --- | --- |
+| Something exists, stands somewhere, has a state: a foe, a stop of a road, a tile, a slot, an order | An entity | A row of a global `Buffer` or parallel arrays |
+| A behavior | One small component and one system. Combine them: `Health`, `Regen`, `Grace` | One big component with switches and unused fields |
+| "Belongs to", "targets", "stands on", "comes after", "touches" | A relation, `exclusive` when there is one: `(On, tile)`. Its pairs leave with either entity | A handle in a field, checked by hand for a dead entity |
+| Everything linked to one entity | `for id: entity, (On, = tile)` visits only its pairs | A scan with `if x.owner != id { continue; }` |
+| Data of the linked entity | `t: Transform3d of Heads` in the loop header | `e[X]` lookups in the body |
+| It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Slowed, {0.5}) for 2s;` | A flag and a countdown |
+| One stage among several | `machine` | An enum with fields that mean something in one stage |
+| Every so often | `every 500ms`, or a `phase` | A clock counted by hand |
+| It happened | An event, handled by who cares | A global that others poll |
+| A value that follows from others | `derive`, `bind`, `when changed` | Computing it again each tick |
+| The nearest, the first, any | `first Q where ... by key`, `any`, `count` | A loop with `mut best` |
+| Who touches whom, who is near | `Touch` of `kit`, `physique`, `spatial` | Two nested loops over all entities |
+| One fact of the whole game: the score | A global | |
+
+A `Buffer` is right for work inside one system, such as an open list or cells of space. It stays `private` to its brick, is filled from entities, and no caller sees it. A `fn` is right for pure math.
+
+Check the result before you call it done: could another game use each brick alone? Does the work follow what changed or what is linked, rather than the size of the world? Does a despawn leave nothing behind? For a hot system, measure: `recs run game.ecs -O3 --ticks 300 --profile p.json`, then `python3 tools/recs-perf.py profile p.json`. `yielded_rows` far above the number of entities shows a loop that crosses too much.
 
 ## Work loop
 
@@ -48,65 +72,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 
 ## A complete game
 
-`examples/dodge.ecs`:
-
-```ecs
-use ui;
-
-struct Mover(speed: f32)
-struct Fall(speed: f32)
-tag Player()
-tag RoundPiece()
-state Game { Playing, Over }
-
-mut score: u32 = 0;
-derive label = "Score {score}";
-
-prefab Rock(x: f32, speed: f32) : Cube {
-    RoundPiece Fall: {speed}
-    position: {x, 6, 0} scale: 0.8 color: #ff8a5c
-}
-
-screen : Window {
-    title: "Dodge" size: {960, 720} clear: #14213d
-    camera : Camera3d { position: {0, 2, 11} }
-    hud : Root { background: #00000000 padding: 20 Heading { value: bind label color: #ffffff } }
-}
-sun : Spatial { DirectionalLight: {ambient: 0.5} rotation: {-50deg, 30deg, 0} }
-ground : Cube { position: {0, -2, 0} scale: {12, 0.4, 3} color: #3d5a80 }
-
-on enter Game.Playing {
-    for id: entity, RoundPiece { despawn id; }
-    score = 0;
-    spawn Sphere { RoundPiece Player Mover: {7} position: {0, -1.3, 0} color: #98f5e1 };
-}
-
-system Quit { if key_pressed(Key.Escape) { stop; } }
-system Retry when Game.Over { if key_pressed(Key.Space) { transition Game.Playing; } }
-
-system Move for (t: Transform3d, m: Mover, Player) when Game.Playing {
-    mut dir: f32 = 0;
-    if key_down(Key.Left) { dir -= 1; }
-    if key_down(Key.Right) { dir += 1; }
-    t.position.x = clamp(t.position.x + dir * m.speed * time.dt, -5.5, 5.5);
-}
-
-system DropRocks every 500ms when Game.Playing {
-    let n = (time.elapsed.seconds() * 2) as u32;
-    spawn Rock(x: rand01(n) * 11 - 5.5, speed: 4 + rand01(n + 1000) * 3) {};
-}
-
-system FallDown for (id: entity, t: Transform3d, f: Fall) when Game.Playing after Move {
-    t.position.y -= f.speed * time.dt;
-    if t.position.y < -1.3 { score += 1; despawn id; }
-}
-
-system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
-    for &p: Transform3d, Player {
-        if distance(p.position, rock.position) < 0.85 { transition Game.Over; }
-    }
-}
-```
+`examples/dodge.ecs`: 70 lines with a window, a HUD, states, spawning and a restart.
 
 ## Syntax traps
 
@@ -115,13 +81,13 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 - Scene entries have no commas; record initializers do. Relation pairs come before properties.
 - System clauses keep this order: `system Name in Phase for (...) every D when Cond after X before Y`.
 - `for id: entity, &a: Comp, &mut b: Other, Tag, !Excluded { ... }` queries inline. `if let v = e[Comp] { ... }` reads one entity.
-- Children of an entity: `for id: entity, l: Line, (ChildOf, = home) where l.open { ... }`. It visits only the pairs of `home`; `where` alone visits every row. Never write `if place != home { continue; }`.
-- Searches: `if let id, &mut q = first Tills where q.open by distance(q.at, here) { ... }`, `any Q where ...`, `count for t: Tower, (ChildOf, = home)`. Never keep a `mut best`.
+- Children of an entity: `for id: entity, l: Line, (ChildOf, = home) where l.open { ... }`. It visits only the pairs of `home`; `where` alone visits every row.
+- Searches: `if let id, &mut q = first Tills where q.open by distance(q.at, here) { ... }`, `any Q where ...`, `count for t: Tower, (ChildOf, = home)`.
 - Optional access: `if let q = e[Till] && q.open { ... }`, `let q = e[Till] else { return; };`, `e.has(Tag)`, `e[Till].lane ?? 0`.
 - `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
-- What an entity is doing is a `machine Trip { Home, Waiting(till: entity), Eating(table: entity) }`, never an enum beside `since`, `until` and handles that mean something in one stage only. `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
-- An effect that ends: `id.add(Slowed, {0.5}) for 2200ms when Game.Playing;`, `id.left(Slowed)`. No countdown field.
-- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. Never keep an edit counter beside it. `list.sort_by(-score)`, `open.push_min(Step {cost, cell}, cost)`, `open.pop_min(cost)`.
+- `machine Trip { Home, Waiting(till: entity), Eating(table: entity) }`: `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
+- `id.add(Slowed, {0.5}) for 2200ms when Game.Playing;`, then `id.left(Slowed)` is the time left.
+- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. `list.sort_by(-score)`, `open.push_min(Step {cost, cell}, cost)`, `open.pop_min(cost)`.
 - A motion that repeats: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
 - One function for several settings: pass `place Design.gap` to a parameter `s: place f32`, use `s.value`. No enum with a getter and a setter.
 - In a library, write `private` before everything that other files must not use.
@@ -136,6 +102,7 @@ system Hit for (rock: Transform3d, Fall) when Game.Playing after FallDown {
 
 | Need | Use |
 | --- | --- |
+| Motion, projectiles, contact, life, routes, boards with ways, chance | `use kit;` ([README](../../../scenes/libs/kit/README.md)) |
 | Rigid bodies, sensors, player body, stairs, building colliders | `use physique;`: `PhysicsBox`, `PhysicsBall`, `RigidBody`, `Character(at:)`, `Solid(size:)` |
 | Named actions, several keys for one, rebinding | `use input;`: `const JUMP = Action {Key.Space, Key.Enter};`, `pressed(JUMP)`, `axis(ARROWS_OR_WASD)` |
 | Ready models, arenas, runner road, shake, sparks, sounds, HUD of a small game | `use arcade;` ([README](../../../scenes/libs/arcade/README.md)) |
@@ -158,18 +125,12 @@ Library modules live in `scenes/libs/` and resolve through the nearest `recs.tom
 
 ## Rules
 
-0. What moves is an entity. What does not move alone is a part of a `mesh`: an object of 30 primitives becomes one instance (see meshes.md).
-1. One behavior is one component and one system. Never write a system per object. Prefabs compose behaviors.
-2. Put ECS logic in systems, handlers and derives. Keep `fn` for pure math or logic shared by several callers.
-3. Per-entity state lives on the entity. Globals hold unique facts such as the score.
-4. Simulate in components, then sync `Transform3d` and `Color` in one system with `when changed`.
-5. Build static scenes at compile time with prefabs, `for` and `const`. `spawn` is for runtime entities, tagged with an owner for cleanup.
-6. Filter every query with the tightest component or tag, above all when it writes `Transform3d`.
-7. Input, camera and presentation run in `Update`. Physics runs in a fixed-step `phase`. AI and spawning use `every 100ms` or more. Latch `key_pressed` in `Update` before a fixed step reads it.
-8. In hot loops join with `x: Comp of Rel`, not `e[X]`. Guard work done only for handlers with `Event.subscribed`.
-9. Tags are for stable membership. Flags that flip often are `bool` or `enum` fields.
-10. Order every producer and consumer with `after` or `before`.
-11. Seed randomness explicitly: `rand01(seed)`, `hash(seed * K + i)`.
-12. Budgets per view: 256 local lights, shadows from 1 `DirectionalLight` and 2 `SpotLight`s, 4 volumetric beams.
-13. Stacked entities touch without interpenetrating, and the top one overhangs or sits inside by at least 1 cm on all four sides. Overlays stand 5 mm proud. Otherwise faces flicker.
-14. A part differs in lightness from what it rests on. Every interior has a `PointLight`.
+1. An object of 30 fixed primitives is one `mesh` (see meshes.md). Build static scenes at compile time with prefabs, `for` and `const`. `spawn` is for runtime entities, tagged with an owner for cleanup.
+2. Simulate in components, then sync `Transform3d` and `Color` in one system with `when changed`. Filter with the tightest component or tag, above all when writing `Transform3d`.
+3. Input, camera and presentation run in `Update`, physics in a fixed-step `phase`, AI and spawning `every 100ms` or more. Latch `key_pressed` in `Update` before a fixed step reads it.
+4. Order every producer and consumer with `after` or `before`. Guard work done only for handlers with `Event.subscribed`.
+5. Tags are for stable membership. Flags that flip often are `bool` or `enum` fields.
+6. Seed randomness explicitly: `Dice` of `kit`, `rand01(seed)`, `hash(seed * K + i)`.
+7. Budgets per view: 256 local lights, shadows from 1 `DirectionalLight` and 2 `SpotLight`s, 4 volumetric beams.
+8. Stacked entities touch without interpenetrating, and the top one overhangs or sits inside by at least 1 cm on all four sides. Overlays stand 5 mm proud. Otherwise faces flicker.
+9. A part differs in lightness from what it rests on. Every interior has a `PointLight`.

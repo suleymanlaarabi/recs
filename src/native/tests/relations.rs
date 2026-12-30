@@ -402,12 +402,79 @@ system Go {
     n += 1;
     for p: Part, s: Shop of Under of Under { println("up {p.k} {s.n}"); }
     for p: Part, s: Shop of Owned of Under { println("owner {p.k} {s.n}"); }
+    for &p: Part, &s: Shop of Under { println("read {p.k} {s.n}"); }
     for &mut s: Shop of Under of Under, p: Part { s.n += p.k; }
     if n == 1 { r1.add((Under, b)); }
 }
 "#,
         2,
         16_000_000,
-        "up 10 1\nowner 20 2\nup 10 2\nowner 20 2\n",
+        "up 10 1\nowner 20 2\nread 30 1\nup 10 2\nowner 20 2\nread 30 11\n",
+    );
+}
+
+#[test]
+fn a_pair_that_a_loop_visits_can_be_removed_alone() {
+    check(
+        r#"
+relation Near() exclusive
+struct Part(k: i32)
+tag Seen()
+a { Part: {1} }
+b { Part: {2} (Near, a) }
+system Go {
+    for p: Part, other: Part of Near { println("near {p.k}"); }
+    for id: entity, (Near, as to) { id.remove((Near, to)); }
+}
+"#,
+        2,
+        16_000_000,
+        "near 2\n",
+    );
+}
+
+#[test]
+fn lookups_through_one_relation_read_the_same_pair() {
+    check(
+        r#"
+struct A(v: i32)
+struct B(v: i32)
+relation T(w: i32 = 0)
+s { A: {0} (T, p): {10} (T, q): {20} }
+p { A: {1} B: {1} }
+q { A: {2} B: {2} }
+mut rows = 0;
+mut same = 0;
+mut pairs = 0;
+system S {
+    for id: entity, a: A of T, b: B of T, w: (T, as t) {
+        rows += 1;
+        if a.v == b.v && w.w == a.v * 10 && (t == p) == (a.v == 1) { same += 1; }
+    }
+    for (T, as t), b: B of T { rows += 1; if (t == q) == (b.v == 2) { same += 1; } }
+    for id: entity, (T, as t), (T, as u) { pairs += 1; }
+    println("{rows} {same} {pairs}");
+}
+"#,
+        1,
+        16_000_000,
+        "4 4 4\n",
+    );
+}
+
+#[test]
+fn a_borrow_chooses_among_functions_of_one_name() {
+    check(
+        r#"
+struct Dice(seed: u32 = 1)
+fn roll(distance: f32) -> f32 { return distance * 2; }
+fn roll(d: &mut Dice) -> f32 { d.seed += 1; return 0.5; }
+fn twice(d: &mut Dice) -> f32 { return roll(&mut d) + roll(&mut d); }
+a { Dice }
+system S { for &mut d: Dice { let sum = twice(&mut d) + roll(3f32); println("{sum} {d.seed}"); } }
+"#,
+        1,
+        16_000_000,
+        "7 3\n",
     );
 }

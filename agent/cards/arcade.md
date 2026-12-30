@@ -1,42 +1,33 @@
-words: arcade, model, look, world, theme, sound, music, shake, feedback, score, decor, enemy, hero
-# `arcade`: models, worlds, camera, effects, sounds, HUD
-
-Ready pieces, one line each. Use them before drawing anything with cubes.
+words: arcade, model, look, world, theme, sound, music, shake, feedback, score, decor
+# `arcade`: look, places, camera, effects, sounds, HUD
 
 ```ecs
 use arcade;
 state Game { Playing, Over }
 mut score: u32 = 0;
-screen : Window { title: "Game" size: {1280, 720} clear: #a8dcf0
-    camera : Camera3d { Rig: {show: {9, 7}} AudioListener MusicAction {} }
+screen : Window { title: "Game" size: {1280, 720} clear: #f7c59f
+    camera : Camera3d { Rig: {show: {9, 7}} AudioListener MusicCalm {} }
     hud : HudLayer {
-        HudTop { Stat(icon: IconName.Coins) { value: bind "{score}" } Stat(icon: IconName.Heart) { value: "3" tint: #ff5d73 } }
+        HudTop { Stat(icon: IconName.Coins) { value: bind "{score}" tint: #ffd166 } }
         HudCenter { Banner { title: "Game over" result: bind "{score}" hint: "Space" shown: bind Game.Over } }
     }
 }
-place : World(theme: Theme.Meadow, half: Vec2 {9, 7}) {}
-hero : RobotModel { Followed color: #ff7a45 }
-prefab Gem(at: Vec3) : Spatial { position: at body : CrystalModel { Spinning Bobbing color: #55eaff Bloom: {color: #55eaff, intensity: 0.4} } }
-system Take { if key_pressed(Key.Space) {
-    let at = Vec3 {2, 0.5, 0};
-    sfx(Sfx.Coin); burst(at, #ffd166); pop(hero); shake(0.2);
-    spawn FloatingText(at: at, text: "+10", color: #ffd166) {};
-    if let t = hero[Transform3d] { t.rotation = turned(t.rotation, Vec3 {1, 0, 0}, 10 * time.dt); }
+sky : Sky(haze: #f7c59f, light: #ffb27a, height: 25deg) {}
+sea : SeaWater { position: {0, -0.6, 0} }
+isle : LandMass(half: Vec2 {9, 7}, top: #e8d29a, side: #b08a5a, seed: 3) {}
+hut : HouseModel { position: {2, 0, -3} }
+system Ring { if key_pressed(Key.Space) {
+    sfx(Sfx.Coin); burst(Vec3 {2, 1, -3}, #ffd166); pop(hut);
+    spawn FloatingText(at: Vec3 {2, 1, -3}, text: "+10", color: #ffd166) {};
 } }
 ```
 
-- Models stand on y = 0, face +Z, about 1 m wide, `color` tints them. `scale` resizes.
-  Actors: `RobotModel KnightModel SlimeModel GhostModel SpikyModel DroneModel`. Vehicles: `CarModel ShipModel TankModel`.
-  Items: `CrystalModel CoinModel HeartModel StarModel KeyModel PotionModel BombModel ChestModel`. Weapons and traps: `BulletModel RocketModel SpikesModel SawModel TurretModel TowerModel`.
-  Decor: `TreeModel PineModel BushModel RockModel CactusModel MushroomModel LollipopModel CrateModel BarrelModel LanternModel PillarModel HouseModel`.
-- `World(theme, half)`: ground from -half to +half at y = 0, border, decor, sun, sky, weather. Themes: `Meadow Desert Snow Night Space Lava Dungeon Candy`. Set `clear` close to its sky.
-- `Track(theme, lanes, lane)` replaces `World` for a runner or a race: an endless road towards -Z, with `Rig: {offset: {0, 4.5, 7}}`. Call `roll(speed * time.dt)` each tick, and move obstacles by the same distance.
-- A level seen from inside is made of `WallModel(theme: Theme.Dungeon, size: Vec3 {3, 2.6, 3})` with `Solid`, from a map in a constant.
-- The camera: `Rig: {show: {9, 7}}` frames a field of this half size, for an arena. For a larger place, `Rig: {offset: {0, 9, 7}}` follows the `Followed` entity. `shake(0.2)` for a hit, `shake(0.8)` for an explosion.
-- Mouse, from any module: `mouse_ground(0)` is the `Vec3` under the pointer at that height, `mouse_held()` and `mouse_clicked()` the left button.
-- `burst(at, color)` sparks, `blast(at, color)` explosion, `pop(id)` squash of an entity whose scale is 1. `Fading: {0.5}` shrinks then removes.
-- A field needs things to go around or use: crates, rocks, pillars, traps. Actors live: `Bobbing` on the model, `turned` towards their way.
-- `Spinning: {speed}` and `Bobbing: {height, speed}` go on a child, so that they never fight gameplay.
-- `sfx(Sfx.X)`: `Coin Pickup Power Shoot Hit Hurt Explosion Jump Bounce Place Click Alarm Win Lose`. Music: `MusicAction {}` or `MusicCalm {}` in the camera.
-- A seconds counter shows whole numbers: `value: bind "{whole(time_left)}"`.
-- Icons: `Coins Heart Star Gem Key Trophy Shield Skull Swords Bomb Target Clock Flame Zap Crosshair MapPin`.
+- Compose the place from: `Sky(haze, light, power, ambient, density, height, side)`, one per game; `Weather(kind: Climate.X)` `Snow Rain Dust Embers Fireflies Stars Petals`; `LandMass(half, top, side, depth, seed, rough)`, flat at y = 0, several of them make islands; `FlatGround(color)`; `SeaWater(shallow, deep, waves)`; `FarHills(color, reach, height)`; `RoomShell(half, height, floor, wall, trim)`, open to the camera. `clear` is the haze.
+- Ready arenas, roads and mazes: page `arenas`.
+- Camera, `Rig` on the camera: `{show: {9, 7}}` frames a field of this half size. `{offset: {0, 9, 7}}` follows the `Followed` entity from above, `{offset: {0, 2.5, 11}, ahead: {0, 1, 0}}` from the side, `{offset: {0, 2.6, 6}, ahead: {0, 1, -4}, behind: true}` from its back.
+- What makes this game itself is a `mesh` that you draw (page `meshes`). Ready models stand on y = 0, face +Z, are 1 m wide, `color` tints them:
+  `RobotModel KnightModel SlimeModel GhostModel SpikyModel DroneModel CarModel ShipModel TankModel CrystalModel CoinModel HeartModel StarModel KeyModel PotionModel BombModel ChestModel BulletModel RocketModel SpikesModel SawModel TurretModel TowerModel TreeModel PineModel BushModel RockModel CactusModel MushroomModel LollipopModel CrateModel BarrelModel LanternModel PillarModel HouseModel`.
+- Mouse: `mouse_ground(0)` is the `Vec3` under the pointer at that height, `mouse_held()`, `mouse_clicked()`.
+- `burst(at, color)` sparks, `blast(at, color)` explosion, `pop(id)` squash of an entity whose scale is 1, `shake(0.2)`. `Fading: {0.5}` shrinks then removes. `Spinning: {speed}` and `Bobbing: {height, speed}` go on a child. `turned(rotation, way, 10 * time.dt)` faces a way.
+- `sfx(Sfx.X)`: `Coin Pickup Power Shoot Hit Hurt Explosion Jump Bounce Place Click Alarm Win Lose`. Music in the camera: `MusicAction {}` or `MusicCalm {}`.
+- `whole(time_left)` shows seconds. Icons: `Coins Heart Star Gem Key Trophy Shield Skull Swords Bomb Target Clock Flame Zap Crosshair MapPin`.

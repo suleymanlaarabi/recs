@@ -1945,6 +1945,23 @@ impl Checker<'_, '_> {
             );
             return None;
         }
+        // `&x` and `&mut x` say how they are passed before their type is known.
+        for (index, &arg) in args.iter().enumerate() {
+            let Expr::Unary { op, .. } = self.ast.expression(arg).kind else {
+                continue;
+            };
+            let mode = match op {
+                Unary::Borrow => PassMode::Shared,
+                Unary::BorrowMut => PassMode::Exclusive,
+                _ => continue,
+            };
+            let borrowed = |params: &[(Type, Origin)]| {
+                matches!(params[index].1, Origin::Parameter(passed) if passed == mode)
+            };
+            if candidates.iter().any(|(_, params)| borrowed(params)) {
+                candidates.retain(|(_, params)| borrowed(params));
+            }
+        }
         // Literals have no effects, so they are typed after the other
         // arguments have narrowed the candidates.
         let mut values = vec![None; args.len()];

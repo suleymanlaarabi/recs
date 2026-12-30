@@ -19,18 +19,22 @@ use std::sync::atomic::AtomicBool;
 
 const CALLS: usize = 40;
 const STILL: usize = 10;
+/// Pages that every task has.
+const ALWAYS: [&str; 3] = ["kit", "arcade", "scenarios"];
 
-/// Instructions, architecture, language and one whole game: the same bytes
+/// Instructions, architecture, language and the structure of a game: the same bytes
 /// for every task of every game, so the cache of the service keeps them.
 pub fn instructions() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();
     TEXT.get_or_init(|| {
         let mut out = [include_str!("prompt/worker.md"), include_str!("prompt/architecture.md"), include_str!("prompt/language.md")].join("\n");
-        out += crate::cards::find("arcade").map_or("", |card| card.text);
-        out += crate::cards::find("scenarios").map_or("", |card| card.text);
-        out += "\n# A complete game, one block per module\n";
+        for name in ALWAYS {
+            out += crate::cards::find(name).map_or("", |card| card.text);
+        }
+        out += "\n# The module that every game starts with\n";
         for (name, text) in crate::files::TEMPLATES {
-            if let Some(name) = name.strip_prefix("topview/").filter(|name| name.ends_with(".ecs")) {
+            // The pack holds the other modules when the task changes them. `arcade` shows a window.
+            if let Some(name) = name.strip_prefix("topview/").filter(|name| *name == "game.ecs") {
                 let lines = text.lines().filter(|line| !line.starts_with("use ")).collect::<Vec<_>>().join("\n");
                 out += &format!("\n```ecs\n// module {}\n{}\n```\n", name.trim_end_matches(".ecs"), lines.trim());
             }
@@ -68,7 +72,7 @@ pub fn tools() -> &'static [Value] {
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
             tool("look", "See the game after a tick of 16 ms, played with an input", json!({"tick": {"type": "integer"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
-            tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !["arcade", "scenarios"].contains(name)).collect::<Vec<_>>()}})),
+            tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !ALWAYS.contains(name)).collect::<Vec<_>>()}})),
             tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code")})),
             tool("dispute", "An earlier scenario contradicts the task", json!({"scenario": text("its name"), "reason": text("what contradicts what")})),
         ]
@@ -218,7 +222,11 @@ impl Attempt<'_> {
     /// Task, scenarios, code, signatures and cards, within the budget.
     pub fn pack(&self, report: &str) -> String {
         let world = World::load(&self.draft.root);
-        let mut out = format!("# Design of the game\n\n{}\n\n# Task\n\n{}\n", self.task.design, self.task.goal);
+        let mut design = self.task.design.clone();
+        if !design.starts_with(crate::plan::WHOLE) {
+            design = format!("{}\n{design}", cut(&crate::plan::kept(&self.draft.game), 3_000));
+        }
+        let mut out = format!("# Design of the game\n\n{}\n\n# Task\n\n{}\n", design.trim(), self.task.goal);
         let modules: Vec<_> = self.task.scope().into_iter().collect();
         out += &format!("Modules to change: {}\n", modules.join(", "));
         if !self.task.new_modules.is_empty() {
@@ -274,10 +282,10 @@ impl Attempt<'_> {
         if !left.is_empty() {
             out += &format!("[not shown, use view: {}]\n", left.join(", "));
         }
-        let mut cards: Vec<_> = self.task.cards.iter().filter(|name| !["arcade", "scenarios"].contains(&&***name)).filter_map(|name| crate::cards::find(name)).collect();
+        let mut cards: Vec<_> = self.task.cards.iter().filter(|name| !ALWAYS.contains(&&***name)).filter_map(|name| crate::cards::find(name)).collect();
         let words = format!("{} {}", self.task.goal.to_lowercase(), crate::cards::code(&world, &ids));
         for card in crate::cards::choose(&words) {
-            if !cards.iter().any(|known| known.name == card.name) && !["arcade", "scenarios"].contains(&card.name) {
+            if !cards.iter().any(|known| known.name == card.name) && !ALWAYS.contains(&card.name) {
                 cards.push(card);
             }
         }
@@ -431,7 +439,20 @@ impl Attempt<'_> {
         let world = &state.world;
         match name {
             "map" => Ok((read::map(world, arguments["module"].as_str(), &self.task.scope())?, None)),
-            "view" => Ok((read::view(world, &list("names"))?, None)),
+            "view" => {
+                let (tests, names): (Vec<_>, Vec<_>) = list("names").into_iter().partition(|name| name.starts_with("tests."));
+                let mut out = String::new();
+                for name in &tests {
+                    let file = format!("tests/{}.play", name.trim_start_matches("tests."));
+                    let known = run::scenarios(&self.draft.root).contains(&name.trim_start_matches("tests.").to_owned());
+                    let text = known.then(|| std::fs::read_to_string(self.draft.root.join(file)).ok()).flatten();
+                    out += &text.map_or_else(|| format!("there is no {name}\n"), |text| format!("// {name}\n{}\n\n", text.trim()));
+                }
+                if !names.is_empty() || tests.is_empty() {
+                    out += &read::view(world, &names)?;
+                }
+                Ok((out, None))
+            }
             "uses" => Ok((read::uses(world, &word("name"))?, None)),
             "doc" => Ok((read::doc(&word("topic"))?, None)),
             "mesh" => run::mesh(self.sandbox, &self.draft.root, &word("name"), self.stop),
@@ -478,7 +499,7 @@ impl Attempt<'_> {
     fn edit(&mut self, arguments: &Value, state: &mut Loop) -> Result<String, String> {
         let operations = arguments["operations"].as_array().ok_or("operations must be a list")?;
         let (tests, operations): (Vec<_>, Vec<_>) = operations.iter().cloned().partition(|operation| {
-            operation["op"] == "test" || operation["op"] == "delete" && operation["address"].as_str().is_some_and(|name| name.starts_with("tests."))
+            operation["op"] == "test" || operation["op"] != "put" && operation["address"].as_str().is_some_and(|name| name.starts_with("tests."))
         });
         let before = self.draft.files().unwrap_or_default();
         let mut wrong = Vec::new();
@@ -570,12 +591,32 @@ impl Attempt<'_> {
         let address = operation["address"].as_str().unwrap_or("").trim_start_matches("tests.").trim_start_matches("tests/");
         let code = operation["code"].as_str().unwrap_or("");
         let title = code.lines().find_map(|line| line.trim().strip_prefix("scenario ")).unwrap_or("");
-        let name = crate::plan::slug(if address.is_empty() { title } else { address });
-        let file = format!("tests/{name}.play");
-        let known = self.draft.root.join(&file).exists();
-        if known && !scenarios(self.draft).contains(&name) {
-            return Err(format!("scenario `{name}` belongs to earlier work: give yours another name, or dispute it"));
+        let mut name = crate::plan::slug(if address.is_empty() { title } else { address });
+        let path = |name: &str| self.draft.root.join("tests").join(format!("{name}.play"));
+        let old = std::fs::read_to_string(path(&name)).ok();
+        let changed;
+        let code = match (&operation["op"], &old) {
+            (op, Some(old)) if op == "replace_in" => {
+                let (from, to) = (operation["old"].as_str().unwrap_or(""), operation["new"].as_str().unwrap_or(""));
+                if from.is_empty() || old.matches(from).count() != 1 {
+                    return Err(format!("scenario `{name}`: `old` must be there once. It is:\n{}", old.trim()));
+                }
+                changed = old.replacen(from, to, 1);
+                &changed
+            }
+            (op, None) if op == "replace_in" => return Err(format!("there is no scenario `{name}`")),
+            _ => code,
+        };
+        let known = old.is_some();
+        if let Some(old) = &old && !scenarios(self.draft).contains(&name) {
+            // The setup may follow the game, the rule stays.
+            if operation["op"] != "delete" && rule(old).0 != rule(code).0 {
+                name = (2..).map(|n| format!("{name}_{n}")).find(|name| !path(name).exists()).unwrap_or_default();
+            } else if operation["op"] == "delete" || rule(old).1 != rule(code).1 {
+                return Err(format!("scenario `{name}` belongs to earlier work. Its places, numbers and moments may change, its requirement and conditions may not: dispute it if the rule itself is wrong. It is:\n{}", old.trim()));
+            }
         }
+        let file = format!("tests/{name}.play");
         let save = |text: Option<&str>| self.draft.write(&file, text).map_err(|e| e.to_string());
         if operation["op"] == "delete" {
             return if known { save(None) } else { Err(format!("there is no scenario `{name}`")) };
@@ -619,6 +660,16 @@ impl Attempt<'_> {
         }
         context::limit(out, 1_200, "play")
     }
+}
+
+/// What a scenario proves: its requirement, then its conditions in order,
+/// without the moments when they are checked.
+fn rule(text: &str) -> (String, Vec<String>) {
+    let lines = || text.lines().map(str::trim);
+    let requirement = lines().find_map(|line| line.strip_prefix("requirement ")).unwrap_or("").to_owned();
+    let mut conditions: Vec<_> = lines().filter_map(|line| line.strip_prefix("at ")?.split_once(' ')).map(|(_, what)| squeeze(what)).collect();
+    conditions.sort();
+    (requirement, conditions)
 }
 
 /// The scenarios that this task wrote or changed. Those of a starting game

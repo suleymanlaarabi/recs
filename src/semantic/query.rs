@@ -19,6 +19,10 @@ impl Checker<'_, '_> {
         let mut fixed_exclusive = HashMap::default();
         let mut multiple_rows = false;
         let lookups = self.hir.lookups.len() as u32;
+        // The pair that the lookups through a relation read. The first term
+        // `(Rel, as t)` or `(Rel, _)` names the same pair, whatever the order.
+        let mut shared = HashMap::<DeclId, u32>::default();
+        let mut named = HashMap::<DeclId, u32>::default();
         // Names a loop binds: visible bindings and lookups.
         let mut slots = 0u32;
         for term in list {
@@ -78,15 +82,21 @@ impl Checker<'_, '_> {
                     let included: &mut (Option<Span>, Option<Span>) =
                         filters.entry((relation, None)).or_default();
                     included.0 = Some(term.span);
-                    let index = self.hir.terms.len() as u32;
-                    self.hir.terms.push(Term {
-                        filter: Filter::Required,
-                        selector: Match::Pair {
-                            relation,
-                            target: None,
-                        },
-                        span: term.span,
-                    });
+                    let index = match shared.get(&relation).or_else(|| named.get(&relation)) {
+                        Some(&index) => index,
+                        None => {
+                            self.hir.terms.push(Term {
+                                filter: Filter::Required,
+                                selector: Match::Pair {
+                                    relation,
+                                    target: None,
+                                },
+                                span: term.span,
+                            });
+                            self.hir.terms.len() as u32 - 1
+                        }
+                    };
+                    shared.insert(relation, index);
                     let mutable = self.binding_mutability(term.borrow, true, true, term.span);
                     self.hir.lookups.push(crate::ir::Lookup {
                         component,
@@ -260,12 +270,31 @@ impl Checker<'_, '_> {
                     *included = Some(term.span);
                 }
             }
-            let index = self.hir.terms.len() as u32;
-            self.hir.terms.push(Term {
-                filter: term.filter,
-                selector,
-                span: term.span,
-            });
+            let pair = match selector {
+                Match::Pair {
+                    relation,
+                    target: None,
+                } if matches!(term.filter, Filter::Required | Filter::Changed) => Some(relation),
+                _ => None,
+            };
+            let first = pair.filter(|relation| !named.contains_key(relation));
+            let index = match first.and_then(|relation| shared.get(&relation)) {
+                Some(&index) => {
+                    self.hir.terms[index as usize].filter = term.filter;
+                    index
+                }
+                None => {
+                    self.hir.terms.push(Term {
+                        filter: term.filter,
+                        selector,
+                        span: term.span,
+                    });
+                    self.hir.terms.len() as u32 - 1
+                }
+            };
+            if let Some(relation) = first {
+                named.insert(relation, index);
+            }
             if term.filter == Filter::Excluded && term.binding.is_some() {
                 self.error("E314", term.span, "excluded terms cannot bind data");
             }
@@ -472,9 +501,7 @@ impl Checker<'_, '_> {
             let access = self.value(
                 span,
                 ty,
-                Place::Optional {
-                    mutable: lookup.mutable,
-                },
+                Place::Optional { mutable: true },
                 Operation::Access(base, Key::Component(lookup.component)),
             );
             let mutable = self.binding_mutability(borrow, lookup.mutable, true, name.span);

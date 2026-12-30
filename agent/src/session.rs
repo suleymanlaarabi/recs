@@ -663,7 +663,8 @@ impl Desk {
                     }
                     let decision = (!task.decision.trim().is_empty())
                         .then(|| format!("{}: {}", task.scope().into_iter().collect::<Vec<_>>().join(", "), task.decision));
-                    let note = Note { request: work.request.clone(), summary: summary.clone(), decision, images: images.clone() };
+                    let design = task.design.starts_with(crate::plan::WHOLE).then(|| task.design.clone());
+                    let note = Note { request: work.request.clone(), summary: summary.clone(), decision, design, images: images.clone() };
                     return match draft.accept(note) {
                         // The user moved a value at the last moment. Same work, checked again.
                         Ok(None) => {

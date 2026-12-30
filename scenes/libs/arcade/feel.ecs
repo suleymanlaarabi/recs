@@ -3,10 +3,11 @@ use engine;
 
 // On the camera of the window. With `show`, the half size of a field, it stays
 // still and the field fills the picture. Without it, it keeps `offset` from the
-// `Followed` entity.
-struct Rig(show: Vec2 = Vec2 {}, offset: Vec3 = Vec3 {0, 9, 7}, stiffness: f32 = 6)
+// `Followed` entity and looks at a place `ahead` of it. With `behind`, both turn
+// with the front of the entity.
+struct Rig(show: Vec2 = Vec2 {}, offset: Vec3 = Vec3 {0, 9, 7}, ahead: Vec3 = Vec3 {}, behind: bool = false, stiffness: f32 = 6)
 tag Followed()
-private struct RigPlace(at: Vec3 = Vec3 {}, ready: bool = false)
+private struct RigPlace(at: Vec3 = Vec3 {}, yaw: f32 = 0, ready: bool = false)
 private mut rig_shake: f32 = 0;
 
 // Shake the camera: 0.2 for a hit, 1 for an explosion.
@@ -16,20 +17,28 @@ private system PlaceRig for (id: entity, Rig, !RigPlace) { id.add(RigPlace); }
 private system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
     mut goal = Vec3 {};
     mut offset = copy(r.offset);
+    mut yaw: f32 = 0;
     if r.show.x > 0 {
         // Measured for a 16:9 picture and 60 degrees.
         let far = max(r.show.x * 1.02 + r.show.y * 0.42, r.show.y * 1.62) + 0.6;
         offset = Vec3 {0, far * 0.82, far * 0.57};
         goal = Vec3 {0, 0, r.show.y * 0.1};
     } else {
-        for id: entity, &f: Transform3d, Followed { goal = f.position; }
+        for id: entity, &f: Transform3d, Followed {
+            goal = f.position;
+            if r.behind { let front = f.rotation * Vec3 {0, 0, 1}; yaw = atan2(-front.x, -front.z); }
+        }
     }
-    if !p.ready { p.ready = true; p.at = goal; }
-    p.at = lerp(p.at, goal, clamp(r.stiffness * time.dt, 0, 1));
+    if !p.ready { p.ready = true; p.at = goal; p.yaw = yaw; }
+    let part = clamp(r.stiffness * time.dt, 0, 1);
+    p.at = lerp(p.at, goal, part);
+    p.yaw += wrap_angle(yaw - p.yaw) * part;
+    let turn = rotation_y(p.yaw);
     let now = time.elapsed.seconds() as f32;
     let push = rig_shake * rig_shake * 0.5;
-    let eye = p.at + offset;
-    t.rotation = look_at(eye, p.at, Vec3 {0, 1, 0});
+    let eye = p.at + turn * offset;
+    let seen = if r.show.x > 0 { copy(p.at) } else { p.at + turn * r.ahead };
+    t.rotation = look_at(eye, seen, Vec3 {0, 1, 0});
     t.position = eye + Vec3 {sin(now * 71) * push, sin(now * 83 + 1) * push, 0};
     rig_shake = max(rig_shake - time.dt * 2, 0);
 }

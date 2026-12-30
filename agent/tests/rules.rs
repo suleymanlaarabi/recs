@@ -43,6 +43,9 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
             ("cycle", "", "", "", None),
             ("order", "", "system A { score += 1; }\nsystem B { let x = score; }\n", "", Some("R9 coins.A coins.B")),
             ("ordered", "", "system A { score += 1; }\nsystem B after A { let x = score; }\n", "", None),
+            ("list", "", "mut bag: Buffer<entity> = [];\n", "", Some("R11 coins.bag")),
+            ("helper", "", "fn total(list: &Buffer<u32>) -> u32 { return list.count; }\n", "", Some("R11 coins.total")),
+            ("cells", "", "mut cells: Buffer<u32> = [];\nsystem Fill in Startup { cells.push(1); }\n", "", None),
             ("unnamed", "", "on enter Game.Over { score = 1; }\n", "", Some("R10 coins.on enter Game.Over")),
         ] {
             scope.spawn(move || {

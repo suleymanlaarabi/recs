@@ -1,0 +1,84 @@
+// Contact between balls, without physics. Work follows the contacts, not the pairs
+use engine;
+
+// Two balls touch when the layer of one is in the mask of the other: give the
+// foes `mask: 0` when they only have to be found by bullets.
+struct Touch(radius: f32 = 0.5, layer: u32 = 1, mask: u32 = 4294967295)
+// Present on both while they touch: `for id: entity, (Touching, = zone)`.
+relation Touching()
+// Once per contact, `a` and `b` in the order of the filters:
+// `on Touched(hit, b: Bullet, f: Foe) as Strike { ... }`.
+event Touched(a: entity, b: entity)
+event Parted(a: entity, b: entity)
+
+// Entities by cell of space. A ball is in every cell that it covers, `low` to `high`.
+private struct KitCell(x: u32, y: u32, z: u32)
+private struct KitBall(at: Vec3, radius: f32, low: KitCell, high: KitCell, id: entity, layer: u32, mask: u32)
+private struct KitSlot(ball: u32, next: u32, cell: KitCell)
+private const KIT_END: u32 = 4294967295;
+private mut kit_balls: Buffer<KitBall> = [];
+private mut kit_slots: Buffer<KitSlot> = [];
+private mut kit_heads: Buffer<u32> = [];
+private inline fn kit_cell(at: Vec3, off: f32, size: f32) -> KitCell {
+    return KitCell {(floor((at.x + off) / size) + 1000000) as u32, (floor((at.y + off) / size) + 1000000) as u32, (floor((at.z + off) / size) + 1000000) as u32};
+}
+private inline fn kit_meet(a: KitBall, b: KitBall, x: u32, y: u32, z: u32) -> bool {
+    if (a.layer & b.mask) == 0 && (b.layer & a.mask) == 0 { return false; }
+    let off = a.at - b.at;
+    let reach = a.radius + b.radius;
+    // Both may share several cells: the first one tells.
+    return dot(off, off) <= reach * reach && x == max(a.low.x, b.low.x) && y == max(a.low.y, b.low.y) && z == max(a.low.z, b.low.z);
+}
+
+system KitPart {
+    for a: entity, &t: Transform3d, &c: Touch, &u: Transform3d of Touching, &d: Touch of Touching, (Touching, as b) {
+        let off = t.position - u.position;
+        let reach = c.radius + d.radius;
+        if dot(off, off) > reach * reach { a.remove((Touching, b)); if hash(a) < hash(b) { emit Parted(a, b); } }
+    }
+}
+system KitMeet after KitPart {
+    mut sum: f32 = 0;
+    mut count: u32 = 0;
+    for &c: Touch { sum += c.radius; count += 1; }
+    kit_balls.clear();
+    kit_slots.clear();
+    if count < 2 { return; }
+    let size = max(sum / count as f32 * 2.5, 0.05);
+    for id: entity, &t: Transform3d, &c: Touch {
+        kit_balls.push(KitBall {t.position, c.radius, kit_cell(t.position, -c.radius, size), kit_cell(t.position, c.radius, size), id, c.layer, c.mask});
+    }
+    mut buckets: u32 = 64;
+    while buckets < count * 2 { buckets *= 2; }
+    kit_heads.clear();
+    for i in 0..buckets { kit_heads.push(KIT_END); }
+    for i, a in kit_balls {
+        for x in a.low.x..a.high.x + 1 { for y in a.low.y..a.high.y + 1 { for z in a.low.z..a.high.z + 1 {
+            let bucket = hash(hash(hash(x) ^ y) ^ z) & (buckets - 1);
+            mut k = kit_heads[bucket];
+            while k != KIT_END {
+                let slot = kit_slots[k];
+                k = slot.next;
+                let b = kit_balls[slot.ball];
+                if slot.cell.x != x || slot.cell.y != y || slot.cell.z != z || !kit_meet(a, b, x, y, z) { continue; }
+                if let known = a.id[(Touching, b.id)] { continue; }
+                a.id.add((Touching, b.id));
+                b.id.add((Touching, a.id));
+                emit Touched(a.id, b.id);
+            }
+            kit_slots.push(KitSlot {i, kit_heads[bucket], KitCell {x, y, z}});
+            kit_heads[bucket] = kit_slots.count - 1;
+        } } }
+    }
+}
+
+// A crowd: two of them that touch push each other away, on the ground.
+struct Crowded(push: f32 = 6)
+system KitSpread after KitMeet {
+    for &mut t: Transform3d, &c: Touch, &s: Crowded, &u: Transform3d of Touching, &d: Touch of Touching, &o: Crowded of Touching {
+        let off = Vec3 {t.position.x - u.position.x, 0, t.position.z - u.position.z};
+        let far = length(off);
+        let gap = c.radius + d.radius - far;
+        if far > 0.001 && gap > 0 { t.position += off * (gap / far * min(s.push * time.dt, 0.5)); }
+    }
+}

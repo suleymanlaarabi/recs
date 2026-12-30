@@ -55,6 +55,20 @@ pub fn violations(world: &World) -> Vec<Violation> {
             if item.nameless(&module.text) {
                 add(format!("R10 {address}"), format!("name the handler `{address}`: `{} as Name {{`", item.name));
             }
+            let declared = crate::items::squeeze(&module.text[item.span.clone()]);
+            if item.kind == Kind::Global && declared.contains("Buffer<entity>") {
+                add(
+                    format!("R11 {address}"),
+                    format!("`{address}` is a global list of entities: put a tag or a component on them and use a query, or link them with a relation, `(On, tile)`, read with `for id: entity, (On, = tile)`"),
+                );
+            }
+            let head = declared.split('{').next().unwrap_or("");
+            if item.kind == Kind::Function && head.contains("Buffer<") {
+                add(
+                    format!("R11 {address}"),
+                    format!("`{address}` works on a `Buffer` that its callers hold: make each row an entity with a component, and this work a system or a handler over a query"),
+                );
+            }
             let entering = item.head_starts(&module.text, "on enter");
             for target in decl.effects.writes.iter().chain(&decl.effects.transitions) {
                 let Some((home, data)) = owner(world, target) else { continue };

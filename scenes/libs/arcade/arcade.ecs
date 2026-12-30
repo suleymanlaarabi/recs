@@ -1,5 +1,6 @@
 // Models, worlds, camera, answers and sounds for small games
 use "./models.ecs";
+use "./places.ecs";
 use "./worlds.ecs";
 use "./feel.ecs";
 use "./sounds.ecs";

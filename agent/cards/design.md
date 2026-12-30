@@ -1,11 +1,10 @@
-words: design, gameplay, loop, tutorial, objective, prompt, player
-# Design of a small game
+words: design, gameplay, loop, tutorial, objective, balance, difficulty, fun
+# Judging and tuning a small game
 
-- One sentence of verbs before anything: "grab the dough, bake it, deliver it". If the verbs are "open, select, confirm", design again.
-- An action has a place and an object with a clear shape: a lever, a door, a crate, a counter. A menu never replaces an object that could exist.
-- State shows on the object: light, movement, smoke, quantity. Not in a message.
-- The object answers at once: scale, color, particles or sound.
-- Playable within seconds. No title page to read, no wall of instructions.
-- HUD: three permanent elements at most, in the corners, icon and number. Text of five words at most.
-- Choices cost something: distance, time, danger, free hands.
-- Difficulty grows with one named constant per lever: speed, interval, count.
+- One sentence of verbs holds the game: "grab the dough, bake it, deliver it". If the verbs are "open, select, confirm", design again.
+- A choice is real when two good players would answer differently. A tool that is always the best, or never used, is a choice to repair: give each one a situation where it wins.
+- Rules that meet give more than rules that add: fire burns grass, wind pushes fire, rain feeds grass.
+- Money, time, room and danger have a source and a use. What piles up unused has no price.
+- An action has a place and an object with a clear shape. The object answers at once: scale, color, particles, sound. State shows on the object, not in a message.
+- What will happen is seen before it happens: a shadow, a range, a preview, a wind-up. A loss is understood.
+- One named constant per lever: speed, interval, price.

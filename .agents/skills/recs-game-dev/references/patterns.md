@@ -36,63 +36,11 @@ system SyncPose in Sim for (b: Body, t: Transform3d) when changed b after Integr
 }
 ```
 
-## P3. Cooldown, spawn & lifetime expiry
-```ecs
-struct Lifetime(left: duration)
-struct Weapon(cooldown: duration = 250ms, ready_at: duration = 0ns)
-system Fire for (id: entity, w: Weapon, t: Transform3d, Player) when Game.Playing {
-    if key_down(Key.Space) && time.elapsed >= w.ready_at {
-        w.ready_at = time.elapsed + w.cooldown;
-        spawn Sphere { (FiredBy, id) position: t.position scale: 0.2
-                       Body: {to_xz(t.position), Vec2 {0, -20}, 20} Lifetime: {1500ms} Trail: {} };
-    }
-}
-system Expire in Sim for (id: entity, l: Lifetime) {
-    if l.left <= time.step { despawn_tree(id); } else { l.left -= time.step; }
-}
-```
+## P3. Thinking slowly, moving every frame
 
-## P4. Entity-scoped damage & death events
-```ecs
-event Damage(target: entity, amount: u32)
-event Died(target: entity)
-prefab Destructible : Cube {
-    Health: {}
-    on Damage(d) {
-        if let h = self[Health] {
-            if h.value > 0 { h.value -= min(h.value, d.amount); if h.value == 0 { emit Died(self); } }
-        }
-    }
-}
-on Died(d) as Reward { score += 10; despawn_tree(d.target); }
-```
+Motion, cooldowns, life and damage are bricks of `kit`: `scenes/libs/kit/README.md`, with a compiled example in `agent/cards/kit.md`. For a foe with a `machine` and a target, see `agent/cards/enemies.md`. The ground under the pointer: `view_ray(window, camera, at)`.
 
-## P5. AI via relation (`of Hunts`), slow cadence & edge-triggered feedback
-```ecs
-enum Mode { Idle, Chase, Flee }
-struct Brain(mode: Mode = Mode.Idle, since: duration = 0ns, sight: f32 = 8)
-relation Hunts() exclusive
-
-system Think every 200ms when Game.Playing {
-    for &mut b: Brain, &body: Body, &mut i: Intent, &h: Health, prey: Body of Hunts {
-        let to = prey.pos - body.pos;
-        let dist = length(to);
-        let next = match b.mode {
-            Idle => if dist < b.sight { Mode.Chase } else { Mode.Idle },
-            Chase => if h.value < 10 { Mode.Flee } else if dist >= b.sight && time.elapsed - b.since > 2s { Mode.Idle } else { Mode.Chase },
-            Flee => if time.elapsed - b.since > 3s { Mode.Idle } else { Mode.Flee },
-        };
-        if next != b.mode { b.mode = next; b.since = time.elapsed; }
-        let dir = if dist > 0.01 { normalize(to) } else { Vec2 {} };
-        i.dir = match b.mode { Idle => Vec2 {}, Chase => dir, Flee => -dir };
-    }
-}
-system TintMode for (id: entity, b: Brain, c: Color) when changed b.mode {
-    tween(id[Color], to: match b.mode { Idle => #8899aa, Chase => #e04040, Flee => #e0c040 }, over: 120ms);
-}
-```
-
-## P6. Rigid-body collisions & sensors with `use physique;`
+## P4. Rigid-body collisions & sensors with `use physique;`
 ```ecs
 use physique;
 
@@ -115,43 +63,16 @@ on CollisionStarted(hit, bomb: Charge, other: RigidBody) as Ignite in Physics af
     }
 }
 ```
-*(For huge custom 2D bullet-hell scans without rigid bodies, fall back to a fixed `mut bucket: [[entity; 8]; 256]` grid.)*
+*(For many bullets without rigid bodies, use `Touch` of `kit`: 10,000 moving balls take about 2 ms per tick.)*
 
-## P7. Reactive ground picking directly in a system
+## P5. Data-driven content & seeded waves
 ```ecs
-mut aim_xz = Vec2 {};
-mut aim_ok = false;
-system PickGround when Game.Playing {
-    if mouse_pressed(screen, MouseButton.Left) {
-        let input = window_input(screen);
-        let size = window_size(screen);
-        aim_ok = false;
-        if size.width > 0 && size.height > 0 {
-            if let &pose, &lens = screen.cam[Transform3d, Camera3d] {
-                let half = lens.fov_y_degrees * 0.5deg;
-                let t = sin(half) / cos(half);
-                let x = (2 * input.x / size.width as f32 - 1) * t * size.width as f32 / size.height as f32;
-                let y = (1 - 2 * input.y / size.height as f32) * t;
-                let dir = pose.rotation * Vec3 {x, y, -1};
-                if abs(dir.y) > 0.0001 && -pose.position.y / dir.y > 0 {
-                    aim_ok = true;
-                    aim_xz = to_xz(pose.position - dir * (pose.position.y / dir.y));
-                }
-            }
-        }
-    }
-}
-```
-
-## P8. Data-driven content & seeded waves
-```ecs
+use kit;
 enum Kind { Grunt, Runner, Tank }
-struct Spec(speed: f32, hp: u32, tint: Color)
+struct Spec(speed: f32, hp: f32, tint: Color)
 const SPECS: [Spec; Kind] = [Spec {3, 20, #c04040}, Spec {6, 8, #e0c040}, Spec {1.5, 90, #4060c0}];
 prefab Mob(const kind: Kind) : Cube {
-    Health: {SPECS[kind].hp, SPECS[kind].hp}
-    Body: {Vec2 {}, Vec2 {}, SPECS[kind].speed}
-    Intent: {}  Brain: {}  Hostile  color: SPECS[kind].tint
+    Health: health(SPECS[kind].hp) Walk: {SPECS[kind].speed} Hostile color: SPECS[kind].tint
 }
 system SpawnWave every 5s when Game.Playing {
     wave += 1;
@@ -165,7 +86,7 @@ system SpawnWave every 5s when Game.Playing {
 }
 ```
 
-## P9. Reactive HUD list, settings & minimap view
+## P6. Reactive HUD list, settings & minimap view
 ```ecs
 query Party(id: entity, n: Name, h: Health, Ally)
 Column { for id, n, h in Party order by n.text {
@@ -178,16 +99,6 @@ Column { for id, n, h in Party order by n.text {
 } }
 minimap : Camera3d { position: {0, 40, 0} rotation: {-90deg, 0, 0} }
 system ShowMap in Startup { screen.add((View, minimap), {x: 0.75, y: 0, width: 0.25, height: 0.25, order: 1}); }
-```
-
-## P10. Smooth rendering of a slow simulation (periodic system or phase)
-```ecs
-phase Sim every 16ms after Update
-struct GridBody(prev: Vec3 = Vec3 {}, cell: Vec3 = Vec3 {})
-system Step in Sim { for b: GridBody { b.prev = b.cell; /* advance b.cell */ } }
-system Draw for (b: GridBody, t: Transform3d) after Sim {
-    t.position = lerp(b.prev, b.cell, min(1.0, time.since(Sim).seconds() / 0.016) as f32);
-}
 ```
 
 ## State on the object, view with `bind`

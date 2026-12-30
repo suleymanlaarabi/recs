@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run a build, a test or a program without filling the memory of the machine:
+#   tools/capped cargo test -p forge --test cards
+# All the commands started this way, by every agent, share one limit. The one
+# that exceeds it is stopped, and the desktop is not.
+set -eu
+limit=${CAPPED_MEMORY:-10G}
+root=$(cd "$(dirname "$0")/.." && pwd)
+# /tmp is held in memory: temporary files go to the disk, and leave at the end.
+mkdir -p "$root/target/tmp"
+TMPDIR=$(mktemp -d "$root/target/tmp/XXXXXX")
+trap 'rm -rf "$TMPDIR"' EXIT
+trap 'exit 130' INT TERM HUP
+export TMPDIR
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+systemctl --user start recsdev.slice
+systemctl --user set-property --runtime recsdev.slice MemoryMax="$limit" MemorySwapMax=0 CPUWeight=50
+systemd-run --user --scope --quiet --collect --slice=recsdev.slice "$@"

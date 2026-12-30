@@ -187,6 +187,71 @@ fn questions_answers_and_a_long_plan_wait_for_the_user() {
 }
 
 #[test]
+fn the_setup_of_an_earlier_scenario_follows_the_game_but_its_rule_stays() {
+    let game = game("setup");
+    let old = std::fs::read_to_string(game.join("tests/coin.play")).unwrap();
+    let moved = old.replace("5-40:Right", "3-45:Right").replace("at 60", "at 62").replace("end 60", "end 62");
+    let steps = vec![
+        Say(good()),
+        done(),
+        Call("finish", json!({"summary": "one"})),
+        Say(good()),
+        Call("view", json!({"names": ["tests.coin"]})),
+        Expect("Coins increase the score"),
+        test("coin", &old.replace("score == 1", "score == 0")),
+        Expect("its requirement and conditions may not"),
+        test("coin", &moved),
+        Expect("every scenario passes"),
+        // Another rule under a used name gets its own file.
+        test("red_coin", &TEST.replace("requirement \"A red coin gives three points\"", "requirement \"Red is worth more\"")),
+        Expect("every scenario passes"),
+        edit("const REACH: f32 = 0.85;"),
+        Call("finish", json!({"summary": "two"})),
+    ];
+    let (session, script) = open(&game, steps, true);
+    rest(&session);
+    for request in ["red coins", "more"] {
+        session.send(Command::Request(request.into(), vec![]));
+        let text = shown(&rest(&session));
+        assert!(text.contains("\"accepted\""), "{text}");
+    }
+    assert!(script.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(game.join("tests/coin.play")).unwrap(), moved);
+    assert!(game.join("tests/red_coin.play").exists() && game.join("tests/red_coin_2.play").exists());
+}
+
+#[test]
+fn a_whole_game_is_played_before_it_is_judged_and_keeps_its_design() {
+    let game = game("whole");
+    let mut whole = good();
+    whole["design"] = json!({"promise": "Run and grab.", "choice": "Red or gold.", "rules": ["Red is worth three."], "arc": "", "balance": "", "place": "", "signature": [], "feedback": ""});
+    let mut second = task();
+    second["title"] = json!("Reach");
+    whole["tasks"].as_array_mut().unwrap().push(second);
+    let steps = vec![
+        Expect("Forge draws take"),
+        Say(whole),
+        Expect("Rules: \\n- Red is worth three."),
+        done(),
+        Call("finish", json!({"summary": "one"})),
+        edit("const REACH: f32 = 0.85;"),
+        test("near", &TEST.replace("three points\"\nrequirement \"A red coin gives", "near\"\nrequirement \"Near gives")),
+        Call("finish", json!({"summary": "two"})),
+        Expect("coins: const GOAL: u32 = 10;"),
+        Expect("score: always 0"),
+        Call("play", json!({"input": "5-40:Right", "ticks": 200})),
+        Expect("score: 0 1"),
+        Say(json!({"title": "", "defects": [], "modules": [], "cards": []})),
+    ];
+    let (session, script) = open(&game, steps, true);
+    rest(&session);
+    session.send(Command::Request("a coin game".into(), vec![]));
+    let text = shown(&rest(&session));
+    assert!(script.lock().unwrap().is_empty(), "{text}");
+    assert!(std::fs::read_to_string(game.join("design.md")).unwrap().starts_with("Promise: Run and grab.\nChoice: Red or gold."));
+}
+
+#[test]
 fn the_fixed_prefix_fits_its_budget() {
     use forge::context::{PREFIX, estimate};
     let size = estimate(forge::worker::instructions()) + estimate(&Value::from(forge::worker::tools().to_vec()).to_string());

@@ -166,7 +166,7 @@ pub struct TypeRef {
     pub buffer: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassMode {
     Value,
     Shared,

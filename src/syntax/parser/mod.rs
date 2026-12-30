@@ -105,6 +105,24 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
     };
     let mut parser = Parser::new(source, Lexer::range(source, 0, end(1)));
     parser.partial = partial;
+    // The syntax of the engine is known to every file, whichever imports it.
+    for (index, file) in source.files.iter().enumerate() {
+        let text = &source.text()[file.start..end(index + 1)];
+        let Ok(part) = Source::new(source.id(), "", text) else {
+            continue;
+        };
+        let engine = crate::syntax::imports(&part)
+            .find(|import| !import.quoted && matches!(import.target(text), "engine" | "ui"));
+        if let Some(import) = engine {
+            let start = file.start as u32;
+            parser.ast.engine = Some(Span {
+                start: import.span.start + start,
+                end: import.span.end + start,
+                ..import.span
+            });
+            break;
+        }
+    }
     parser.find_privates();
     parser.imports_end = source.files.first().map_or(0, |file| file.imports_end);
     parser.declarations();

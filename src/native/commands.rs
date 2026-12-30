@@ -530,7 +530,7 @@ impl Plan {
             || self.commands.iter().any(|cmd| {
                 matches!(
                     cmd.action,
-                    Action::Mutate { .. } | Action::Pair { add: true, .. }
+                    Action::Mutate { .. } | Action::Pair { .. }
                 )
             })
     }

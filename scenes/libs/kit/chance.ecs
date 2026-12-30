@@ -1,0 +1,10 @@
+// Chance that belongs to an entity: the same at each run, and each has its own
+use engine;
+
+// `Dice: {7}` on what draws: a spawner, a deck, a foe. Give each its own seed.
+struct Dice(seed: u32 = 1)
+// From 0 to 1.
+inline fn roll(d: &mut Dice) -> f32 { d.seed = hash(d.seed) + 1; return rand01(d.seed); }
+inline fn between(d: &mut Dice, low: f32, high: f32) -> f32 { return low + (high - low) * roll(&mut d); }
+// A whole number under `count`: `Cards.nth(pick(&mut d, Cards.count))`.
+inline fn pick(d: &mut Dice, count: u32) -> u32 { return min((roll(&mut d) * count as f32) as u32, count - 1); }

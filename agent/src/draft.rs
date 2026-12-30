@@ -50,7 +50,7 @@ pub fn read_game(root: &Path) -> io::Result<Files> {
     let mut out = Files::new();
     for path in entries(root) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let kept = path.extension().is_some_and(|ext| ext == "ecs") || matches!(&*name, "recs.toml" | "decisions.md");
+        let kept = path.extension().is_some_and(|ext| ext == "ecs") || matches!(&*name, "recs.toml" | "decisions.md" | "design.md");
         if path.is_file() && kept {
             out.insert(name, std::fs::read(&path)?);
         }
@@ -268,6 +268,9 @@ impl Draft {
         let mut files = read_game(&self.game)?;
         files.retain(|name, _| !worked(name));
         files.extend(self.files()?);
+        if let Some(design) = &note.design {
+            files.insert("design.md".into(), format!("{}\n", design.trim()).into_bytes());
+        }
         if let Some(decision) = &note.decision {
             let list = files.entry("decisions.md".into()).or_default();
             if !list.is_empty() && !list.ends_with(b"\n") {
@@ -377,6 +380,8 @@ pub struct Note {
     pub request: String,
     pub summary: String,
     pub decision: Option<String>,
+    /// The design of a whole new game.
+    pub design: Option<String>,
     /// PNG files.
     pub images: Vec<Vec<u8>>,
 }

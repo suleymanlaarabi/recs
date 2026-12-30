@@ -1,5 +1,6 @@
-// Whole places: ground, border, decor, light, sky and weather of an arena
+// Ready arenas and roads in eight themes
 use "./models.ecs";
+use "./places.ecs";
 
 enum Theme { Meadow, Desert, Snow, Night, Space, Lava, Dungeon, Candy }
 struct ThemeLook(ground: Color, tile: Color, edge: Color, outside: Color, sky: Color, light: Color, power: f32, ambient: f32)
@@ -92,12 +93,11 @@ prefab World(const theme: Theme, const half: Vec2 = Vec2 {8, 6}) : Spatial {
 
 // Light, sky and weather of a theme. `World` and `Track` hold theirs.
 prefab Air(const theme: Theme) : Spatial {
-    sun : Spatial { DirectionalLight: {color: THEMES[theme].light, intensity: THEMES[theme].power, ambient: THEMES[theme].ambient, shadows: true} ContactShadow rotation: {-55deg, 35deg, 0} }
-    sky : Spatial { Fog: {color: THEMES[theme].sky, density: 0.014, height: 10} }
-    if theme == Theme.Snow { ParticleVolume { scale: {40, 18, 40} position: {0, 6, 0} count: 5000 velocity: {0.6, -1.5, 0} turbulence: 0.6 size: 0.05 } }
-    if theme == Theme.Night { ParticleVolume { scale: {30, 5, 24} position: {0, 2, 0} count: 160 turbulence: 0.6 size: 0.09 color: #d0ff60 glow: 1 } }
-    if theme == Theme.Lava { ParticleVolume { scale: {34, 8, 30} position: {0, 3, 0} count: 500 velocity: {0, 0.9, 0} turbulence: 0.5 size: 0.07 color: #ff8a30 glow: 1 } }
-    if theme == Theme.Space { ParticleVolume { scale: {60, 24, 60} position: {0, 0, 0} count: 900 size: 0.07 color: #dfe6ff glow: 1 } }
+    Sky(haze: THEMES[theme].sky, light: THEMES[theme].light, power: THEMES[theme].power, ambient: THEMES[theme].ambient) {}
+    if theme == Theme.Snow { Weather(kind: Climate.Snow) {} }
+    if theme == Theme.Night { Weather(kind: Climate.Fireflies) {} }
+    if theme == Theme.Lava { Weather(kind: Climate.Embers) {} }
+    if theme == Theme.Space { Weather(kind: Climate.Stars) {} }
 }
 
 // A block of wall for a level seen from inside, standing on y = 0. Side by side

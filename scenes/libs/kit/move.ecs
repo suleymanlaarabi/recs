@@ -1,0 +1,62 @@
+// Motion without physics. Each component adds one behavior: combine them
+use engine;
+
+// Metres per second, along the axes of the parent.
+struct Velocity(value: Vec3 = Vec3 {})
+struct Gravity(pull: f32 = 18)
+struct Drag(rate: f32 = 1)
+system KitPull for (v: Velocity, g: Gravity) { v.value.y -= g.pull * time.dt; }
+system KitSlow for (v: Velocity, d: Drag) after KitPull { v.value = v.value * max(1 - d.rate * time.dt, 0); }
+system KitFly for (t: Transform3d, v: Velocity) after KitSlow { t.position += v.value * time.dt; }
+
+// How an entity walks, whatever tells it where: a `Goal`, `Chases`, `Follows`
+// or `Heads`. Its front, +Z, turns along the way.
+struct Walk(speed: f32 = 2, turn: f32 = 10)
+
+// Present while the entity goes to a place. It leaves on arrival, with `Reached`.
+struct Goal(at: Vec3 = Vec3 {}, within: f32 = 0.01)
+event Reached(target: entity)
+system KitGo for (id: entity, t: Transform3d, w: Walk, g: Goal) {
+    let way = g.at - t.position;
+    let far = length(way);
+    let step = w.speed * time.dt;
+    if far > step { t.position += way * (step / far); } else { t.position = g.at; }
+    if far - step <= g.within { id.remove(Goal); emit Reached(id); }
+    t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
+}
+
+// Present until the hunter is `within` reach of its target, then `Caught`. It
+// also leaves with the target.
+relation Chases(within: f32 = 0.4) exclusive
+event Caught(hunter: entity, target: entity)
+system KitChase {
+    for id: entity, &mut t: Transform3d, &w: Walk, &goal: Transform3d of Chases, &c: (Chases, as target) {
+        let way = goal.position - t.position;
+        let far = length(way);
+        let step = min(w.speed * time.dt, max(far - c.within, 0));
+        if far > 0.0001 { t.position += way * (step / far); }
+        if far - step <= c.within + 0.001 { id.remove((Chases, target)); emit Caught(id, target); }
+        t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
+    }
+}
+// Something thrown: it leaves once it has nothing to chase.
+tag Projectile()
+system KitSpent for (id: entity, Projectile, !(Chases, _)) before KitChase { despawn id; }
+
+// Stays at `gap` metres behind its target, for ever.
+relation Follows(gap: f32 = 1.5) exclusive
+system KitFollow {
+    for &mut t: Transform3d, &w: Walk, &goal: Transform3d of Follows, &f: (Follows, _) {
+        let way = goal.position - t.position;
+        let far = length(way);
+        if far > f.gap { t.position += way * (min(w.speed * time.dt, far - f.gap) / far); }
+        t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
+    }
+}
+
+inline fn kit_face(now: Quat, way: Vec3, part: f32) -> Quat {
+    if abs(way.x) + abs(way.z) < 0.001 { return now; }
+    let front = now * Vec3 {0, 0, 1};
+    let from = atan2(front.x, front.z);
+    return rotation_y(from + wrap_angle(atan2(way.x, way.z) - from) * clamp(part, 0, 1));
+}

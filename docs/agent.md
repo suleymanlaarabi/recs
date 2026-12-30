@@ -64,6 +64,8 @@ Other models and providers, parallel writers, plugins, MCP, vector search, fine-
 | In an unfamiliar language, removing execution feedback or doc search each costs about 20 points of 73.6 ([2602.06976](https://arxiv.org/html/2602.06976v1)) | Every edit is checked, doc cards |
 | A compile and test loop solves 54 of 56 Idris exercises against 22, with more iterations allowed ([2602.11481](https://arxiv.org/html/2602.11481)) | Precise diagnostics before long prompts |
 | Edits by function name hit the wrong duplicate in 12.7% of cases ([2609.11957](https://arxiv.org/html/2609.11957)) | Qualified addresses, ambiguity is an error |
+| Asked for one idea, a model gives the most common one. Asking for several with their probability raises diversity 1.6 to 2.1 times ([2510.01171](https://arxiv.org/html/2510.01171v2)) | Four takes with their odds, and Forge draws which one is developed |
+| Feedback from an agent that plays finds dead controls and ends that never come, which reading the code misses ([2605.28258](https://arxiv.org/html/2605.28258)) | The review plays the game before it judges |
 | Omissions are 56% of the problems of a GPT model building games. Executable checks agree with humans at 92.6%, a video judge at 78.4% ([2609.33678](https://arxiv.org/html/2609.33678v2)) | One scenario per requirement, written before the code, replayed without input |
 
 No study covers a small model, an unknown language and this whole design together, and parts of the papers were read as summaries. With strong models a harness mostly changes tokens, not success ([2610.04433](https://arxiv.org/html/2610.04433)). The release criteria of section 13 are therefore measured on our own benchmark.
@@ -149,7 +151,7 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 
 | Block | Contents | Maximum |
 | --- | --- | --- |
-| Prefix | Instructions, core language, architecture, tools, `arcade` and scenario cards, a complete game. Identical for all tasks and games | 7.5k tokens |
+| Prefix | Instructions, core language, architecture, tools, `kit`, `arcade` and scenario cards, the structure of a game. Identical for all tasks and games | 7.5k tokens |
 | Map | Public interface of the game | 2k |
 | Pack | Task, design, scenarios, whole modules to change, signatures, cards | 7k |
 | Work | Calls and results | up to 30k in total |
@@ -185,6 +187,22 @@ Under pressure, cards go first, then signatures from the engine, then the bodies
 ### Cards
 
 At most 40 cards of 800 tokens, cut from `.agents/skills/recs-game-dev/`, `docs/rfc.md` and `scenes/libs/`. Each has a rule, one compiled example and its traps. A test compiles every example. The skill then points to the cards, so the text exists once.
+
+### Design
+
+No genre has a recipe: the same fields hold a puzzle, a shop or a shooter.
+
+- For a whole game the planner first writes four takes with the odds that another designer has the same idea, and develops the one that Forge draws, never the most expected one. The design has fixed fields: promise, choice, rules that act on each other, arc, balance, place and camera, objects drawn for this game, feedback.
+- The design is in the pack of every task and stays in `design.md` of the game. Later requests read it.
+- `scenes/libs/kit` holds the rules to combine, `scenes/libs/arcade` the look. Both cards are in the prefix. Ready arenas are a page that the worker asks for, because an example in the prefix makes every game look like it.
+
+### Review
+
+A game of two tasks or more is played once before it is judged. `src/tools/film.rs` runs it with a scripted input and gives four pictures and the course of every public variable, state and query count. The reviewer receives a run of 45 s without a player and the constants of the game, then plays two runs of its own. What it finds is one more task.
+
+### Scenarios of earlier work
+
+A task may send an earlier scenario again with another setup: places, numbers, moments and input. Its requirement and its conditions must stay the same, and code checks it. Only a change of the rule goes through `dispute`. A new rule under a used name gets another name.
 
 ### Interface
 
