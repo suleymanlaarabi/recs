@@ -13,7 +13,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization, Targ
 use recs::source::{Diagnostic, FileId, Program, Source, diagnostics_json, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario> [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -275,7 +275,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             .and_then(|text| recs::inspect::Scenario::parse(&text))
             .and_then(|mut scenario| {
                 scenario.expect.clear();
-                recs::inspect::stage(&mut program, &scenario, false)
+                recs::inspect::stage(&mut program, &[&scenario], false)
             })
             .map_err(|error| eprintln!("{}: {error}", file.to_string_lossy()))?;
     }

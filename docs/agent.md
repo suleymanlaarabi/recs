@@ -46,6 +46,7 @@ One binary, `forge`:
 | `forge trace GAME [N]` | Where the time of the last request went, or of the Nth from the end. `--json`: one line per request |
 | `forge replay GAME [N]` | The same request again on a copy, with its recorded answers: no model, no cost |
 | `forge bench [CASE...] [--runs N] [--against results.json]` | The cases of `agent/bench/` with the real model, from the root of the repository |
+| `forge draw "a sheet" FILE.png` | One picture with the plan of ChatGPT |
 | `forge account [NAME]` | The accounts of this computer, or use another one |
 | `forge login`, `forge logout` | The ChatGPT account of Forge |
 
@@ -53,7 +54,7 @@ The three interfaces drive the same `Session` and receive the same events.
 
 ### Out of scope by decision
 
-Other models and providers, parallel writers, plugins, MCP, vector search, fine-tuning, generated images or sounds, multiplayer, Windows and macOS, cloud sync, grammar-constrained output. The last one is unnecessary: `check` answers in 0.26 s on `scenes/pizza`, and a changing grammar would break the prompt cache.
+Other models and providers, parallel writers, plugins, MCP, vector search, fine-tuning, generated sounds, multiplayer, Windows and macOS, cloud sync, grammar-constrained output. The last one is unnecessary: `check` answers in 0.26 s on `scenes/pizza`, and a changing grammar would break the prompt cache.
 
 ## 2. Evidence
 
@@ -206,22 +207,27 @@ No genre has a recipe: the same fields hold a puzzle, a shop or a shooter.
 
 ### Build, look, play, repair
 
-One edit that writes a whole game gives a poor place, a poor interface and rules piled on them. A whole game is built in steps (`STAGES` of `src/plan.rs`), each with its own page in `src/prompt/stages/`, for any kind of game:
+One edit that writes a whole game gives a poor place, a poor interface and rules piled on them. A place made first costs a lot before anyone knows whether the game is good. A whole game is built in steps (`STAGES` of `src/plan.rs`), each with its own page in `src/prompt/stages/`, for any kind of game:
 
 | Step | What it does | Who judges it |
 | --- | --- | --- |
-| `world` | The place through the camera, composed before any rule, with free spaces | Art director |
-| `mood` | Light, air, colors, sounds | Art director |
-| `play` | Every rule from the start to an end, the first two moments | Scenarios |
-| `interface` | Signs on the things, over them, in the corners. Few words | Art director, measured faults |
+| `play` | The space, every rule from the start to an end, the first two moments, with simple shapes | Scenarios |
 | `moments` | The other moments, by hand | |
+| `early` | Repairs of the rules, once, before anything is built round them | Director |
+| `world` | The place through the camera, and the real drawing of what moves in it | Art director |
+| `mood` | Light, air, colors, sounds | Art director |
+| `interface` | Signs on the things, over them, in the corners, painted icons. Few words | Art director, measured faults |
 | `finish` | Repairs of what playing the game shows, twice at most | Director |
 
 - The art director (`Planner::criticize`) is a separate call that sees large pictures and the look of the design, never the code. It gives five marks. One under 7 sends the step back once, with at most four things to change.
-- The director (`Planner::direct`) plays the finished game. `src/tools/film.rs` runs it with a scripted input and gives a few pictures and the course of every public variable, state and query count. It receives a run of 45 s without a player and the constants, then sends several players at once, twice at most. After two repairs it plays a last time, and the user reads what is still weak.
+- The director (`Planner::direct`) plays the game once its rules are complete, and again when it is finished. `src/tools/film.rs` runs it with a scripted input and gives a few pictures and the course of every public variable, state and query count. It receives a run of 45 s without a player and the constants, then sends several players at once, three times at most. A run can start just before a later moment, with statements that prepare it (`given`). The director names the moments that no run has shown, and Forge asks for them before it accepts a judgement. The speed of the systems is measured in the run that it marks as the busiest. After two repairs it plays a last time, and the user reads what is still weak.
 - The interface is measured: `recs play` reports at each picture the texts over each other, cut by the window, out of their panel or too small, and counts the words shown (`src/inspect/interface.rs`). `look` tells them, the gate refuses new ones. What the interface hides in the scene is left to the eye.
 
 The worker sees the game the same way: `look` plays an input for a while and gives three pictures with the course of the values.
+
+### Painted icons
+
+The worker of the interface calls `draw` once with up to nine icons. `src/tools/icons.rs` asks the service for one sheet, cuts it between the drawings and saves each icon in `assets/`. Nine icons cost one picture of the plan, in low quality, which looks the same at the size of an icon. Three pictures moved the 5 h window by about one percent. A picture takes about a minute. `forge draw "a sheet" FILE.png` tries a sentence.
 
 ### Fewer answers
 

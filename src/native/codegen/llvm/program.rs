@@ -123,6 +123,7 @@ impl Gen<'_> {
         self.runtime("recs_text_duration", piece, &[pchar, U64]);
         self.runtime("recs_text_float", piece, &[pchar, F64, BOOL]);
         self.runtime("recs_seconds", F64, &[U64]);
+        self.runtime("recs_chosen", U32, &[U32]);
         self.runtime("free", VOID, &[PVOID]);
         self.runtime("malloc", PVOID, &[size]);
         self.runtime("realloc", PVOID, &[PVOID, size]);

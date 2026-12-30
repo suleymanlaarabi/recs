@@ -5,16 +5,15 @@ use crate::items::Kind;
 use crate::model::{Effort, Failure, Model, Request, Usage};
 use crate::plan::Task;
 use crate::rules;
-use crate::sandbox::{Folder, Run, Sandbox, TEST};
+use crate::sandbox::{Folder, Sandbox};
 use crate::tools::run;
 use crate::trace;
 use crate::worker::{changed, diagnostics, picture, scenarios};
-use crate::world::{ENTRY, World};
+use crate::world::World;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 
 pub enum Verdict {
     Accepted { images: Vec<Vec<u8>>, warnings: Vec<String> },
@@ -70,64 +69,24 @@ pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicB
 /// Scenarios with their pictures and what each must show.
 type Seen = Vec<(String, Vec<(String, Vec<u8>)>)>;
 
-/// Play several scenarios, as many at once as the computer bears. Gives the
-/// text of each failure, and the pictures of the others.
+/// Play several scenarios together. Gives the text of each failure, and the
+/// pictures of the others.
 fn play_seen(sandbox: &Sandbox, root: &Path, names: &[String], stop: &AtomicBool) -> Result<(Broke, Seen), String> {
-    let next = AtomicUsize::new(0);
-    let (failed, seen) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-    let trace = trace::current();
-    let threads = sandbox.together().min(names.len());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                trace::follow(trace.clone());
-                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let why = match run::play(sandbox, root, name, &[], stop) {
-                        Ok(played) if played.passed() => {
-                            seen.lock().unwrap().push((name.clone(), played.images));
-                            continue;
-                        }
-                        Ok(played) => Broken { text: played.text(), stale: played.report["errors"].is_array() },
-                        Err(text) => Broken { text, stale: false },
-                    };
-                    failed.lock().unwrap().push((name.clone(), why));
-                }
-            });
+    let (mut failed, mut seen) = (Vec::new(), Vec::new());
+    for (name, played) in names.iter().zip(run::play_all(sandbox, root, names, &[], stop)?) {
+        if played.passed() {
+            seen.push((name.clone(), played.images));
+        } else {
+            failed.push((name.clone(), Broken { text: played.text(), stale: played.report["errors"].is_array() }));
         }
-    });
-    if stop.load(Ordering::Relaxed) {
-        return Err("stopped".into());
     }
-    let mut failed = failed.into_inner().unwrap();
     failed.sort();
-    let mut seen = seen.into_inner().unwrap();
     seen.sort();
     Ok((failed, seen))
 }
 
-/// Time of the systems in a run of 10 s, per tick, in microseconds.
-fn speed(sandbox: &Sandbox, root: &Path, stop: &AtomicBool) -> Result<f64, String> {
-    let folder = Folder::new()?;
-    let entry = root.join(ENTRY);
-    let entry = entry.to_str().ok_or("the path of the game is not valid text")?;
-    let args = ["run", entry, "-O3", "--ticks", "625", "--tick-period", "16ms", "--profile", "/out/profile.json"];
-    let output = sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop)?;
-    if output.late {
-        return Err("a run of 10 s of the game did not end within a minute".into());
-    }
-    if !output.ok {
-        return Err(format!("the game stops during a run of 10 s:\n{}", crate::context::cut(output.stderr.trim(), 900)));
-    }
-    let profile = std::fs::read(folder.0.join("profile.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let series = profile.as_ref().and_then(|profile| profile["stages"].as_object()).into_iter().flatten();
-    let total: f64 = series
-        .filter(|(stage, _)| *stage != "startup" && *stage != "shutdown")
-        .flat_map(|(_, stage)| stage["series"].as_array().into_iter().flatten())
-        .filter(|entry| entry["kind"] == "invocation")
-        .filter_map(|entry| entry["exclusive"]["total_ns"].as_f64())
-        .sum();
-    Ok(total / 625.0 / 1000.0)
-}
+/// Ticks of the run that measures the systems: 10 s.
+const MEASURED: u64 = 625;
 
 /// The new state without a player: a picture for the history, and what is wrong
 /// with its interface.
@@ -242,13 +201,13 @@ impl Gate<'_> {
         let (now, old, photo) = std::thread::scope(|scope| {
             let old = scope.spawn(|| {
                 trace::follow(current.clone());
-                speed(sandbox, &self.draft.game, stop)
+                run::speed(sandbox, &self.draft.game, None, "", MEASURED, stop)
             });
             let photo = scope.spawn(|| {
                 trace::follow(current.clone());
                 photo(sandbox, &root, stop)
             });
-            (speed(sandbox, &root, stop), old.join().unwrap(), photo.join().unwrap())
+            (run::speed(sandbox, &root, None, "", MEASURED, stop), old.join().unwrap(), photo.join().unwrap())
         });
         if let Some((png, mut faults)) = photo {
             if !faults.is_empty() && let Some((_, known)) = self::photo(self.sandbox, &self.draft.game, self.stop) {
@@ -261,8 +220,8 @@ impl Gate<'_> {
                 images.push(png);
             }
         }
-        let now = now.map_err(Ok)?;
-        if let Ok(old) = old {
+        let (now, _) = now.map_err(Ok)?;
+        if let Ok((old, _)) = old {
             // Small games change by a few microseconds without meaning.
             if now > old * 1.2 && now - old > 200.0 {
                 warnings.push(format!("the systems of the game take {:.1} ms per tick, it was {:.1} ms", now / 1000.0, old / 1000.0));

@@ -150,6 +150,17 @@ impl Model for Recorded {
         result
     }
 
+    fn draw(&mut self, sentence: &str, stop: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
+        let start = Instant::now();
+        let result = self.0.draw(sentence, stop);
+        let failure = result.as_ref().err().map(Failure::to_string);
+        note(json!({"picture": sentence, "seconds": start.elapsed().as_secs_f64(), "failure": failure}));
+        if let (Some(Trace(run)), Ok((png, _))) = (current(), &result) {
+            let _ = std::fs::write(run.folder.join(format!("sheet-{}.png", run.calls.load(Ordering::Relaxed))), png);
+        }
+        result
+    }
+
     fn name(&self) -> String {
         self.0.name()
     }

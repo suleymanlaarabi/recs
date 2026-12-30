@@ -882,7 +882,7 @@ impl<'a> Verifier<'a, '_> {
                     Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
                         a.is_integer() && out == crate::ir::U32 && b.is_none()
                     }
-                    Builtin::Stir => {
+                    Builtin::Stir | Builtin::Chosen => {
                         a == crate::ir::U32 && out == crate::ir::U32 && b.is_none()
                     }
                     Builtin::Rand01 => {

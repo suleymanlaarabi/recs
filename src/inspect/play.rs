@@ -177,42 +177,60 @@ fn has_interface(program: &Program) -> bool {
     })
 }
 
-/// Link the preparation and the checks to a game. Each check prints
-/// `@play NUMBER true|false`, and with `values`, `@value NUMBER LEFT` for a
-/// comparison. Returns the line of the scenario of each generated line.
-pub fn stage(program: &mut Program, scenario: &Scenario, values: bool) -> Result<Vec<usize>, String> {
+/// Link the preparation and the checks of several scenarios to a game. The
+/// program runs the one whose index is in `RECS_CHOSEN`, else the first. Each
+/// check prints `@play NUMBER true|false`, and with `values`, `@value NUMBER LEFT`
+/// for a comparison. Returns the scenario and its line for each generated line.
+pub fn stage(program: &mut Program, scenarios: &[&Scenario], values: bool) -> Result<Vec<(usize, usize)>, String> {
     let mut out = String::new();
     let mut lines = Vec::new();
-    let mut put = |origin: usize, text: &str| {
+    let mut put = |case: usize, origin: usize, text: &str| {
         writeln!(out, "{text}").unwrap();
-        lines.extend(text.split('\n').map(|_| origin));
+        lines.extend(text.split('\n').map(|_| (case, origin)));
     };
-    put(0, "private mut __play_tick: u64 = 0;");
-    put(0, "phase __PlayCheck after Update");
-    for (index, (line, statement)) in scenario.given.iter().enumerate() {
-        let after = index.checked_sub(1).map_or(String::new(), |i| format!(" after __PlayGiven{i}"));
-        put(*line, &format!("system __PlayGiven{index} in Startup{after} {{"));
-        put(*line, statement);
-        put(*line, "}");
-    }
-    put(0, "system __PlayRun in __PlayCheck {\n    __play_tick += 1;");
-    for (index, expect) in scenario.expect.iter().enumerate() {
-        put(expect.line, &format!("    if __play_tick == {} {{", expect.tick));
-        put(expect.line, &format!("if {}", expect.condition));
-        put(
-            expect.line,
-            &format!("{{ println(\"@play {index} true\"); }} else {{ println(\"@play {index} false\");"),
-        );
-        if values && let Some(left) = left_side(&expect.condition) {
-            put(expect.line, &format!("println(\"@value {index} {{{left}}}\");"));
+    put(0, 0, "private mut __play_tick: u64 = 0;");
+    put(0, 0, "phase __PlayCheck after Update");
+    let mut before: Option<String> = None;
+    for (case, scenario) in scenarios.iter().enumerate() {
+        for (index, (line, statement)) in scenario.given.iter().enumerate() {
+            let name = format!("__PlayGiven{case}_{index}");
+            let after = before.map_or(String::new(), |before| format!(" after {before}"));
+            put(case, *line, &format!("system {name} in Startup{after} {{ if __chosen(0u32) == {case}u32 {{"));
+            put(case, *line, statement);
+            put(case, *line, "} }");
+            before = Some(name);
         }
-        put(expect.line, "} }");
     }
-    if scenario.images.iter().any(|image| image.tick > 0) && has_interface(program) {
-        let ticks: Vec<_> = scenario.images.iter().map(|image| format!("__play_tick == {}", image.tick)).collect();
-        put(0, &format!("    if {} {{ {BOXES} }}", ticks.join(" || ")));
+    let interface = has_interface(program);
+    put(0, 0, "system __PlayRun in __PlayCheck {\n    __play_tick += 1;");
+    for (case, scenario) in scenarios.iter().enumerate() {
+        put(case, 0, &format!("    if __chosen(0u32) == {case}u32 {{"));
+        for (index, expect) in scenario.expect.iter().enumerate() {
+            let mut put = |text: &str| put(case, expect.line, text);
+            put(&format!("    if __play_tick == {} {{", expect.tick));
+            put(&format!("if {}", expect.condition));
+            put(&format!("{{ println(\"@play {index} true\"); }} else {{ println(\"@play {index} false\");"));
+            if values && let Some(left) = left_side(&expect.condition) {
+                put(&format!("println(\"@value {index} {{{left}}}\");"));
+            }
+            put("} }");
+        }
+        put(case, 0, "    }");
     }
-    put(0, "}");
+    // The boxes are the same for every scenario: their code is there once.
+    let pictures: Vec<_> = (scenarios.iter().enumerate())
+        .flat_map(|(case, scenario)| scenario.images.iter().map(move |image| (case, image.tick)))
+        .filter(|(_, tick)| *tick > 0)
+        .map(|(case, tick)| format!("__chosen(0u32) == {case}u32 && __play_tick == {tick}"))
+        .collect();
+    if !pictures.is_empty() && interface {
+        put(0, 0, "    mut __shown = false;");
+        for picture in &pictures {
+            put(0, 0, &format!("    if {picture} {{ __shown = true; }}"));
+        }
+        put(0, 0, &format!("    if __shown {{ {BOXES} }}"));
+    }
+    put(0, 0, "}");
     program.link_generated("scenario", &out)?;
     Ok(lines)
 }

@@ -1,6 +1,6 @@
 # This step: the mood
 
-The place exists. Give it an hour, a weather, a temperature and a voice, from the look of the design. Move and add no big object.
+The game and its place exist. Give it an hour, a weather, a temperature and a voice, from the look of the design. Move and add no big object.
 
 - One main light with a clear direction and long or short shadows, and a colder or warmer ambient against it. Small lights only where something is worth looking at: they lead the eye.
 - The far fades into a haze that has the color of the sky: three depths, close, middle, far, can be told apart. The background is never the plain clear color.

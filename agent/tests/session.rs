@@ -226,24 +226,37 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
         Expect("`interface` of the design is empty"),
         Expect("a whole game has 5 tasks"),
         Say(full),
+        Expect("# This step: the play"),
+        Call(name, last),
+        // A new conversation.
+        Expect("# This step: the moments"),
+        end("two"),
+        // The rules are played before the place exists.
+        Expect("# Not made yet"),
+        Say(json!({"good": true, "repairs": [], "unseen": ["The score is nine"]})),
+        Expect("- The score is nine"),
+        Call("play", json!({"runs": [{"player": "starts late", "given": "score = 9", "busiest": true, "input": "", "ticks": 100}]})),
+        Expect("score: always 9"),
+        direct(),
+        Expect("The coin is hard to take"),
+        Call("draw", json!({"style": "Glass", "icons": []})),
+        Expect("painted once, by the step of its interface"),
+        end("early"),
         Expect("# This step: the world"),
-        end("one"),
+        end("three"),
         // Only its look, not its code, and it goes back once.
         Expect("Look: From above"),
         say(4, json!(["The left is empty"])),
         Expect("The left is empty"),
-        end("one again"),
-        // A new conversation.
+        end("three again"),
         Expect("# This step: the mood"),
-        end("two"),
-        say(8, json!([])),
-        Expect("# This step: the play"),
-        Call(name, last),
-        Expect("# This step: the interface"),
         end("four"),
         say(8, json!([])),
-        Expect("# This step: the moments"),
+        Expect("# This step: the interface"),
+        Call("draw", json!({"style": "Glass", "icons": [{"name": "Heart", "shows": "a full heart"}, {"name": "Lost", "shows": "a broken heart"}]})),
+        Expect("assets/lost.png: a broken heart"),
         end("five"),
+        say(8, json!([])),
         Expect("score: always 0"),
         Call("play", json!({"runs": [{"player": "goes right", "input": "0-40:Right", "ticks": 200}]})),
         Expect("score: 0 "),
@@ -259,6 +272,7 @@ fn a_whole_game_is_built_in_steps_seen_then_played() {
     session.send(Command::Request("a coin game".into(), vec![]));
     let text = shown(&rest(&session));
     assert!(script.lock().unwrap().is_empty(), "{text}");
+    assert!(forge::assets::describe("heart.png", &std::fs::read(game.join("assets/heart.png")).unwrap()).unwrap().contains("192x192"));
     // What stays weak is told.
     assert!(text.contains("It is short."), "{text}");
     assert!(std::fs::read_to_string(game.join("design.md")).unwrap().starts_with("Promise: Run and grab.\nControls: Arrows"));

@@ -364,6 +364,7 @@ impl Verify<'_, '_> {
                         | Builtin::Fract
                         | Builtin::Hash
                         | Builtin::Stir
+                        | Builtin::Chosen
                         | Builtin::Rand01
                         | Builtin::TrailingZeros
                         | Builtin::LeadingZeros
@@ -383,7 +384,7 @@ impl Verify<'_, '_> {
                                 Builtin::Hash => {
                                     value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)
                                 }
-                                Builtin::Stir => value.ty == U32 && arg.ty == U32,
+                                Builtin::Stir | Builtin::Chosen => value.ty == U32 && arg.ty == U32,
                                 Builtin::TrailingZeros
                                 | Builtin::LeadingZeros
                                 | Builtin::CountOnes => value.ty == U32 && arg.ty.is_integer(),

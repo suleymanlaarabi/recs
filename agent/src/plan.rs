@@ -25,7 +25,7 @@ pub struct Task {
     pub decision: String,
     /// The design of the whole game, the same for every task of a plan.
     pub design: String,
-    /// Its step of a whole game: a name of `STAGES`, `FINISH`, or nothing.
+    /// Its step of a whole game: a name of `STAGES`, `EARLY`, `FINISH`, or nothing.
     pub stage: String,
     /// The art director sent it back: the same conversation goes on.
     pub again: bool,
@@ -45,17 +45,21 @@ pub struct Plan {
 pub const WHOLE: &str = "Promise: ";
 const DESIGN: [&str; 8] = ["promise", "controls", "rules", "tension", "moments", "look", "signature", "interface"];
 
-/// The steps of a whole game. Each has its own conversation, with only the code
-/// that it changes, and its own page of what makes it good.
+/// The steps of a whole game: it is played and repaired before it is dressed.
+/// Each has its own conversation, with only the code that it changes, and its
+/// own page of what makes it good.
 pub const STAGES: [(&str, &str); 5] = [
+    ("play", include_str!("prompt/stages/play.md")),
+    ("moments", include_str!("prompt/stages/moments.md")),
     ("world", include_str!("prompt/stages/world.md")),
     ("mood", include_str!("prompt/stages/mood.md")),
-    ("play", include_str!("prompt/stages/play.md")),
     ("interface", include_str!("prompt/stages/interface.md")),
-    ("moments", include_str!("prompt/stages/moments.md")),
 ];
 /// The steps that are judged on their pictures alone.
 pub const SEEN: [&str; 3] = ["world", "mood", "interface"];
+/// The last step of the rules. The game is played after it, and `EARLY` repairs once.
+pub const RULES: &str = "moments";
+pub const EARLY: &str = "early";
 /// The repairs of what playing the finished game shows, and how often.
 pub const FINISH: &str = "finish";
 pub const REPAIRS: usize = 2;
@@ -241,10 +245,13 @@ pub fn user(text: &str) -> Value {
 }
 
 /// Times that the director may play, with a few players each time.
-const ROUNDS: usize = 2;
-const PLAYERS: usize = 3;
+const ROUNDS: usize = 3;
+const PLAYERS: usize = 4;
 /// Ticks of a run without a player: 45 s.
 const IDLE: u64 = 2_800;
+/// The longest run whose speed is measured.
+const MEASURED: u64 = 1_250;
+const UNDRESSED: &str = "# Not made yet\n\nThe place, the light, the sounds and the interface come in the next steps, and simple shapes stand for the objects: say nothing of them. Judge the rules, the balance and the moments only.\n\n";
 /// Ticks that the art director sees: 20 s.
 const SHOWN: u64 = 1_250;
 
@@ -431,32 +438,36 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Play the finished game and say what to repair, with what is still weak in
-    /// words for the user. None when the game is good.
-    pub fn direct(&mut self, request: &str, tasks: &[Task]) -> Result<Option<(Task, String)>, Failure> {
+    /// Play the game after these steps and say what to repair, with what is still
+    /// weak in words for the user. None when the game is good. `early` judges the
+    /// rules alone, before the place, the light and the interface are made.
+    pub fn direct(&mut self, request: &str, tasks: &[Task], early: bool) -> Result<Option<(Task, String)>, Failure> {
         let world = World::load(&self.draft.root);
         let design = &tasks[0].design;
         let done: Vec<_> = tasks.iter().enumerate().map(|(n, task)| format!("{}. {}\n{}", n + 1, task.title, cut(&task.goal, 700))).collect();
         let mut message = user(&format!(
-            "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
-            situation(&self.draft.game, &world), done.join("\n"), film::numbers(&world)
+            "{}# Request\n\n{request}\n\n# Steps done\n\n{}\n\n{}# Numbers of the game\n\n{}\n# Run without touching the controls\n\n",
+            situation(&self.draft.game, &world), done.join("\n"), if early { UNDRESSED } else { "" }, film::numbers(&world)
         ));
-        let show = |input: &str, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, input, ticks, film::Size { pictures, width: film::SMALL }, self.stop);
-        let idle = show("", IDLE, film::FEW).map_err(broken)?;
+        let show = |start: film::Start, ticks: u64, pictures: usize| film::film(self.sandbox, &self.draft.root, &world, start, ticks, film::Size { pictures, width: film::SMALL }, self.stop);
+        let idle = show(film::Start::default(), IDLE, film::FEW).map_err(broken)?;
         message["content"].as_array_mut().unwrap().extend(idle.content());
         let string = json!({"type": "string"});
         let list = |items: &Value| json!({"type": "array", "items": items});
         let schema = object(json!({
             "good": {"type": "boolean"}, "title": string, "repairs": list(&string), "note": string,
+            "unseen": list(&json!({"type": "string", "description": "a moment of the design that no run has shown yet"})),
             "modules": list(&string), "cards": list(&json!({"type": "string", "enum": cards::names()})),
         }));
         let run = object(json!({
             "player": {"type": "string", "description": "who plays, in three words"},
+            "given": {"type": "string", "description": "empty to play from the start. Else statements that prepare a later moment, one per line, with the variables of the game: clock = 180"},
+            "busiest": {"type": "boolean", "description": "true for the one run where the most things happen at once: its speed is measured"},
             "input": {"type": "string", "description": "every step of the run: 5-60:Right 40:Space 50:MouseLeft@640,300 80-120:Move@700,200"},
             "ticks": {"type": "integer", "description": "length of the run in ticks of 16 ms, at most 5600"},
         }));
         let play = [json!({
-            "type": "function", "name": "play", "description": "Play runs from the start of the game, one per player, and see them. They run together: send every player at once",
+            "type": "function", "name": "play", "description": "Play runs of the game, one per player, and see them. They run together: send every player at once",
             "parameters": object(json!({"runs": list(&run)})),
         })];
         let instructions = include_str!("prompt/director.md");
@@ -468,7 +479,15 @@ impl Planner<'_> {
             let (answer, value) = self.send(&request)?;
             let calls = answer.calls();
             if calls.is_empty() {
-                break value;
+                let unseen = strings(&value["unseen"]);
+                if unseen.is_empty() || rounds >= ROUNDS {
+                    break value;
+                }
+                // A game is not judged on its first minute.
+                input.extend(answer.items);
+                input.push(user(&format!("No run has shown these moments: play them now, each from just before it with `given`, then judge again.\n- {}", unseen.join("\n- "))));
+                rounds += 1;
+                continue;
             }
             input.extend(answer.items);
             rounds += 1;
@@ -479,10 +498,13 @@ impl Planner<'_> {
                     Ok(arguments) => {
                         let runs: Vec<_> = arguments["runs"].as_array().into_iter().flatten().take(PLAYERS).collect();
                         let trace = crate::trace::current();
+                        fn start(run: &Value) -> film::Start<'_> {
+                            film::Start { given: run["given"].as_str().unwrap_or(""), input: run["input"].as_str().unwrap_or("") }
+                        }
                         let films: Vec<_> = std::thread::scope(|scope| {
                             let threads: Vec<_> = runs.iter().map(|run| scope.spawn(|| {
                                 crate::trace::follow(trace.clone());
-                                show(run["input"].as_str().unwrap_or(""), run["ticks"].as_u64().unwrap_or(IDLE), film::SOME)
+                                show(start(run), run["ticks"].as_u64().unwrap_or(IDLE), film::SOME)
                             })).collect();
                             threads.into_iter().map(|thread| thread.join().unwrap()).collect()
                         });
@@ -492,7 +514,20 @@ impl Planner<'_> {
                             match film {
                                 Ok(film) => content.extend(film.content()),
                                 Err(why) if why == "stopped" => return Err(Failure::Cancelled),
-                                Err(why) => content.push(json!({"type": "input_text", "text": why})),
+                                Err(why) => {
+                                    content.push(json!({"type": "input_text", "text": why}));
+                                    continue;
+                                }
+                            }
+                            if run["busiest"] == true {
+                                let ticks = run["ticks"].as_u64().unwrap_or(IDLE).clamp(60, MEASURED);
+                                let head = film::head(film::Start { input: "", ..start(run) });
+                                let speed = run::speed(self.sandbox, &self.draft.root, Some(&head), start(run).input, ticks, self.stop);
+                                let text = speed.map_or_else(|why| why, |(total, systems)| {
+                                    let heavy: Vec<_> = systems.iter().map(|(name, time)| format!("{name} {time:.0} us")).collect();
+                                    format!("the systems take {:.2} ms per tick, the heaviest: {}", total / 1000.0, heavy.join(", "))
+                                });
+                                content.push(json!({"type": "input_text", "text": text}));
                             }
                         }
                         if content.is_empty() { json!("send at least one run") } else { json!(content) }
@@ -506,14 +541,14 @@ impl Planner<'_> {
         if value["good"] == true || repairs.is_empty() {
             return Ok(None);
         }
-        let goal = format!("Someone played the finished game. Repair what they met, the worst first, and add nothing else:\n- {}\n", repairs.join("\n- "));
+        let goal = format!("Someone played the game. Repair what they met, the worst first, and add nothing else:\n- {}\n", repairs.join("\n- "));
         // Words of the design are not names of modules.
         let named: Vec<_> = strings(&value["modules"]).into_iter().filter(|name| edit::identifier(name)).take(6).collect();
         let (mut modules, new_modules): (Vec<_>, Vec<_>) = named.into_iter().partition(|name| world.module(name).is_some());
         if modules.is_empty() {
             modules = world.own().map(|(_, module)| module.name.clone()).take(6).collect();
         }
-        let task = Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), stage: FINISH.into(), ..Task::default() };
+        let task = Task { title: text(&value["title"]), goal, modules, new_modules, cards: strings(&value["cards"]), design: design.clone(), stage: if early { EARLY } else { FINISH }.into(), ..Task::default() };
         Ok(Some((task, text(&value["note"]))))
     }
 
@@ -522,7 +557,7 @@ impl Planner<'_> {
     pub fn criticize(&mut self, request: &str, task: &Task) -> Result<Option<Task>, Failure> {
         let world = World::load(&self.draft.root);
         let size = film::Size { pictures: film::FEW, width: film::LARGE };
-        let shot = film::film(self.sandbox, &self.draft.root, &world, &task.played, SHOWN, size, self.stop);
+        let shot = film::film(self.sandbox, &self.draft.root, &world, film::Start { input: &task.played, ..film::Start::default() }, SHOWN, size, self.stop);
         let film = match shot {
             Ok(film) => film,
             Err(why) if why == "stopped" => return Err(Failure::Cancelled),

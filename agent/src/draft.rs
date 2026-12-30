@@ -191,6 +191,17 @@ impl Draft {
         }
     }
 
+    /// Add a picture to the assets of the game, under a name that is free. A
+    /// draft only links to them. Gives its path in the game.
+    pub fn asset(&self, name: &str, png: &[u8]) -> io::Result<String> {
+        let free = |file: &String| !self.game.join(file).exists();
+        let mut names = std::iter::once(format!("assets/{name}.png")).chain((2..).map(|n| format!("assets/{name}_{n}.png")));
+        let file = names.find(free).unwrap();
+        write(&self.game.join(&file), png)?;
+        link(&self.game, &self.root)?;
+        Ok(file)
+    }
+
     /// Identifies the state of the draft.
     pub fn hash(&self) -> String {
         let mut hash = Sha256::new();

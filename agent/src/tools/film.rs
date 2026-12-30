@@ -103,8 +103,20 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
     (plain, counts)
 }
 
-fn head(input: &str) -> String {
+/// What a run starts from and what its player does.
+#[derive(Clone, Copy, Default)]
+pub struct Start<'a> {
+    /// Statements of RECS, one per line, that prepare the moment. Empty from the start of the game.
+    pub given: &'a str,
+    pub input: &'a str,
+}
+
+/// The first lines of a scenario.
+pub fn head(Start { given, input }: Start) -> String {
     let mut text = String::from("scenario \"Film\"\nstep 16ms\n");
+    for line in given.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        text += &format!("given {}\n", line.trim_start_matches("given "));
+    }
     if !input.trim().is_empty() {
         text += &format!("input {}\n", run::steps(input));
     }
@@ -113,12 +125,12 @@ fn head(input: &str) -> String {
 
 /// The ticks to photograph: the start, just after a state changes, and the
 /// rest of the run at regular distances.
-fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Vec<u64>, String> {
+fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], start: Start, ticks: u64, pictures: usize, stop: &AtomicBool) -> Result<Vec<u64>, String> {
     let states: Vec<_> = plain.iter().filter(|name| name.contains('.')).collect();
     let probes: Vec<_> = (1..=PROBES).map(|n| (ticks * n / PROBES).max(1)).collect();
     let mut out = BTreeSet::from([AFTER.min(ticks), ticks]);
     if !states.is_empty() {
-        let mut text = head(input);
+        let mut text = head(start);
         for tick in &probes {
             for name in &states {
                 text += &format!("at {tick} expect {name}\n");
@@ -142,16 +154,16 @@ fn turns(sandbox: &Sandbox, root: &Path, plain: &[String], input: &str, ticks: u
 }
 
 /// Play `ticks` of the game with an input and tell what happened.
-pub fn film(sandbox: &Sandbox, root: &Path, world: &World, input: &str, ticks: u64, size: Size, stop: &AtomicBool) -> Result<Film, String> {
+pub fn film(sandbox: &Sandbox, root: &Path, world: &World, start: Start, ticks: u64, size: Size, stop: &AtomicBool) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
     let (plain, counts) = values(world);
     let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
-    let shown = turns(sandbox, root, &plain, input, ticks, size.pictures, stop)?;
+    let shown = turns(sandbox, root, &plain, start, ticks, size.pictures, stop)?;
     let moments: Vec<_> = (1..=MOMENTS).map(|n| ticks * n / MOMENTS).collect();
     let mut last = String::new();
     // A query without a count costs the counts, not the run.
     for names in [&all, &plain] {
-        let mut text = head(input);
+        let mut text = head(start);
         for tick in &moments {
             for name in names {
                 // A false comparison shows its left side.

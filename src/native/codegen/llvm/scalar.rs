@@ -450,6 +450,7 @@ impl Gen<'_> {
                 self.intrinsic(name, x)
             }
             Builtin::Seconds => self.call("recs_seconds", &[x]),
+            Builtin::Chosen => self.call("recs_chosen", &[x]),
             Builtin::Min | Builtin::Max => {
                 let y = y.expect("verified builtin");
                 let less = op == Builtin::Min;

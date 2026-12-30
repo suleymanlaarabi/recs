@@ -61,6 +61,18 @@ impl Model for Actor {
         }
     }
 
+    /// A sheet of two squares, for two icons.
+    fn draw(&mut self, sentence: &str, _: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
+        assert!(sentence.contains("Row 1: a full heart; a broken heart."), "{sentence}");
+        let ink = |x: usize, y: usize| (20..40).contains(&y) && ((10..40).contains(&x) || (80..110).contains(&x));
+        let pixels: Vec<u8> = (0..120 * 60).flat_map(|at| if ink(at % 120, at / 120) { [200, 30, 80, 255] } else { [0; 4] }).collect();
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 120, 60);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        Ok((png, Usage::default()))
+    }
+
     fn name(&self) -> String {
         "actor".into()
     }

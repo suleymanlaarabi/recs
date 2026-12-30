@@ -191,6 +191,8 @@ pub enum Builtin {
     CountOnes,
     Fma,
     Select,
+    /// The number that the caller of the program chose, or its argument.
+    Chosen,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

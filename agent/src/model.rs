@@ -2,6 +2,7 @@
 //! stream and its failures.
 use crate::auth::{self, Access, Auth, AuthError, Source};
 use crate::trace;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::io::BufRead as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -197,6 +198,10 @@ pub type Ear = std::sync::Arc<dyn Fn(Live) + Send + Sync>;
 pub trait Model: Send {
     fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure>;
     fn name(&self) -> String;
+    /// One square PNG on a transparent ground, with what it cost.
+    fn draw(&mut self, _: &str, _: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
+        Err(Failure::Other("this model cannot draw".into()))
+    }
     /// Follow the choice of the user from the next request.
     fn choose(&mut self, _: &Choice) -> Result<(), Failure> {
         Ok(())
@@ -568,8 +573,24 @@ impl From<AuthError> for Trouble {
     }
 }
 
-impl Model for Client {
-    fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure> {
+impl Client {
+    /// The service draws with a tool of its own, for the same plan.
+    fn picture(&self, sentence: &str) -> Value {
+        let mut body = json!({
+            "model": self.model, "store": false, "stream": true,
+            "instructions": "Call the tool image_generation once with the text of the user, unchanged. Write nothing.",
+            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": sentence}]}],
+            "tools": [{"type": "image_generation", "size": "1024x1024", "quality": "low", "background": "transparent", "output_format": "png"}],
+            "tool_choice": {"type": "image_generation"},
+        });
+        if self.effort {
+            body["reasoning"] = json!({"effort": "low"});
+        }
+        body
+    }
+
+    /// Send until an answer comes or no try is left.
+    fn send(&mut self, what: &str, body: &dyn Fn(&Self) -> Value, stop: &AtomicBool) -> Result<Answer, Failure> {
         let mut refused: Option<String> = None;
         let mut patience = self.patience();
         loop {
@@ -577,7 +598,7 @@ impl Model for Client {
             let access = self.auth.access(&self.source, refused.as_deref()).map_err(Trouble::from);
             let result = access.and_then(|access| {
                 marks.token = Some(start.elapsed().as_secs_f64());
-                let result = self.once(&self.body(request).to_string(), &access, stop, &mut marks);
+                let result = self.once(&body(self).to_string(), &access, stop, &mut marks);
                 if matches!(result, Err(Trouble::Token)) {
                     // One renewal, then the user signs in.
                     if refused.is_some() {
@@ -588,7 +609,7 @@ impl Model for Client {
                 result
             });
             let wait = result.as_ref().err().and_then(|trouble| patience.next(trouble));
-            tried("answer", start, &marks, result.as_ref().err(), wait);
+            tried(what, start, &marks, result.as_ref().err(), wait);
             match result {
                 Ok(answer) => return Ok(answer),
                 Err(Trouble::Token) => {}
@@ -612,6 +633,19 @@ impl Model for Client {
                 }
             }
         }
+    }
+}
+
+impl Model for Client {
+    fn respond(&mut self, request: &Request, stop: &AtomicBool) -> Result<Answer, Failure> {
+        self.send("answer", &|client| client.body(request), stop)
+    }
+
+    fn draw(&mut self, sentence: &str, stop: &AtomicBool) -> Result<(Vec<u8>, Usage), Failure> {
+        let answer = self.send("picture", &|client| client.picture(sentence), stop)?;
+        let data = answer.items.iter().find(|item| item["type"] == "image_generation_call").and_then(|item| item["result"].as_str());
+        let png = data.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+        Ok((png.ok_or_else(|| Failure::Other("the service gave no picture".into()))?, answer.usage))
     }
 
     fn name(&self) -> String {

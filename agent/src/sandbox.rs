@@ -56,15 +56,6 @@ impl Sandbox {
         Ok(Self { memory: MEMORY, recs: recs.canonicalize().unwrap_or(recs) })
     }
 
-    /// Runs that fit together in half of the free memory, on half of the cores.
-    pub fn together(&self) -> usize {
-        let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-        let free = info.lines().find_map(|line| line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok());
-        let memory = free.unwrap_or(0) / 1024 / 2 / self.memory;
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
-        cores.min(memory as usize).max(1)
-    }
-
     pub fn command(&self, run: &Run, args: &[&str]) -> Result<Command, String> {
         let mut command = Command::new("systemd-run");
         command.args(["--user", "--scope", "--quiet", "--collect", "-p"]);

@@ -972,6 +972,27 @@ impl Checker<'_, '_> {
         );
     }
 
+    /// Two declarations of one name. A library keeps its own: only the name of
+    /// the game is wrong, whichever comes first.
+    #[cold]
+    fn same_name(&mut self, span: Span, previous: Span) {
+        let source = self.source;
+        let path = |span: Span| source.path_at(span.start as usize);
+        let game = source.path_at(0).parent();
+        let own = |span: Span| path(span).parent() == game;
+        let (wrong, taken) = match (own(span), own(previous)) {
+            (true, false) => (span, previous),
+            (false, true) => (previous, span),
+            _ => return self.duplicate(span, previous),
+        };
+        let name = source.text().get(wrong.range()).unwrap_or("this name");
+        let library = path(taken).file_stem().unwrap_or_default().to_string_lossy();
+        self.diagnostics.push(
+            Diagnostic::new("E301", wrong, format!("`{name}` is already a name of the library `{library}`: choose another one"))
+                .note(taken, "the library declares it here"),
+        );
+    }
+
     /// Parameter types and pass modes of a function.
     fn signature(&self, id: DeclId) -> Vec<(Type, Origin)> {
         self.hir.declarations[id.index()]
@@ -1542,10 +1563,7 @@ impl Checker<'_, '_> {
                     self.error("E301", taken, format!("`{builtin}` is a name of the engine: choose another one"));
                     self.symbols[name.symbol.index()] = Some(id);
                 } else if let Some(first) = self.find(name) {
-                    self.duplicate(
-                        name.span,
-                        decl_name(ast.declaration(first).kind).unwrap().span,
-                    );
+                    self.same_name(name.span, decl_name(ast.declaration(first).kind).unwrap().span);
                 } else {
                     self.symbols[name.symbol.index()] = Some(id);
                 }

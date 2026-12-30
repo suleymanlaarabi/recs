@@ -8,7 +8,7 @@ use crate::model::{Effort, Failure, Model, Request, Usage};
 use crate::plan::{Task, user};
 use crate::rules;
 use crate::sandbox::Sandbox;
-use crate::tools::{edit, film, read, run};
+use crate::tools::{edit, film, icons, read, run};
 use crate::world::World;
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -81,9 +81,13 @@ pub fn tools() -> &'static [Value] {
             tool("view", "Source of declarations and signatures of what they use. Also shows engine names", json!({"names": names("module.name, or an engine name")})),
             tool("uses", "Who reads, writes, emits, handles, spawns or orders a name", json!({"name": text("module.name, or an engine component")})),
             tool("edit", "Change the game. put adds or replaces whole declarations. All operations apply together. look: also play the game, as the tool look does", json!({"operations": operation, "done": maybe("when this edit completes the whole task: the summary, as for finish. Forge checks everything and ends the task. Else null"), "look": {
-                "type": ["object", "null"], "additionalProperties": false, "required": ["ticks", "input"], "properties": {"ticks": {"type": "integer"}, "input": {"type": "string"}}}})),
+                "type": ["object", "null"], "additionalProperties": false, "required": ["ticks", "given", "input"], "properties": {"ticks": {"type": "integer"}, "given": {"type": "string"}, "input": {"type": "string"}}}})),
             tool("play", "Play a scenario and check it", json!({"scenario": text("its name"), "state": names("components or globals to print at the end, or empty")})),
-            tool("look", "Play the game from its start: three pictures, and the course of its values", json!({"ticks": {"type": "integer", "description": "length in ticks of 16 ms, up to 5600: enough to meet the change"}, "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
+            tool("look", "Play the game: three pictures, and the course of its values", json!({"ticks": {"type": "integer", "description": "length in ticks of 16 ms, up to 5600: enough to meet the change"}, "given": text("empty from the start of the game. Else statements that prepare a later moment, one per line, such as clock = 180"), "input": text("such as 5-60:Right 40:Space 50-90:MouseLeft@640,300, or empty")})),
+            tool("draw", "Icons painted for this game alone, all in one style, as PNG files. Once per task: ask for all of them together. It takes a minute", json!({
+                "style": text("material, line, light and palette in hex colors, from the look of the design"),
+                "icons": {"type": "array", "description": "nine at most", "items": {"type": "object", "additionalProperties": false, "required": ["name", "shows"], "properties": {
+                    "name": text("a short name for the file"), "shows": text("one simple object, known by its silhouette")}}}})),
             tool("mesh", "Size, triangles and pictures of a mesh", json!({"name": text("Name, or Name(argument: value)")})),
             tool("doc", "One page of documentation", json!({"topic": {"type": "string", "enum": crate::cards::names().into_iter().filter(|name| !ALWAYS.contains(name)).collect::<Vec<_>>()}})),
             tool("finish", "The task is done: Forge checks everything. It can follow an edit in the same answer", json!({"summary": text("one sentence for the player, in the language of the task, about the game and not the code")})),
@@ -235,6 +239,8 @@ struct Loop {
     world: World,
     hash: String,
     refused: Vec<String>,
+    /// The icons of this task are painted.
+    drawn: bool,
     /// Pages of documentation that the model has.
     pages: BTreeSet<&'static str>,
     /// About the current action.
@@ -394,7 +400,7 @@ impl Attempt<'_> {
         }
         let mut state = Loop {
             calls: 0, still: 0, silent: 0, passing: BTreeMap::new(), best: 0, errors: world.errors.len(), repeated: (String::new(), 0),
-            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), pages: BTreeSet::new(), sight: Sight::default(),
+            seen: HashMap::new(), hash: self.draft.hash(), world, refused: Vec::new(), drawn: false, pages: BTreeSet::new(), sight: Sight::default(),
         };
         let known = Value::from(input.clone()).to_string();
         state.pages.extend(crate::cards::all().iter().filter(|card| known.contains(json!(card.text.trim()).to_string().trim_matches('"'))).map(|card| card.name));
@@ -475,7 +481,7 @@ impl Attempt<'_> {
                             }
                         }
                     }
-                    _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(&call.name, &arguments, &mut state)) {
+                    _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(model, &call.name, &arguments, &mut state)) {
                         Ok((answer, seen)) => (text, pictures) = (answer, seen),
                         Err(why) if why == "stopped" => return End::Stop(Failure::Cancelled),
                         Err(why) => {
@@ -523,7 +529,7 @@ impl Attempt<'_> {
         }
     }
 
-    fn call(&mut self, name: &str, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
+    fn call(&mut self, model: &mut dyn Model, name: &str, arguments: &Value, state: &mut Loop) -> Result<Seen, String> {
         let list = |name: &str| -> Vec<String> {
             arguments[name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
         };
@@ -550,6 +556,16 @@ impl Attempt<'_> {
             "uses" => Ok((read::uses(world, &word("name"))?, Vec::new())),
             "doc" => Ok((read::doc(&word("topic"))?, Vec::new())),
             "mesh" => run::mesh(self.sandbox, &self.draft.root, &word("name"), self.stop).map(|(text, image)| (text, image.map(|png| (String::new(), png)).into_iter().collect())),
+            "draw" => {
+                // A task without a stage is a request on a game that exists.
+                if state.drawn || self.task.again || !matches!(&*self.task.stage, "" | "interface") {
+                    return Err("the icons of a game are painted once, by the step of its interface: use the files that are in assets".into());
+                }
+                let (text, sheet, used) = icons::draw(model, self.draft, arguments, self.stop)?;
+                *self.usage += used;
+                state.drawn = true;
+                Ok((text, vec![(String::new(), sheet)]))
+            }
             "look" => {
                 if !world.errors.is_empty() {
                     state.sight.fault = Some(Fault::Build);
@@ -596,8 +612,12 @@ impl Attempt<'_> {
         // What an input started must have the time to happen.
         let last = input.split_whitespace().filter_map(|step| step.split(':').next()?.split('-').next_back()?.parse::<u64>().ok()).max().unwrap_or(0);
         let ticks = arguments["ticks"].as_u64().unwrap_or(0).max(last + 60).max(240);
-        let film = film::film(self.sandbox, &self.draft.root, &state.world, input, ticks, film::Size { pictures: film::FEW, width: film::SMALL }, self.stop)?;
-        self.task.played = input.into();
+        let start = film::Start { given: arguments["given"].as_str().unwrap_or(""), input };
+        let film = film::film(self.sandbox, &self.draft.root, &state.world, start, ticks, film::Size { pictures: film::FEW, width: film::SMALL }, self.stop)?;
+        // Who judges the pictures plays from the start.
+        if start.given.trim().is_empty() {
+            self.task.played = input.into();
+        }
         if film.text.contains(film::STOPPED) {
             state.sight.fault = Some(Fault::Test);
         }
@@ -753,13 +773,12 @@ impl Attempt<'_> {
             out += &format!("Changed so far: {}\n", changed.join(", "));
         }
         if state.world.errors.is_empty() {
-            for name in &scenarios(self.draft) {
-                if let Ok(played) = run::play(self.sandbox, &self.draft.root, name, &[], self.stop) {
-                    let word = if played.passed() { "passes" } else { "fails" };
-                    out += &format!("Scenario {name} {word}\n");
-                    if !played.passed() {
-                        out += &played.text();
-                    }
+            let names = scenarios(self.draft);
+            for (name, played) in names.iter().zip(run::play_all(self.sandbox, &self.draft.root, &names, &[], self.stop).unwrap_or_default()) {
+                let word = if played.passed() { "passes" } else { "fails" };
+                out += &format!("Scenario {name} {word}\n");
+                if !played.passed() {
+                    out += &played.text();
                 }
             }
         } else {

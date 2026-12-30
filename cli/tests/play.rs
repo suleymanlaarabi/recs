@@ -58,6 +58,22 @@ fn a_scenario_passes_fails_or_proves_nothing() {
     assert_eq!(idle.status.code(), Some(1), "{}", text(&idle));
     let wrong = play("scenario \"s\"\nat 6 expect pressed == 5\nend 8\n");
     assert!(!wrong.status.success() && text(&wrong).contains("pressed"), "{}", text(&wrong));
+    // Together, each keeps its own preparation, checks and answer.
+    for (name, code) in [
+        ("four", "scenario \"s\"\ngiven presses = 4;\nat 6 expect presses == 4\n"),
+        ("stale", "scenario \"s\"\nat 6 expect pressed == 5\n"),
+        ("nine", "scenario \"s\"\ngiven presses = 9;\ninput 3:Space\nat 6 expect presses == 10\nat 7 image \"red\"\n"),
+        ("false", "scenario \"s\"\nat 6 expect presses == 1\n"),
+    ] {
+        fs::write(folder.0.join(format!("{name}.play")), code).unwrap();
+    }
+    let output = recs(&folder, &["play", "game.ecs", "four.play", "stale.play", "nine.play", "false.play", "--json", "--images", "."]);
+    let reports: Vec<serde_json::Value> = text(&output).lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let report = |name: &str| reports.iter().find(|report| report["file"] == format!("{name}.play")).unwrap_or_else(|| panic!("{}", text(&output)));
+    assert!(report("four")["ok"] == true && report("nine")["ok"] == true, "{reports:?}");
+    assert_eq!(report("stale")["errors"][0]["at"]["line"], 2, "{reports:?}");
+    assert_eq!(report("false")["expectations"][0]["value"], "0", "{reports:?}");
+    assert!(folder.0.join("2-0.png").is_file(), "{reports:?}");
 }
 
 #[test]
@@ -74,6 +90,16 @@ fn surfaces_and_errors_are_data() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
     let shown = report.to_string();
     assert!(shown.contains("\"line\":2") && shown.contains("`m`"), "{shown}");
+
+    // A name of a library: the error is in the game, which can change it.
+    fs::create_dir(folder.0.join("libs")).unwrap();
+    fs::write(folder.0.join("libs/place.ecs"), "struct Room(size: f32 = 1)\n").unwrap();
+    fs::write(folder.0.join("recs.toml"), "[game]\nid = \"t.t\"\n[dependencies]\nplace = \"libs/place.ecs\"\n").unwrap();
+    fs::write(folder.0.join("bad.ecs"), "use place;\ntag Room()\n").unwrap();
+    let output = recs(&folder, &["check", "bad.ecs", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
+    let shown = report.to_string();
+    assert!(shown.contains("`Room` is already a name of the library `place`") && shown.contains("tag Room()"), "{shown}");
 }
 
 #[test]

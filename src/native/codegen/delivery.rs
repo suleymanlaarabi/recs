@@ -198,7 +198,11 @@ fn linked_explanation(stage: &Stage, plan: &str) -> io::Result<String> {
 }
 
 fn reject_alias(source: &Path, destination: &Path) -> Result<(), BuildError> {
-    let source = fs::metadata(source)?;
+    let source = match fs::metadata(source) {
+        // A generated part of the program is no file.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        source => source?,
+    };
     match fs::metadata(destination) {
         Ok(output) if (source.dev(), source.ino()) == (output.dev(), output.ino()) => {
             Err(BuildError::AliasesInput)

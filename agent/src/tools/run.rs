@@ -66,48 +66,112 @@ fn text(path: &Path) -> Result<&str, String> {
 }
 
 fn json(output: &Output) -> Value {
-    if output.late {
-        return json!({"ok": false, "error": "the run was stopped after 60 s: a loop never ends, or the scenario is too long"});
-    }
     let line = output.stdout.lines().rev().find(|line| line.starts_with('{'));
-    line.and_then(|line| serde_json::from_str(line).ok()).unwrap_or_else(|| {
-        let why = output.stderr.trim();
-        let why = if why.is_empty() { "the run died, probably out of memory" } else { cut(why, 900) };
-        json!({"ok": false, "error": why})
-    })
+    line.and_then(|line| serde_json::from_str(line).ok()).unwrap_or_else(|| json!({"ok": false, "error": silent(output)}))
+}
+
+/// Why a run gave no answer.
+fn silent(output: &Output) -> &str {
+    let why = output.stderr.trim();
+    match why {
+        _ if output.late => "the run was stopped after 60 s: a loop never ends, or the scenario is too long",
+        "" => "the run died, probably out of memory",
+        why => cut(why, 900),
+    }
 }
 
 /// Play `tests/NAME.play` of a game.
 pub fn play(sandbox: &Sandbox, root: &Path, scenario: &str, state: &[String], stop: &AtomicBool) -> Result<Played, String> {
-    let file = root.join("tests").join(format!("{scenario}.play"));
-    if scenario.contains(['/', '.']) || !file.is_file() {
+    if scenario.contains(['/', '.']) || !root.join("tests").join(format!("{scenario}.play")).is_file() {
         let mut names = scenarios(root);
         names.truncate(30);
         return Err(format!("there is no scenario `{scenario}`. Scenarios: {}", names.join(", ")));
     }
-    stage(sandbox, root, Folder::new()?, text(&file)?, state, WIDTH, stop)
+    Ok(play_all(sandbox, root, &[scenario.to_owned()], state, stop)?.remove(0))
+}
+
+/// Play several scenarios of a game, which is compiled once. The answers follow the names.
+pub fn play_all(sandbox: &Sandbox, root: &Path, names: &[String], state: &[String], stop: &AtomicBool) -> Result<Vec<Played>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files: Vec<_> = names.iter().map(|name| root.join("tests").join(format!("{name}.play"))).collect();
+    let files = files.iter().map(|file| text(file)).collect::<Result<Vec<_>, _>>()?;
+    stages(sandbox, root, Folder::new()?, &files, state, WIDTH, stop)
 }
 
 /// Play a scenario file, seen from inside the sandbox where `folder` is `/out`.
 pub fn stage(sandbox: &Sandbox, root: &Path, folder: Folder, file: &str, state: &[String], width: u32, stop: &AtomicBool) -> Result<Played, String> {
+    Ok(stages(sandbox, root, folder, &[file], state, width, stop)?.remove(0))
+}
+
+fn stages(sandbox: &Sandbox, root: &Path, folder: Folder, files: &[&str], state: &[String], width: u32, stop: &AtomicBool) -> Result<Vec<Played>, String> {
     let entry = root.join(crate::world::ENTRY);
     // `game.lives` is `lives` for the compiler.
     let names: Vec<_> = state.iter().map(|name| name.rsplit('.').next().unwrap_or(name)).collect();
     let names = names.join(",");
-    let mut args = vec!["play", text(&entry)?, file, "--json", "--images", "/out"];
+    let mut args = vec!["play", text(&entry)?];
+    args.extend(files);
+    args.extend(["--json", "--images", "/out"]);
     if !names.is_empty() {
         args.extend(["--state", &names]);
     }
     let output = sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop)?;
-    let report = json(&output);
-    let mut images = Vec::new();
-    for image in report["images"].as_array().into_iter().flatten() {
-        let name = image["file"].as_str().and_then(|file| Path::new(file).file_name());
-        if let Some(bytes) = name.and_then(|name| std::fs::read(folder.0.join(name)).ok()) {
-            images.push((image["sentence"].as_str().unwrap_or_default().to_owned(), shrink(&bytes, width)?));
+    let reports: Vec<Value> = output.stdout.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    files.iter().map(|file| {
+        // The others answered: only this one never ended.
+        let report = reports.iter().find(|report| report["file"] == *file).cloned();
+        let report = report.unwrap_or_else(|| json!({"ok": false, "error": silent(&output)}));
+        let mut images = Vec::new();
+        for image in report["images"].as_array().into_iter().flatten() {
+            let name = image["file"].as_str().and_then(|file| Path::new(file).file_name());
+            if let Some(bytes) = name.and_then(|name| std::fs::read(folder.0.join(name)).ok()) {
+                images.push((image["sentence"].as_str().unwrap_or_default().to_owned(), shrink(&bytes, width)?));
+            }
+        }
+        Ok(Played { report, images })
+    }).collect()
+}
+
+/// Time of the systems per tick, in microseconds, and the heaviest ones. `head`
+/// is the start of a scenario file: what it prepares comes before the run.
+pub fn speed(sandbox: &Sandbox, root: &Path, head: Option<&str>, input: &str, ticks: u64, stop: &AtomicBool) -> Result<(f64, Vec<(String, f64)>), String> {
+    let folder = Folder::new()?;
+    let entry = root.join(crate::world::ENTRY);
+    let length = ticks.to_string();
+    let mut args = vec!["run", text(&entry)?, "-O3", "--ticks", &length, "--tick-period", "16ms", "--profile", "/out/profile.json"];
+    if let Some(head) = head {
+        std::fs::write(folder.0.join("speed.play"), format!("{head}at 1 expect true\n")).map_err(|e| e.to_string())?;
+        args.extend(["--given", "/out/speed.play"]);
+    }
+    let input = steps(input);
+    if !input.is_empty() {
+        args.extend(["--input", &input]);
+    }
+    let output = sandbox.output(&Run { root, out: Some(&folder.0), window: None }, &args, TEST, stop)?;
+    let seconds = ticks as f64 * 0.016;
+    if output.late {
+        return Err(format!("a run of {seconds:.0} s of the game did not end within a minute"));
+    }
+    if !output.ok {
+        return Err(format!("the game stops during a run of {seconds:.0} s:\n{}", cut(output.stderr.trim(), 900)));
+    }
+    let profile = std::fs::read(folder.0.join("profile.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let mut systems = std::collections::BTreeMap::<String, f64>::new();
+    for (stage, value) in profile.as_ref().and_then(|profile| profile["stages"].as_object()).into_iter().flatten() {
+        if stage == "startup" || stage == "shutdown" {
+            continue;
+        }
+        for entry in value["series"].as_array().into_iter().flatten().filter(|entry| entry["kind"] == "invocation") {
+            let name = entry["source"]["declaration"].as_str().unwrap_or("engine").to_owned();
+            *systems.entry(name).or_default() += entry["exclusive"]["total_ns"].as_f64().unwrap_or(0.0) / ticks as f64 / 1000.0;
         }
     }
-    Ok(Played { report, images })
+    let total = systems.values().sum();
+    let mut systems: Vec<_> = systems.into_iter().collect();
+    systems.sort_by(|a, b| b.1.total_cmp(&a.1));
+    systems.truncate(3);
+    Ok((total, systems))
 }
 
 /// What is wrong with the interface at the images of a run, and the words shown.

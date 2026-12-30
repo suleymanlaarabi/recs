@@ -22,13 +22,14 @@ fn bar(parts: impl IntoIterator<Item = (f32, Hsla)>, back: Hsla) -> impl IntoEle
         .children(parts.map(|(share, color)| div().h_full().min_w(px(3.0)).flex_basis(relative(share)).bg(color)))
 }
 
-/// `5 h`, `7 j`.
+/// `5 heures`, `7 jours`.
 fn span(minutes: u64, lang: Lang) -> String {
-    match minutes {
-        0..60 => format!("{minutes} min"),
-        60..1440 => format!("{} h", minutes / 60),
-        _ => format!("{} {}", minutes / 1440, lang.t("d", "j")),
-    }
+    let (count, one, many) = match minutes {
+        0..60 => (minutes, "minute", "minutes"),
+        60..1440 => (minutes / 60, lang.t("hour", "heure"), lang.t("hours", "heures")),
+        _ => (minutes / 1440, lang.t("day", "jour"), lang.t("days", "jours")),
+    };
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// `context`: tokens of the conversation that writes the code. `usage`: all the calls of the request.
@@ -61,13 +62,13 @@ pub fn view(context: u64, usage: Usage, quota: Option<&(Vec<Quota>, Vec<Quota>)>
         let note = lang.t("Each step of the work starts a new conversation.", "Chaque étape du travail ouvre une nouvelle conversation.");
         let plan = quotas.iter().map(|(quota, taken)| {
             let color = if quota.used >= 80.0 { alert } else { calm };
-            let words = if *taken >= 1.0 {
-                format!("{:.0} % ({} {taken:.0} %)", quota.used, lang.t("this request", "cette demande"))
-            } else {
-                format!("{:.0} %", quota.used)
-            };
-            v_flex().gap_2().child(head(lang.t("Your plan", "Ton abonnement"), format!("{} · {words}", span(quota.minutes, lang))))
+            let taken = (*taken >= 1.0).then(|| format!("{} {taken:.0} %", lang.t("This request:", "Cette demande :")));
+            v_flex().gap_1p5()
+                .child(h_flex().justify_between().text_sm()
+                    .child(div().text_color(muted).child(span(quota.minutes, lang)))
+                    .child(format!("{:.0} %", quota.used)))
                 .child(bar([(quota.used / 100.0, color)], back))
+                .children(taken.map(|taken| div().text_xs().text_color(muted).child(taken)))
         }).collect::<Vec<_>>();
         let rows = parts.map(|(name, tokens, color)| {
             h_flex().gap_2().text_sm().child(div().size(px(8.0)).flex_none().rounded_full().bg(color))
@@ -82,6 +83,8 @@ pub fn view(context: u64, usage: Usage, quota: Option<&(Vec<Quota>, Vec<Quota>)>
                 .child(bar(parts.map(|(_, tokens, color)| (tokens as f32 / all, color)), back))
                 .children(rows))
             .children((!plan.is_empty()).then(|| div().h(px(1.0)).w_full().bg(line)))
-            .children(plan)
+            .children((!plan.is_empty()).then(|| v_flex().gap_3()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(lang.t("Your plan", "Ton abonnement")))
+                .children(plan)))
     })
 }

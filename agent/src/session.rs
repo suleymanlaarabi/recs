@@ -3,7 +3,7 @@
 use crate::draft::{self, Draft, Merge, Note};
 use crate::gate::{Gate, Verdict};
 use crate::model::{Choice, Ear, Effort, Failure, Live, Model, Usage};
-use crate::plan::{FINISH, Plan, Planner, REPAIRS, SEEN, Task};
+use crate::plan::{FINISH, Plan, Planner, REPAIRS, RULES, SEEN, Task};
 use crate::rules;
 use crate::sandbox::Sandbox;
 use crate::trace;
@@ -526,7 +526,7 @@ impl Desk {
                 // The finished game is played, repaired, and played again.
                 self.out.event(Event::Status("reviewing".into()));
                 let draft = self.start()?;
-                let found = self.planner(model, &draft).direct(&work.request, &work.plan.tasks)?;
+                let found = self.planner(model, &draft).direct(&work.request, &work.plan.tasks, false)?;
                 let _ = draft.close();
                 let Some((task, note)) = found else { break };
                 if work.plan.tasks.iter().filter(|task| task.stage == FINISH).count() >= REPAIRS {
@@ -565,6 +565,19 @@ impl Desk {
                     let _ = draft.close();
                     work.index += 1;
                     self.save(&work);
+                    let next = work.plan.tasks.get(work.index);
+                    if task.stage == RULES && next.is_some_and(|next| next.stage != RULES) {
+                        // The rules are played before anything is built round them.
+                        self.out.event(Event::Status("reviewing".into()));
+                        let draft = self.start()?;
+                        let found = self.planner(model, &draft).direct(&work.request, &work.plan.tasks[..work.index], true)?;
+                        let _ = draft.close();
+                        if let Some((repair, _)) = found {
+                            work.plan.tasks.insert(work.index, repair);
+                            self.save(&work);
+                            self.out.event(Event::Plan { plan: work.plan.clone(), waiting: false });
+                        }
+                    }
                     if task.seen() {
                         self.out.event(Event::Status("reviewing".into()));
                         let draft = self.start()?;
@@ -780,6 +793,7 @@ fn subject(name: &str, arguments: &Value) -> String {
         "view" => list("names"),
         "uses" | "mesh" => word("name"),
         "doc" => word("topic"),
+        "draw" => arguments["icons"].as_array().into_iter().flatten().filter_map(|icon| icon["name"].as_str()).collect::<Vec<_>>().join(", "),
         "play" => word("scenario"),
         "finish" => word("summary"),
         "edit" => {

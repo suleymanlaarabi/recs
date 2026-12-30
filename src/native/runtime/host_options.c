@@ -115,3 +115,10 @@ RECS_API bool recs_parse_options(int argc, char **argv, recs_options *options)
     // Both need the virtual clock: ticks name the frames.
     return options->finite || (!options->screenshot && !options->input);
 }
+
+// The scenario that `recs play` runs in a program that holds several.
+RECS_API uint32_t recs_chosen(uint32_t otherwise)
+{
+    const char *text = getenv("RECS_CHOSEN");
+    return text ? (uint32_t)strtoul(text, NULL, 10) : otherwise;
+}

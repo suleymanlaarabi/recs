@@ -2346,6 +2346,7 @@ impl Checker<'_, '_> {
                     "fract" => Some(Builtin::Fract),
                     "hash" => Some(Builtin::Hash),
                     "__stir" => Some(Builtin::Stir),
+                    "__chosen" => Some(Builtin::Chosen),
                     "rand01" => Some(Builtin::Rand01),
                     "trailing_zeros" => Some(Builtin::TrailingZeros),
                     "leading_zeros" => Some(Builtin::LeadingZeros),
@@ -2732,7 +2733,7 @@ impl Checker<'_, '_> {
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
             Builtin::Abs => expected.filter(|ty| ty.is_numeric() || ty.is_simd()),
             Builtin::Hash => self.contextual_number(first).map(|_| U32),
-            Builtin::Rand01 | Builtin::Stir => Some(U32),
+            Builtin::Rand01 | Builtin::Stir | Builtin::Chosen => Some(U32),
             Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => None,
             Builtin::Clamp | Builtin::Fma | Builtin::Select => {
                 unreachable!("ternary builtins are handled separately")
@@ -2757,7 +2758,7 @@ impl Checker<'_, '_> {
                 Builtin::Sin | Builtin::Cos | Builtin::Atan2 => !matches!(ty, Type::Float { .. }),
                 Builtin::Min | Builtin::Max | Builtin::Abs => !ty.is_numeric() && !ty.is_simd(),
                 Builtin::Hash => ty != U32 && ty != Type::Entity,
-                Builtin::Rand01 | Builtin::Stir => ty != U32,
+                Builtin::Rand01 | Builtin::Stir | Builtin::Chosen => ty != U32,
                 Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
                     !ty.is_integer()
                 }
@@ -2778,6 +2779,7 @@ impl Checker<'_, '_> {
             Builtin::Seconds => F64,
             Builtin::Hash
             | Builtin::Stir
+            | Builtin::Chosen
             | Builtin::TrailingZeros
             | Builtin::LeadingZeros
             | Builtin::CountOnes => U32,

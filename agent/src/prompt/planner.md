@@ -18,11 +18,11 @@ Answer with the JSON of the schema. Be brief: one to three sentences per text.
 - `requirements`: what the player will observe, five at most, eight words at most each, in the language of the request. Every wish of the request appears in one. The conversation says what "that" or "it" means.
 - `questions`: only for a contradiction, at most two, each with a default. Prefer a good default to a question.
 - `tasks`: a change is one task, two or three when it is big. A whole game is exactly five tasks, always these, in this order. Each one is written in a conversation of its own.
-  1. The world: the place through the camera of the game, with the signature objects and the free spaces where one will act. Say what is close, in the middle and far, and which families of things fill it.
-  2. The mood: the hour, the light, the air, the colors, the sounds.
-  3. The play: every rule, from the start to an end, and the first two moments.
-  4. The interface.
-  5. The other moments, one by one, each with its own shapes and behavior.
+  1. The play: the space and the camera, every rule, from the start to an end, and the first two moments, with simple shapes.
+  2. The other moments, one by one, each with its own behavior. The game is then played and repaired.
+  3. The world: the place through the camera of the game, and the signature objects in the place of the simple shapes. Say what is close, in the middle and far, and which families of things fill it.
+  4. The mood: the hour, the light, the air, the colors, the sounds.
+  5. The interface, with the icons to paint.
   - `title`: two to five words for the user, in the language of the request, that name what the game gains. No number, no code.
   - `goal`: what to build, 90 words at most, with shapes, behavior and numbers. The worker has the design and knows what its step is: never repeat them. Do not write positions of a layout that a rule can give.
   - `modules` that change, `new_modules` to create, lower case names, six at most together. One feature is one module.

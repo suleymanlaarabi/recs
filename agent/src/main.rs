@@ -16,6 +16,7 @@ const USAGE: &str = "Usage: forge [GAME]                        open the app
        forge replay GAME [N]               the same request again with its recorded answers, without the model
        forge bench [CASE...] [--runs N] [--against results.json]
                                            measure the cases of agent/bench with the real model
+       forge draw \"a sheet\" FILE.png     one picture with the plan of ChatGPT
        forge account [NAME]                the accounts of this computer, or use another one
        forge login | logout                the ChatGPT account of Forge. Codex keeps its own";
 
@@ -44,6 +45,7 @@ fn main() -> ExitCode {
         ["trace", game, number] => show_trace(Path::new(game), number),
         ["replay", game] => replay(Path::new(game), "1"),
         ["replay", game, number] => replay(Path::new(game), number),
+        ["draw", sentence, file] => draw(sentence, Path::new(file)),
         ["bench", ref rest @ ..] => bench(rest),
         [] => forge::app::run(None),
         [game] if !game.starts_with('-') => forge::app::run(Some(Path::new(game))),
@@ -101,6 +103,15 @@ fn welcome() -> Result<(), String> {
     let client = Client::connect(auth(), &AtomicBool::new(false), std::sync::Arc::new(|_| {})).map_err(|e| e.to_string())?;
     println!("Signed in. Forge works with {}.", client.name());
     Ok(())
+}
+
+fn draw(sentence: &str, file: &Path) -> Result<(), String> {
+    let stop = AtomicBool::new(false);
+    let hear = std::sync::Arc::new(|live| if let Live::Quota(quotas) = live { println!("{quotas:?}") });
+    let mut client = Client::connect(auth(), &stop, hear).map_err(|e| e.to_string())?;
+    let (png, usage) = client.draw(sentence, &stop).map_err(|e| e.to_string())?;
+    println!("{usage:?}");
+    std::fs::write(file, png).map_err(|e| e.to_string())
 }
 
 fn logout() -> Result<(), String> {
