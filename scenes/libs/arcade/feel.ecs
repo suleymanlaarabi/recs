@@ -66,7 +66,7 @@ animation PopAnimation { keyframes Transform3d.scale { 0ms: {1, 1, 1}, 70ms: {1.
 fn pop(id: entity) { play(id, PopAnimation); }
 
 // "+10" that rises from a place.
-struct Rising(left: f32 = 0.9)
+private struct Rising(left: f32 = 0.9)
 prefab FloatingText(at: Vec3, text: string, color: Color) : Spatial {
     Rising Billboard Text3d: {value: text, size: 0.7, depth: 0.05, color: color} NoShadowCast
     position: at + Vec3 {0, 1.2, 0}

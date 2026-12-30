@@ -55,6 +55,11 @@ system Setup in Startup { ... }                   // also `in Shutdown`
 ```
 
 - `time.delta`: frame duration; `time.step`: cadence period (periodic only); `time.elapsed`: simulation clock; `time.since(Target)`: time since periodic system or periodic phase `Target` last stepped (e.g. `time.since(Physics)` for 240 fps interpolation). Catch-up runs up to 8 steps/frame.
+- Computed durations: `1s * x`, `4s / rate` with any number.
+- `time.scale = 0;` pauses everything that follows the time (cadences, `time.dt`, delays, libraries), `0.5` slows it down. Input, interface and `when changed` still run.
+- `scope Round;`, `mut score: u32 = 0 in Round;`, the tag `Round` on spawned entities, then `restart Round;` resets the values and despawns the trees.
+- `for need: (Needs, as kind) from recipe { ... }`: only the pairs of one source. `any` and `count` take it too.
+- `recs guide <file> [library]` prints what the imported libraries offer. Read it, not their code.
 - Input edges (`key_pressed`) repeat on every catch-up step: latch one-shot input in `Update` and consume it in the fixed step.
 - `when` accepts any bool expr: `Game.Playing && !paused`, `Foes.count > 0u32`, `changed score`, `changed (a, b)`, `changed v.field`. Reactions cannot write their own sources.
 - States: `transition Game.Over;` publishes at wave end. Hooks: `on enter Game.Playing as Build after Other { ... }` / `on exit ...`. Initial-state entry hooks run at startup. Hooks must clean up explicitly; conflicting transitions in one wave halt the program.

@@ -91,15 +91,50 @@ fn surfaces_and_errors_are_data() {
     let shown = report.to_string();
     assert!(shown.contains("\"line\":2") && shown.contains("`m`"), "{shown}");
 
-    // A name of a library: the error is in the game, which can change it.
+    // The game goes before a library, which keeps its own. Generic declarations,
+    // a scope, the time scale and the pairs of one source.
     fs::create_dir(folder.0.join("libs")).unwrap();
-    fs::write(folder.0.join("libs/place.ecs"), "struct Room(size: f32 = 1)\n").unwrap();
+    fs::write(
+        folder.0.join("libs/place.ecs"),
+        "struct Room(size: f32 = 1, left: f32 = size)\nstruct Sum<K>(now: f32 = 0)\nsystem Fill<K> for (s: Sum<K>) { s.now += 1; }\nfn twice(r: &Room) -> f32 { return r.left * 2; }\n",
+    )
+    .unwrap();
     fs::write(folder.0.join("recs.toml"), "[game]\nid = \"t.t\"\n[dependencies]\nplace = \"libs/place.ecs\"\n").unwrap();
-    fs::write(folder.0.join("bad.ecs"), "use place;\ntag Room()\n").unwrap();
-    let output = recs(&folder, &["check", "bad.ecs", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));
-    let shown = report.to_string();
-    assert!(shown.contains("`Room` is already a name of the library `place`") && shown.contains("tag Room()"), "{shown}");
+    fs::write(
+        folder.0.join("names.ecs"),
+        "use place;
+tag Room()
+tag Heat()
+scope Run;
+relation Needs(count: u32 = 1)
+mut ticks: u32 = 0;
+mut score: u32 = 5 in Run;
+mut beats: u32 = 0;
+hall { Room place.Room: {4} Sum<Heat> }
+nail {}
+wood {}
+desk { (Needs, nail): {3} (Needs, wood): {2} }
+lamp { (Needs, wood): {9} }
+system Beat every 100ms { beats += 1; }
+system Play after Beat {
+    ticks += 1;
+    if ticks == 1 { spawn { Run }; score = 9; }
+    if ticks == 10 { time.scale = 0; }
+    if ticks == 20 { restart Run; time.scale = 1; }
+}
+system End in Shutdown {
+    mut need: u32 = 0;
+    for n: (Needs, as kind) from desk { need += n.count; }
+    mut size: f32 = 0;
+    for r: place.Room { size += twice(&r); }
+    println(\"{score} {count for Run} {beats} {need} {size} {hall[Sum<Heat>].now ?? 0} {desk[(Needs, nail)].count ?? 0u32} {lamp.has((Needs, nail))}\");
+}
+",
+    )
+    .unwrap();
+    let output = recs(&folder, &["run", "names.ecs", "--ticks", "30", "--tick-period", "50ms"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("5 0 10 5 8 30 3 false"), "{}", text(&output));
 }
 
 #[test]

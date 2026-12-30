@@ -758,7 +758,7 @@ fn tidy(draft: &Draft) -> Result<(), String> {
         let old = draft.base().get(&format!("{}.ecs", module.name)).is_some_and(|bytes| {
             crate::items::scan(&String::from_utf8_lossy(bytes)).unwrap_or_default().iter().any(|old| old.name == item.name)
         });
-        let can = matches!(item.kind, Kind::Struct | Kind::Tag | Kind::Relation | Kind::Event | Kind::Const | Kind::Global | Kind::Function | Kind::Query | Kind::Derive | Kind::Enum);
+        let can = matches!(item.kind, Kind::Struct | Kind::Tag | Kind::Scope | Kind::Relation | Kind::Event | Kind::Const | Kind::Global | Kind::Function | Kind::Query | Kind::Derive | Kind::Enum);
         let own = world.users(id).iter().all(|&user| world.decls[user].module == decl.module);
         if can && own && !old && !item.private && !item.name.contains(['#', ' ']) && !named(&item.name) {
             places.entry(decl.module).or_default().push(item.head.start);

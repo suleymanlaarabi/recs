@@ -29,6 +29,9 @@ impl Gen<'_> {
         let plan = &module.host;
         self.runtime("recs_now", U64, &[]);
         self.runtime("recs_clock_add", U64, &[U64, U64]);
+        if module.time_scale.is_some() {
+            self.runtime("recs_scale_frame", U64, &[U64, F32]);
+        }
         if plan.time_delta {
             self.global("recs_delta", U64, None);
         }

@@ -19,9 +19,9 @@ prefab Weather(const kind: Climate) : Spatial {
     if kind == Climate.Petals { ParticleVolume { scale: {36, 12, 36} position: {0, 4, 0} count: 500 velocity: {0.9, -0.6, 0.2} turbulence: 0.9 size: 0.1 color: #ffc2d8 } }
 }
 
-const fn ragged(i: u32, seed: u32) -> f32 { return rand01(hash(i * 31 + seed * 977 + 5)); }
+private const fn ragged(i: u32, seed: u32) -> f32 { return rand01(hash(i * 31 + seed * 977 + 5)); }
 // The same between neighbors, around a shore of 40 points.
-const fn shore(i: u32, seed: u32) -> f32 { return (ragged(i, seed) + ragged((i + 1) % 40, seed) + ragged((i + 2) % 40, seed)) / 3; }
+private const fn shore(i: u32, seed: u32) -> f32 { return (ragged(i, seed) + ragged((i + 1) % 40, seed) + ragged((i + 2) % 40, seed)) / 3; }
 
 // Land with an irregular shore. The top is flat at y = 0 and the sides go down
 // to -`depth`: an island, a plateau, a clearing, a floating rock. `rough` at 0 is an oval.

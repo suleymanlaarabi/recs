@@ -231,7 +231,7 @@ impl<T: TokenStream> Parser<'_, T> {
     }
     pub(in crate::syntax::parser) fn field_type(&self, owner: Name, field: Name) -> Option<TypeRef> {
         self.ast.declarations.iter().find_map(|node| match node.kind {
-            Decl::Struct { name, fields } if name.symbol == owner.symbol => {
+            Decl::Struct { name, fields } | Decl::Relation { name, fields, .. } if name.symbol == owner.symbol => {
                 (self.ast.fields(fields).iter())
                     .find(|f| f.name.symbol == field.symbol)
                     .map(|f| f.ty)

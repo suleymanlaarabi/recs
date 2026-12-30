@@ -1180,7 +1180,7 @@ impl Checker<'_, '_> {
                 filter,
                 body,
                 ..
-            } if self.sought(self.ast.terms(terms)) => {
+            } if self.chosen(self.ast.terms(terms)) => {
                 self.rows(span, self.ast.terms(terms), filter, after, |checker, start, next, end, scopes| {
                     checker.loops.push(Loop {
                         next,

@@ -488,6 +488,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         calls: Vec::new(),
         has_constant_functions: false,
         runtime_defaults: Vec::new(),
+        mirrors: Default::default(),
         iterations: Vec::new(),
         entry_values: HashMap::default(),
         active: Vec::new(),
@@ -925,6 +926,8 @@ checker! {
     calls: Vec<(DeclId, DeclId, Span)>,
     has_constant_functions: bool,
     runtime_defaults: Vec<FieldId>,
+    /// The fields whose default is another field of their record.
+    mirrors: HashMap<u32, u32>,
     /// Literals bound to a scene loop, with their slot and sign.
     iterations: Vec<(ValueId, u16, bool)>,
     /// The value of each initial entry by component and expression. Scene
@@ -969,27 +972,6 @@ impl Checker<'_, '_> {
         self.diagnostics.push(
             Diagnostic::new("E301", span, "duplicate name or entry")
                 .note(previous, "first declared here"),
-        );
-    }
-
-    /// Two declarations of one name. A library keeps its own: only the name of
-    /// the game is wrong, whichever comes first.
-    #[cold]
-    fn same_name(&mut self, span: Span, previous: Span) {
-        let source = self.source;
-        let path = |span: Span| source.path_at(span.start as usize);
-        let game = source.path_at(0).parent();
-        let own = |span: Span| path(span).parent() == game;
-        let (wrong, taken) = match (own(span), own(previous)) {
-            (true, false) => (span, previous),
-            (false, true) => (previous, span),
-            _ => return self.duplicate(span, previous),
-        };
-        let name = source.text().get(wrong.range()).unwrap_or("this name");
-        let library = path(taken).file_stem().unwrap_or_default().to_string_lossy();
-        self.diagnostics.push(
-            Diagnostic::new("E301", wrong, format!("`{name}` is already a name of the library `{library}`: choose another one"))
-                .note(taken, "the library declares it here"),
         );
     }
 
@@ -1563,12 +1545,13 @@ impl Checker<'_, '_> {
                     self.error("E301", taken, format!("`{builtin}` is a name of the engine: choose another one"));
                     self.symbols[name.symbol.index()] = Some(id);
                 } else if let Some(first) = self.find(name) {
-                    self.same_name(name.span, decl_name(ast.declaration(first).kind).unwrap().span);
+                    self.duplicate(name.span, decl_name(ast.declaration(first).kind).unwrap().span);
                 } else {
                     self.symbols[name.symbol.index()] = Some(id);
                 }
             }
         }
+        self.hir.time_scale = ast.time_scale.and_then(|symbol| self.symbols[symbol.index()]);
         for &(alias, ty) in &ast.place_aliases {
             self.symbols[alias.index()] = self.symbols[ty.index()];
         }
@@ -1625,7 +1608,7 @@ impl Checker<'_, '_> {
                 Decl::Struct { fields, .. }
                 | Decl::Relation { fields, .. }
                 | Decl::Event { fields, .. } => {
-                    for field in ast.fields(fields) {
+                    for (at, field) in ast.fields(fields).iter().enumerate() {
                         // A buffer belongs to its component and starts empty.
                         let ty = if field.ty.buffer && matches!(node.kind, Decl::Struct { .. }) {
                             let element = self.value_type_ref(field.ty, false);
@@ -1638,7 +1621,22 @@ impl Checker<'_, '_> {
                             self.hir.fields[fid.index()].has_default = true;
                             self.buffer_fields.push(fid);
                         }
-                        if let Some(expr) = field.default {
+                        if let Some(mut expr) = field.default {
+                            // `most: f32 = value` takes what the record gives to `value`.
+                            while let Expr::Name(name) = ast.expression(expr).kind
+                                && let Some(from) = ast.fields(fields)[..at].iter().position(|other| other.name.symbol == name.symbol)
+                            {
+                                let first = fid.index() - at;
+                                self.mirrors.entry(fid.index() as u32).or_insert((first + from) as u32);
+                                let Some(default) = ast.fields(fields)[from].default else {
+                                    self.diagnostics.push(
+                                        Diagnostic::new("E304", name.span, "this field has no default to fall back on")
+                                            .help("give it one: value: f32 = 3, most: f32 = value"),
+                                    );
+                                    break;
+                                };
+                                expr = default;
+                            }
                             self.pending_defaults.push((fid, expr));
                             self.hir.fields[fid.index()].has_default = true;
                         }

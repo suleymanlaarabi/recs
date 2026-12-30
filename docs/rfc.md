@@ -13,6 +13,9 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Syntax**: Simple statements end with `;`; control blocks do not. Trailing commas allowed in lists; world entries are adjacent without commas. Bare `{` starts block header body -> parenthesize record literals in headers: `if v == (Position {0, 0}) { ... }`. Globals are file-wide and unique per scope; inner blocks may shadow outer locals.
 - **Private declarations**: `private` at the start of a line, before `fn`, `struct`, `tag`, `mut`, `const`, `query`, `system` or another named declaration, keeps the name in its file. Another file gets `E302` for it, with a note, and can declare the same name for itself. Fields and named arguments keep their public names. In that file, a parameter or a query binding cannot take the name of a private declaration (`E202`).
 
+- **Names of libraries**: a library is a file imported with `use kit;` and the files it imports. A declaration of the game goes before that of a library with the same name, and the library keeps its own. `kit.Health` always names the one of the library. A name that two libraries declare needs this form (`E301`). Two declarations of one name inside the game, or inside a library, stay an error.
+- **Declarations for a name**: `struct Stat<K>(base: f32 = 0)` is written again for each name that the program gives, as in `Stat<Speed>`. `struct`, `tag`, `relation`, `event`, `prefab`, `fn`, `system`, `on` and `mut` take one parameter in capital letters. All those of one file share it: its systems exist for each `K` in use, and nothing exists for a file whose names are not used. The result is the code written by hand for that name.
+
 ## 2. Types, Operators & Built-ins
 
 | Type | Semantics & Constraints |
@@ -22,7 +25,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `f32`, `f64` | IEEE 754 round-to-nearest-even; NaN/Inf preserved. Repeated `+=`, `-=` or `*=` into a scalar float local can be regrouped at `-O3`, so its rounding can differ between optimization levels and compiler versions; no other implicit reassociation. Untyped decimal -> `f64`. |
 | `f32x4`, `f32x8` | 16B / 32B aligned SIMD `f32`. Construct via splat `f32x8(0)` or 4/8 lanes. Supports unary `-`, lane-wise `+ - * /` (and compound), `== !=`, checked `v[i]`, and lane-wise `min/max/clamp/abs/sqrt/floor/fract/fma/select`. |
 | `string` | Owned UTF-8; compared by content. |
-| `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. |
+| `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. `1s * x` and `4s / x` take any number `x`: the result is a duration (negative or too large stops the program). |
 | `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; a slot retires permanently after 1,048,575 generations. A world holds at most 268,435,455 entity slots, as many rows per archetype, and 65,533 archetypes; beyond that it traps with `N107`. |
 | `enum E { A, B }` | 1–256 variants, 1 byte. `E.A`, `== !=`, `as` int (0-based, runtime range check). Valid zero-check index for `[T; E]`. |
 | `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). `a[i]` bounds-checked unless statically proven; `a[name]` is array index unless base is `entity`. |
@@ -73,7 +76,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
   - `&&` chains conditions and `let`s from left to right, in `if` and `else if`: `if let q = g.till[Till] && q.ready && let s = q.server[Staff] { ... }`. Each sees the names of the earlier ones. The `else` runs when one fails. `||` next to a `let` is `E201`.
   - `let x = e[Comp] else { ... }` and `let a, &mut b = e[A, B] else { ... }` keep the names for the rest of the block. The `else` block must end with `return`, `break` or `continue` (`E310`).
   - `e.has(Comp)` tests presence and reads no field. Tags count.
-  - `e[Comp].field ?? value` reads a field, or gives `value` for a dead entity or an absent component. `e[Comp] ?? value` copies the whole component. Both sides are always evaluated.
+  - `e[Comp].field ?? value` reads a field, or gives `value` for a dead entity or an absent component. `e[Comp] ?? value` copies the whole component. Both sides are always evaluated. A pair reads the same way: `e[(Holds, coal)].count ?? 0u32`, `e.has((Holds, coal))`.
 - **Functions**:
   - Params: `T` (value copy), `&T` (read borrow), `&mut T` (exclusive write borrow). Borrows cannot be returned or stored past the call.
   - Return types & effects inferred through borrows (recursive fns must annotate `-> Type`; omitted return = `unit`; all paths must match).
@@ -197,6 +200,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 
 - **Terms**: `!Comp` excludes, `?Comp` optional. Access (`&`/`&mut`) specified in `for`/`if let` or inferred from use. Leading ordinal `for i, ... in NamedQuery` binds 0-based `u32` visit index (counts `continue`).
 - **Relation terms**: `(Rel, = static_ent)` filters, `(Rel, = expr)` in a loop or a search walks only the pairs of an entity computed once before it (dead entity = no row; the other terms are point lookups, so they cannot be optional, `changed` or another pair to walk: `E314`; a declared query has no caller to give the value, use `where`), `(Rel, as target)` binds target, `(Rel, _)` matches any, `d: (Rel, as target)` binds data + target (loop order: source, data, target; target cannot collide with source name). Exclusions use `=` or `_`. Multiple pair terms yield their cartesian product per source; absent optional pair yields absent data & target.
+- **Pairs of one source**: `for need: (Needs, as kind), p: Price of Needs from recipe { ... }` walks only the pairs of the entity after `from`, computed once before the loop (dead entity = no row). It takes one relation, with `as` or `_`, and lookups through it (`E314`). `any for ... from e` and `count for ... from e` too. The cost is that of the pairs of `e`.
 - **Filter**: `for ... where cond { ... }` skips the rows, elements or indices for which the pure `bool` expression `cond` is false, before the body and without a mutable borrow or a change mark. It sees the loop names. It filters what the loop visits and never picks an index: write `(Rel, = expr)` to visit only the pairs of an entity. A leading ordinal counts the rows before the filter.
 - **Searches**: `first`, `any` and `count`, followed by a named query or by `for` and inline terms, then an optional `where`.
   - `if let id, &mut q = first Tills where q.open by distance(at, here) { ... } [else { ... }]`: `by` picks the smallest key (`by -x` the largest). Equal keys, and searches without `by`, take the lowest entity handle. A NaN key never wins. The names are those the query gives to its terms, in any number and order; an optional term cannot be taken. Also `let ... = first ... else { ... }`.
@@ -236,6 +240,9 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - **Waves** (no recursion): each wave groups requests from body/batch (or prior wave's hooks). Identical requests merge; active-state request ignored; conflicting destinations for same machine in same wave -> runtime error before exits (even if hooks are ordered).
   - Per wave: `all exits (read old states) -> switch machines -> all entries (read new states)`. Each hook publishes its own structural commands after its body; its `transition` waits for next wave. Unordered hooks in same stage have unspecified order. Derivations stay current in hooks without waking reactions mid-wave.
   - Wave cap per publication: **1,024** default (`--max-transition-waves N`, `N > 0`; counter resets per publication; overflow stops with chain diagnostic).
+- **Scopes (`scope Run;`)**: what starts again together. `Run` is also a tag.
+  - `mut score: u32 = 0 in Run;` belongs to the scope. `restart Run;` gives each of these variables its first value, and removes the entities with `Run` and what is under them by `ChildOf`. Values are immediate, removals wait for publication like `despawn`.
+  - An entity of the scene cannot have the tag, since nothing would bring it back (`E303`): spawn it in an `on enter`.
 - **Machines (`machine Trip { Home, Waiting(till: entity, ticket: i32) }`)**: a component in one of several variants, each with its own fields (plain data: no string, no buffer). The first variant is the default.
   - Values: `Trip.Home`, `Trip.Waiting {till, 3}`; the entry of a scene can shorten the machine: `Trip: Home`.
   - Reading: the fields of a variant exist only where the variant is known. `match trip { Waiting(w) => ..., Waiting(&mut w) => ..., Home => ..., _ => ... }` (every variant or `_`; `Waiting =>` ignores the fields), `if let w = id[Trip.Waiting]`, `let w = id[Trip.Waiting] else { ... }`, `id[Trip.Waiting].ticket ?? 0`, `for id: entity, &mut w: Trip.Waiting` and the same term in a search or a group. A named query takes the whole machine (`E207`). Tests: `trip == Trip.Home`, `id.has(Trip.Home)`, `bind Trip != Trip.Home`. A plain `id[Trip.Waiting]` is `E306`.
@@ -246,7 +253,8 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Components with an end**: `id.add(Slowed, {0.5}) for 2200ms [when cond];` removes the component when the time has passed. The time is any `duration`, so each entity can have its own: `for gun.reload`. Adding again replaces the value and the end; `add` without `for` keeps it, `remove` forgets the end. `id.left(Slowed)` is the time that remains, `0ns` without an end (`E303` if nothing adds the component for a time).
 - **Time**:
   - `time.delta`: monotonic duration since previous frame start (frame 1 from end of `Startup`; `0ns` pre-frame-1; `Shutdown` sees last frame delta or `0ns`). Sampled once at frame start and published before first work (invalidates dependent derives).
-  - `time.elapsed`: simulation timeline (starts at `0`, advances by `time.delta`/frame even when paused); inside periodic phase/system = current deadline, else frame-start sim time.
+  - `time.elapsed`: simulation timeline (starts at `0`, advances by `time.delta`/frame); inside periodic phase/system = current deadline, else frame-start sim time.
+  - `time.scale`: speed of the simulation, an `f32` that starts at 1. `time.scale = 0;` pauses, `0.5` slows down, from the next frame. It applies to `time.delta`, `time.elapsed`, cadences, delays, components with an end and libraries. Systems without a cadence, input, interface and `when changed` still run. `time.spent` ignores it.
   - `time.spent`: wall time since the current frame started, sampled at each read. Use it to spread long work over frames. Always `0ns` under a virtual clock (`--ticks`), so budgeted work runs whole there.
   - `time.step`: constant cadence period inside periodic system/phase.
   - `time.dt`: `f32` seconds that this run covers: `time.step` with a cadence, else `time.delta`. A function takes it as a parameter (`E305`).

@@ -233,6 +233,8 @@ pub enum Selector {
         relation: Name,
         path: List<Name>,
     },
+    /// `from entity` after the terms: only the pairs of this source.
+    From(ExprId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -902,6 +904,8 @@ pub struct Ast<'source> {
     pub machines: Vec<Machine>,
     /// Where diagnostics about the functions of machines and timers point.
     pub template_anchor: Option<Span>,
+    /// The variable behind `time.scale`, when the program names it.
+    pub(crate) time_scale: Option<Symbol>,
     /// The names that only their file can use.
     pub privates: std::collections::HashSet<Symbol>,
     /// The types `place T`, and the names their values use for them.

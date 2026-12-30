@@ -432,6 +432,8 @@ pub struct Query {
     /// An entity computed before the loop. The query then has one pair term,
     /// open, and only yields its rows with this target.
     pub seek: Option<LocalId>,
+    /// `seek` is the source of the pairs instead of their target.
+    pub outgoing: bool,
 }
 
 /// One instruction or terminator per node. Assignment prepares its place
@@ -662,6 +664,8 @@ impl SceneFloat {
 pub struct Hir {
     /// Reports that do not prevent the program from running.
     pub warnings: Vec<crate::source::Diagnostic>,
+    /// The variable that the host multiplies the length of a frame by.
+    pub(crate) time_scale: Option<DeclId>,
     pub(crate) persist: crate::semantic::persist::Plan,
     pub(crate) audio_clips: Vec<crate::semantic::audio::Clip>,
     /// Validated file contents, by constant value.

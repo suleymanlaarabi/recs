@@ -2,6 +2,6 @@
 use arcade;
 
 prefab Hud : HudLayer {
-    HudTop { Stat(icon: IconName.Coins) { value: bind "{score}" } }
+    HudTop { HudStat(icon: IconName.Coins) { value: bind "{score}" } }
 }
 prefab EndScreen : Screen { title: "Well done!" detail: "Space" shown: bind Game.Over }

@@ -446,7 +446,8 @@ impl Machine<'_> {
             let Binding::Owned(Value::Entity(wanted)) = self.frame().locals[&seek] else {
                 unreachable!("verified seek local")
             };
-            matching.retain(|row| row.targets.iter().all(|&(_, target)| target == Some(wanted)));
+            let outgoing = self.hir.queries[query.index()].outgoing;
+            matching.retain(|row| if outgoing { row.source == wanted } else { row.targets.iter().all(|&(_, target)| target == Some(wanted)) });
         }
         matching.sort_unstable();
         matching

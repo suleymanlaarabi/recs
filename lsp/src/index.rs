@@ -354,6 +354,15 @@ impl<'a, 's> Walk<'a, 's> {
             text = element.trim();
             name.span.start = name.span.end - text.len() as u32;
         }
+        // `kit.Stat<Speed>` is one name too.
+        if let Some((plain, _)) = text.split_once('<') {
+            name.span.end = name.span.start + plain.len() as u32;
+            text = plain;
+        }
+        if let Some((_, plain)) = text.rsplit_once('.') {
+            name.span.start = name.span.end - plain.len() as u32;
+            text = plain;
+        }
         let target = match self.ix.lookup(text) {
             Some(def) => Target::Def(def),
             None => match want {
@@ -1365,6 +1374,10 @@ impl<'a, 's> Walk<'a, 's> {
                     }
                     self.ix.type_name(self.name_text(relation))
                 }
+                Selector::From(value) => {
+                    self.expr(value, Ctx::value(Type::Entity));
+                    continue;
+                }
                 Selector::Lookup {
                     component,
                     relation,
@@ -1404,7 +1417,7 @@ impl<'a, 's> Walk<'a, 's> {
             };
             let mut bindings = Vec::new();
             for term in self.ast.terms(terms) {
-                if term.filter == Filter::Excluded {
+                if term.filter == Filter::Excluded || matches!(term.selector, Selector::From(_)) {
                     continue;
                 }
                 let selector_ty = match term.selector {
@@ -1413,6 +1426,7 @@ impl<'a, 's> Walk<'a, 's> {
                         component: name, ..
                     } => self.ix.type_name(self.name_text(name)),
                     Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
+                    Selector::From(_) => unreachable!("left out above"),
                 };
                 if let Some(binding) = term.binding {
                     bindings.push((self.name_text(binding).to_owned(), selector_ty));
@@ -2309,6 +2323,7 @@ impl<'a, 's> Walk<'a, 's> {
         for term in self.ast.terms(terms) {
             let ty = match term.selector {
                 Selector::Name(name) if self.name_text(name) == "entity" => Type::Entity,
+                Selector::From(_) => continue,
                 Selector::Name(name)
                 | Selector::Lookup {
                     component: name, ..
@@ -2372,7 +2387,7 @@ impl<'a, 's> Walk<'a, 's> {
         };
         let mut types = Vec::new();
         for term in self.ast.terms(terms) {
-            if term.filter == Filter::Excluded {
+            if term.filter == Filter::Excluded || matches!(term.selector, Selector::From(_)) {
                 continue;
             }
             let selector_ty = match term.selector {
@@ -2381,6 +2396,7 @@ impl<'a, 's> Walk<'a, 's> {
                     component: name, ..
                 } => self.ix.type_name(self.name_text(name)),
                 Selector::Pair { relation, .. } => self.ix.type_name(self.name_text(relation)),
+                Selector::From(_) => unreachable!("left out above"),
             };
             if term.binding.is_some() {
                 types.push(selector_ty);

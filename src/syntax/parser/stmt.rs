@@ -194,6 +194,9 @@ impl<T: TokenStream> Parser<'_, T> {
         {
             return self.tween();
         }
+        if self.word("restart") && self.next.kind == Kind::Name {
+            return self.restart();
+        }
         Ok(match self.current.kind {
             Kind::Break => {
                 self.bump();
@@ -597,6 +600,25 @@ impl<T: TokenStream> Parser<'_, T> {
         self.header_expr(false).map(Some)
     }
 
+    /// `from recipe`, when present, becomes the last term.
+    pub(super) fn from_clause(&mut self, terms: List<QueryTerm>) -> Parsed<List<QueryTerm>> {
+        if !self.word("from") {
+            return Ok(terms);
+        }
+        let start = self.bump().start;
+        let source = self.header_expr(false)?;
+        let term = QueryTerm {
+            span: self.span_from(start),
+            binding: None,
+            borrow: None,
+            filter: Filter::Required,
+            selector: Selector::From(source),
+        };
+        let mut terms = self.ast.terms(terms).to_vec();
+        terms.push(term);
+        Ok(self.ast.terms.store(terms))
+    }
+
     fn for_stmt(&mut self) -> Parsed<Stmt> {
         let mark = self.tags();
         let terms = self.separated(
@@ -605,6 +627,7 @@ impl<T: TokenStream> Parser<'_, T> {
             |ast| &mut ast.terms,
             |p| p.query_term(true),
         )?;
+        let terms = self.from_clause(terms)?;
         let mut source = None;
         let query = if self.eat(Kind::In) {
             let from = self.header_expr(false)?;

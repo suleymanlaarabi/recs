@@ -165,6 +165,7 @@ pub(super) fn verify(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Resul
                 && scan.projections == world::projection_terms(hir, query)
                 && scan.pair_driver == world::pair_driver(hir, query, &scan.pairs)
                 && scan.seek == hir.queries[query.index()].seek
+                && scan.outgoing == hir.queries[query.index()].outgoing
                 && (scan.seek.is_none() || scan.pair_driver)
                 && scan.tables.as_ref()
                     == matches[query.index()]

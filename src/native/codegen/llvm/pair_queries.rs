@@ -72,6 +72,27 @@ impl Gen<'_> {
         if term.filter == Filter::Changed {
             self.label(&format!("q{id}_pair_next"));
             self.changed_pair_driver(id, &pair, term, &end_label);
+        } else if scan.outgoing {
+            let exclusive = module.relations[&relation].exclusive;
+            let source = format!("l{}", scan.seek.expect("the source").index());
+            let next = if exclusive {
+                self.u32(0)
+            } else {
+                let p = self.load(place);
+                let next = self.pair_link_next(graph, p, self.u32(0));
+                let wanted = self.get(&source);
+                self.call("recs_pair_next", &[graph, self.u32(0), wanted, next])
+            };
+            self.store(place, next);
+            self.goto(&format!("q{id}_body"));
+            self.label(&format!("q{id}_setup"));
+            let wanted = self.get(&source);
+            let first = self.first_pair(relation, wanted);
+            self.store(place, first);
+            self.label(&format!("q{id}_body"));
+            let p = self.load(place);
+            let none = self.eq(p, self.u32(0));
+            self.goto_if(none, &end_label);
         } else if term.target.is_some() || scan.seek.is_some() {
             let target = |g: &mut Self| match term.target {
                 Some(target) => g.u64(module.world.location(target).handle()),

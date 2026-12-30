@@ -1,0 +1,71 @@
+// What acts on an entity for a while: poison, haste, a blessing, wet clothes
+use engine;
+use "./life.ecs";
+use "./stats.ecs";
+
+// An effect is an entity: `spawn Poison { (Affects, target) };`. It combines the
+// components below with `Changes<K>` and those of the game, and leaves with its
+// target.
+// Counts and loops use the tag `Acting`.
+prefab Effect { Acting }
+tag Acting()
+struct Lasts(time: duration = 5s, left: duration = time)
+// `Pulse` after each `gap`.
+struct Every(gap: duration = 1s, wait: duration = gap)
+event Pulse(effect: entity, target: entity)
+// What a pulse does to `Health`.
+struct Harms(amount: f32 = 1)
+struct Heals(amount: f32 = 1)
+// At most `most` effects of the kind `K` on one target: beyond, those that end
+// first leave. `K` is a tag of the game.
+struct Stacks<K>(most: u32 = 1)
+
+system KitPulse for (id: entity, &mut e: Every) {
+    if e.gap == 0ns { return; }
+    mut spent = time.delta;
+    if let l = id[Lasts] { spent = min(spent, l.left); }
+    while spent >= e.wait {
+        spent -= e.wait;
+        e.wait = e.gap;
+        for (Affects, as target) from id { emit Pulse(id, target); }
+    }
+    e.wait -= spent;
+}
+system KitLasts for (id: entity, &mut l: Lasts) after KitPulse {
+    // One tick at 0, so that the last pulse can still read the effect.
+    if l.left == 0ns { despawn id; } else { l.left -= min(time.delta, l.left); }
+}
+system KitOrphans for (id: entity, Acting, !(Affects, _)) { despawn id; }
+on Pulse(p) as KitPulsed {
+    if let h = p.effect[Harms] { emit Harm(p.target, h.amount); }
+    if let h = p.effect[Heals] { emit Heal(p.target, h.amount); }
+}
+
+private tag Stacked<K>()
+private mut kit_crowded<K>: Buffer<entity> = [];
+system KitStacks<K> {
+    for id: entity, s: Stacks<K>, !Stacked<K> {
+        id.add(Stacked<K>);
+        for (Affects, as target) from id {
+            if (count for Stacks<K>, (Affects, = target)) <= s.most { continue; }
+            mut known = false;
+            for other in kit_crowded<K> { if other == target { known = true; } }
+            if !known { kit_crowded<K>.push(target); }
+        }
+    }
+    for target in kit_crowded<K> {
+        for id: entity, s: Stacks<K>, (Affects, = target) {
+            let left = kit_left(id);
+            mut better: u32 = 0;
+            mut passed = false;
+            for other: entity, Stacks<K>, (Affects, = target) {
+                if other == id { passed = true; continue; }
+                let its = kit_left(other);
+                if its > left || its == left && passed { better += 1; }
+            }
+            if better >= s.most { despawn id; }
+        }
+    }
+    if kit_crowded<K>.count > 0 { kit_crowded<K>.clear(); }
+}
+private fn kit_left(effect: entity) -> duration { return effect[Lasts].left ?? 1000000s; }

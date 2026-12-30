@@ -53,6 +53,7 @@ impl Program {
             start,
             first_line: 1 + self.text.bytes().filter(|&b| b == b'\n').count(),
             imports_end: start + imports.map_or(0, |import| import.span.end as usize),
+            library: None,
         });
         self.paths.push(name.into());
         self.append(part);
@@ -83,6 +84,30 @@ impl Program {
             .iter()
             .zip(&self.files)
             .map(|(path, file)| (path.as_path(), file.start))
+    }
+
+    /// What the libraries of the program offer, or its own files when it has
+    /// none. `only` keeps the libraries and files with these names.
+    pub fn guide(&self, only: &[String]) -> Result<String, String> {
+        let libraries = self.files.iter().any(|file| file.library.is_some());
+        let mut out = String::new();
+        for (index, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
+            if libraries && file.library.is_none() {
+                continue;
+            }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let library = file.library.as_deref().unwrap_or(&stem);
+            if !only.is_empty() && !only.iter().any(|name| *name == stem || name == library) {
+                continue;
+            }
+            let end = self.files.get(index + 1).map_or(self.text.len(), |next| next.start - 1);
+            let text = crate::syntax::guide(&self.text[file.start..end], false).map_err(|error| error.message)?;
+            if !text.is_empty() {
+                let name = if library == stem { library.to_owned() } else { format!("{library}, {stem}") };
+                out += &format!("# {name}: {text}\n");
+            }
+        }
+        Ok(out)
     }
 
     /// Resolved targets of the first file's import directives in editor mode.
@@ -140,6 +165,8 @@ impl Program {
             .iter()
             .filter_map(|path| path.canonicalize().ok())
             .collect();
+        // A dependency names its files, and those they import by path.
+        let mut owners: HashMap<PathBuf, std::rc::Rc<str>> = HashMap::new();
         let mut text = String::new();
         let mut first_line = 0;
         while files.len() < paths.len() {
@@ -171,7 +198,15 @@ impl Program {
                         if editor && files.is_empty() {
                             direct_imports.push((import.span, key.clone()));
                         }
-                        if seen.insert(key) {
+                        let new = seen.insert(key.clone());
+                        if !import.quoted {
+                            owners.insert(key, import.target(&part).into());
+                        } else if new
+                            && let Some(owner) = path.canonicalize().ok().and_then(|path| owners.get(&path))
+                        {
+                            owners.insert(key, owner.clone());
+                        }
+                        if new {
                             paths.push(target);
                         }
                     }
@@ -186,6 +221,7 @@ impl Program {
                 start,
                 first_line,
                 imports_end,
+                library: None,
             });
             if files.len() < paths.len() {
                 first_line += 1 + part.bytes().filter(|&b| b == b'\n').count();
@@ -196,6 +232,9 @@ impl Program {
                 text.push('\n');
                 text.push_str(&part);
             }
+        }
+        for (file, path) in files.iter_mut().zip(&paths) {
+            file.library = path.canonicalize().ok().and_then(|path| owners.get(&path).cloned());
         }
         Ok(Self {
             text,

@@ -101,11 +101,11 @@
 
 [
   "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "surface" "fn" "inline" "query"
-  "state" "machine" "track" "private" "place" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
+  "state" "machine" "track" "private" "scope" "place" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
 ] @keyword
 
 [
-  "in" "for" "where" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind" "ease" "cycle"
+  "in" "for" "where" "from" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind" "ease" "cycle"
 ] @keyword
 
 [
@@ -113,7 +113,7 @@
 ] @keyword
 
 [
-  "emit" "transition" "despawn" "spawn" "changed"
+  "emit" "transition" "despawn" "restart" "spawn" "changed"
 ] @keyword
 
 ["exclusive" "acyclic"] @attribute

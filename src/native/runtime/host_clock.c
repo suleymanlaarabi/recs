@@ -21,6 +21,15 @@ RECS_API void recs_install_signals(sigset_t *signals)
         recs_host_error("cannot install stop handlers");
 }
 
+// The length of a frame once `time.scale` is applied. Nothing runs backwards.
+RECS_API uint64_t recs_scale_frame(uint64_t delta, float scale)
+{
+    if (!(scale > 0)) return 0;
+    if (scale == 1) return delta;
+    double length = (double)delta * (double)scale;
+    return length < 9.2e18 ? (uint64_t)(length + 0.5) : UINT64_C(9200000000000000000);
+}
+
 RECS_API uint64_t recs_clock_add(uint64_t clock, uint64_t interval)
 {
     uint64_t result;

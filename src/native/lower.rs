@@ -521,6 +521,7 @@ fn lower_bodies<'a, 'p>(
                 .map(|decl| decl.variants.clone())
                 .collect(),
             globals: (0..count).map(|_| None).collect(),
+            time_scale: hir.time_scale,
             functions: (0..count).map(|_| None).collect(),
             projections: Default::default(),
             changes: Default::default(),
@@ -942,6 +943,7 @@ impl Lower<'_, '_> {
                         projections,
                         pair_driver,
                         seek: self.hir.queries[query.index()].seek,
+                        outgoing: self.hir.queries[query.index()].outgoing,
                     });
                     self.scans[next.index()] = Some(scan);
                     Exit::ScanStart {

@@ -144,6 +144,11 @@ impl Checker<'_, '_> {
         (term, value)
     }
 
+    /// Whether an entity known before the loop chooses the pairs it follows.
+    pub(super) fn chosen(&mut self, terms: &[QueryTerm]) -> bool {
+        terms.iter().any(|term| matches!(term.selector, Selector::From(_))) || self.sought(terms)
+    }
+
     pub(super) fn sought(&mut self, terms: &[QueryTerm]) -> bool {
         terms
             .iter()
@@ -173,6 +178,9 @@ impl Checker<'_, '_> {
         after: FlowId,
         body: impl FnOnce(&mut Self, FlowId, FlowId, FlowId, usize),
     ) -> Flow {
+        if let Some(at) = terms.iter().position(|term| matches!(term.selector, Selector::From(_))) {
+            return self.outgoing(span, &terms[..at], terms[at], filter, after, body);
+        }
         if self.sought(terms) {
             return self.seek(span, terms, filter, after, body);
         }
@@ -192,6 +200,56 @@ impl Checker<'_, '_> {
                 body(checker, start, next, after, scopes);
             },
         )
+    }
+
+    /// `for need: (Needs, as kind) from recipe`: follow the pairs of a source
+    /// known before the loop.
+    fn outgoing(
+        &mut self,
+        span: Span,
+        terms: &[QueryTerm],
+        from: QueryTerm,
+        filter: Option<ExprId>,
+        after: FlowId,
+        body: impl FnOnce(&mut Self, FlowId, FlowId, FlowId, usize),
+    ) -> Flow {
+        let Selector::From(source) = from.selector else {
+            unreachable!("the clause of the loop")
+        };
+        let pairs = terms.iter().filter(|term| matches!(term.selector, Selector::Pair { .. })).count();
+        let fits = |term: &QueryTerm| match term.selector {
+            Selector::Pair { target, .. } => {
+                term.filter == Filter::Required && matches!(target, QueryTarget::Binding(_) | QueryTarget::Any)
+            }
+            Selector::Lookup { .. } => true,
+            _ => false,
+        };
+        if pairs != 1 || !terms.iter().all(fits) {
+            self.diagnostics.push(
+                Diagnostic::new("E314", from.span, "from takes one relation and what its targets hold")
+                    .help("write for need: (Needs, as kind), price: Price of Needs from recipe"),
+            );
+            return Flow::Jump(after);
+        }
+        let scopes = self.scope.marks.len();
+        self.scope.enter();
+        let value = self.owned(source, Some(Type::Entity), false);
+        let local = self.hidden_local(from.span, Type::Entity, FIXED);
+        let end = self.leaving(span, after, scopes);
+        let scopes = scopes + 1;
+        self.scope.enter();
+        let (query, names) = self.query_with_names(terms, false);
+        self.hir.queries[query.index()].seek = Some(local);
+        self.hir.queries[query.index()].outgoing = true;
+        let (locals, lookups) = self.bind_query(query, names);
+        let flow = self.each_row(span, (query, locals), end, scopes, |checker, row, next| {
+            let start = checker.skip_absent(span, lookups, row, next, scopes);
+            let start = checker.keep_row(filter.as_slice(), start, next, scopes);
+            body(checker, start, next, end, scopes);
+        });
+        self.scope.leave();
+        let next = self.flow(span, flow);
+        Flow::Bind(local, value, next)
     }
 
     fn each_row(
@@ -371,6 +429,7 @@ impl Checker<'_, '_> {
         }
         let base = self.read_local(span, source);
         let (key, base) = match term.selector {
+            Selector::From(_) => return self.sought_error(span, "write from after a pair with as or _"),
             Selector::Name(name) => (self.world_key(WorldKey::Component(name), true)?, base),
             Selector::Pair {
                 relation,
@@ -1022,6 +1081,10 @@ impl Checker<'_, '_> {
         };
         let source = self.read_local(span, kept[0].1);
         let (base, key) = match term.selector {
+            Selector::From(_) => {
+                self.error("E314", span, "first does not take from: use a for loop");
+                return;
+            }
             _ if term.filter == Filter::Optional => {
                 self.diagnostics.push(
                     Diagnostic::new("E306", span, "first cannot bind an optional component")

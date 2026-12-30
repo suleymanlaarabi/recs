@@ -982,6 +982,7 @@ impl Collector<'_> {
         self.keyword("machine", "machine ${1:Name} {\n\t${2:Variant},\n}", 944);
         self.keyword("track", "track ${1:Name}(cycle: ${2:10s}) -> ${3:f32} {\n\t${4:0s: 0, 1s: 1 ease Smooth}\n}", 943);
         self.keyword("private", "private ", 943);
+        self.keyword("scope", "scope ${1:Round};", 942);
         self.keyword("after", "after ${1:2s} in ${2:Machine.Variant}(${3:id}) {\n\t$0\n}", 943);
         self.keyword("relation", "relation ${1:Name}()", 940);
         self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
@@ -1840,6 +1841,7 @@ impl Collector<'_> {
         self.keyword("emit", "emit ${1:Event}($2);", 660);
         self.keyword("transition", "transition ${1:State}.${2:Variant};", 560);
         self.keyword("despawn", "despawn ${1:entity};", 550);
+        self.keyword("restart", "restart ${1:Round};", 545);
         if in_fn {
             self.keyword("return", "return $0;", 670);
         }
@@ -1867,6 +1869,9 @@ impl Collector<'_> {
                 item.detail = Some(ty.into());
                 item.doc = Some(format!("```recs\n{signature}\n```\n\n{doc}"));
             }
+            let item = self.add("scale", CompletionItemKind::PROPERTY, 870);
+            item.detail = Some(": f32".into());
+            item.doc = Some("Speed of the simulation: `time.scale = 0;` pauses it, `0.5` slows it down. The input and the interface still run.".into());
             let (signature, doc) = docs::builtin(Builtin::Since);
             let item = self.add("since", CompletionItemKind::METHOD, 870);
             item.detail = Some("(System) -> duration".into());

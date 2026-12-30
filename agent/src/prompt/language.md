@@ -12,8 +12,12 @@
 - A component for a time, any `duration`: `id.add(Busy) for 2s;`. The filter `!Busy` finds those that are ready.
 - `spawn Name(args) { extra entries };` returns the entity. `despawn id;` leaves the children: `despawn_tree(id);` removes them.
 - `time.dt` is the `f32` step of the system, `time.elapsed` a `duration`, `d.seconds()` an `f64`.
+- `scope Round;`, `mut left: u32 = 3 in Round;`, the tag `Round` on what is spawned: `restart Round;` resets all of it.
+- `time.scale = 0;` pauses the simulation and the libraries, `0.5` slows it. Input and interface still run.
+- Pairs of one entity: `for n: (Needs, as kind) from recipe { ... }`, `id[(Holds, coal)].count ?? 0u32`.
+- `struct Tank(most: f32 = 5, left: f32 = most)`: `Tank: {8}` fills both. Durations: `1s * x`, `4s / rate`.
 - `key_down(Key.A)`, `key_pressed(Key.Space)`. Read a press in `Update`, never in a phase with a period.
 - `world_pose(id).position`, `distance`, `length`, `normalize`, `lerp`, `clamp`, `rotation_y(a)`, `rand01(seed)`, `hash(n)`, `tween(id[Color], to: #ff0000, over: 120ms)`.
-- All names share one namespace with the engine: `Text`, `Color`, `Row`, `Window`, `Scene` are taken, and `after`, `before`, `in`, `for`, `every`, `when` are words of the language.
+- Your names go before those of a library (`kit.Health`). Those of the engine are taken: `Text`, `Color`, `Row`, `Window`, `Scene`. And `after`, `before`, `in`, `for`, `every`, `when` are words of the language.
 - These stop the program: a subtraction below zero on `u32`, an index out of range, `normalize` of zero, division by zero, a cast that does not fit.
 - Faces that share a plane flicker: a part overhangs its support or stands 5 mm proud.

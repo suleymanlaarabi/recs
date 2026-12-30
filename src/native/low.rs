@@ -53,6 +53,7 @@ pub(super) struct Scan {
     pub pair_driver: bool,
     /// The local that holds the only target of the pair driver.
     pub seek: Option<LocalId>,
+    pub outgoing: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -417,6 +418,8 @@ pub(super) struct Module<'a> {
     pub variant_names: &'a [Box<str>],
     pub enum_variants: Vec<Range<u32>>,
     pub globals: Vec<Option<Global>>,
+    /// The variable behind `time.scale`.
+    pub time_scale: Option<DeclId>,
     pub functions: Vec<Option<Function>>,
     pub projections: BTreeMap<usize, Projection>,
     pub changes: BTreeMap<(usize, usize), ChangeMode>,

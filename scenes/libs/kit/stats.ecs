@@ -1,0 +1,33 @@
+// Numbers that other things change: a speed, a reach, a price, a light
+use engine;
+
+// The number `K` of an entity, named by a tag of the game: `Stat<Speed>: {6}`.
+// `base` is its own. Read `now`: it counts all that affects the entity.
+struct Stat<K>(base: f32 = 0, now: f32 = base)
+// On a thing that affects others: a tool, an effect, a place, a mood.
+// now = (base + every `add`) * every `times`
+struct Changes<K>(add: f32 = 0, times: f32 = 1)
+// From the thing to what it affects. The change ends with the pair, the thing
+// or its `Changes`.
+relation Affects()
+
+private struct Seen<K>(changes: u32 = 0, pairs: u32 = 0)
+private mut kit_seen<K>: Seen<K> = Seen<K> {};
+
+// Counts again only when a number, a change or a pair is new or gone.
+system KitStats<K> {
+    let changes = count for Changes<K>;
+    let pairs = count for (Affects, _);
+    mut stale = changes != kit_seen<K>.changes || pairs != kit_seen<K>.pairs;
+    kit_seen<K> = Seen<K> {changes, pairs};
+    for s: changed Stat<K> { stale = true; }
+    for c: changed Changes<K> { stale = true; }
+    for changed (Affects, _) { stale = true; }
+    if !stale { return; }
+    for id: entity, &mut s: Stat<K> {
+        mut sum = s.base;
+        mut times: f32 = 1;
+        if changes > 0 { for c: Changes<K>, (Affects, = id) { sum += c.add; times *= c.times; } }
+        s.now = sum * times;
+    }
+}

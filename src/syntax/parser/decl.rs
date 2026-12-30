@@ -27,6 +27,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.word("machine") && self.next.kind == Kind::Name {
             return self.machine_declaration();
         }
+        if self.word("scope") && self.next.kind == Kind::Name {
+            return self.scope_declaration();
+        }
         if self.word("track") && self.next.kind == Kind::Name {
             return self.track_declaration();
         }
@@ -87,7 +90,11 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::Const if self.eat(Kind::Operator) => self.operator(true, false),
             Kind::Operator => self.operator(false, false),
             Kind::Mut | Kind::Const => {
-                let (name, ty, value) = self.binding()?;
+                let (name, ty, value) = self.binding_value()?;
+                if token.kind == Kind::Mut {
+                    self.scope_of(name, value)?;
+                }
+                self.statement_end("end the declaration with ;")?;
                 Ok(Decl::Global {
                     mutable: token.kind == Kind::Mut,
                     name,
@@ -265,12 +272,6 @@ impl<T: TokenStream> Parser<'_, T> {
         } else {
             Ok(None)
         }
-    }
-
-    pub(super) fn binding(&mut self) -> Parsed<(Name, Option<TypeRef>, ExprId)> {
-        let binding = self.binding_value()?;
-        self.statement_end("end the declaration with ;")?;
-        Ok(binding)
     }
 
     pub(super) fn binding_value(&mut self) -> Parsed<(Name, Option<TypeRef>, ExprId)> {

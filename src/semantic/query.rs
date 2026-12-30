@@ -29,6 +29,10 @@ impl Checker<'_, '_> {
             let term = &self.plain_term(*term);
             let mut target_name = None;
             let (selector, ty, mutable, key) = match term.selector {
+                Selector::From(_) => {
+                    self.error("E314", term.span, "from belongs in a for loop, or in any or count");
+                    continue;
+                }
                 Selector::Lookup {
                     component,
                     relation,
@@ -401,6 +405,7 @@ impl Checker<'_, '_> {
             lookups: lookups..self.hir.lookups.len() as u32,
             multiple_rows,
             seek: None,
+            outgoing: false,
             changed: self.hir.terms[terms as usize..end as usize]
                 .iter()
                 .any(|term| term.filter == Filter::Changed),

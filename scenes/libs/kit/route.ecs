@@ -4,7 +4,7 @@ use "./move.ecs";
 // A stop comes after another one: `b : Stop { (After, a) position: ... }`. Two
 // stops after the same one make a fork, `Closed` shuts one of them, and a stop
 // after two others joins their ways.
-tag RouteStop()
+private tag RouteStop()
 prefab Stop : Spatial { RouteStop }
 relation After()
 tag Closed()

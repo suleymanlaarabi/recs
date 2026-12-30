@@ -385,6 +385,16 @@ impl Gen<'_> {
         self.call("recs_test_boundary", &[kind, simulation, real, text]);
     }
 
+    /// The length of a frame for the simulation.
+    fn scaled_frame(&mut self, delta: V) -> V {
+        let Some(scale) = self.module.time_scale else {
+            return delta;
+        };
+        let scale = self.g(&format!("g{}", scale.index()));
+        let scale = self.load(scale);
+        self.call("recs_scale_frame", &[delta, scale])
+    }
+
     fn finite_ticks(&mut self) {
         self.func("recs_finite_ticks", U64, &[U64, U64], 0);
         self.define("recs_finite_ticks", |g, [ticks, period]| {
@@ -400,6 +410,7 @@ impl Gen<'_> {
                 },
                 |g| {
                     g.dec(ticks);
+                    let period = g.scaled_frame(period);
                     let s = g.load(simulation);
                     let next = g.call("recs_clock_add", &[s, period]);
                     g.store(simulation, next);
@@ -445,6 +456,7 @@ impl Gen<'_> {
                     g.unreachable();
                 });
                 let delta = g.sub(start, p);
+                let delta = g.scaled_frame(delta);
                 let s = g.load(simulation);
                 let s = g.call("recs_clock_add", &[s, delta]);
                 g.store(simulation, s);

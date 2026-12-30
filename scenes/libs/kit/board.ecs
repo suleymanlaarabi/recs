@@ -2,7 +2,7 @@
 use engine;
 
 // `board : Board(wide: 8, deep: 6, size: 1.5) {}`. Its tiles are its children.
-struct BoardSize(wide: u32, deep: u32, size: f32 = 1)
+private struct BoardSize(wide: u32, deep: u32, size: f32 = 1)
 struct Tile(x: u32, z: u32)
 prefab Board(const wide: u32, const deep: u32, const size: f32 = 1) : Spatial {
     BoardSize: {wide, deep, size}

@@ -2,17 +2,18 @@
 
 ## P1. States, owned cleanup (`despawn_tree`) & cancelable quit
 ```ecs
-tag RoundPiece()
 state Game { Ready, Playing, Over }
-prefab Level : Spatial { with RoundPiece { /* board, actors ... */ } }
+scope Round;
+mut score: u32 = 0 in Round;                 // `restart Round;` gives 0 back
+prefab Level : Spatial { Round /* board, actors ... */ }
 on enter Game.Ready {
-    for id: entity, RoundPiece { despawn_tree(id); }       // requires `use ui;`
+    restart Round;                           // also removes the entities with `Round`, and their children
     spawn Level {};
 }
 system Launch when Game.Ready { if key_pressed(Key.Space) { transition Game.Playing; } }
 system Retry when Game.Over after Launch { if key_pressed(Key.Space) { transition Game.Ready; } }
 on WindowCloseRequested(e) {
-    if Game.Playing { if let w = e.window[Window] { w.close_on_request = false; } transition Game.Paused; }
+    if Game.Playing { if let w = e.window[Window] { w.close_on_request = false; } time.scale = 0; }
 }
 ```
 
@@ -72,7 +73,7 @@ enum Kind { Grunt, Runner, Tank }
 struct Spec(speed: f32, hp: f32, tint: Color)
 const SPECS: [Spec; Kind] = [Spec {3, 20, #c04040}, Spec {6, 8, #e0c040}, Spec {1.5, 90, #4060c0}];
 prefab Mob(const kind: Kind) : Cube {
-    Health: health(SPECS[kind].hp) Walk: {SPECS[kind].speed} Hostile color: SPECS[kind].tint
+    Health: {SPECS[kind].hp} Walk: {SPECS[kind].speed} Hostile color: SPECS[kind].tint
 }
 system SpawnWave every 5s when Game.Playing {
     wave += 1;

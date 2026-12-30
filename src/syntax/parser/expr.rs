@@ -105,7 +105,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     Ok(p.ast.terms.finish(mark))
                 },
             )?;
-            (None, terms)
+            (None, self.from_clause(terms)?)
         } else {
             (Some(self.name()?), List::default())
         };

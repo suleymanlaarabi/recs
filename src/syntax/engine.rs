@@ -9,6 +9,7 @@ pub(super) const PERSIST_SPAWN: &str = include_str!("persist_spawn.ecs");
 pub(super) const MACHINE: &str = include_str!("machine.ecs");
 pub(super) const ORDER: &str = include_str!("order.ecs");
 pub(super) const TRACK: &str = include_str!("track.ecs");
+pub(super) const SCOPE: &str = include_str!("scope.ecs");
 pub(super) const SURFACE: &str = include_str!("surface.ecs");
 pub(super) const UI: &str = concat!(
     include_str!("engine.ecs"),
@@ -24,6 +25,7 @@ pub(super) const SOURCE: &str = concat!(
     include_str!("machine.ecs"),
     include_str!("order.ecs"),
     include_str!("track.ecs"),
+    include_str!("scope.ecs"),
     include_str!("persist_spawn.ecs"),
     include_str!("persist.ecs"),
     include_str!("tween.ecs")

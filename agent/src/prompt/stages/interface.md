@@ -2,7 +2,7 @@
 
 The game can be played and has its look. Redo its interface so that it could be sold. Change no rule.
 
-- First list for yourself what the player needs at each moment, then give each piece the first of these places that works: 1. on the thing itself, by its color, its shape, its movement; 2. over the thing, a `Pin` with a `Dial` or an icon; 3. in a corner, a `Stat` or a `Gauge`; 4. under the pointer, a `Tooltip`; 5. as news that leaves by itself, `say` or `announce`. What finds no place is not needed: remove it.
+- First list for yourself what the player needs at each moment, then give each piece the first of these places that works: 1. on the thing itself, by its color, its shape, its movement; 2. over the thing, a `Pin` with a `Dial` or an icon; 3. in a corner, a `HudStat` or a `Gauge`; 4. under the pointer, a `Tooltip`; 5. as news that leaves by itself, `say` or `announce`. What finds no place is not needed: remove it.
 - No sentence stays on the screen while one plays, except in a game whose matter is text. Aim under fifteen words at once: the result of `look` counts them. An icon and a number are enough, a unit or a name is not repeated beside its icon.
 - What speaks of a thing of the scene follows it with a `Pin`, and never sits at guessed pixels.
 - Corners and edges hold the rest, grouped by meaning, aligned on the same margins. The middle belongs to the game.

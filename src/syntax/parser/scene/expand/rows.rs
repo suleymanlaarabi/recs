@@ -360,7 +360,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         dimensions += 1;
                     }
                 }
-                Selector::Lookup { .. } => {
+                Selector::Lookup { .. } | Selector::From(_) => {
                     self.issue(span, "bind the target explicitly in a UI row query");
                     return;
                 }

@@ -3,6 +3,7 @@
 use engine;
 
 // Heroes and enemies
+
 mesh RobotModel {
     for side in [-1, 1] {
         Cube { position: {side * 0.17, 0.1, 0.03} scale: {0.2, 0.2, 0.32} bevel: 0.04 color: #2b3040 }
@@ -64,6 +65,7 @@ mesh KnightModel {
 }
 
 // Vehicles
+
 mesh CarModel {
     Cube { position: {0, 0.32, 0} scale: {0.8, 0.28, 1.6} bevel: 0.08 }
     Cube { position: {0, 0.56, -0.1} scale: {0.66, 0.28, 0.8} bevel: 0.09 color: #24304a }
@@ -94,6 +96,7 @@ mesh TankModel {
 }
 
 // Things to take, use and avoid
+
 mesh CrystalModel {
     Cone { position: {0, 0.62, 0} scale: {0.42, 0.56, 0.42} facets: 6 smooth: 0 }
     Cone { position: {0, 0.2, 0} rotation: {180deg, 0, 0} scale: {0.42, 0.3, 0.42} facets: 6 smooth: 0 }
@@ -163,6 +166,7 @@ mesh TowerModel {
 }
 
 // Decor
+
 mesh TreeModel {
     Lathe { profile: [{0, 0}, {0.16, 0}, {0.09, 0.5}, {0.08, 1.0}, {0, 1.0}] color: #80563a }
     Sphere { position: {0, 1.35, 0} scale: {1.1, 0.95, 1.1} color: #4f9d4a }

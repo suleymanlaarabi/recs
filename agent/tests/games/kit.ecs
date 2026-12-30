@@ -25,10 +25,10 @@ on Arrival(a) as Come { if a.stream.has(Brings) { arrivals += 1; } }
 
 screen : Window { title: "Kit" size: {1280, 720} camera : Camera3d { position: {0, 16, 12} rotation: {-52deg, 0, 0} } }
 sun : Spatial { DirectionalLight: {ambient: 0.5} rotation: {-50deg, 30deg, 0} }
-foe : Cube { Foe Health: health(3) Touch LifeBar {} position: {3, 0.5, 5} }
+foe : Cube { Foe Health: {3} Touch LifeBar {} position: {3, 0.5, 5} }
 stone : Sphere { Bullet Touch: {0.2} Velocity: {{4, 0, 0}} position: {-1, 0.5, 5} }
 hound : Cube { Walk: {4} (Chases, foe) position: {12, 0.5, 5} }
-guard : Cube { Health: health(5) Grace: {10s} position: {-6, 0.5, 6} }
+guard : Cube { Health: {5} Grace: {10s} position: {-6, 0.5, 6} }
 errand : Cube { Walk: {4} Goal: {{-8, 0.5, 2}} position: {-8, 0.5, 6} }
 
 start : Stop { Paved position: {-8, 0, -4} }

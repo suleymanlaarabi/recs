@@ -1,6 +1,6 @@
 //! The library `kit` does what its card says, and a film tells a run.
 use forge::sandbox::{Folder, Sandbox};
-use forge::tools::film::{SMALL, Size, film, numbers};
+use forge::tools::film::{SMALL, Size, Start, film, numbers};
 use forge::world::World;
 use std::sync::atomic::AtomicBool;
 
@@ -19,7 +19,7 @@ fn motion_contact_life_routes_and_boards_work_together() {
     let root = folder.0.join("game");
     let world = World::load(&root);
     assert!(world.ok(), "{:?}", world.errors);
-    let run = film(&Sandbox::new().unwrap(), &root, &world, "", 400, Size { pictures: 6, width: SMALL }, &AtomicBool::new(false)).unwrap();
+    let run = film(&Sandbox::new().unwrap(), &root, &world, Start::default(), 400, Size { pictures: 6, width: SMALL }, &AtomicBool::new(false)).unwrap();
     for line in ["touches: 0 1 1", "parted: 0 1 1", "wounds: 1 2 2 3", "caught: 0 0 0 1 1", "kills: 0 0 0 1 1", "reached: 0 1 1", "ended: 0 0 1 1", "steps: always 7", "joined: always 3", "linked: always 34", "gap: always 2", "arrivals: 1 1 2 3"] {
         assert!(run.text.contains(line), "{line} is not in\n{}", run.text);
     }

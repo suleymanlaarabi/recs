@@ -1,13 +1,17 @@
 mod decl;
 mod expr;
+mod guide;
 mod machine;
+mod names;
 mod optional;
 mod order;
 mod place;
 mod private;
 mod persist;
 mod scene;
+mod scope;
 
+pub use guide::guide;
 pub use scene::{Alias as SceneAlias, Item as SceneItem, Iteration as SceneIteration, Scene, Scenes};
 mod stmt;
 mod surface;
@@ -127,6 +131,8 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         }
     }
     parser.find_privates();
+    parser.find_names();
+    parser.settle();
     parser.imports_end = source.files.first().map_or(0, |file| file.imports_end);
     parser.declarations();
     for (index, file) in source.files.iter().enumerate().skip(1) {
@@ -135,9 +141,25 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         parser.next = parser.tokens.next(&mut parser.diagnostics);
         parser.previous_end = file.start as u32;
         parser.lookahead.clear();
+        parser.settle();
         parser.imports_end = file.imports_end;
         parser.declarations();
     }
+    let mut done = 0;
+    while let Some(parts) = parser.next_family(done) {
+        done += 1;
+        for part in parts {
+            parser.tokens = Lexer::range(source, part.start, part.end);
+            parser.current = parser.tokens.next(&mut parser.diagnostics);
+            parser.next = parser.tokens.next(&mut parser.diagnostics);
+            parser.previous_end = part.start as u32;
+            parser.lookahead.clear();
+            parser.settle();
+            parser.declarations();
+        }
+    }
+    parser.end_families();
+    parser.expand_scopes();
     parser.expand_places();
     parser.expand_persist();
     parser
@@ -194,9 +216,11 @@ struct Parser<'a, T> {
     curves: Vec<Symbol>,
     /// The private names of each file, by their text.
     privates: HashMap<&'a str, Vec<private::Private>>,
+    names: names::Names<'a>,
     /// The condition being read belongs to a system that runs per row.
     watches_row: bool,
     machines: machine::Machines,
+    lifetimes: scope::Lifetimes,
     scenes: scene::Scenes,
     /// Meshes already built from this source, kept when it is parsed again.
     built: Vec<std::rc::Rc<crate::geometry::Custom>>,
@@ -236,8 +260,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             places: Default::default(),
             curves: Vec::new(),
             privates: HashMap::default(),
+            names: Default::default(),
             watches_row: false,
             machines: Default::default(),
+            lifetimes: Default::default(),
             scenes: scene::Scenes::default(),
             built: Vec::new(),
         }
@@ -252,6 +278,13 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 continue;
             }
             let start = self.current.start;
+            if let Some(end) = self.generic_end(start) {
+                while !self.at(Kind::Eof) && self.current.start < end {
+                    self.skip();
+                }
+                self.settle();
+                continue;
+            }
             if self.private_word().is_err() {
                 self.recover_declaration();
                 continue;
@@ -420,6 +453,13 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     }
 
     fn bump(&mut self) -> Token {
+        let token = self.skip();
+        self.settle();
+        token
+    }
+
+    /// The next token as it is written.
+    fn skip(&mut self) -> Token {
         let token = self.current;
         self.previous_end = token.end;
         self.current = self.next;
@@ -513,10 +553,16 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     pub(super) fn intern(&mut self, token: Token) -> Name {
         let span = token.span(self.file);
         let text = &self.source[span.range()];
-        if !self.privates.is_empty()
-            && let Some(symbol) = self.private_symbol(text, span)
-        {
-            return Name { symbol, span };
+        if self.synthetic.is_none() {
+            if let Some(symbol) = self.chosen_symbol(span.start).or_else(|| self.bound_symbol(text)) {
+                return Name { symbol, span };
+            }
+            if !self.privates.is_empty()
+                && let Some(symbol) = self.private_symbol(text, span)
+            {
+                return Name { symbol, span };
+            }
+            self.ambiguous_name(text, span);
         }
         let symbol = *self.symbols.entry(text).or_insert_with_key(|_| {
             let symbol = Symbol::from_index(self.ast.symbols.len());
@@ -552,7 +598,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             Kind::Mut => true,
             Kind::Name => {
                 matches!(self.next.kind, Kind::LBrace | Kind::Colon)
-                    || (self.word("mesh") || self.word("surface") || self.word("machine") || self.word("track")) && self.next.kind == Kind::Name
+                    || (self.word("mesh") || self.word("surface") || self.word("machine") || self.word("track") || self.word("scope")) && self.next.kind == Kind::Name
             }
             kind => declaration_keyword(kind),
         }
@@ -619,7 +665,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     fn list_fence(&self, end: ListEnd) -> bool {
         let kind = self.current.kind;
         end.at(kind)
-            || matches!(end, ListEnd::LoopBindings) && self.word("where")
+            || matches!(end, ListEnd::LoopBindings) && (self.word("where") || self.word("from"))
             || matches!(
                 kind,
                 Kind::Eof

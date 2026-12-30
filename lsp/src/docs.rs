@@ -99,6 +99,11 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         "place" => {
             "Names a variable: `place Design.gap` is a value of type `place f32`. Read and write the variable with `.value`. `place none` names nothing."
         }
+        "scope" => {
+            "Declares what starts again together: `scope Round;`.\n\n`mut score: u32 = 0 in Round;` and the entities with the tag `Round` belong to it. `restart Round;` gives the values back and removes the entities with their children."
+        }
+        "restart" => "`restart Round;` gives the first values back to a `scope` and removes its entities.",
+        "from" => "`for need: (Needs, as kind) from recipe { ... }` follows only the pairs of one source.",
         "machine" => {
             "Declares a component in one of several variants, each with its own fields: `machine Trip { Home, Waiting(till: entity, ticket: i32) }`.\n\nRead it with `match trip { Waiting(w) => ... }` or `if let w = id[Trip.Waiting]`, change it with `transition id -> Trip.Home;`. `on enter`, `on exit` and `after 2s in Trip.Home(id)` run at its changes."
         }

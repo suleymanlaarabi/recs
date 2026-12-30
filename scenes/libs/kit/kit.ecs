@@ -7,3 +7,6 @@ use "./board.ecs";
 use "./chance.ecs";
 use "./stream.ecs";
 use "./place.ecs";
+use "./stats.ecs";
+use "./effects.ecs";
+use "./stock.ecs";

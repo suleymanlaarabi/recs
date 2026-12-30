@@ -326,7 +326,13 @@ impl World {
         // Components are also written `Component.field`.
         let plain = address.split('.').next().unwrap_or(address);
         for name in [address, plain] {
-            match self.names.get(name).map(Vec::as_slice) {
+            let mut ids = self.names.get(name).cloned();
+            if let Some(ids) = &mut ids
+                && ids.iter().any(|&id| self.modules[self.decls[id].module].own)
+            {
+                ids.retain(|&id| self.modules[self.decls[id].module].own);
+            }
+            match ids.as_deref() {
                 Some([id]) => return Ok(*id),
                 Some(ids) if !ids.is_empty() => {
                     return Err(format!("`{address}` is ambiguous: {}", candidates(ids)));
@@ -368,9 +374,13 @@ impl World {
     }
 
     fn visible(&self, name: &str, module: usize) -> impl Iterator<Item = &usize> {
-        self.names.get(name).into_iter().flatten().filter(move |&&id| {
+        // The game and a library can have the same name: each sees its own first.
+        let own = self.modules[module].own;
+        let ids = self.names.get(name).map_or(&[][..], Vec::as_slice);
+        let side = ids.iter().any(|&id| self.modules[self.decls[id].module].own == own);
+        ids.iter().filter(move |&&id| {
             let decl = &self.decls[id];
-            !decl.item.private || decl.module == module
+            (!decl.item.private || decl.module == module) && (!side || self.modules[decl.module].own == own)
         })
     }
 

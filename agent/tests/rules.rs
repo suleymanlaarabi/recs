@@ -15,8 +15,8 @@ fn world(name: &str, files: &[(&str, &str)]) -> World {
 }
 
 const LINKS: &str = "use \"./game.ecs\";\nuse \"./coins.ecs\";\nuse \"./hud.ecs\";\n";
-const GAME: &str = "state Game { Playing, Over }\n";
-const COINS: &str = "mut score: u32 = 0;\nevent Lost()\non enter Game.Playing as ResetScore { score = 0; }\nfn gain() { score += 1; }\n";
+const GAME: &str = "use ui;\nstate Game { Playing, Over }\nscope Round;\nfn again() { restart Round; transition Game.Playing; }\n";
+const COINS: &str = "mut score: u32 = 0 in Round;\nevent Lost()\nfn gain() { score += 1; }\n";
 const HUD: &str = "derive label = \"{score}\";\n";
 
 fn rules(name: &str, main: &str, coins: &str, hud: &str) -> Vec<String> {

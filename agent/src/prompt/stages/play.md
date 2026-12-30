@@ -7,6 +7,6 @@ Nothing exists yet but a window, a camera and a light. Write the rules of the de
 - The main verb answers at once, on the thing itself: it moves, squashes, glows or sheds something, and it is heard.
 - The player learns by looking: what can be used differs from the rest by its color, its shape or its movement.
 - The state of a thing is seen on the thing: its color, its size, its parts, a `LifeBar` or a `Dial` in a `Pin`. A number is the last choice.
-- The interface stays minimal here, two or three `Stat`: a later step makes it.
+- The interface stays minimal here, two or three `HudStat`: a later step makes it.
 - The moments of the design are rows of a table, read by one system that follows one public variable: whoever changes it goes to a later moment.
 - Play it as someone who does well and as someone who does badly, in the middle and at the end too: both must meet an end of their own, if the design has an end.

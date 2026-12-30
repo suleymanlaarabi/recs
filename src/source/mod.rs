@@ -33,6 +33,8 @@ pub(crate) struct SourceFile {
     pub start: usize,
     pub first_line: usize,
     pub imports_end: usize,
+    /// The dependency that brings the file: `kit` after `use kit;`.
+    pub library: Option<std::rc::Rc<str>>,
 }
 
 #[derive(Clone, Copy)]

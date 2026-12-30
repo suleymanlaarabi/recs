@@ -30,6 +30,7 @@ pub enum Kind {
     Track,
     Animation,
     Persist,
+    Scope,
     /// `for` and `if` around scene entities.
     Scene,
 }
@@ -60,6 +61,7 @@ impl Kind {
             Self::Track => "track",
             Self::Animation => "animation",
             Self::Persist => "persist",
+            Self::Scope => "scope",
             Self::Scene => "scene",
         }
     }
@@ -70,7 +72,7 @@ impl Kind {
     }
 
     pub fn is_type(self) -> bool {
-        matches!(self, Self::Struct | Self::Tag | Self::Relation | Self::Event | Self::Enum | Self::State | Self::Machine)
+        matches!(self, Self::Struct | Self::Tag | Self::Relation | Self::Event | Self::Enum | Self::State | Self::Machine | Self::Scope)
     }
 }
 
@@ -207,6 +209,7 @@ impl Scanner<'_> {
             K::For | K::If => (Kind::Scene, String::new(), End::Brace),
             K::Name if contextual && word == "mesh" => (Kind::Mesh, named(self, 1), End::Brace),
             K::Name if contextual && word == "machine" => (Kind::Machine, named(self, 1), End::Brace),
+            K::Name if contextual && word == "scope" => (Kind::Scope, named(self, 1), End::Semicolon),
             K::Name if contextual && word == "surface" => (Kind::Surface, named(self, 1), End::Brace),
             K::Name if contextual && word == "track" => (Kind::Track, named(self, 1), End::Brace),
             K::Name if contextual && word == "animation" => (Kind::Animation, named(self, 1), End::Brace),

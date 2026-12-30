@@ -790,6 +790,25 @@ impl Checker<'_, '_> {
                 }
                 continue;
             }
+            if operand == Type::Duration
+                && lowered.is_none()
+                && matches!(op, Binary::Multiply | Binary::Divide)
+                && !matches!(self.contextual_number(right), Some(Number::Integer))
+            {
+                let count = self.owned(right, None, false);
+                let ty = self.get(count).ty;
+                if !matches!(ty, Type::Float { .. } | Type::Int { .. }) {
+                    lowered = Some(count);
+                } else {
+                    value = self.scaled_duration(span, op, value, count);
+                    if self.binary_stack.len() > mark
+                        && let Some(expected) = self.binary_stack.last().unwrap().3
+                    {
+                        self.require(span, Type::Duration, expected);
+                    }
+                    continue;
+                }
+            }
             let right = if let Some(right) = lowered {
                 let value = self.get(right);
                 self.require(value.span, value.ty, operand);
@@ -858,6 +877,19 @@ impl Checker<'_, '_> {
             }
         }
         value
+    }
+
+    /// `1s * x` and `4s / rate` with a number that is not a duration.
+    fn scaled_duration(&mut self, span: Span, op: Binary, duration: ValueId, count: ValueId) -> ValueId {
+        let cast = |checker: &mut Self, value, ty| checker.value(span, ty, Place::Owned, Operation::Cast(value));
+        if matches!(self.get(count).ty, Type::Int { .. }) {
+            let count = cast(self, count, Type::Duration);
+            return self.value(span, Type::Duration, Place::Owned, Operation::Binary(op, duration, count));
+        }
+        let float = Type::Float { bits: 64 };
+        let (left, right) = (cast(self, duration, float), cast(self, count, float));
+        let result = self.value(span, float, Place::Owned, Operation::Binary(op, left, right));
+        cast(self, result, Type::Duration)
     }
 
     /// Return the operand type shared by every overload `select` accepts.
@@ -2852,6 +2884,20 @@ impl Checker<'_, '_> {
                 values.push((FieldId(index), value));
                 continue;
             }
+            if let Some(&from) = self.mirrors.get(&index)
+                && let Some(given) = self.given(owner, from, named, fields)
+            {
+                if !self.repeats(given) {
+                    self.diagnostics.push(
+                        Diagnostic::new("E313", self.ast.expression(given).span, "another field takes this value too, and a call runs once")
+                            .help("name the result with let first, or write both fields"),
+                    );
+                    continue;
+                }
+                let value = self.owned(given, Some(self.hir.fields[index as usize].ty), true);
+                values.push((FieldId(index), value));
+                continue;
+            }
             let field = &self.hir.fields[index as usize];
             if !field.has_default {
                 self.diagnostics.push(
@@ -2875,6 +2921,48 @@ impl Checker<'_, '_> {
         self.hir.record_fields.extend(values);
         let op = Operation::Record(start..self.hir.record_fields.len() as u32);
         self.value(span, Type::Record(owner), Place::Owned, op)
+    }
+
+    /// What a record gives to a field.
+    fn given(&self, owner: DeclId, mut field: u32, named: bool, fields: &[ValueField]) -> Option<ExprId> {
+        let first = self.hir.declarations[owner.index()].fields.start;
+        loop {
+            let value = if named {
+                fields.iter().find(|given| {
+                    given.name.is_some_and(|name| self.members.get(&(owner, name.symbol)) == Some(&field))
+                })
+            } else {
+                fields.get((field - first) as usize)
+            };
+            match value {
+                Some(value) => return Some(value.value),
+                None => field = *self.mirrors.get(&field)?,
+            }
+        }
+    }
+
+    /// Whether reading an expression twice is the same as reading it once.
+    fn repeats(&self, id: ExprId) -> bool {
+        match self.ast.expression(id).kind {
+            Expr::Group(value) | Expr::Unary { arg: value, .. } | Expr::Cast { value, .. } | Expr::Member { base: value, .. } => {
+                self.repeats(value)
+            }
+            Expr::Binary { left, right, .. } | Expr::Index { base: left, index: right } => {
+                self.repeats(left) && self.repeats(right)
+            }
+            Expr::Access { base, .. } => self.repeats(base),
+            Expr::Array(items) => self.ast.args(items).iter().all(|&item| self.repeats(item)),
+            Expr::Record { fields, .. } => self.ast.values(fields).iter().all(|field| self.repeats(field.value)),
+            Expr::Call { callee, args } => {
+                let pure = matches!(self.ast.expression(callee).kind, Expr::Name(name) if match self.find(name) {
+                    Some(id) => matches!(self.ast.declaration(id).kind, Decl::Function { constant: true, .. }),
+                    None => !matches!(self.spelling(name), "print" | "println"),
+                });
+                pure && self.ast.args(args).iter().all(|&item| self.repeats(item))
+            }
+            Expr::Name(_) | Expr::Number(_) | Expr::Bool(_) => true,
+            _ => false,
+        }
     }
 
     /// The value whose fields complete `{..value, field: x}`, and whether it is

@@ -4,7 +4,7 @@
 use super::*;
 
 /// The words before the name of a declaration, and whether it names a value.
-const WORDS: [(&str, bool); 20] = [
+const WORDS: [(&str, bool); 21] = [
     ("inline", true),
     ("const", true),
     ("fn", true),
@@ -25,14 +25,17 @@ const WORDS: [(&str, bool); 20] = [
     ("mesh", false),
     ("surface", false),
     ("animation", false),
+    ("scope", false),
 ];
 
 pub(super) struct Private {
-    file: std::ops::Range<usize>,
-    name: Span,
-    symbol: Symbol,
+    pub(super) file: std::ops::Range<usize>,
+    pub(super) name: Span,
+    pub(super) symbol: Symbol,
     /// A component or another type can be the key of an entry, a value cannot.
-    value: bool,
+    pub(super) value: bool,
+    /// A public name that goes before that of a library.
+    pub(super) shadow: bool,
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -84,6 +87,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 name: span,
                 symbol,
                 value,
+                shadow: false,
             });
         }
     }
@@ -116,8 +120,13 @@ impl<T: TokenStream> Parser<'_, T> {
             && let Some(private) = (list.iter())
                 .find(|private| private.file.contains(&(name.span.start as usize)))
         {
+            let what = if private.shadow {
+                "this is the name of a declaration that goes before one of a library"
+            } else {
+                "this is the name of a private declaration"
+            };
             self.diagnostics.push(
-                Diagnostic::new("E202", name.span, "this is the name of a private declaration")
+                Diagnostic::new("E202", name.span, what)
                     .note(private.name, "declared here")
                     .help("choose another name for one of them"),
             );

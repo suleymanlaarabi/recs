@@ -13,6 +13,8 @@ pub(super) struct Relation {
     pub column: bool,
     /// A scan iterates the relation's pairs instead of a source table.
     pub driven: bool,
+    /// A scan follows the pairs of one source.
+    pub outgoing: bool,
     pub route: usize,
     pub indexes: u8,
     pub declaration: crate::source::Span,
@@ -56,7 +58,9 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
             for term in &scan.pairs {
                 let plan = use_relation(&mut used, hir, term.relation);
                 plan.driven |= scan.pair_driver;
+                plan.outgoing |= scan.outgoing;
                 plan.indexes |= match (scan.pair_driver, term.target) {
+                    (true, None) if scan.outgoing => SOURCE,
                     (true, None) if scan.seek.is_some() => TARGET,
                     (true, Some(_)) => TARGET,
                     (true, None) => 0,
@@ -167,6 +171,7 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
         let fixed = plan.exclusive
             && plan.indexes & !SOURCE == 0
             && !plan.data
+            && !plan.outgoing
             && !plan.add
             && !plan.remove
             && !plan.spawn
@@ -227,6 +232,7 @@ fn use_relation<'a>(used: &'a mut Plan, hir: &Hir, id: DeclId) -> &'a mut Relati
             direct: false,
             column: false,
             driven: false,
+            outgoing: false,
             acyclic,
             declaration: info.span,
             data: false,

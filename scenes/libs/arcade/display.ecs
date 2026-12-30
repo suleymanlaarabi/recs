@@ -2,8 +2,8 @@
 use ui;
 use "./panels.ecs";
 
-// `Stat(icon: IconName.Coins) { value: bind "{score}" }`, in a row of the HUD.
-prefab Stat(icon: IconName) : Row {
+// `HudStat(icon: IconName.Coins) { value: bind "{score}" }`, in a row of the HUD.
+prefab HudStat(icon: IconName) : Row {
     expose number.value as value
     expose mark.color as tint
     background: bind skin.panel border: bind edged(&skin) radius: bind skin.radius padding: 10 gap: 8 align: Center hit: None

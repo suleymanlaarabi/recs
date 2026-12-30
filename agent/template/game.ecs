@@ -2,14 +2,11 @@
 use ui;
 
 state Game { Playing, Over }
-// An entity that lives for one round
-tag RoundPiece()
+// What starts again with a new game: entities spawned with the tag `Round`, and
+// each `mut name: Type = value in Round;`
+scope Round;
 
-// Start again from any module: the owner of the state changes it.
-fn restart() { transition Game.Playing; }
+fn restart() { restart Round; transition Game.Playing; }
 fn finish() { transition Game.Over; }
 
-on enter Game.Playing as ClearRound {
-    for id: entity, RoundPiece { despawn_tree(id); }
-}
 system Quit { if key_pressed(Key.Escape) { stop; } }

@@ -1,0 +1,102 @@
+// Things in numbers and what holds them: a bag, a shelf, a purse, a factory
+use engine;
+
+// A kind of thing is one entity of the scene: `coal { Item }`. `size` is the
+// room that one takes.
+struct Item(size: u32 = 1)
+// What can hold items, with its room: `chest { Bag: {20} (Holds, coal): {12} }`.
+// `fresh` is what the current events bring that the bag never held.
+struct Bag(room: u32 = 4294967295, fresh: Buffer<Fresh>)
+private struct Fresh(kind: entity, count: u32)
+relation Holds(count: u32 = 0)
+
+// Ask with an event: all of it is done, or nothing and `Refused`.
+event Give(target: entity, kind: entity, count: u32)
+event Take(target: entity, kind: entity, count: u32)
+event Pass(target: entity, to: entity, kind: entity, count: u32)
+// A recipe is an entity: `melt { (Needs, ore): {2} (Makes, iron): {1} }`. A price
+// is a recipe that needs coins.
+relation Needs(count: u32 = 1)
+relation Makes(count: u32 = 1)
+event Craft(target: entity, recipe: entity)
+event Crafted(target: entity, recipe: entity)
+enum Lack { Items, Room }
+// `kind` is the first thing that lacks, or that has no room.
+event Refused(target: entity, kind: entity, lack: Lack)
+
+// How many of a kind a bag holds.
+fn held(bag: entity, kind: entity) -> u32 {
+    mut sum = bag[(Holds, kind)].count ?? 0u32;
+    if let b = bag[Bag] { for f in b.fresh { if f.kind == kind { sum += f.count; } } }
+    return sum;
+}
+// The room that is taken.
+fn filled(bag: entity) -> u32 {
+    mut sum: u32 = 0;
+    for h: (Holds, _), i: Item of Holds from bag { sum += h.count * i.size; }
+    if let b = bag[Bag] { for f in b.fresh { sum += f.count * (f.kind[Item].size ?? 0u32); } }
+    return sum;
+}
+// Whether `Craft` would succeed, for a button.
+fn craftable(bag: entity, recipe: entity) -> bool {
+    let b = bag[Bag] else { return false; };
+    mut free = b.room - min(filled(bag), b.room);
+    for n: (Needs, as kind), i: Item of Needs from recipe {
+        if held(bag, kind) < n.count { return false; }
+        free += min(n.count * i.size, 4294967295u32 - free);
+    }
+    for m: (Makes, _), i: Item of Makes from recipe {
+        if m.count * i.size > free { return false; }
+        free -= m.count * i.size;
+    }
+    return true;
+}
+
+// A new pair exists after the batch of events: until then, its count is here.
+private event Settle(bag: entity)
+private fn put(bag: entity, kind: entity, count: u32) {
+    if count == 0 { return; }
+    if let &mut h = bag[(Holds, kind)] { h.count += count; return; }
+    if let &mut b = bag[Bag] {
+        for &mut f in b.fresh { if f.kind == kind { f.count += count; return; } }
+        if b.fresh.count == 0 { emit Settle(bag); }
+        b.fresh.push(Fresh {kind, count});
+    }
+}
+private fn pull(bag: entity, kind: entity, count: u32) {
+    if let &mut h = bag[(Holds, kind)] { h.count -= count; return; }
+    if let &mut b = bag[Bag] { for &mut f in b.fresh { if f.kind == kind { f.count -= count; } } }
+}
+private fn fits(bag: entity, kind: entity, count: u32) -> bool {
+    let b = bag[Bag] else { return false; };
+    let i = kind[Item] else { return false; };
+    let taken = filled(bag);
+    return taken <= b.room && count as u64 * i.size as u64 <= (b.room - taken) as u64;
+}
+on Settle(s) as KitSettle {
+    if let &mut b = s.bag[Bag] {
+        for f in b.fresh { if f.count > 0 && f.kind.has(Item) { s.bag.add((Holds, f.kind), {f.count}); } }
+        b.fresh.clear();
+    }
+}
+system KitEmpty { for bag: entity, h: changed (Holds, as kind) { if h.count == 0 { bag.remove((Holds, kind)); } } }
+
+on Give(g) as KitGive { if fits(g.target, g.kind, g.count) { put(g.target, g.kind, g.count); } else { emit Refused(g.target, g.kind, Lack.Room); } }
+on Take(t) as KitTake { if held(t.target, t.kind) >= t.count { pull(t.target, t.kind, t.count); } else { emit Refused(t.target, t.kind, Lack.Items); } }
+on Pass(p) as KitPass {
+    if held(p.target, p.kind) < p.count { emit Refused(p.target, p.kind, Lack.Items); return; }
+    if p.to == p.target { return; }
+    if !fits(p.to, p.kind, p.count) { emit Refused(p.to, p.kind, Lack.Room); return; }
+    pull(p.target, p.kind, p.count);
+    put(p.to, p.kind, p.count);
+}
+on Craft(c) as KitCraft {
+    for n: (Needs, as kind) from c.recipe { if held(c.target, kind) < n.count { emit Refused(c.target, kind, Lack.Items); return; } }
+    if !craftable(c.target, c.recipe) {
+        for (Makes, as kind) from c.recipe { emit Refused(c.target, kind, Lack.Room); return; }
+        return;
+    }
+    for n: (Needs, as kind) from c.recipe { pull(c.target, kind, n.count); }
+    for m: (Makes, as kind) from c.recipe { put(c.target, kind, m.count); }
+    emit Crafted(c.target, c.recipe);
+}

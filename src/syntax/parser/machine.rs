@@ -370,13 +370,13 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(Stmt::Expr(self.call(span, go, vec![target, value])))
     }
 
-    fn call(&mut self, span: Span, function: Name, args: Vec<ExprId>) -> ExprId {
+    pub(super) fn call(&mut self, span: Span, function: Name, args: Vec<ExprId>) -> ExprId {
         let callee = self.node(span, Expr::Name(function));
         let args = self.ast.args.store(args);
         self.node(span, Expr::Call { callee, args })
     }
 
-    fn method(&mut self, span: Span, base: Name, field: Name, args: List<ExprId>) -> ExprId {
+    pub(super) fn method(&mut self, span: Span, base: Name, field: Name, args: List<ExprId>) -> ExprId {
         let base = self.node(span, Expr::Name(base));
         let callee = self.node(span, Expr::Member { base, field });
         self.node(span, Expr::Call { callee, args })
@@ -1042,7 +1042,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .collect()
     }
 
-    fn template_function(&self, first: usize, symbol: Symbol) -> (Vec<Name>, BlockId) {
+    pub(super) fn template_function(&self, first: usize, symbol: Symbol) -> (Vec<Name>, BlockId) {
         (self.ast.declarations[first..].iter())
             .find_map(|node| match node.kind {
                 Decl::Function {

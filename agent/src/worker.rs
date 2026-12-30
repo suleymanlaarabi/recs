@@ -36,15 +36,13 @@ pub fn instructions() -> &'static str {
         for name in ALWAYS {
             out += crate::cards::find(name).map_or("", |card| card.text);
         }
-        out += "\n# Names of the libraries\n\n";
+        out += "\n# What the libraries offer\n\n`place` in the scene or a `spawn`, `emit` to ask, `hear` with `on`, `call` a function. `view kit.stock` explains a whole file: never look for its code.\n\n";
         for (name, bytes) in crate::files::LIBRARIES {
-            let Some((folder, file)) = name.split_once('/').filter(|(folder, file)| ["kit", "arcade"].contains(folder) && file.ends_with(".ecs")) else { continue };
+            let Some((folder, file)) = name.split_once('/').filter(|(folder, file)| ["kit", "arcade"].contains(folder) && file.ends_with(".ecs") && *file != "models.ecs") else { continue };
             let text = String::from_utf8_lossy(bytes);
-            let items = crate::items::scan(&text).unwrap_or_default();
-            let shown = |item: &&crate::items::Item| !item.private && !item.name.contains(['#', ' ']) && (item.kind.is_type() || matches!(item.kind, Kind::Prefab | Kind::Function | Kind::Event | Kind::Relation | Kind::Tag));
-            let heads: Vec<_> = items.iter().filter(shown).map(|item| squeeze(&text[item.head.clone()]).trim_end_matches([';', ' ', '{']).to_owned()).filter(|head| !head.starts_with("const fn")).collect();
-            if !heads.is_empty() {
-                out += &format!("{folder}, {}: {}\n", file.trim_end_matches(".ecs"), heads.join("; "));
+            let guide = recs::syntax::guide(&text, true).unwrap_or_default();
+            if !guide.is_empty() {
+                out += &format!("## {folder}, {}: {guide}\n", file.trim_end_matches(".ecs"));
             }
         }
         out += "\n# The module that every game starts with\n";

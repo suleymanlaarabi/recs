@@ -1,8 +1,7 @@
 // What can be hurt, healed, broken or used up. Each component adds one behavior
 use engine;
 
-struct Health(value: f32 = 3, most: f32 = 3)
-const fn health(value: f32) -> Health { return Health {value, value}; }
+struct Health(value: f32 = 3, most: f32 = value)
 // Health that comes back, per second.
 struct Regen(rate: f32 = 1)
 // Time after a wound before the next one counts.

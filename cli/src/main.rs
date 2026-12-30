@@ -13,7 +13,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization, Targ
 use recs::source::{Diagnostic, FileId, Program, Source, diagnostics_json, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs guide <file> [library or file]...\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--target=web] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -78,6 +78,7 @@ enum Action {
         name: Option<OsString>,
         sheet: Option<OsString>,
     },
+    Guide(Vec<OsString>),
     Play(play::Options),
     Surfaces(surfaces::Options),
     Build {
@@ -130,6 +131,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             }
             Action::Mesh { name, sheet }
         }
+        "guide" => Action::Guide(args.collect()),
         "play" => Action::Play(play::Options::parse(args)?),
         "surfaces" => Action::Surfaces(surfaces::Options::parse(args)?),
         mode @ ("build" | "run") => {
@@ -265,6 +267,16 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         return Ok(check_json(Path::new(&path)));
     }
     let mut program = Program::load(&path).map_err(|error| eprintln!("{error}"))?;
+    if let Action::Guide(only) = &action {
+        let only: Vec<_> = only.iter().map(|name| name.to_string_lossy().into_owned()).collect();
+        let guide = program.guide(&only).map_err(|error| eprintln!("{error}"))?;
+        if guide.is_empty() {
+            eprintln!("no library of {} has this name", path.to_string_lossy());
+            return Err(());
+        }
+        print!("{guide}");
+        return Ok(0);
+    }
     if let Action::Build { inspect: true, .. } = &action {
         recs::inspect::panel(&mut program).map_err(|error| eprintln!("{error}"))?;
     }
@@ -318,7 +330,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
     }
     let source = program.source(FILE);
     match action {
-        Action::Mesh { .. } | Action::Play(_) | Action::Surfaces(_) => unreachable!("handled above"),
+        Action::Mesh { .. } | Action::Guide(_) | Action::Play(_) | Action::Surfaces(_) => unreachable!("handled above"),
         Action::Check(emit) => check(&source, emit).map(|()| 0),
         Action::Build {
             destination,

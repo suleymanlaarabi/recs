@@ -1,4 +1,4 @@
-words: interface, use ui, hud, HudLayer, Stat, Gauge, Card, Dial, Pin, Tooltip, News, label, cooldown, recharge, message, tooltip
+words: interface, use ui, hud, HudLayer, HudStat, Gauge, Card, Dial, Pin, Tooltip, News, label, cooldown, recharge, message, tooltip
 # An interface of signs: rings, pins, news
 
 ```ecs

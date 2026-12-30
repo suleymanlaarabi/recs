@@ -288,6 +288,7 @@ impl Item {
                                 ..
                             } => Some(Self::Expr(value)),
                             Selector::Pair { .. } => None,
+                            Selector::From(value) => Some(Self::Expr(value)),
                         }),
                 )
             }
