@@ -158,6 +158,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
             name: "recs-lsp".into(),
             version: Some(env!("CARGO_PKG_VERSION").into()),
         }),
+        ..Default::default()
     };
     connection.initialize_finish(id, serde_json::to_value(result)?)?;
 

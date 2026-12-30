@@ -191,8 +191,6 @@ fn in_comment_or_string(text: &str, offset: u32, tokens: &[recs::syntax::Token])
     false
 }
 
-// ----- token fallback --------------------------------------------------------------
-
 fn fallback(
     text: &str,
     offset: u32,
@@ -553,8 +551,6 @@ fn member_role(text: &str, before: &[recs::syntax::Token], ix: &Index) -> Role {
         },
     }
 }
-
-// ----- items ------------------------------------------------------------------------
 
 struct Item {
     label: String,
