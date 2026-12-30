@@ -89,7 +89,7 @@ pub struct Project {
     /// The next try, when the service does not answer.
     pub(super) retry: Option<Instant>,
     pub(super) usage: Usage,
-    /// Tokens of the last request with its answer.
+    /// Tokens of the conversation that writes the code.
     pub(super) context: u64,
     pub(super) plan: Plan,
     pub(super) states: Vec<State>,
@@ -233,7 +233,7 @@ impl Project {
         self.unfolded.clear();
         // The work shows beside the conversation, unless the panel is closed.
         self.tab = self.tab.map(|_| 0);
-        self.usage = Usage::default();
+        (self.usage, self.context) = (Usage::default(), 0);
         self.send(Command::Request(text, attached), cx);
     }
 
@@ -456,10 +456,8 @@ impl Project {
                 self.end(true, cx);
                 self.say(Item::Reply(text), cx);
             }
-            Event::Live(crate::model::Live::Cost(usage)) => {
-                self.usage += usage;
-                self.context = usage.input + usage.output;
-            }
+            Event::Live(crate::model::Live::Cost(usage)) => self.usage += usage,
+            Event::Context(tokens) => self.context = tokens,
             Event::Live(live) => self.live(live, cx),
             Event::Sight(sight) => self.sight(sight, cx),
             Event::Questions(list) => {

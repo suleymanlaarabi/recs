@@ -75,6 +75,8 @@ pub enum Event {
     /// The model answers now. Never in the journal.
     Live(Live),
     Usage(Usage),
+    /// Tokens of the conversation that writes the code.
+    Context(u64),
     Accepted { id: usize, index: usize, summary: String, images: Vec<Vec<u8>>, warnings: Vec<String> },
     /// The task stopped for good. The draft stays.
     Failed { works: Vec<String>, fails: Vec<String>, proposals: Vec<String> },
@@ -103,6 +105,7 @@ impl Event {
             Self::Live(Live::Text(text)) => json!({"event": "text", "text": text}),
             Self::Live(Live::Wait(delay)) => json!({"event": "wait", "seconds": delay.as_secs()}),
             Self::Live(Live::Cost(usage)) => json!({"event": "cost", "input": usage.input, "cached": usage.cached, "output": usage.output}),
+            Self::Context(tokens) => json!({"event": "context", "tokens": tokens}),
             Self::Usage(usage) => json!({"event": "usage", "input": usage.input, "cached": usage.cached, "output": usage.output}),
             Self::Accepted { id, index, summary, warnings, .. } => json!({"event": "accepted", "id": id, "index": index, "summary": summary, "warnings": warnings}),
             Self::Failed { works, fails, proposals } => json!({"event": "failed", "works": works, "fails": fails, "proposals": proposals}),
@@ -643,6 +646,9 @@ impl Desk {
                 },
                 shown: &mut |sight| voice(Event::Sight(sight)),
                 note: &mut |line| {
+                    if let Some(turn) = line.get("turn") {
+                        voice(Event::Context(["input", "output"].iter().filter_map(|part| turn[part].as_u64()).sum()));
+                    }
                     if let Some(file) = &journal {
                         log(file, &line);
                     }

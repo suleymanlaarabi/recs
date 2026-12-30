@@ -208,6 +208,13 @@ fn a_user_builds_plays_and_tunes_a_game() {
     screen.see("Lu coins");
     screen.see("Joué red_coin");
     screen.shot("working");
+    let ring = screen.find("Contexte ").expect("the size of the conversation is on the screen");
+    screen.with(|window, cx| window.pointer_move(ring, None, cx));
+    screen.wait("the detail of the tokens is not on the screen", |screen| {
+        screen.frame();
+        screen.find("Tokens de cette demande").is_some()
+    });
+    screen.shot("meter");
     screen.click("Modifié coins, ne compile pas encore");
     screen.shot("working-open");
     open(3);

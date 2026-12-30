@@ -2,6 +2,7 @@
 //! disk and the game work in other threads.
 mod chat;
 mod home;
+mod meter;
 mod picker;
 mod project;
 mod side;

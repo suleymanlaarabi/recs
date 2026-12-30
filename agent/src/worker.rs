@@ -21,7 +21,7 @@ const CALLS: usize = 60;
 const STILL: usize = 10;
 /// A conversation goes on with the next task under this size. Beyond, sending
 /// it again costs more than a new pack.
-const RENEW: usize = 60_000;
+pub const RENEW: usize = 60_000;
 /// A module that is long to read. New features go elsewhere.
 const LONG: usize = 12 << 10;
 /// Pages that every task has.

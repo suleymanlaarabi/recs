@@ -159,7 +159,7 @@ A bench judges a new game with scenarios that the model never sees. Its games, t
 
 Tokens are estimated at 3 bytes each, then corrected by the `usage` of each response. The order goes from stable to variable, and a task only appends, so the cached prefix grows. The next task of a plan continues the same conversation under 60k tokens: it receives its goal, what the user changed and the pages it lacks, never the code again. A failed attempt, a resumed work and a longer conversation start from a new pack. Old results are not masked: that would invalidate the cache. Short tasks replace masking.
 
-The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. The interface shows the size of the last request, the tokens that were not cached and those written.
+The edit that completes a task carries `done`, and the gate runs at once. An edit that does not compile comes back with the page about its error. Beside the model, a ring shows how full the conversation that writes the code is, out of 60k. Under the pointer it opens the detail of the request: tokens read from the cache, new and written.
 
 ### Map
 

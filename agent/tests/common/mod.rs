@@ -54,7 +54,10 @@ impl Model for Actor {
                 }
                 Fail(failure) => return Err(failure),
             };
-            return Ok(Answer { items: vec![item], usage: Usage::default() });
+            let input = size as u64 / 3;
+            let usage = Usage { input, cached: input * 4 / 5, output: item.to_string().len() as u64 / 3, reasoning: 0 };
+            (self.1)(Live::Cost(usage));
+            return Ok(Answer { items: vec![item], usage });
         }
     }
 
