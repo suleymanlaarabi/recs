@@ -126,7 +126,23 @@ pub enum Failure {
     Cancelled,
     /// The answer went over its limit.
     TooLong,
+    /// RECS itself broke on the game: no change of the game is the answer.
+    Compiler(String),
     Other(String),
+}
+
+/// How the error of a run starts when the compiler broke.
+pub const CRASH: &str = "the RECS compiler crashed: ";
+
+impl Failure {
+    /// The errors of a run that the model must not see: it cannot repair them,
+    /// and would rewrite a good game around them.
+    pub fn halt(why: &str) -> Option<Self> {
+        match why.strip_prefix(CRASH) {
+            Some(why) => Some(Self::Compiler(why.into())),
+            None => (why == "stopped").then_some(Self::Cancelled),
+        }
+    }
 }
 
 impl std::fmt::Display for Failure {
@@ -141,6 +157,7 @@ impl std::fmt::Display for Failure {
             ),
             Self::Cancelled => f.write_str("stopped"),
             Self::TooLong => f.write_str("the answer of the model was too long"),
+            Self::Compiler(why) => write!(f, "the RECS compiler has a bug and crashed on this game. The work is kept: repair RECS, then resume. {why}"),
             Self::Other(why) => f.write_str(why),
         }
     }

@@ -481,8 +481,10 @@ impl Attempt<'_> {
                     }
                     _ => match crate::trace::span(&format!("tool {}", call.name), || self.call(model, &call.name, &arguments, &mut state)) {
                         Ok((answer, seen)) => (text, pictures) = (answer, seen),
-                        Err(why) if why == "stopped" => return End::Stop(Failure::Cancelled),
                         Err(why) => {
+                            if let Some(failure) = Failure::halt(&why) {
+                                return End::Stop(failure);
+                            }
                             state.sight.fault.get_or_insert(Fault::Refused);
                             text = why;
                         }

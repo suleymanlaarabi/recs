@@ -256,7 +256,7 @@ const UNDRESSED: &str = "# Not made yet\n\nThe place, the light, the sounds and 
 const SHOWN: u64 = 1_250;
 
 fn broken(why: String) -> Failure {
-    if why == "stopped" { Failure::Cancelled } else { Failure::Other(why) }
+    Failure::halt(&why).unwrap_or(Failure::Other(why))
 }
 
 /// Which of the four takes becomes the game. Left to itself, a model always
@@ -513,8 +513,10 @@ impl Planner<'_> {
                             content.push(json!({"type": "input_text", "text": format!("# Player: {}", text(&run["player"]))}));
                             match film {
                                 Ok(film) => content.extend(film.content()),
-                                Err(why) if why == "stopped" => return Err(Failure::Cancelled),
                                 Err(why) => {
+                                    if let Some(failure) = Failure::halt(&why) {
+                                        return Err(failure);
+                                    }
                                     content.push(json!({"type": "input_text", "text": why}));
                                     continue;
                                 }
@@ -523,6 +525,9 @@ impl Planner<'_> {
                                 let ticks = run["ticks"].as_u64().unwrap_or(IDLE).clamp(60, MEASURED);
                                 let head = film::head(film::Start { input: "", ..start(run) });
                                 let speed = run::speed(self.sandbox, &self.draft.root, Some(&head), start(run).input, ticks, self.stop);
+                                if let Some(failure) = speed.as_ref().err().and_then(|why| Failure::halt(why)) {
+                                    return Err(failure);
+                                }
                                 let text = speed.map_or_else(|why| why, |(total, systems)| {
                                     let heavy: Vec<_> = systems.iter().map(|(name, time)| format!("{name} {time:.0} us")).collect();
                                     format!("the systems take {:.2} ms per tick, the heaviest: {}", total / 1000.0, heavy.join(", "))
@@ -560,9 +565,8 @@ impl Planner<'_> {
         let shot = film::film(self.sandbox, &self.draft.root, &world, film::Start { input: &task.played, ..film::Start::default() }, SHOWN, size, self.stop);
         let film = match shot {
             Ok(film) => film,
-            Err(why) if why == "stopped" => return Err(Failure::Cancelled),
             // The gate already accepted the game: a picture less stops nothing.
-            Err(_) => return Ok(None),
+            Err(why) => return Failure::halt(&why).map_or(Ok(None), Err),
         };
         let parts: Vec<_> = task.design.lines().skip_while(|line| !line.starts_with("Look: ")).collect();
         let mut message = user(&format!("# Request\n\n{request}\n\n# Intention\n\n{}\n\n# This step: {}\n\n{}\n\n# Pictures\n\n{}", parts.join("\n"), task.stage, task.goal, film.signs));

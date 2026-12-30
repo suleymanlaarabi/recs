@@ -453,7 +453,11 @@ impl Flow {
         // No step replaces a record with its buffers either.
         let mut whole = stable.clone();
         for function in m.functions.iter().flatten() {
-            pred[function.entry.0].push(usize::MAX);
+            // A `derive` is an expression without blocks: its entry is the next
+            // function's, or past the end.
+            if !function.blocks.is_empty() {
+                pred[function.entry.0].push(usize::MAX);
+            }
             if self
                 .invalidations
                 .range(function.temps.clone())

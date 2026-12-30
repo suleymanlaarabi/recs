@@ -399,7 +399,7 @@ fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usize) -> usiz
                 scalar: Scalar::Builtin(op, ..),
                 ..
             } => match op {
-                Builtin::Sin | Builtin::Cos | Builtin::Atan2 => 24,
+                Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => 24,
                 Builtin::Sqrt => 8,
                 _ => 2,
             },

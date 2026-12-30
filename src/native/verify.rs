@@ -896,7 +896,7 @@ impl<'a> Verifier<'a, '_> {
                     Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
                         a == out && a.is_float_like() && b.is_none()
                     }
-                    Builtin::Sin | Builtin::Cos => {
+                    Builtin::Sin | Builtin::Cos | Builtin::Tan => {
                         a == out && matches!(a, Type::Float { .. }) && b.is_none()
                     }
                     Builtin::Seconds => {

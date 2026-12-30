@@ -1092,6 +1092,7 @@ impl<'a> Module<'a> {
             }
             Builtin::Sin => 13,
             Builtin::Cos => 14,
+            Builtin::Tan => 15,
             Builtin::Atan2 => 25,
             Builtin::Abs if !float && !signed => return args[0],
             Builtin::Abs => pick(4, 5, 5),

@@ -428,6 +428,7 @@ impl Gen<'_> {
             Builtin::Abs if !float => x,
             Builtin::Sin => self.intrinsic(c"llvm.sin", x),
             Builtin::Cos => self.intrinsic(c"llvm.cos", x),
+            Builtin::Tan => self.intrinsic(c"llvm.tan", x),
             Builtin::Atan2 => self.call(if narrow { "atan2f" } else { "atan2" }, &[x, y.unwrap()]),
             Builtin::Floor | Builtin::Fract => {
                 let floor = if simd {

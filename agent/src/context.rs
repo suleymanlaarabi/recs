@@ -16,17 +16,18 @@ pub fn estimate(text: &str) -> usize {
     text.len().div_ceil(BYTES)
 }
 
-/// Public names of the engine and of its UI.
+/// Public names of the engine, of its UI and of its saves.
 pub struct Api {
     items: Vec<(&'static str, Item)>,
 }
 
 const UI: &str = include_str!("../../src/syntax/ui.ecs");
+const PERSIST: &str = include_str!("../../src/syntax/persist.ecs");
 
 pub fn api() -> &'static Api {
     static API: OnceLock<Api> = OnceLock::new();
     API.get_or_init(|| {
-        let texts = [include_str!("../../src/syntax/engine.ecs"), UI];
+        let texts = [include_str!("../../src/syntax/engine.ecs"), UI, PERSIST];
         let items = texts.into_iter().flat_map(|text| scan(text).unwrap_or_default().into_iter().map(move |item| (text, item)));
         Api { items: items.filter(|(_, item)| !item.name.starts_with("__")).collect() }
     })
@@ -40,9 +41,10 @@ impl Api {
         Some(if note.is_empty() { head } else { format!("{head} // {note}") })
     }
 
-    /// The names that need `use ui`.
-    pub fn ui(&self) -> impl Iterator<Item = &str> {
-        self.items.iter().filter(|(text, _)| *text == UI).map(|(_, item)| &*item.name)
+    /// The names that need `use ui` or `use persist`, with the word to use.
+    pub fn linked(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        let word = |text| if text == UI { Some("ui") } else { (text == PERSIST).then_some("persist") };
+        self.items.iter().filter_map(move |(text, item)| Some((&*item.name, word(*text)?)))
     }
 
     pub fn len(&self) -> usize {

@@ -571,8 +571,16 @@ impl Checker<'_, '_> {
                 Expr::Binary {
                     op: Binary::And | Binary::Or,
                     left,
+                    right,
                     ..
-                } => roots.push(left),
+                } => {
+                    // The right side runs only when the left one lets it.
+                    if self.searches_in(Stmt::Expr(right)).is_empty() {
+                        roots.push(left);
+                    } else {
+                        found.push(id);
+                    }
+                }
                 Expr::Binary { left, right, .. }
                 | Expr::Index {
                     base: left,
@@ -614,7 +622,7 @@ impl Checker<'_, '_> {
         } else {
             (
                 "a search cannot run here",
-                "name it before with let, in a statement of its own",
+                "name it before with let, in a statement of its own. A derive calls a fn that returns it",
             )
         };
         self.diagnostics
@@ -622,8 +630,39 @@ impl Checker<'_, '_> {
         self.bad(span)
     }
 
+    /// Run `left && right` or `left || right` from `at`, with the searches of
+    /// `right` at their place.
+    fn hoist_logic(&mut self, id: ExprId, and: bool, [left, right]: [ExprId; 2], mut at: FlowId) -> FlowId {
+        let span = self.ast.expression(id).span;
+        for search in self.searches_in(Stmt::Expr(left)) {
+            at = self.hoist(search, at);
+        }
+        let value = self.owned(left, Some(Type::Bool), false);
+        let result = self.hidden_local(span, Type::Bool, MOVING);
+        self.step(span, &mut at, |next| Flow::Bind(result, value, next));
+        let done = self.flow(span, Flow::End);
+        let mut run = self.flow(span, Flow::End);
+        let condition = self.read_local(span, result);
+        let (yes, no) = if and { (run, done) } else { (done, run) };
+        self.patch(at, Flow::Branch { condition, yes, no });
+        self.scope.enter();
+        for search in self.searches_in(Stmt::Expr(right)) {
+            run = self.hoist(search, run);
+        }
+        let value = self.owned(right, Some(Type::Bool), false);
+        self.assign(span, &mut run, result, value);
+        let out = self.leaving(span, done, self.scope.marks.len() - 1);
+        self.patch(run, Flow::Jump(out));
+        self.scope.leave();
+        self.searches.insert(id, result);
+        done
+    }
+
     /// Run an `any` or a `count` from `at`. Its result stays in scope.
     pub(super) fn hoist(&mut self, id: ExprId, mut at: FlowId) -> FlowId {
+        if let Expr::Binary { op, left, right } = self.ast.expression(id).kind {
+            return self.hoist_logic(id, op == Binary::And, [left, right], at);
+        }
         let Node {
             span,
             kind: Expr::Search(index),

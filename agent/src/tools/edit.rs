@@ -25,7 +25,12 @@ struct Texts<'a> {
     world: &'a World,
     new: BTreeMap<String, String>,
     known: RefCell<HashMap<String, Rc<Vec<Item>>>>,
+    /// The libraries that the code asked for: module and `use name`.
+    links: BTreeSet<(String, String)>,
 }
+
+/// The libraries of the compiler, which are not in `[dependencies]`.
+const BUILT_IN: [&str; 3] = ["engine", "ui", "persist"];
 
 impl Texts<'_> {
     fn text(&self, module: &str) -> Option<&str> {
@@ -76,7 +81,7 @@ pub fn apply(world: &World, operations: &[Value]) -> Result<Change, String> {
         return Err("no operation was given".into());
     }
     let operations = &plain(world, operations);
-    let mut texts = Texts { world, new: BTreeMap::new(), known: RefCell::default() };
+    let mut texts = Texts { world, new: BTreeMap::new(), known: RefCell::default(), links: BTreeSet::new() };
     let mut change = Change::default();
     // Deletions first: a declaration can move to another module in one call.
     let kind = |operation: &Value| operation["op"].as_str().unwrap_or_default().to_owned();
@@ -281,7 +286,26 @@ fn put(texts: &mut Texts, module: &str, code: &str, change: &mut Change) -> Resu
         let shown = code.lines().nth(number - 1).unwrap_or("").trim();
         format!("{why} at line {number} of the code for `{module}`: {shown}")
     })?;
-    let items: Vec<_> = items.into_iter().filter(|item| item.kind != Kind::Import).collect();
+    let (links, items): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.kind == Kind::Import);
+    for link in &links {
+        let name = link.name.trim_start_matches("use ").trim();
+        // Forge links the modules of the game itself.
+        if name.starts_with('"') {
+            continue;
+        }
+        let libraries = dependencies(&texts.world.root);
+        if BUILT_IN.contains(&name) || libraries.iter().any(|(library, _)| library == name) {
+            // After the declarations: an empty module has no place for it.
+            texts.links.insert((module.into(), link.name.clone()));
+        } else {
+            let known: Vec<_> = BUILT_IN.into_iter().chain(libraries.iter().map(|(library, _)| &**library)).collect();
+            change.refused.push(format!("there is no library `{name}`: {}", known.join(", ")));
+        }
+    }
+    if items.is_empty() && texts.links.iter().any(|(user, _)| user == module) {
+        change.put.extend(links.iter().map(|link| format!("{module}: {}", link.name)));
+        return Ok(());
+    }
     if items.is_empty() {
         return Err("the code has no declaration".into());
     }
@@ -430,10 +454,25 @@ fn imports(texts: &mut Texts) -> Result<(), String> {
             add_import(texts, entry, &import)?;
         }
     }
+    for (module, link) in std::mem::take(&mut texts.links) {
+        if texts.items(&module)?.iter().any(|item| item.kind != Kind::Import) {
+            add_import(texts, &module, &link)?;
+        }
+    }
     let mut libraries: Option<BTreeMap<String, String>> = None;
     for module in texts.new.keys().cloned().collect::<Vec<_>>() {
         let text = texts.text(&module).unwrap_or("").to_owned();
         let items = texts.items(&module)?;
+        let known = |name: &str| texts.world.names.contains_key(name)
+            || texts.new.keys().any(|module| texts.items(module).is_ok_and(|items| items.iter().any(|i| i.name == name)));
+        // `save Career { ... }`, and `save.commit()` far from it.
+        let saves = |item: &Item| item.kind == Kind::Persist || item.names.iter().any(|range| {
+            let name = &text[range.clone()];
+            ["save", "settings", "profile"].contains(&name) && text[range.end..].starts_with('.') && !known(name)
+        });
+        if items.iter().any(saves) {
+            add_import(texts, &module, "use persist")?;
+        }
         let mut seen = BTreeSet::new();
         for range in items.iter().filter(|item| item.kind != Kind::Import).flat_map(|item| &item.names) {
             let name = &text[range.clone()];
@@ -472,8 +511,8 @@ fn add_import(texts: &mut Texts, module: &str, import: &str) -> Result<(), Strin
 
 /// The public names of the UI and of the dependencies that the game does not link yet.
 fn library_names(world: &World) -> BTreeMap<String, String> {
-    // The UI is part of the compiler, not of `[dependencies]`.
-    let mut out: BTreeMap<_, _> = crate::context::api().ui().map(|name| (name.to_owned(), "ui".to_owned())).collect();
+    // The UI and the saves are part of the compiler, not of `[dependencies]`.
+    let mut out: BTreeMap<_, _> = crate::context::api().linked().map(|(name, word)| (name.to_owned(), word.to_owned())).collect();
     for (library, path) in dependencies(&world.root) {
         let Ok(program) = Program::load(&path) else { continue };
         for (file, _) in program.files() {

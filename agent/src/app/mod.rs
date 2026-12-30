@@ -68,6 +68,7 @@ impl Lang {
             Failure::NotEligible => "ce compte ChatGPT ne peut pas prêter son abonnement à une application : il faut une offre payante éligible, et un espace de travail peut l'interdire".into(),
             Failure::Cancelled => "arrêté".into(),
             Failure::TooLong => "la réponse du modèle était trop longue".into(),
+            Failure::Compiler(why) => format!("le compilateur RECS a un bug et a planté sur ce jeu. Le travail est gardé : répare RECS, puis reprends. {why}"),
             Failure::Network(why) | Failure::Other(why) => why.clone(),
         }
     }

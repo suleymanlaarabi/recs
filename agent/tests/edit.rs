@@ -94,6 +94,20 @@ fn declarations_find_their_place() {
     assert!(change.files["main"].as_deref().unwrap().starts_with("use engine;\n\n// The state"));
 }
 
+/// The model never has to link a library, and what it links is never dropped.
+#[test]
+fn libraries_are_linked() {
+    let world = small("links");
+    let save = "save Career { best: u32 = 0 }\nfn store() { if save.active { save.commit(); } }\non SaveLoaded as Ready { score = Career.best; }";
+    let change = apply(&world, &[put("records", save), put("b", "system Open in Startup { save.create(\"main\"); }")]).unwrap();
+    for module in ["records", "b"] {
+        assert!(change.files[module].as_deref().unwrap().starts_with("use persist;\n"), "{change:?}");
+    }
+    let change = apply(&world, &[put("a", "use persist;")]).unwrap();
+    assert!(change.files["a"].as_deref().unwrap().contains("use persist;"), "{change:?}");
+    assert!(apply(&world, &[put("a", "use nowhere;\ntag T()")]).unwrap().refused[0].contains("no library `nowhere`"));
+}
+
 #[test]
 fn every_refusal_says_what_to_do() {
     let world = small("refusals");

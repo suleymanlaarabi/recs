@@ -57,7 +57,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
   - `trailing_zeros(x)`, `leading_zeros(x)`, `count_ones(x)` (any int -> `u32`; `0` returns bit width for tz/lz).
   - `fma(a, b, c)` (single-rounding `a*b+c` for `f32/f64/f32x4/f32x8`); `select(cond, yes, no)` (`yes` if `cond > 0` else `no`, lane-wise on SIMD).
   - `PI` and `TAU` (`use engine;`): `f32` constants.
-  - `sin(x)`, `cos(x)`, `atan2(y, x)` (matching `f32`/`f64`, radians, `atan2` in `[-π, π]`; const-eval vs native may differ in last bits).
+  - `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)` (matching `f32`/`f64`, radians, a function of the program named `tan` wins, `atan2` in `[-π, π]`; const-eval vs native may differ in last bits).
   - `min(a, b)`, `max(a, b)`, `abs(x)` (min signed int overflows), `clamp(x, lo, hi)` (`lo` if `x < lo`, else `hi` if `x > hi`, else `x`; NaN passes through): preserve operand type.
   - `sqrt(x)`, `floor(x)`, `fract(x)` (`x - floor(x)`): preserve float type. `round(x)` is `floor(x + 0.5)`, `ceil(x)` is `-floor(-x)`, unless the program declares a function of this name.
   - `hash(u32 | entity) -> u32`: for `entity`, first fold `index ^ (gen * 0x9e3779b1)`; then xorshift 16, wrapping `* 0x7feb352d`, xorshift 15, wrapping `* 0x846ca68b`, xorshift 16.
@@ -205,7 +205,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Searches**: `first`, `any` and `count`, followed by a named query or by `for` and inline terms, then an optional `where`.
   - `if let id, &mut q = first Tills where q.open by distance(at, here) { ... } [else { ... }]`: `by` picks the smallest key (`by -x` the largest). Equal keys, and searches without `by`, take the lowest entity handle. A NaN key never wins. The names are those the query gives to its terms, in any number and order; an optional term cannot be taken. Also `let ... = first ... else { ... }`.
   - `any Q where ...` is a `bool` and stops at the first match. `count Q where ...` is a `u32`.
-  - `first` exists only in a condition or `let ... else` (`E315`). `any` and `count` run once, before their statement: where the expression may not run (right of `&&` in a plain expression, a branch of an `if` value), name the result first (`E315`). In an `if` chain or a `while` header they run at their place. Not in `parallel for`.
+  - `first` exists only in a condition or `let ... else` (`E315`). `any` and `count` run once, before their statement: in a branch of an `if` or `match` value, or in a `derive`, which has no statement, name the result first or call a function that returns it (`E315`). On the right of `&&` and `||`, in an `if` chain and in a `while` header, they run at their place, only when it is reached. Not in `parallel for`.
 - **Lookup term**: `x: Comp of Rel` binds target's `Comp` (skips missing pair/comp; non-exclusive yields 1 row/target; add `(Rel, as t)` to bind target). All the lookups through `Rel`, and the first `(Rel, as t)`, `d: (Rel, as t)` or `(Rel, _)` of the loop, read the same pair: `a: A of T, b: B of T, (T, as t)` gives one row per target. A second `(T, as u)` crosses the pairs. `x: Comp of Second of First` follows `First` from the source, then `Second`. Every relation after the first one taken must be `exclusive`. Loops only (forbidden in projections/per-entity systems).
 - **Cardinality & indexing**: `Q.count -> u32`, `Q.nth(i: u32) -> entity` (traps if `>= count`). Requires named query without `changed`, relation, or projection terms; membership updates only at publication.
 - **Query locals** (named single-entity queries):

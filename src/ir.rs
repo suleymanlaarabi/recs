@@ -175,6 +175,7 @@ pub enum Builtin {
     Sqrt,
     Sin,
     Cos,
+    Tan,
     Atan2,
     Copy,
     Seconds,

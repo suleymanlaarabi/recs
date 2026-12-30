@@ -87,5 +87,10 @@ fn the_sandbox_hides_the_network_and_the_home_folder() {
         assert!(!out.stdout.contains(leak), "{leak}: {}", out.stdout);
     }
     assert!(out.stdout.contains("/tmp/home"));
+    // A compiler that panics is not a mistake of the game.
+    let run = forge::sandbox::Run { root: &root, out: None, window: None };
+    let panic = "echo \"thread 'main' panicked at src/x.rs:1:2:\" >&2; echo boom >&2; exit 101";
+    let why = shell.output(&run, &["-c", panic], forge::sandbox::TEST, &GO).err().unwrap();
+    assert_eq!(forge::model::Failure::halt(&why), Some(forge::model::Failure::Compiler("panicked at src/x.rs:1:2: boom".into())));
     drop(sandbox);
 }

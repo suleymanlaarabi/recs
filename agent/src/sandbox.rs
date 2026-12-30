@@ -1,5 +1,6 @@
 //! Every game runs here: no network, no home folder, bounded memory. A game is
 //! native code that nobody read.
+use crate::model::CRASH;
 use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ pub struct Sandbox {
 
 pub struct Output {
     pub ok: bool,
+    /// Its exit code, when it ended by itself.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     /// It was stopped at its time limit.
@@ -113,8 +116,20 @@ impl Sandbox {
         let mut command = self.command(run, args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().map_err(|e| format!("cannot start the sandbox: {e}"))?;
-        crate::trace::span(&format!("recs {}", args.first().unwrap_or(&"")), || wait(child, limit, stop))
+        let output = crate::trace::span(&format!("recs {}", args.first().unwrap_or(&"")), || wait(child, limit, stop))?;
+        match crash(&output) {
+            Some(why) => Err(format!("{CRASH}{why}")),
+            None => Ok(output),
+        }
     }
+}
+
+/// Where the compiler panicked. A game that stops ends with another code.
+fn crash(output: &Output) -> Option<String> {
+    const PANIC: i32 = 101;
+    let from = output.stderr.find("panicked at ").filter(|_| output.code == Some(PANIC))?;
+    let lines: Vec<_> = output.stderr[from..].lines().take(2).map(str::trim).collect();
+    Some(crate::context::cut(&lines.join(" "), 400).to_owned())
 }
 
 /// Stop a run and everything it started.
@@ -138,11 +153,12 @@ fn wait(mut child: Child, limit: Duration, stop: &AtomicBool) -> Result<Output, 
     let stdout = read(Box::new(child.stdout.take().unwrap()));
     let stderr = read(Box::new(child.stderr.take().unwrap()));
     let end = Instant::now() + limit;
-    let (mut late, mut ok) = (false, false);
+    let (mut late, mut ok, mut code) = (false, false, None);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 ok = status.success();
+                code = status.code();
                 break;
             }
             Ok(None) if Instant::now() >= end || stop.load(Ordering::Relaxed) => {
@@ -155,7 +171,7 @@ fn wait(mut child: Child, limit: Duration, stop: &AtomicBool) -> Result<Output, 
         }
     }
     let text = |thread: std::thread::JoinHandle<String>| thread.join().unwrap_or_default();
-    let output = Output { ok, stdout: text(stdout), stderr: text(stderr), late };
+    let output = Output { ok, code, stdout: text(stdout), stderr: text(stderr), late };
     if stop.load(Ordering::Relaxed) { Err("stopped".into()) } else { Ok(output) }
 }
 

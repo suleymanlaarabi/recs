@@ -265,7 +265,7 @@ impl Checker<'_, '_> {
             return self.bad(node.span);
         }
         self.depth += 1;
-        let result = if matches!(node.kind, Expr::Search(_)) {
+        let result = if matches!(node.kind, Expr::Search(_)) || self.searches.contains_key(&id) {
             self.search_value(id)
         } else {
             self.expression_inner(node, expected)
@@ -737,7 +737,10 @@ impl Checker<'_, '_> {
             self.binary_stack
                 .push((span, op, right, context, right_value));
             let node = *self.ast.expression(left);
-            if let Expr::Binary { op, left, right } = node.kind {
+            if let Expr::Binary { op, left: first, right } = node.kind
+                && !self.searches.contains_key(&left)
+            {
+                let left = first;
                 frame = (node.span, op, left, right, context);
             } else {
                 break self.owned(left, context, false);
@@ -1866,7 +1869,7 @@ impl Checker<'_, '_> {
                         Expr::Member { field, .. } if self.spelling(field) == "seconds");
                 };
                 match self.spelling(name) {
-                    "sin" | "cos" | "atan2" | "sqrt" | "floor" | "fract" | "rand01" => true,
+                    "sin" | "cos" | "tan" | "atan2" | "sqrt" | "floor" | "fract" | "rand01" => true,
                     "min" | "max" | "abs" | "clamp" | "copy" => {
                         self.ast.args(args).iter().any(|&arg| self.is_float(arg))
                     }
@@ -2371,6 +2374,8 @@ impl Checker<'_, '_> {
                     "sqrt" => Some(Builtin::Sqrt),
                     "sin" => Some(Builtin::Sin),
                     "cos" => Some(Builtin::Cos),
+                    // A program can have its own.
+                    "tan" if self.find(name).is_none() => Some(Builtin::Tan),
                     "atan2" => Some(Builtin::Atan2),
                     "copy" => Some(Builtin::Copy),
                     "abs" => Some(Builtin::Abs),
@@ -2760,7 +2765,7 @@ impl Checker<'_, '_> {
             Builtin::Sqrt | Builtin::Floor | Builtin::Fract => expected
                 .filter(|ty| ty.is_float_like())
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
-            Builtin::Sin | Builtin::Cos | Builtin::Atan2 => expected
+            Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => expected
                 .filter(|ty| matches!(ty, Type::Float { .. }))
                 .or_else(|| self.contextual_number(first).map(|_| F64)),
             Builtin::Abs => expected.filter(|ty| ty.is_numeric() || ty.is_simd()),
@@ -2787,7 +2792,9 @@ impl Checker<'_, '_> {
         if ty != Type::Error
             && match op {
                 Builtin::Sqrt | Builtin::Floor | Builtin::Fract => !ty.is_float_like(),
-                Builtin::Sin | Builtin::Cos | Builtin::Atan2 => !matches!(ty, Type::Float { .. }),
+                Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => {
+                    !matches!(ty, Type::Float { .. })
+                }
                 Builtin::Min | Builtin::Max | Builtin::Abs => !ty.is_numeric() && !ty.is_simd(),
                 Builtin::Hash => ty != U32 && ty != Type::Entity,
                 Builtin::Rand01 | Builtin::Stir | Builtin::Chosen => ty != U32,

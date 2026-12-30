@@ -52,6 +52,29 @@ system Show in Startup {
 }
 
 #[test]
+fn searches_run_on_the_right_of_logic_only_when_it_is_reached() {
+    let text = format!(
+        "{SHOPS}{}",
+        r#"
+mut part = 0;
+fn none() -> bool { println("left"); return false; }
+fn crowded(min: u32) -> bool { return min == 0 || (count for q: Till where q.lane > 1) >= min; }
+system Show in Startup {
+    let far = part != 0 && any for q: Till where q.lane == 6 / part;
+    println("{far} {crowded(0)} {crowded(4)} {crowded(5)}");
+    if none() || !(any for Closed) || north == south { println("no"); } else { println("closed"); }
+    part = 2;
+    let near = part != 0 && any for q: Till where q.lane == 6 / part;
+    mut left = 3;
+    while left > 0 && (north == south || any for q: Till where q.lane == left) { left -= 1; }
+    println("{near} {left} {tan(0.5f32) > 0.546 && tan(0.5f32) < 0.547}");
+}
+"#
+    );
+    agrees(&text, 1, "false true true false\nleft\nclosed\ntrue 0 true\n");
+}
+
+#[test]
 fn first_takes_the_smallest_key_then_the_lowest_handle() {
     let text = format!(
         "{SHOPS}{}",
@@ -155,7 +178,7 @@ fn refused_searches_say_what_to_write() {
         "end it with return",
     );
     refused(
-        &show("let ok = north == south && any Tills; println(ok);"),
+        &show("let ok = if north == south { any Tills } else { false }; println(ok);"),
         "E315",
         "name it before",
     );

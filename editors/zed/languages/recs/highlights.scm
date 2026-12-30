@@ -62,7 +62,7 @@
 (call_expression function: (field_expression field: (field_identifier) @function.method))
 
 ((call_expression function: (identifier) @function.builtin)
-  (#match? @function.builtin "^(min|max|abs|clamp|sqrt|floor|fract|hash|rand01|sin|cos|atan2|copy|print|println)$"))
+  (#match? @function.builtin "^(min|max|abs|clamp|sqrt|floor|fract|hash|rand01|sin|cos|tan|atan2|copy|print|println)$"))
 
 ((identifier) @variable.special
   (#eq? @variable.special "time"))

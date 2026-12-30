@@ -266,6 +266,19 @@ system Motion {
 }
 
 #[test]
+fn a_derive_can_be_the_last_function_beside_a_buffer() {
+    let text = r#"
+mut night: u32 = 1;
+mut rows: Buffer<u32> = [];
+derive Goal = night * 10;
+system Go { rows.push(1); if rows.count > 0u32 { println("{rows[0] + Goal}"); } }
+"#;
+    for output in run_llvm(text, &["--ticks", "1"]) {
+        assert_eq!(success(output), b"11\n");
+    }
+}
+
+#[test]
 fn parallel_loops_never_share_a_packed_byte() {
     let text = r#"
 struct Data(value: u32)

@@ -137,6 +137,7 @@ Follows the [official flow](https://developers.openai.com/siwc/quickstart).
 | `429` plan limit, also inside a stream | Pause, save, show the usage page and a Resume button |
 | `401` | One refresh, then sign-in |
 | `403` not eligible | Explain which plans qualify |
+| The RECS compiler panics | Pause at once, with the place of the panic, and no other call to the model: it would rewrite a good game around a bug that it cannot repair |
 | Anything else | Pause with the message. Never drop the draft |
 
 Forge never switches to another payment path. The game source, the request and the images are sent to OpenAI; the first launch says so.

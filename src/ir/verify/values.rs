@@ -371,6 +371,7 @@ impl Verify<'_, '_> {
                         | Builtin::CountOnes
                         | Builtin::Sin
                         | Builtin::Cos
+                        | Builtin::Tan
                         | Builtin::Copy
                         | Builtin::Seconds,
                         [arg],
@@ -394,7 +395,7 @@ impl Verify<'_, '_> {
                                 Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
                                     value.ty.is_float_like() && value.ty == arg.ty
                                 }
-                                Builtin::Sin | Builtin::Cos => {
+                                Builtin::Sin | Builtin::Cos | Builtin::Tan => {
                                     matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
                                 }
                                 Builtin::Copy => value.ty == arg.ty,

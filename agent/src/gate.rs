@@ -103,8 +103,7 @@ impl Gate<'_> {
     pub fn judge(&mut self, model: &mut dyn Model) -> Verdict {
         match self.steps(model) {
             Ok((images, warnings)) => Verdict::Accepted { images, warnings },
-            Err(Ok(why)) if why == "stopped" => Verdict::Stop(Failure::Cancelled),
-            Err(Ok(why)) => Verdict::Refused(why),
+            Err(Ok(why)) => Failure::halt(&why).map_or(Verdict::Refused(why), Verdict::Stop),
             Err(Err(failure)) => Verdict::Stop(failure),
         }
     }

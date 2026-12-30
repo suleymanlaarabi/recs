@@ -423,6 +423,8 @@ pub(crate) fn builtin(
         (Builtin::Sin, F64(x), _) => Some(F64(x.sin())),
         (Builtin::Cos, F32(x), _) => Some(F32(x.cos())),
         (Builtin::Cos, F64(x), _) => Some(F64(x.cos())),
+        (Builtin::Tan, F32(x), _) => Some(F32(x.tan())),
+        (Builtin::Tan, F64(x), _) => Some(F64(x.tan())),
         (Builtin::Atan2, F32(x), Some(F32(y))) => Some(F32(x.atan2(*y))),
         (Builtin::Atan2, F64(x), Some(F64(y))) => Some(F64(x.atan2(*y))),
         (Builtin::Abs, F32(value), _) => Some(F32(value.abs())),
