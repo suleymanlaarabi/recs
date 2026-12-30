@@ -1,11 +1,11 @@
-use super::super::bindings::scan_column;
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
+use crate::native::codegen::bindings::scan_column;
 use crate::native::world::{Availability, Handles};
 use crate::syntax::ast::{DeclId, Filter};
 
 impl Gen<'_> {
-    pub(super) fn archetype_queries(&mut self) {
+    pub(in super::super) fn archetype_queries(&mut self) {
         let queries = &self.module.world_use.query_matches;
         let dynamic = self.module.commands.creates_tables();
         let table = self.named("recs_table");
@@ -98,7 +98,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn archetype_scan_setup(&mut self, id: usize, end: usize) {
+    pub(in super::super) fn archetype_scan_setup(&mut self, id: usize, end: usize) {
         let plan = &self.module.world_use.scans[id];
         let query = plan.query_match;
         self.label(&format!("q{id}_setup"));
@@ -120,7 +120,7 @@ impl Gen<'_> {
         self.goto(&format!("q{id}_body"));
     }
 
-    pub(super) fn bind_archetype_scan(
+    pub(in super::super) fn bind_archetype_scan(
         &mut self,
         id: usize,
         item: L,
@@ -198,7 +198,7 @@ impl Gen<'_> {
     }
 
     /// Prepare the tracked columns that a scan of `count` rows writes.
-    pub(super) fn open_scan_changes(&mut self, id: usize, item: L, table: V, count: V) {
+    pub(in super::super) fn open_scan_changes(&mut self, id: usize, item: L, table: V, count: V) {
         for &key in &self.module.host.scans[id].version_columns {
             let col = self.load(self.member(item, &format!("c{key}")));
             let present = self.ne(col, self.u32(u32::MAX as u64));

@@ -1,4 +1,8 @@
 //! Table scans: locals, setup, row advance and row bindings.
+pub(super) mod archetypes;
+pub(super) mod dense;
+pub(super) mod pairs;
+
 use super::super::bindings::scan_column;
 use super::Gen;
 use super::cg::*;

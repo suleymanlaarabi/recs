@@ -1,6 +1,9 @@
 //! The host lifecycle and the fixed-step deadline loop.
+pub(super) mod cadences;
+pub(super) mod ready;
+
 use super::cg::*;
-use super::{Gen, Target, cadences::Tick, profile::Series};
+use super::{Gen, Target, host::cadences::Tick, profile::Series};
 use crate::ir::Engine;
 use crate::native::ecs::Stage;
 

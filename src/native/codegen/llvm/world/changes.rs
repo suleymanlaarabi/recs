@@ -1,6 +1,6 @@
 //! Published versions of component columns and consumer cursors.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::Type;
 use crate::native::codegen::bindings::column;
 use crate::native::low::ChangeMode;
@@ -11,13 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The versioned components and relations filtered by each query, and the
 /// windows that read each of them.
 #[derive(Default)]
-pub(super) struct ChangeWindows {
+pub(in super::super) struct ChangeWindows {
     resources: BTreeMap<usize, BTreeSet<usize>>,
     readers: BTreeMap<usize, Vec<(usize, usize)>>,
 }
 
 impl Gen<'_> {
-    pub(super) fn has_changes(&self) -> bool {
+    pub(in super::super) fn has_changes(&self) -> bool {
         self.module
             .host
             .scans
@@ -25,15 +25,15 @@ impl Gen<'_> {
             .any(|scan| scan.filters_changes())
     }
 
-    pub(super) fn tracks_components(&self) -> bool {
+    pub(in super::super) fn tracks_components(&self) -> bool {
         !self.module.host.versioned.is_empty()
     }
 
-    pub(super) fn change_addresses(&self) -> bool {
+    pub(in super::super) fn change_addresses(&self) -> bool {
         !self.module.host.addressed_versions.is_empty()
     }
 
-    pub(super) fn change_address_for(&self, resource: usize) -> bool {
+    pub(in super::super) fn change_address_for(&self, resource: usize) -> bool {
         self.module.host.addressed_versions.contains(&resource)
     }
 
@@ -66,7 +66,7 @@ impl Gen<'_> {
 
     /// The windows that read a versioned component or relation, each with its
     /// own bit per row: the work, then the query.
-    pub(super) fn change_readers(&self, resource: usize) -> &[(usize, usize)] {
+    pub(in super::super) fn change_readers(&self, resource: usize) -> &[(usize, usize)] {
         let readers = self.change_windows().readers.get(&resource);
         readers.map_or(&[], Vec::as_slice)
     }
@@ -78,7 +78,7 @@ impl Gen<'_> {
     }
 
     /// The first entry of a resource in `recs_change_heads`.
-    pub(super) fn first_reader(&self, resource: usize) -> usize {
+    pub(in super::super) fn first_reader(&self, resource: usize) -> usize {
         let host = &self.module.host;
         host.versioned
             .union(&host.versioned_pairs)
@@ -89,7 +89,7 @@ impl Gen<'_> {
 
     /// The bit lane a scan of `query` reads. Several works can share a query
     /// through a function. Their cursor then selects the lane.
-    pub(super) fn change_reader(&mut self, query: usize, resource: usize) -> V {
+    pub(in super::super) fn change_reader(&mut self, query: usize, resource: usize) -> V {
         let lanes: Vec<_> = self
             .change_readers(resource)
             .iter()
@@ -113,7 +113,7 @@ impl Gen<'_> {
     }
 
     /// The change runtime, configured for this program.
-    pub(super) fn change_runtime(&mut self) {
+    pub(in super::super) fn change_runtime(&mut self) {
         if !self.has_changes() {
             return;
         }
@@ -208,7 +208,7 @@ impl Gen<'_> {
             let any = g.bor(some, untracked);
             g.if_(any, |g| {
                 let rows = g.call("recs_publish_change_rows", &[]);
-                g.profile_add(super::profile::CHANGES, rows);
+                g.profile_add(super::super::profile::CHANGES, rows);
             });
         });
         if self.change_addresses() {
@@ -364,7 +364,7 @@ impl Gen<'_> {
         );
     }
 
-    pub(super) fn initialize_change_addresses(&mut self) {
+    pub(in super::super) fn initialize_change_addresses(&mut self) {
         if !self.change_addresses() {
             return;
         }
@@ -395,7 +395,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn changes_storage(&mut self) {
+    pub(in super::super) fn changes_storage(&mut self) {
         let module = self.module;
         let plan = &module.host;
         if !self.has_changes() {
@@ -495,7 +495,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn change_column_storage(&mut self, name: &str, resource: usize) {
+    pub(in super::super) fn change_column_storage(&mut self, name: &str, resource: usize) {
         let column = self.named("recs_changed_column");
         let readers = self.u32(self.change_readers(resource).len() as u64);
         let first = self.u32(self.first_reader(resource) as u64);
@@ -503,11 +503,14 @@ impl Gen<'_> {
         self.global(name, column, Some(init));
     }
 
-    pub(super) fn has_change_rows(&self, table: usize, resource: usize) -> bool {
+    pub(in super::super) fn has_change_rows(&self, table: usize, resource: usize) -> bool {
         self.module.changes.get(&(table, resource)) == Some(&ChangeMode::Rows)
     }
 
-    pub(super) fn change_columns(&self, table: usize) -> impl Iterator<Item = usize> + use<'_> {
+    pub(in super::super) fn change_columns(
+        &self,
+        table: usize,
+    ) -> impl Iterator<Item = usize> + use<'_> {
         self.module.world.tables[table]
             .signature
             .iter()
@@ -515,7 +518,7 @@ impl Gen<'_> {
             .filter(move |component| self.has_change_rows(table, *component))
     }
 
-    pub(super) fn drop_changes(&mut self) {
+    pub(in super::super) fn drop_changes(&mut self) {
         if !self.has_changes() {
             return;
         }
@@ -526,7 +529,13 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn touch_change(&mut self, place: usize, resource: usize, address: L, span: Span) {
+    pub(in super::super) fn touch_change(
+        &mut self,
+        place: usize,
+        resource: usize,
+        address: L,
+        span: Span,
+    ) {
         use crate::native::publication::VersionWrite;
         let site = self.location(span);
         match self
@@ -562,7 +571,7 @@ impl Gen<'_> {
 
     /// Record a store through a scanned row without a branch, when nothing
     /// else observes it. The loop can then be vectorized.
-    pub(super) fn mark_scan_store(&mut self, place: usize, changed: V) -> bool {
+    pub(in super::super) fn mark_scan_store(&mut self, place: usize, changed: V) -> bool {
         let Some(cells) = self.module.host.scan_marks(place) else {
             return false;
         };
@@ -576,7 +585,7 @@ impl Gen<'_> {
         true
     }
 
-    pub(super) fn begin_changes(&mut self, work: DeclId) {
+    pub(in super::super) fn begin_changes(&mut self, work: DeclId) {
         let module = self.module;
 
         let work = work.index();
@@ -587,7 +596,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn ack_changes(&mut self, work: DeclId) {
+    pub(in super::super) fn ack_changes(&mut self, work: DeclId) {
         let module = self.module;
         let work = work.index();
         for query in &module.host.works[work].change_queries {
@@ -615,7 +624,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn change_scan_locals(&mut self, id: usize) {
+    pub(in super::super) fn change_scan_locals(&mut self, id: usize) {
         let module = self.module;
         let plan = &module.host.scans[id];
         let types = plan.tracked().then_some(&plan.changed);
@@ -642,7 +651,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn begin_change_scan(&mut self, id: usize, empty: bool) {
+    pub(in super::super) fn begin_change_scan(&mut self, id: usize, empty: bool) {
         let module = self.module;
         let components = module.host.scans[id].tracked();
         if !components
@@ -700,7 +709,13 @@ impl Gen<'_> {
     }
 
     /// Bind a filtered column to its reader in `q{id}_changes`.
-    pub(super) fn bind_change_term(&mut self, id: usize, at: usize, resource: usize, column: V) {
+    pub(in super::super) fn bind_change_term(
+        &mut self,
+        id: usize,
+        at: usize,
+        resource: usize,
+        column: V,
+    ) {
         let query = self.module.scans[id].query.index();
         let reader = self.change_reader(query, resource);
         let terms = self.var(&format!("q{id}_changes"));
@@ -711,7 +726,13 @@ impl Gen<'_> {
 
     /// Find the next run of changed rows from `from` on. Return its first row,
     /// which is `count` when none is left, and store its end.
-    pub(super) fn next_change_run(&mut self, id: usize, terms: usize, from: V, count: V) -> V {
+    pub(in super::super) fn next_change_run(
+        &mut self,
+        id: usize,
+        terms: usize,
+        from: V,
+        count: V,
+    ) -> V {
         let place = self.var(&format!("q{id}_changes"));
         let changes = self.decay(place);
         let terms = self.u32(terms as u64);
@@ -721,7 +742,7 @@ impl Gen<'_> {
         self.cast(found, U32)
     }
 
-    pub(super) fn bind_changed_rows(&mut self, id: usize, count: V, columns: &[V]) {
+    pub(in super::super) fn bind_changed_rows(&mut self, id: usize, count: V, columns: &[V]) {
         let module = self.module;
         let types = &module.host.scans[id].changed;
         self.set(&format!("q{id}_run"), count);
@@ -746,7 +767,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn advance_change_row(&mut self, id: usize, count: V) {
+    pub(in super::super) fn advance_change_row(&mut self, id: usize, count: V) {
         let terms = self.module.host.scans[id].changed.len();
         let advance = format!("q{id}_advance");
         let row = self.var(&format!("q{id}_row"));

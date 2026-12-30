@@ -1,4 +1,9 @@
 //! Static columns, entity locations and component routes.
+pub(super) mod archetypes;
+pub(super) mod changes;
+pub(super) mod dynamic;
+pub(super) mod migration;
+
 use super::super::bindings::{column, scan_column};
 use super::super::data;
 use super::cg::*;

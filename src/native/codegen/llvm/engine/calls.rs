@@ -1,7 +1,7 @@
 //! Bodies of the built-in engine functions declared in `engine.ecs`.
-use super::cg::*;
-use super::engine::Init;
-use super::{Gen, Value};
+use super::super::cg::*;
+use super::super::engine::Init;
+use super::super::{Gen, Value};
 use crate::ir::{Engine, Type};
 use crate::native::low::{Function, Storage};
 use crate::syntax::ast::DeclId;
@@ -64,7 +64,7 @@ impl Call<'_> {
     }
 }
 
-pub(super) const TEXTURES: &str = "eng_textures";
+pub(in super::super) const TEXTURES: &str = "eng_textures";
 
 fn field(g: &Gen<'_>, place: L, name: &str) -> V {
     g.load(g.member(place, name))
@@ -73,7 +73,7 @@ fn field(g: &Gen<'_>, place: L, name: &str) -> V {
 impl Gen<'_> {
     /// The body of a built-in engine function. False when the function is
     /// ordinary code.
-    pub(super) fn engine_function(&mut self, index: usize, function: &Function) -> bool {
+    pub(in super::super) fn engine_function(&mut self, index: usize, function: &Function) -> bool {
         let module = self.module;
         let Some(engine) = module.engine else {
             return false;
@@ -158,7 +158,7 @@ impl Gen<'_> {
     }
 
     /// The table of the pictures, then their pixels.
-    pub(super) fn textures(&mut self) {
+    pub(in super::super) fn textures(&mut self) {
         let pictures = self.module.textures;
         if self.has_global(TEXTURES) || pictures.is_empty() {
             return;

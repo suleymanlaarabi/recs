@@ -1,6 +1,13 @@
 //! The program side of the engine boundary. The engine is a precompiled
 //! archive variant; the program defines `eng_scene`, its data and its
 //! runtime configuration, and calls the engine API.
+pub(super) mod audio;
+pub(super) mod calls;
+pub(super) mod cells;
+pub(super) mod meshes;
+pub(super) mod theme;
+pub(super) mod tree;
+
 use super::cg::*;
 use super::{Gen, Value};
 use crate::ir::{Engine, Type};
@@ -912,7 +919,7 @@ impl Gen<'_> {
                 "surfaces_sheer",
                 self.bool(engine.surfaces.iter().any(|surface| surface.sheer)),
             ),
-            ("textures", address(self, super::engine_calls::TEXTURES)),
+            ("textures", address(self, super::engine::calls::TEXTURES)),
             ("texture_count", self.u32(self.module.textures.len() as u64)),
         ];
         if !cells.sets.is_empty() {
@@ -949,7 +956,7 @@ impl Gen<'_> {
             .iter()
             .any(|cmd| self.engine_command_mask(cmd) & 32 != 0);
         let tree = (!mutable)
-            .then(|| super::engine_tree::initial_tree(module, &mut self.mesh_runs))
+            .then(|| super::engine::tree::initial_tree(module, &mut self.mesh_runs))
             .flatten();
         let anchors = module
             .engine_cells
@@ -1917,7 +1924,7 @@ impl Gen<'_> {
 }
 
 struct EnginePlan {
-    tree: Option<super::engine_tree::Tree>,
+    tree: Option<super::engine::tree::Tree>,
     anchors: bool,
     indexed: bool,
     input: u8,

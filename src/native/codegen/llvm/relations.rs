@@ -1,4 +1,6 @@
 //! Typed relation columns over the shared topology and indexes.
+pub(super) mod commands;
+
 use super::Gen;
 use super::cg::*;
 use crate::ir::{StaticKey, Type};

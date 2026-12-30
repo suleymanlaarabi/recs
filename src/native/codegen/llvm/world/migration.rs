@@ -1,10 +1,10 @@
 //! Prebind known composition edges and resolve previously unseen ones once.
-use super::{Gen, cg::*};
+use super::super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::commands::{Mutation, MutationEffect, MutationRoute, VersionMove};
 
 impl Gen<'_> {
-    pub(super) fn transitions_runtime(&mut self) {
+    pub(in super::super) fn transitions_runtime(&mut self) {
         let n = self.u32(self.module.world.tables.len() as u64);
         let seed = self.global("recs_seed_tables", U32, Some(n.v));
         self.constant(seed);
@@ -101,7 +101,7 @@ impl Gen<'_> {
         data
     }
 
-    pub(super) fn migration_helpers(&mut self) {
+    pub(in super::super) fn migration_helpers(&mut self) {
         let command = self.named("recs_command");
         let slot = self.ptr(self.named("recs_slot"));
         let edge = self.named("recs_edge");
@@ -297,7 +297,7 @@ impl Gen<'_> {
             },
         );
         self.move_slot(slot, entity, self.u32(*target as u64), to);
-        self.profile_add(super::profile::MIGRATIONS, self.u64(1));
+        self.profile_add(super::super::profile::MIGRATIONS, self.u64(1));
         self.ret(Some(to));
     }
 
@@ -352,7 +352,7 @@ impl Gen<'_> {
                     "recs_migrate",
                     &[edge, source, slot, entity, g.bool(m.add), drop, fill, site],
                 );
-                g.profile_add(super::profile::MIGRATIONS, g.u64(1));
+                g.profile_add(super::super::profile::MIGRATIONS, g.u64(1));
                 write(g, target, row, false);
             },
             |g| {

@@ -1,10 +1,10 @@
 //! Generation-aware locations, the command queue and typed storage for
 //! mutable archetypes.
-use super::super::bindings::scan_column;
-use super::super::data;
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::Type;
+use crate::native::codegen::bindings::scan_column;
+use crate::native::codegen::data;
 use crate::native::world::{ColumnUse, LAST_GENERATION};
 use crate::syntax::ast::DeclId;
 
@@ -16,14 +16,14 @@ const TABLE_BITS: u64 = 16;
 const AHEAD: u64 = 32;
 /// Ends the list of reusable slots, which are linked through their rows. It
 /// also bounds the slots and the rows of a table.
-pub(super) const NO_ROW: u64 = (1 << ROW_BITS) - 1;
+pub(in super::super) const NO_ROW: u64 = (1 << ROW_BITS) - 1;
 const RESERVED: u64 = (1 << TABLE_BITS) - 1;
 const REUSABLE: u64 = RESERVED - 1;
-pub(super) const RETIRED: u64 = RESERVED - 2;
+pub(in super::super) const RETIRED: u64 = RESERVED - 2;
 const PTRDIFF_MAX: u64 = i64::MAX as u64;
 
 impl Gen<'_> {
-    pub(super) fn dynamic_storage(&mut self) {
+    pub(in super::super) fn dynamic_storage(&mut self) {
         let module = self.module;
         let world = &module.world;
         let plan = &module.commands;
@@ -298,7 +298,7 @@ impl Gen<'_> {
     }
 
     /// Free the slot array when it no longer is the initial image.
-    pub(super) fn free_slots(&mut self) {
+    pub(in super::super) fn free_slots(&mut self) {
         let slots = self.get("recs_slots");
         let slots = self.cast(slots, PVOID);
         let image = self.slot_image();
@@ -308,14 +308,14 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn uses_column(&self, table: usize, component: DeclId) -> bool {
+    pub(in super::super) fn uses_column(&self, table: usize, component: DeclId) -> bool {
         let cols = &self.module.world.tables[table].columns;
         cols.binary_search_by_key(&component.index(), |col| col.component.index())
             .is_ok_and(|index| self.module.world_use.columns[table][index] != ColumnUse::Unused)
     }
 
     /// Point the reserved slot of `entity` at the new row.
-    pub(super) fn publish_row(&mut self, table: usize, row: V, entity: V) {
+    pub(in super::super) fn publish_row(&mut self, table: usize, row: V, entity: V) {
         let index = self.cast(entity, U32);
         let slots = self.get("recs_slots");
         let slot = self.addr(self.index(slots, index));
@@ -325,7 +325,7 @@ impl Gen<'_> {
     /// The row of a live `entity` if it is in `table`, and a larger number
     /// otherwise: one comparison covers the generation and the table. The
     /// index of the entity must be in range.
-    pub(super) fn row_in_table(&mut self, entity: V, table: usize) -> V {
+    pub(in super::super) fn row_in_table(&mut self, entity: V, table: usize) -> V {
         let slots = self.get("recs_slots");
         let index = self.cast(entity, U32);
         let word = self.load(self.member(self.index(slots, index), "at"));
@@ -335,20 +335,20 @@ impl Gen<'_> {
         self.arith(Arith::Xor, word, place)
     }
 
-    pub(super) fn slot_table(&mut self, slot: V) -> V {
+    pub(in super::super) fn slot_table(&mut self, slot: V) -> V {
         let word = self.follow(slot, "at");
         let tagged = self.shr(word, self.u64(ROW_BITS));
         let table = self.band(tagged, self.u64(RESERVED));
         self.cast(table, U32)
     }
 
-    pub(super) fn slot_row(&mut self, slot: V) -> V {
+    pub(in super::super) fn slot_row(&mut self, slot: V) -> V {
         let word = self.follow(slot, "at");
         let row = self.band(word, self.u64(NO_ROW));
         self.cast(row, U32)
     }
 
-    pub(super) fn slot_generation(&mut self, slot: V) -> V {
+    pub(in super::super) fn slot_generation(&mut self, slot: V) -> V {
         let word = self.follow(slot, "at");
         self.shr(word, self.u64(ROW_BITS + TABLE_BITS))
     }
@@ -364,7 +364,7 @@ impl Gen<'_> {
     }
 
     /// Point the slot of the live `entity` at a row.
-    pub(super) fn move_slot(&mut self, slot: V, entity: V, table: V, row: V) {
+    pub(in super::super) fn move_slot(&mut self, slot: V, entity: V, table: V, row: V) {
         let generation = self.shr(entity, self.u64(32));
         self.set_slot(slot, generation, table, row);
     }
@@ -378,7 +378,7 @@ impl Gen<'_> {
     }
 
     /// The rows of a table from which a lookup is worth prefetching.
-    pub(super) fn bind_prefetch(&mut self, scan: usize, rows: V) {
+    pub(in super::super) fn bind_prefetch(&mut self, scan: usize, rows: V) {
         if self.module.scan_lookups(scan).is_empty() {
             return;
         }
@@ -393,7 +393,7 @@ impl Gen<'_> {
 
     /// Fetch what the lookups of a scan body read a few rows ahead: first the
     /// slot of the entity, later its row. Small worlds stay in the cache.
-    pub(super) fn prefetch_lookups(&mut self, scan: usize) {
+    pub(in super::super) fn prefetch_lookups(&mut self, scan: usize) {
         let lookups = self.module.scan_lookups(scan);
         if lookups.is_empty() {
             return;

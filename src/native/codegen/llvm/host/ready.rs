@@ -1,12 +1,12 @@
 //! Walk ready work in compiled rank order between mandatory slots.
-use super::cg::*;
-use super::{Gen, cadences::Tick};
+use super::super::cg::*;
+use super::super::{Gen, host::cadences::Tick};
 use crate::ir::SlotKind;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 impl Gen<'_> {
-    pub(super) fn ready_storage(&mut self) {
+    pub(in super::super) fn ready_storage(&mut self) {
         let module = self.module;
         let plan = &module.host;
         for (work, _) in plan.activations() {
@@ -138,7 +138,7 @@ impl Gen<'_> {
     }
 
     /// Count trailing zeros of a nonzero word.
-    pub(super) fn ctz(&mut self, word: V) -> V {
+    pub(in super::super) fn ctz(&mut self, word: V) -> V {
         let word = self.convert(word, U64);
         unsafe {
             use llvm_sys::core::*;
@@ -154,7 +154,7 @@ impl Gen<'_> {
                     f,
                     args.as_mut_ptr(),
                     2,
-                    super::EMPTY,
+                    super::super::EMPTY,
                 ),
                 t: U64,
             }
@@ -162,7 +162,7 @@ impl Gen<'_> {
     }
 
     /// Ask for a cache line that a later row reads. Any address is valid.
-    pub(super) fn prefetch(&mut self, address: V) {
+    pub(in super::super) fn prefetch(&mut self, address: V) {
         unsafe {
             use llvm_sys::core::*;
             let name = c"llvm.prefetch";
@@ -177,12 +177,12 @@ impl Gen<'_> {
                 f,
                 args.as_mut_ptr(),
                 4,
-                super::EMPTY,
+                super::super::EMPTY,
             );
         }
     }
 
-    pub(super) fn ready_helpers(&mut self) {
+    pub(in super::super) fn ready_helpers(&mut self) {
         let module = self.module;
         let plan = &module.host;
         for (work, activation) in plan.activations() {
@@ -211,7 +211,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn initialize_ready(&mut self) {
+    pub(in super::super) fn initialize_ready(&mut self) {
         let module = self.module;
         for (work, _) in module.host.activations() {
             if !self.state_dispatch.contains(work) {
@@ -220,7 +220,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn pending_reaction(&mut self, work: usize) -> V {
+    pub(in super::super) fn pending_reaction(&mut self, work: usize) -> V {
         let module = self.module;
         if module.host.works[work].rows.is_some() {
             let rows = self.get(&format!("recs_pending_rows_{work}"));
@@ -234,7 +234,7 @@ impl Gen<'_> {
         any
     }
 
-    pub(super) fn run_slots(&mut self, slots: Range<u32>, tick: Option<Tick>) {
+    pub(in super::super) fn run_slots(&mut self, slots: Range<u32>, tick: Option<Tick>) {
         let module = self.module;
         let facts = module.schedule.facts;
         let plan = &module.host;
@@ -384,7 +384,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn set_ready(&mut self, work: usize, ready: bool) {
+    pub(in super::super) fn set_ready(&mut self, work: usize, ready: bool) {
         let Some(rank) = self.module.host.works[work].slot else {
             return;
         };
@@ -425,7 +425,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn wake_reaction(&mut self, group: usize) {
+    pub(in super::super) fn wake_reaction(&mut self, group: usize) {
         self.set(&format!("recs_eligible_{group}"), self.bool(true));
         let module = self.module;
         let owner = module.host.group_owners[group];

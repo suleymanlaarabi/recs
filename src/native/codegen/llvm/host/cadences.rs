@@ -1,20 +1,20 @@
 //! Bind phase steps and cadence groups to deadline queues and typed work.
-use super::cg::*;
-use super::{Gen, profile::Series};
+use super::super::cg::*;
+use super::super::{Gen, profile::Series};
 use crate::ir::Phase;
 use crate::native::publication::{Activation, StateTest};
 use std::ops::Range;
 
 /// The clocks of the frame being run.
 #[derive(Clone, Copy)]
-pub(super) struct Tick {
+pub(in super::super) struct Tick {
     pub simulation: V,
     /// Wall clock start and period, when repeated steps share a frame budget.
     pub budget: Option<(V, V)>,
 }
 
 impl Gen<'_> {
-    pub(super) fn has_state_cadences(&self) -> bool {
+    pub(in super::super) fn has_state_cadences(&self) -> bool {
         self.module.host.timers().any(|(_, timer)| {
             timer
                 .activation
@@ -24,7 +24,7 @@ impl Gen<'_> {
         })
     }
 
-    pub(super) fn cadence_storage(&mut self) {
+    pub(in super::super) fn cadence_storage(&mut self) {
         let module = self.module;
         let plan = &module.host;
         self.runtime("recs_now", U64, &[]);
@@ -97,7 +97,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn cadence_helpers(&mut self) {
+    pub(in super::super) fn cadence_helpers(&mut self) {
         let module = self.module;
         let plan = &module.host;
         for (id, timer) in plan.timers() {
@@ -156,7 +156,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn emit_activation(&mut self, activation: &Activation) -> V {
+    pub(in super::super) fn emit_activation(&mut self, activation: &Activation) -> V {
         let mut tests: Vec<V> = Vec::new();
         for test in &activation.tests {
             let value = match *test {
@@ -189,14 +189,14 @@ impl Gen<'_> {
         *tests.last().expect("activation test")
     }
 
-    pub(super) fn initialize_cadences(&mut self) {
+    pub(in super::super) fn initialize_cadences(&mut self) {
         let module = self.module;
         for (id, _) in module.host.timers() {
             self.call(&format!("recs_update_timer_{id}"), &[]);
         }
     }
 
-    pub(super) fn tick_phases(&mut self, tick: Tick) {
+    pub(in super::super) fn tick_phases(&mut self, tick: Tick) {
         let module = self.module;
         let plan = &module.host;
         let facts = module.schedule.facts;
@@ -240,7 +240,7 @@ impl Gen<'_> {
         })
     }
 
-    pub(super) fn cadence_group(
+    pub(in super::super) fn cadence_group(
         &mut self,
         group: usize,
         slots: Option<(crate::syntax::ast::DeclId, Range<u32>)>,

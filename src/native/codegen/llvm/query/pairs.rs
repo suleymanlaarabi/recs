@@ -1,7 +1,7 @@
 //! Expand pair terms within a source row. Table setup still binds component
 //! columns once. The innermost wildcard advances first.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::{LocalId, Site};
 use crate::native::{
     low::BlockId,
@@ -10,7 +10,7 @@ use crate::native::{
 use crate::syntax::ast::Filter;
 
 impl Gen<'_> {
-    pub(super) fn pair_driver_locals(&mut self, id: usize) {
+    pub(in super::super) fn pair_driver_locals(&mut self, id: usize) {
         let term = self.module.scans[id].pairs[0];
         if self.module.relations[&term.relation.index()].direct {
             self.local(&format!("q{id}_slot"), U32);
@@ -18,7 +18,7 @@ impl Gen<'_> {
         self.local(&format!("q{id}_p{}", term.index), U32);
     }
 
-    pub(super) fn pair_driver_next(
+    pub(in super::super) fn pair_driver_next(
         &mut self,
         id: usize,
         row: BlockId,
@@ -45,7 +45,7 @@ impl Gen<'_> {
             let at = self.load(slot);
             let done = self.eq(at, self.u32(count));
             self.goto_if(done, &end_label);
-            self.profile_query_row(super::profile::CANDIDATES);
+            self.profile_query_row(super::super::profile::CANDIDATES);
             let target = self.target_at(relation, at);
             self.set(&pair, target);
             let absent = self.eq(target, self.u32(0));
@@ -63,7 +63,7 @@ impl Gen<'_> {
                 }
             }
             self.row_guard(id, &repeat_label);
-            self.profile_query_row(super::profile::YIELDED);
+            self.profile_query_row(super::super::profile::YIELDED);
             self.goto(&format!("b{}", row.0));
             return;
         }
@@ -123,7 +123,7 @@ impl Gen<'_> {
             let past = self.gt(p, count);
             self.goto_if(past, &end_label);
         }
-        self.profile_query_row(super::profile::CANDIDATES);
+        self.profile_query_row(super::super::profile::CANDIDATES);
         for &(local, binding) in &scan.bindings {
             if !module.world_use.locals[local.index()] {
                 continue;
@@ -137,7 +137,7 @@ impl Gen<'_> {
             }
         }
         self.row_guard(id, &repeat_label);
-        self.profile_query_row(super::profile::YIELDED);
+        self.profile_query_row(super::super::profile::YIELDED);
         self.goto(&format!("b{}", row.0));
     }
 
@@ -261,7 +261,7 @@ impl Gen<'_> {
         self.goto_if(old, &next);
     }
 
-    pub(super) fn pair_scan_locals(&mut self, id: usize) {
+    pub(in super::super) fn pair_scan_locals(&mut self, id: usize) {
         let module = self.module;
         let scan = &module.scans[id];
         if scan.pairs.is_empty() {
@@ -287,7 +287,7 @@ impl Gen<'_> {
     /// Bind the target column of each column relation for the current table.
     /// A table without sources has no column. A required term then skips the
     /// whole table when the scan advances tables at run time.
-    pub(super) fn bind_pair_columns(&mut self, id: usize, table: Option<usize>) {
+    pub(in super::super) fn bind_pair_columns(&mut self, id: usize, table: Option<usize>) {
         let module = self.module;
         let scan = &module.scans[id];
         for term in &scan.pairs {
@@ -348,7 +348,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn bind_pair_sources(&mut self, id: usize) {
+    pub(in super::super) fn bind_pair_sources(&mut self, id: usize) {
         let module = self.module;
         if module.scans[id].pairs.is_empty() || module.world_use.scans[id].source != Handles::Unused
         {
@@ -359,7 +359,7 @@ impl Gen<'_> {
         self.set(&format!("q{id}_entities"), entities);
     }
 
-    pub(super) fn pair_scan_advance(&mut self, id: usize) {
+    pub(in super::super) fn pair_scan_advance(&mut self, id: usize) {
         let module = self.module;
         let scan = &module.scans[id];
         if scan.pairs.is_empty() {
@@ -419,7 +419,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn pair_scan_body(&mut self, id: usize) {
+    pub(in super::super) fn pair_scan_body(&mut self, id: usize) {
         let module = self.module;
         let scan = &module.scans[id];
         if scan.pairs.is_empty() {
@@ -509,7 +509,12 @@ impl Gen<'_> {
         self.goto_if(old, skip);
     }
 
-    pub(super) fn bind_pair_row(&mut self, id: usize, local: LocalId, binding: Binding) -> bool {
+    pub(in super::super) fn bind_pair_row(
+        &mut self,
+        id: usize,
+        local: LocalId,
+        binding: Binding,
+    ) -> bool {
         let module = self.module;
         let scan = &module.scans[id];
         let index = match binding {

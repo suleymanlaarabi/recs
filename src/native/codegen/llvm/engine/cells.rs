@@ -1,6 +1,6 @@
 //! Emit shared render templates and specialized root pose evaluators.
-use super::cg::*;
-use super::{Gen, Value};
+use super::super::cg::*;
+use super::super::{Gen, Value};
 use crate::ir::{Engine, SceneExpr, SceneFloat};
 use crate::native::instances::{Cells, group, radius, reach};
 use crate::native::pose::Pose;
@@ -33,7 +33,7 @@ fn floats(out: &mut Vec<u8>, values: &[f32]) {
 
 impl Gen<'_> {
     /// A constant `eng_pose`.
-    pub(super) fn const_pose(&self, pose: &Pose) -> V {
+    pub(in super::super) fn const_pose(&self, pose: &Pose) -> V {
         let vec = self.named("eng_vec");
         let quat = self.named("eng_quat");
         let floats = |g: &Self, values: &[f32]| -> Vec<Value> {
@@ -201,7 +201,11 @@ impl Gen<'_> {
     }
 
     /// Define the template leaves, groups, local lights and sets.
-    pub(super) fn engine_cells(&mut self, indexed: bool, tree: Option<&super::engine_tree::Tree>) {
+    pub(in super::super) fn engine_cells(
+        &mut self,
+        indexed: bool,
+        tree: Option<&super::super::engine::tree::Tree>,
+    ) {
         let module = self.module;
         let effects = module.engine_effects;
         let plan = &module.engine_cells;
@@ -446,36 +450,40 @@ impl Gen<'_> {
         let bloom = effects & Engine::BLOOM != 0;
         let stride = if bloom { 64 } else { 48 };
         let mut items = vec![0; stride * leaves.len().max(1)];
-        super::super::data::fill_rows(&mut items[..stride * leaves.len()], stride, |i, out| {
-            let leaf = leaves[i];
-            let [r, g, b] = leaf.color.map(linear);
-            let mut words = out.chunks_exact_mut(4);
-            for &v in &leaf.pose.position {
-                words.next().unwrap().copy_from_slice(&v.to_le_bytes());
-            }
-            words
-                .next()
-                .unwrap()
-                .copy_from_slice(&half_pair(r, g).to_le_bytes());
-            for &v in leaf.pose.rotation.iter().chain(&leaf.pose.scale) {
-                words.next().unwrap().copy_from_slice(&v.to_le_bytes());
-            }
-            words
-                .next()
-                .unwrap()
-                .copy_from_slice(&half_pair(b, 0.).to_le_bytes());
-            if bloom {
-                let [r, g, b] = leaf.bloom.color.map(linear);
+        crate::native::codegen::data::fill_rows(
+            &mut items[..stride * leaves.len()],
+            stride,
+            |i, out| {
+                let leaf = leaves[i];
+                let [r, g, b] = leaf.color.map(linear);
+                let mut words = out.chunks_exact_mut(4);
+                for &v in &leaf.pose.position {
+                    words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+                }
                 words
                     .next()
                     .unwrap()
                     .copy_from_slice(&half_pair(r, g).to_le_bytes());
+                for &v in leaf.pose.rotation.iter().chain(&leaf.pose.scale) {
+                    words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+                }
                 words
                     .next()
                     .unwrap()
-                    .copy_from_slice(&half_pair(b, leaf.bloom.intensity).to_le_bytes());
-            }
-        });
+                    .copy_from_slice(&half_pair(b, 0.).to_le_bytes());
+                if bloom {
+                    let [r, g, b] = leaf.bloom.color.map(linear);
+                    words
+                        .next()
+                        .unwrap()
+                        .copy_from_slice(&half_pair(r, g).to_le_bytes());
+                    words
+                        .next()
+                        .unwrap()
+                        .copy_from_slice(&half_pair(b, leaf.bloom.intensity).to_le_bytes());
+                }
+            },
+        );
         if groups.is_empty() {
             groups.resize(24, 0);
         }

@@ -173,7 +173,7 @@ fn cap(mesh: &mut Builder, ring: &[[f32; 2]], y: f32) {
 }
 
 /// Outlines from tools/build-text3d.py, sorted by code point.
-const GLYPHS: &[u8] = include_bytes!("../native/codegen/llvm/text3d.bin");
+const GLYPHS: &[u8] = include_bytes!("text3d.bin");
 
 pub(crate) struct Glyph {
     pub code: u32,

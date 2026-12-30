@@ -10,7 +10,7 @@ fn row_pairs(scan: &Scan) -> impl Iterator<Item = &PairTerm> {
         .iter()
         .filter(|term| term.filter != Filter::Excluded)
 }
-use super::{Gen, cg::*};
+use super::super::{Gen, cg::*};
 impl Gen<'_> {
     fn row_source_resource(&self, local: LocalId) -> Option<usize> {
         let Type::Record(id) = self.module.local_types[local.index()] else {
@@ -80,7 +80,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn record_row_write(
+    pub(in super::super) fn record_row_write(
         &mut self,
         group: usize,
         index: usize,
@@ -104,7 +104,7 @@ impl Gen<'_> {
     }
 
     /// Whether a row reaction watches the writes of a component.
-    pub(super) fn observes_row_writes(&self, key: usize) -> bool {
+    pub(in super::super) fn observes_row_writes(&self, key: usize) -> bool {
         let host = &self.module.host;
         host.row_reactions()
             .flat_map(|(_, r)| &r.groups)
@@ -114,7 +114,7 @@ impl Gen<'_> {
             })
     }
 
-    pub(super) fn record_structural_row_write(
+    pub(in super::super) fn record_structural_row_write(
         &mut self,
         key: usize,
         entity: V,
@@ -142,7 +142,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn row_reaction_storage(&mut self) {
+    pub(in super::super) fn row_reaction_storage(&mut self) {
         let m = self.module;
         let h = &m.host;
         if !h.row_address_resources.is_empty() {
@@ -454,7 +454,7 @@ impl Gen<'_> {
         self.truth(any)
     }
 
-    pub(super) fn acknowledge_row_reaction(&mut self, scan: usize) {
+    pub(in super::super) fn acknowledge_row_reaction(&mut self, scan: usize) {
         if let Some(work) = self.module.host.scans[scan].reaction {
             let row = self.get("recs_observed_row");
             for group in &self.module.host.works[work].rows.as_ref().unwrap().groups {
@@ -467,7 +467,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn update_row_reaction_ready(&mut self, work: usize) {
+    pub(in super::super) fn update_row_reaction_ready(&mut self, work: usize) {
         if !self.module.host.works[work].slot.is_some() {
             return;
         }
@@ -481,7 +481,7 @@ impl Gen<'_> {
             |g| g.set_ready(work, false),
         );
     }
-    pub(super) fn publish_row_observations(&mut self) {
+    pub(in super::super) fn publish_row_observations(&mut self) {
         if self.module.host.has_row_reactions() {
             self.if_(self.get("recs_rows_dirty"), |g| {
                 g.call("recs_observe_rows_now", &[]);
@@ -519,7 +519,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn drop_row_reactions(&mut self) {
+    pub(in super::super) fn drop_row_reactions(&mut self) {
         self.row_logs(false, true);
         let m = self.module;
         for (work, reaction) in m.host.row_reactions() {
@@ -547,7 +547,7 @@ impl Gen<'_> {
             }
         }
     }
-    pub(super) fn row_reaction_helpers(&mut self) {
+    pub(in super::super) fn row_reaction_helpers(&mut self) {
         let m = self.module;
         let h = &m.host;
         if !h.has_row_reactions() {
@@ -674,7 +674,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn row_reaction_guard(&mut self, scan: usize, repeat: &str) {
+    pub(in super::super) fn row_reaction_guard(&mut self, scan: usize, repeat: &str) {
         let m = self.module;
         let h = &m.host;
         let Some(work) = h.scans[scan].reaction else {

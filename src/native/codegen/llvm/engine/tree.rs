@@ -1,13 +1,13 @@
 //! Bake immutable parent links and initial local/world poses into the executable.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::StaticKey;
 use crate::native::low::Module;
 use crate::native::pose::Pose;
 
 // The mesh runs of the query emitter. Their definition moves here when the
 // C emitter goes away.
-pub(super) use super::super::bindings::{MeshRuns, Run};
+pub(in super::super) use crate::native::codegen::bindings::{MeshRuns, Run};
 
 fn pose_values(pose: Pose) -> impl Iterator<Item = f32> {
     pose.position
@@ -315,7 +315,7 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
 }
 
 /// The tree, when no work can change its links.
-pub(super) struct Tree {
+pub(in super::super) struct Tree {
     pub compact: bool,
     pub boxes: Vec<u8>,
     pub nodes: Vec<u8>,
@@ -324,13 +324,13 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    pub(super) fn motion_index(&self, slot: u32) -> u32 {
+    pub(in super::super) fn motion_index(&self, slot: u32) -> u32 {
         let start = slot as usize * 48 + 44;
         u32::from_le_bytes(self.nodes[start..start + 4].try_into().unwrap())
     }
 }
 
-pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<Tree> {
+pub(in super::super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<Tree> {
     let engine = module.engine?;
     let parent = engine.parent?;
     let transform = engine.transform?;
@@ -441,7 +441,7 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<T
     let boxes = bake_boxes(module, &mut nodes);
     mesh_runs(module, &nodes, runs);
     let mut data = vec![0; nodes.len() * 48];
-    super::super::data::fill_rows(&mut data, 48, |row, bytes| {
+    crate::native::codegen::data::fill_rows(&mut data, 48, |row, bytes| {
         let node = &nodes[row];
         for (field, value) in bytes.chunks_exact_mut(4).zip(pose_values(node.world)) {
             field.copy_from_slice(&value.to_le_bytes());
@@ -461,7 +461,7 @@ pub(super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<T
 impl Gen<'_> {
     /// Define the baked tree tables. The engine writes nodes, locals and
     /// motion records in place.
-    pub(super) fn engine_tree(&mut self, tree: &Tree) {
+    pub(in super::super) fn engine_tree(&mut self, tree: &Tree) {
         // Every record is made of four-byte fields.
         if !tree.boxes.is_empty() {
             self.table_global("eng_box_edits", U32, &tree.boxes, true);

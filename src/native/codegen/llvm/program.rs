@@ -23,7 +23,7 @@ pub(super) fn emit(
     o: &Object,
     source: &Source<'_>,
     module: &Module<'_>,
-    spawn_batches: super::spawn_batches::Batches,
+    spawn_batches: super::rows::spawns::Batches,
     catch_up: u32,
     profile: Option<super::profile::Plan<'_>>,
 ) -> Result<Option<super::engine::EngineLink>> {

@@ -1,6 +1,6 @@
 //! Emit every mesh of the program as read-only vertex and index data.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::geometry::{self, LEVELS, Mesh};
 
 /// The vertices and indices of every mesh level, end to end. Indices count
@@ -42,7 +42,7 @@ impl Catalog {
     }
 }
 
-pub(super) struct Meshes {
+pub(in super::super) struct Meshes {
     pub vertex_bytes: usize,
     pub index_bytes: usize,
     pub count: usize,
@@ -55,7 +55,7 @@ impl Gen<'_> {
     /// Define `eng_vertices`, `eng_indices`, `eng_mesh_ranges` and
     /// `eng_shapes`. The table holds the primitives, the meshes of the
     /// program, then the glyphs that `eng_glyphs` places.
-    pub(super) fn engine_meshes(&mut self) -> Meshes {
+    pub(in super::super) fn engine_meshes(&mut self) -> Meshes {
         let primitives = crate::ir::Engine::PRIMITIVES.len();
         let enabled = &self.module.engine_meshes;
         let mut catalog = Catalog::default();

@@ -1,5 +1,5 @@
 //! Emit typed, lazy field caches for virtual component rows.
-use super::{Gen, cg::*};
+use super::super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::low::{Address, Expression, PlaceId, Storage};
 use crate::native::world::{Binding, PairTerm};
@@ -31,7 +31,7 @@ impl Gen<'_> {
         locals
     }
 
-    pub(super) fn refresh_projection_read(
+    pub(in super::super) fn refresh_projection_read(
         &mut self,
         place: PlaceId,
         refreshed: &mut Vec<(usize, Option<u32>)>,
@@ -80,7 +80,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn projection_storage(&mut self) {
+    pub(in super::super) fn projection_storage(&mut self) {
         let m = self.module;
         if m.projections.is_empty() {
             return;
@@ -221,7 +221,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn projection_helpers(&mut self) {
+    pub(in super::super) fn projection_helpers(&mut self) {
         let m = self.module;
         if m.projections.is_empty() {
             return;
@@ -504,7 +504,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn refresh_projection_local(&mut self, index: usize, head: Option<u32>) {
+    pub(in super::super) fn refresh_projection_local(&mut self, index: usize, head: Option<u32>) {
         let m = self.module;
         if m.host.projection_parameters.contains(&(index as u32)) {
             let p = self.var(&format!("p{index}"));
@@ -531,7 +531,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn projection_argument(&mut self, arg: usize) -> V {
+    pub(in super::super) fn projection_argument(&mut self, arg: usize) -> V {
         let ty = self.named("recs_projection_reference");
         let Some(&place) = self.module.host.projection_arguments.get(&arg) else {
             return self.zero(ty);
@@ -573,7 +573,7 @@ impl Gen<'_> {
         )
     }
 
-    pub(super) fn bind_scan_projections(&mut self, id: usize, repeat: &str) {
+    pub(in super::super) fn bind_scan_projections(&mut self, id: usize, repeat: &str) {
         let scan = &self.module.scans[id];
         if scan.projections.is_empty() {
             return;
@@ -640,7 +640,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn clear_projection_rows(&mut self, index: V) {
+    pub(in super::super) fn clear_projection_rows(&mut self, index: V) {
         for &id in self.module.projections.keys() {
             let row = self.elem(self.g(&format!("recs_projection_rows_{id}")), index);
             self.release_projection(id, row, true);
@@ -648,7 +648,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn drop_projections(&mut self) {
+    pub(in super::super) fn drop_projections(&mut self) {
         let m = self.module;
         if m.host.reconciles_projections() {
             self.call("free", &[self.get("recs_projection_dirty")]);
@@ -800,7 +800,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn publish_projection_changes(&mut self) {
+    pub(in super::super) fn publish_projection_changes(&mut self) {
         if !self.module.host.versioned_projections.is_empty() {
             self.call("recs_publish_projection_changes", &[]);
         }

@@ -1,10 +1,10 @@
-use super::{Gen, cg::*};
+use super::super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::low::DenseQuery;
 use crate::syntax::ast::DeclId;
 
 impl Gen<'_> {
-    pub(super) fn dense_query_storage(&mut self) {
+    pub(in super::super) fn dense_query_storage(&mut self) {
         if self.module.dense_queries.is_empty() {
             return;
         }
@@ -134,7 +134,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn dense_index(&mut self, query: usize, entity: V, member: bool) -> V {
+    pub(in super::super) fn dense_index(&mut self, query: usize, entity: V, member: bool) -> V {
         let plan = &self.module.dense_queries[&query];
         let missing = self.u32(u32::MAX.into());
         if let Some(first) = plan.first {
@@ -169,14 +169,17 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn dense_buffer(&self, base: crate::native::low::PlaceId) -> Option<usize> {
+    pub(in super::super) fn dense_buffer(
+        &self,
+        base: crate::native::low::PlaceId,
+    ) -> Option<usize> {
         let crate::native::low::Address::Global(id) = self.module.places[base.0].address else {
             return None;
         };
         self.module.buffers.columns.get(&id).copied()
     }
 
-    pub(super) fn dense_count(&self, query: usize) -> V {
+    pub(in super::super) fn dense_count(&self, query: usize) -> V {
         let plan = &self.module.dense_queries[&query];
         if plan.fixed {
             self.u32(plan.count.into())
@@ -185,13 +188,16 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn dense_entities(&self, query: usize) -> L {
+    pub(in super::super) fn dense_entities(&self, query: usize) -> L {
         self.member(self.g(&format!("recs_dense_query_{query}")), "entities")
     }
 
     // Global writes are serialized by the system schedule. Address-taken
     // columns keep byte storage so references retain distinct addresses.
-    pub(super) fn dense_bit(&mut self, place: crate::native::low::PlaceId) -> Option<(L, V)> {
+    pub(in super::super) fn dense_bit(
+        &mut self,
+        place: crate::native::low::PlaceId,
+    ) -> Option<(L, V)> {
         use crate::native::low::Address;
         let Address::Index(base, index) = self.module.places[place.0].address else {
             return None;
@@ -212,7 +218,7 @@ impl Gen<'_> {
         Some((self.index(ptr, byte), mask))
     }
 
-    pub(super) fn dense_query_events(&mut self) {
+    pub(in super::super) fn dense_query_events(&mut self) {
         for plan in self.module.dense_queries.values() {
             for event in plan.events.into_iter().flatten() {
                 let raw = event.index();
@@ -262,7 +268,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn initialize_dense_queries(&mut self) {
+    pub(in super::super) fn initialize_dense_queries(&mut self) {
         for (&id, plan) in &self.module.dense_queries {
             let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
             if plan.count == 0 {
@@ -287,7 +293,7 @@ impl Gen<'_> {
         self.call("recs_dense_touch", &[state, entity]);
     }
 
-    pub(super) fn touch_dense_spawn(&mut self, table: usize, entity: V) {
+    pub(in super::super) fn touch_dense_spawn(&mut self, table: usize, entity: V) {
         for (&id, plan) in &self.module.dense_queries {
             if plan.matches(&self.module.world.tables[table]) {
                 self.touch_dense(id, entity);
@@ -295,7 +301,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn touch_dense_mutation(&mut self, component: DeclId, entity: V) {
+    pub(in super::super) fn touch_dense_mutation(&mut self, component: DeclId, entity: V) {
         for (&id, plan) in &self.module.dense_queries {
             if plan.required.contains(&component) || plan.excluded.contains(&component) {
                 self.touch_dense(id, entity);
@@ -303,7 +309,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn touch_dense_despawn(&mut self, entity: V) {
+    pub(in super::super) fn touch_dense_despawn(&mut self, entity: V) {
         for &id in self.module.dense_queries.keys() {
             let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
             let row = self.call("recs_dense_index", &[state, entity]);
@@ -313,13 +319,13 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn commit_dense_queries(&mut self) {
+    pub(in super::super) fn commit_dense_queries(&mut self) {
         if !self.module.dense_queries.is_empty() {
             self.call("recs_dense_publish", &[]);
         }
     }
 
-    pub(super) fn drop_dense_queries(&mut self) {
+    pub(in super::super) fn drop_dense_queries(&mut self) {
         for &id in self.module.dense_queries.keys() {
             let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
             self.call("recs_dense_drop", &[state]);

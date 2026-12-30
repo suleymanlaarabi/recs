@@ -16,7 +16,7 @@ from pathlib import Path
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.ttLib import TTFont
 
-OUTPUT = Path(__file__).resolve().parents[1] / "src/native/codegen/llvm"
+OUTPUT = Path(__file__).resolve().parents[1] / "src/geometry"
 CODES = [*range(0x20, 0x7F), *range(0xA1, 0xAD), *range(0xAE, 0x100)]
 CODES += [ord(c) for c in "ŒœŸŠšŽž–—‘’“”„•…‹›€™←↑→↓★☆♥♦♪✓✗■▲▶▼◀●"]
 STEPS = (5, 2)

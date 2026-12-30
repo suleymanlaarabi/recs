@@ -1,11 +1,11 @@
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::Type;
 use crate::native::execution::row_kernels::{Loop, field_path};
 use llvm_sys::core::LLVMBuildAtomicRMW;
 
 impl Gen<'_> {
-    pub(super) fn row_kernel(&mut self, kernel: &Loop) {
+    pub(in super::super) fn row_kernel(&mut self, kernel: &Loop) {
         let scan = kernel.scan;
         let query = self.module.world_use.scans[scan].query_match;
         let name = format!("recs_rows_{}", kernel.work.index());

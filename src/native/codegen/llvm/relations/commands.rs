@@ -1,6 +1,6 @@
 //! Validate and apply typed pair entries in the ordered command stream.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::Type;
 use crate::native::commands::{Action, Command, Payload, SpawnPair};
 use crate::syntax::ast::DeclId;
@@ -19,7 +19,7 @@ impl Gen<'_> {
             })
     }
 
-    pub(super) fn apply_pair_command(&mut self, id: usize, command: &Command, cmd: L) {
+    pub(in super::super) fn apply_pair_command(&mut self, id: usize, command: &Command, cmd: L) {
         let Action::Pair {
             relation,
             add,
@@ -138,7 +138,7 @@ impl Gen<'_> {
     }
 
     /// Returns the payload when a pair reads it.
-    pub(super) fn prepare_spawn_pairs(
+    pub(in super::super) fn prepare_spawn_pairs(
         &mut self,
         id: usize,
         pairs: &[SpawnPair],
@@ -180,7 +180,12 @@ impl Gen<'_> {
         payload
     }
 
-    pub(super) fn apply_spawn_pairs(&mut self, pairs: &[SpawnPair], cmd: L, payload: Option<V>) {
+    pub(in super::super) fn apply_spawn_pairs(
+        &mut self,
+        pairs: &[SpawnPair],
+        cmd: L,
+        payload: Option<V>,
+    ) {
         let module = self.module;
         for &pair in pairs {
             let (id, target) = self.spawn_pair(pair, payload);

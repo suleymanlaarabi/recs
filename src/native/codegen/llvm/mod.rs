@@ -1,46 +1,26 @@
 //! Direct LLVM object generation. Each emission owns one context. No LLVM
 //! handles escape into the frontend or the object. The emitter follows the
 //! structure of the program plan: one module per planned service.
-mod archetype_queries;
-mod archetypes;
 mod artifact;
-mod audio;
-mod batches;
-mod cadences;
 mod cg;
-mod changes;
 mod commands;
-mod dense_queries;
-mod dynamic_world;
 mod engine;
-mod engine_calls;
-mod engine_cells;
-mod engine_meshes;
-mod engine_tree;
 mod events;
 mod host;
 mod loans;
-mod migration;
-mod pair_commands;
-mod pair_queries;
 mod partitions;
 mod persist;
 mod profile;
 mod program;
-mod projections;
 mod publication;
 mod query;
-mod ready;
 mod relations;
-mod row_kernels;
-mod row_reactions;
+mod rows;
 mod scalar;
-mod spawn_batches;
 mod state;
 mod steps;
 #[cfg(test)]
 mod tests;
-mod theme;
 mod tween;
 #[cfg(test)]
 pub(in crate::native) use tests::{
@@ -455,7 +435,7 @@ struct Gen<'a> {
     pub o: &'a Object,
     pub ir: Ir,
     pub module: &'a Module<'a>,
-    spawn_batches: spawn_batches::Batches,
+    spawn_batches: rows::spawns::Batches,
     pub state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
     pub source: &'a Source<'a>,
     pub lines: Vec<usize>,
@@ -463,7 +443,7 @@ struct Gen<'a> {
     pub mesh_runs: super::bindings::MeshRuns,
     pub fixed_parent: Option<usize>,
     pub max_catch_up: u32,
-    change_windows: std::cell::OnceCell<changes::ChangeWindows>,
+    change_windows: std::cell::OnceCell<world::changes::ChangeWindows>,
     pub services: program::Services,
     pub profile: Option<profile::Plan<'a>>,
     pub profile_function: bool,
@@ -493,7 +473,7 @@ fn generate(
         &object,
         source,
         m,
-        spawn_batches::plan(verified.hir(), m),
+        rows::spawns::plan(verified.hir(), m),
         catch_up,
         profile.then(|| profile::Plan::new(verified.hir())),
     )?;

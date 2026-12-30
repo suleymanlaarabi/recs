@@ -1,12 +1,12 @@
 //! Compiled types, seed tables and the archetype runtime for worlds whose
 //! composition can change. Table ids and column indices survive growth; only
 //! the backing arrays move.
-use super::super::bindings::{column, entity_array};
-use super::Gen;
-use super::Value;
-use super::cg::*;
-use super::dynamic_world::NO_ROW;
+use super::super::Gen;
+use super::super::Value;
+use super::super::cg::*;
+use super::super::world::dynamic::NO_ROW;
 use crate::ir::Type;
+use crate::native::codegen::bindings::{column, entity_array};
 use crate::native::commands::{Action, Command};
 use crate::syntax::ast::DeclId;
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ fn key_hash(key: DeclId) -> u64 {
 }
 
 /// The function types behind `recs_column_ops` and edge transfers.
-pub(super) struct OpTypes {
+pub(in super::super) struct OpTypes {
     pub grow: Ty,
     pub move_: Ty,
     pub move_fill: Ty,
@@ -33,7 +33,7 @@ pub(super) struct OpTypes {
 }
 
 impl Gen<'_> {
-    pub(super) fn op_types(&mut self) -> OpTypes {
+    pub(in super::super) fn op_types(&mut self) -> OpTypes {
         OpTypes {
             grow: self.fn_ty(PVOID, vec![PVOID, PVOID, U32, U32, PCHAR]),
             move_: self.fn_ty(VOID, vec![PVOID, U32, PVOID, U32]),
@@ -43,13 +43,13 @@ impl Gen<'_> {
     }
 
     /// `recs_tables[index]`
-    pub(super) fn table_at(&mut self, index: V) -> V {
+    pub(in super::super) fn table_at(&mut self, index: V) -> V {
         let tables = self.var("recs_tables");
         self.load(self.elem(tables, index))
     }
 
     /// `&table->entries[index]`
-    pub(super) fn entry_at(&mut self, table: V, index: V) -> V {
+    pub(in super::super) fn entry_at(&mut self, table: V, index: V) -> V {
         let entries = self.load(self.arrow(table, "entries"));
         let entry = self.index(entries, index);
         self.addr(entry)
@@ -489,7 +489,7 @@ impl Gen<'_> {
         });
     }
 
-    pub(super) fn archetype_storage(&mut self) {
+    pub(in super::super) fn archetype_storage(&mut self) {
         let module = self.module;
         let creates_tables = module.commands.creates_tables();
         let migrating = self.tracks_components();
@@ -720,7 +720,7 @@ impl Gen<'_> {
         self.global("recs_signature_capacity", SIZE, Some(capacity));
     }
 
-    pub(super) fn stores_component(&self, component: DeclId) -> bool {
+    pub(in super::super) fn stores_component(&self, component: DeclId) -> bool {
         self.module.world_use.migration_columns[component.index()]
     }
 
@@ -800,7 +800,7 @@ impl Gen<'_> {
     }
 
     /// `((T *)recs_entries_{table}[index].base)[row]`
-    pub(super) fn seed_column(&mut self, table: usize, component: DeclId, row: V) -> L {
+    pub(in super::super) fn seed_column(&mut self, table: usize, component: DeclId, row: V) -> L {
         let index = self.module.world.tables[table]
             .signature_index(component)
             .unwrap();
@@ -812,7 +812,7 @@ impl Gen<'_> {
         self.index(base, row)
     }
 
-    pub(super) fn archetype_route(&mut self, component: DeclId, address: bool) {
+    pub(in super::super) fn archetype_route(&mut self, component: DeclId, address: bool) {
         let id = component.index();
         let (result, missing) = if address {
             let pointer = self.column_pointer(component);
@@ -1045,7 +1045,13 @@ impl Gen<'_> {
         !fallback
     }
 
-    pub(super) fn archetype_spawn(&mut self, id: usize, table: usize, command: &Command, cmd: L) {
+    pub(in super::super) fn archetype_spawn(
+        &mut self,
+        id: usize,
+        table: usize,
+        command: &Command,
+        cmd: L,
+    ) {
         let Action::Spawn { defaults, .. } = &command.action else {
             unreachable!()
         };
@@ -1069,7 +1075,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn archetype_drop(&mut self) {
+    pub(in super::super) fn archetype_drop(&mut self) {
         if self.module.commands.creates_tables() {
             self.call(
                 if self.tracks_components() {

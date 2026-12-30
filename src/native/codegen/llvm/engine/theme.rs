@@ -1,13 +1,13 @@
 //! Map the built-in theme to the engine ABI. Validate one instance of each
 //! nested type. The C arrays for button, badge and tabs variants correspond to
 //! named RECS records with four consecutive recipes.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::Type;
 use std::collections::BTreeSet;
 
 impl Gen<'_> {
-    pub(super) fn theme_call(&mut self, theme: Type, place: L, id: V, builtin: bool) {
+    pub(in super::super) fn theme_call(&mut self, theme: Type, place: L, id: V, builtin: bool) {
         let (palette, palette_ty) = self.engine_member(theme, place, 0);
         let (font, font_ty) = self.engine_member(theme, place, 1);
         let (family, _) = self.engine_member(font_ty, font, 0);
@@ -53,7 +53,7 @@ impl Gen<'_> {
     }
 
     /// The type of a named field.
-    pub(super) fn field_ty(&self, ty: Ty, field: &str) -> Ty {
+    pub(in super::super) fn field_ty(&self, ty: Ty, field: &str) -> Ty {
         let Kind::Struct(id) = *self.kind(ty) else {
             panic!("not a struct")
         };
@@ -66,7 +66,7 @@ impl Gen<'_> {
     }
 
     /// A field by position.
-    pub(super) fn field_at(&self, place: L, index: usize) -> L {
+    pub(in super::super) fn field_at(&self, place: L, index: usize) -> L {
         let Kind::Struct(id) = *self.kind(place.t) else {
             panic!("not a struct")
         };

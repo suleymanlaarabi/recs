@@ -1,6 +1,6 @@
 //! Emit prepared prefab payloads through the normal deferred command stream.
-use super::Gen;
-use super::cg::*;
+use super::super::Gen;
+use super::super::cg::*;
 use crate::ir::{Hir, Site, SpawnInput};
 use crate::native::codegen::data::Encoder;
 use crate::native::commands::{CommandId, Payload};
@@ -8,9 +8,9 @@ use crate::native::low::{Module, Op};
 use crate::source::Span;
 use std::collections::BTreeMap;
 
-pub(super) type Batches = BTreeMap<usize, Vec<Run>>;
+pub(in super::super) type Batches = BTreeMap<usize, Vec<Run>>;
 
-pub(super) struct Run {
+pub(in super::super) struct Run {
     command: CommandId,
     span: Span,
     count: u64,
@@ -18,7 +18,7 @@ pub(super) struct Run {
     bytes: Vec<u8>,
 }
 
-pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Batches {
+pub(in super::super) fn plan(hir: &Hir, module: &Module<'_>) -> Batches {
     let encoder = Encoder::new(module);
     let mut batches = BTreeMap::new();
     for (&index, recipes) in &hir.spawn_batches {
@@ -116,7 +116,7 @@ pub(super) fn plan(hir: &Hir, module: &Module<'_>) -> Batches {
 }
 
 impl Gen<'_> {
-    pub(super) fn spawn_batch(&mut self, index: usize, runs: Vec<Run>) {
+    pub(in super::super) fn spawn_batch(&mut self, index: usize, runs: Vec<Run>) {
         let mut root = None;
         for (part, run) in runs.into_iter().enumerate() {
             let site = self.location(run.span);

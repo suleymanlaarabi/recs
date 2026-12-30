@@ -1,7 +1,7 @@
-use super::{Gen, cg::*};
+use super::super::{Gen, cg::*};
 
 impl Gen<'_> {
-    pub(super) fn audio_runtime(&mut self) {
+    pub(in super::super) fn audio_runtime(&mut self) {
         if !self.module.uses_audio() {
             return;
         }
@@ -23,18 +23,21 @@ impl Gen<'_> {
             let ty = self.array(U8, bytes.len().max(4) as u64);
             let symbol = self.extern_global(name, ty);
             self.constant(symbol);
-            self.o.tables.borrow_mut().push(super::super::data::Table {
-                name: name.into(),
-                align: 4,
-                read_only: true,
-                bytes,
-            });
+            self.o
+                .tables
+                .borrow_mut()
+                .push(crate::native::codegen::data::Table {
+                    name: name.into(),
+                    align: 4,
+                    read_only: true,
+                    bytes,
+                });
         }
     }
 }
 
 impl Gen<'_> {
-    pub(super) fn audio_table(&self, table: usize) -> bool {
+    pub(in super::super) fn audio_table(&self, table: usize) -> bool {
         self.module
             .engine
             .filter(|_| self.module.uses_spatial_audio())
@@ -47,7 +50,7 @@ impl Gen<'_> {
             })
     }
 
-    pub(super) fn audio_write_resource(&self, mut place: usize) -> Option<usize> {
+    pub(in super::super) fn audio_write_resource(&self, mut place: usize) -> Option<usize> {
         use crate::ir::Type;
         use crate::native::low::{Address, Storage};
         let engine = self
@@ -69,7 +72,7 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn audio_write(&mut self, resource: usize, address: L) {
+    pub(in super::super) fn audio_write(&mut self, resource: usize, address: L) {
         let pointer = self.addr(address);
         let notice = self.call(&format!("recs_row_write_owner_{resource}"), &[pointer]);
         let owner = self.spill(notice);
@@ -77,14 +80,14 @@ impl Gen<'_> {
         self.audio_touch(entity, false, false);
     }
 
-    pub(super) fn audio_touch(&mut self, entity: V, discover: bool, restart: bool) {
+    pub(in super::super) fn audio_touch(&mut self, entity: V, discover: bool, restart: bool) {
         self.call(
             "recs_spatial_touch",
             &[entity, self.bool(discover), self.bool(restart)],
         );
     }
 
-    pub(super) fn seed_spatial_audio(&mut self) {
+    pub(in super::super) fn seed_spatial_audio(&mut self) {
         let world = &self.module.world;
         for table in 0..world.tables.len() {
             if !self.audio_table(table) || world.tables[table].entities.is_empty() {
@@ -104,19 +107,19 @@ impl Gen<'_> {
         }
     }
 
-    pub(super) fn sync_spatial_audio(&mut self) {
+    pub(in super::super) fn sync_spatial_audio(&mut self) {
         if self.module.uses_spatial_audio() {
-            self.profile_begin(super::profile::Series::AudioSync);
+            self.profile_begin(super::super::profile::Series::AudioSync);
             let updates = self.call(
                 "recs_spatial_sync",
                 &[self.fn_addr("recs_audio_read_entity")],
             );
-            self.profile_add(super::profile::AUDIO_UPDATES, updates);
+            self.profile_add(super::super::profile::AUDIO_UPDATES, updates);
             self.profile_end();
         }
     }
 
-    pub(super) fn spatial_audio_storage(&mut self) {
+    pub(in super::super) fn spatial_audio_storage(&mut self) {
         let Some(engine) = self
             .module
             .engine

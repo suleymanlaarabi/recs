@@ -1,6 +1,6 @@
 //! Move the rows of a run of equal component mutations column by column.
-use super::dynamic_world::NO_ROW;
-use super::{Gen, cg::*};
+use super::super::world::dynamic::NO_ROW;
+use super::super::{Gen, cg::*};
 use crate::ir::Engine;
 use crate::native::commands::{Command, Mutation, MutationEffect, MutationRoute};
 use crate::syntax::ast::DeclId;
@@ -49,12 +49,12 @@ impl Gen<'_> {
             .collect()
     }
 
-    pub(super) fn batches_moves(&self) -> bool {
+    pub(in super::super) fn batches_moves(&self) -> bool {
         let commands = &self.module.commands.commands;
         (0..commands.len()).any(|id| !self.batch_routes(id, &commands[id]).is_empty())
     }
 
-    pub(super) fn batch_helpers(&mut self) {
+    pub(in super::super) fn batch_helpers(&mut self) {
         let module = self.module;
         let ids: Vec<_> = (0..module.commands.commands.len())
             .filter(|&id| {
@@ -107,7 +107,7 @@ impl Gen<'_> {
     }
 
     /// Apply the run that starts at `cursor`, or go on when there is none.
-    pub(super) fn try_batch(&mut self, id: usize, command: &Command, cursor: L) {
+    pub(in super::super) fn try_batch(&mut self, id: usize, command: &Command, cursor: L) {
         if self.batch_routes(id, command).is_empty() {
             return;
         }
@@ -333,7 +333,7 @@ impl Gen<'_> {
             let flags = self.u32(flags.into());
             self.compound(Arith::Or, dirty, flags);
         }
-        self.profile_add(super::profile::MIGRATIONS, self.cast(n, U64));
+        self.profile_add(super::super::profile::MIGRATIONS, self.cast(n, U64));
         self.ret(Some(n));
     }
 }
