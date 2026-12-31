@@ -1,0 +1,27 @@
+struct A(x: f32, y: f32, z: f32)
+struct B(x: f32, y: f32, z: f32)
+struct C(x: f32, y: f32)
+struct D(n: u32)
+struct E(n: u32)
+struct F(x: f32, y: f32, z: f32, w: f32)
+struct Life(n: u32)
+tag Hot()
+tag Red()
+system Seed in Startup {
+    for i in 0..10000 {
+        spawn { A: {1, 2, 3} B: {1, 2, 3} C: {1, 2} D: {i} E: {i} F: {1, 2, 3, 4} Life: {n: i % 10} };
+    }
+}
+// Two of ten rows gain or lose a tag, and one leaves the world.
+system Age { for id: entity, l: Life {
+    if l.n == 0 {
+        id.despawn();
+        spawn { A: {1, 2, 3} B: {1, 2, 3} C: {1, 2} D: {1} E: {1} F: {1, 2, 3, 4} Life: {n: 9} };
+    } else {
+        l.n -= 1;
+        if l.n == 6 { id.add(Hot); }
+        if l.n == 4 { id.add(Red); }
+        if l.n == 3 { id.remove(Hot); }
+    }
+} }
+system Out in Shutdown { mut s: f32 = 0; for a: A, f: F { s += a.x + f.w; } println("{s}"); }

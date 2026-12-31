@@ -27,11 +27,10 @@ mod oracle;
 mod tests;
 
 pub use codegen::{
-    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Target, Unit,
-    WebRuntime, publish_explained_unit, publish_unit,
+    Archives, Artifact, BuildError, Optimization, Report, Runner, Runtime, Unit,
+    publish_explained_unit, publish_unit,
 };
 
-use crate::ir::Work;
 use crate::{
     ir::Hir,
     source::{Diagnostic, Source},
@@ -64,7 +63,6 @@ pub fn compile_for(
 ) -> Result<Unit, CompileError> {
     compile_with_diagnostics(
         source,
-        Target::Linux,
         catch_up,
         waves,
         artifact,
@@ -82,7 +80,6 @@ pub enum Diagnostics {
 
 pub fn compile_with_diagnostics(
     source: &Source<'_>,
-    target: Target,
     catch_up: Option<std::num::NonZeroU32>,
     waves: Option<std::num::NonZeroU32>,
     artifact: Artifact,
@@ -92,56 +89,10 @@ pub fn compile_with_diagnostics(
     let mut warnings = Vec::new();
     let unit = with_program(source, catch_up, waves, |verified, limit| {
         warnings = verified.module().warnings.to_vec();
-        if target == Target::Web {
-            check_web(verified.module(), artifact)?;
-        }
-        codegen::emit(
-            source,
-            verified,
-            target,
-            limit,
-            artifact,
-            optimization,
-            diagnostics,
-        )
-        .map_err(CompileError::Defect)
+        codegen::emit(source, verified, limit, artifact, optimization, diagnostics)
+            .map_err(CompileError::Defect)
     })?;
     Ok(unit.with_warnings(warnings))
-}
-
-/// Reject the services that have no web runtime.
-fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), CompileError> {
-    use crate::ir::Engine;
-    let graphics = module.engine_graphics;
-    let ui = module
-        .engine
-        .is_some_and(|engine| engine.work(Work::Ui).is_some());
-    // Each effect is accepted once its web version has been checked.
-    let effects = module.engine_effects & !Engine::VISIBLE;
-    let missing = [
-        (graphics && ui, "UI"),
-        (graphics && effects & Engine::SHADOWS != 0, "shadows"),
-        (graphics && effects != 0, "this visual effect"),
-        (graphics && !module.avatar_models.is_empty(), "avatars"),
-        (graphics && module.engine_dynamic, "dynamic meshes"),
-        (graphics && !module.surfaces.table.is_empty(), "surfaces"),
-        (graphics && !module.textures.is_empty(), "textures"),
-        (module.uses_audio(), "audio"),
-        (!module.persist.api.is_empty(), "persistent storage"),
-        (matches!(artifact, Artifact::Object), "--emit=obj"),
-    ];
-    match missing.iter().find(|(used, _)| *used) {
-        Some((_, service)) => Err(CompileError::Unsupported(vec![Diagnostic::new(
-            "N029",
-            crate::source::Span {
-                file: crate::source::FileId(0),
-                start: 0,
-                end: 0,
-            },
-            format!("the web target does not support {service} yet"),
-        )])),
-        None => Ok(()),
-    }
 }
 
 fn with_program<T>(

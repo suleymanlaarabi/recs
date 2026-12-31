@@ -24,7 +24,7 @@ path.remove(at);                         // keeps the order
 path.swap_remove(at);                    // constant time
 ```
 
-- `push` to the buffer inside its loop is a compile error. The body has no bounds check when the function cannot shorten the buffer.
+- `push` to the buffer inside its loop is a compile error.
 - `append`, `insert` and `remove` are moves of memory. `append` of a buffer to itself doubles it.
 - A function can borrow a buffer: `fn smooth(points: &mut Buffer<Vec3>)`.
 - Buffers of one block keep no memory between calls. A hot path keeps a global and calls `clear()`, as today.

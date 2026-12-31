@@ -19,13 +19,8 @@
 // GPU layer and shaders.
 #include <SDL3/SDL.h>
 #include <float.h>
-#ifdef __wasm__
-#include "gpu_web.c"
-#include "generated/engine_shaders_web.inc"
-#else
 #include "gpu.c"
 #include "generated/engine_shaders.inc"
-#endif
 #if ENG_UI
 #include "generated/ui_shaders.inc"
 #endif

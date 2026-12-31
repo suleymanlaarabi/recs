@@ -322,28 +322,13 @@ pub(super) struct Projection {
 
 #[derive(Default, PartialEq)]
 pub(super) struct BufferFacts {
-    /// Indices proven within the buffer of a local or of a field.
-    pub within: std::collections::HashSet<usize>,
     pub versioned: std::collections::BTreeSet<usize>,
-    pub stable_shape: std::collections::HashSet<usize>,
-    pub partition_entries: std::collections::HashSet<usize>,
+    /// Constant bounds of the indices of parallel loops.
     pub intervals: BTreeMap<usize, (u32, u32)>,
-    pub in_range: BTreeMap<usize, DeclId>,
     pub columns: std::collections::HashMap<DeclId, usize>,
     pub packed: std::collections::HashSet<DeclId>,
     pub members: BTreeMap<usize, usize>,
-    pub valid: BTreeMap<usize, usize>,
     pub reserved: std::collections::BTreeSet<usize>,
-}
-
-impl BufferFacts {
-    pub fn proves_index(&self, buffer: DeclId, index: Temp) -> bool {
-        self.in_range.get(&index.0) == Some(&buffer)
-            || self
-                .columns
-                .get(&buffer)
-                .is_some_and(|q| self.valid.get(&index.0) == Some(q))
-    }
 }
 
 pub(super) struct DenseQuery {

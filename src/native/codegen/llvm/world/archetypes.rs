@@ -308,13 +308,76 @@ impl Gen<'_> {
         });
     }
 
-    /// Erases a row and fills its hole with the last one.
+    /// `recs_despawn_row(table, row)`: the columns of a compiled table are
+    /// known, so its rows move without reading a description of the table.
+    pub(in super::super) fn typed_erasure(&mut self) {
+        if !self.module.commands.has_despawn() {
+            return;
+        }
+        let count = self.module.world.tables.len();
+        for table in 0..count {
+            let name = format!("recs_erase_row_{table}");
+            self.func(&name, VOID, &[U32], 0);
+            self.define(&name, |g, [row]| g.erase_seed_row(table, row));
+        }
+        self.func("recs_despawn_row", VOID, &[U32, U32], attr::INLINE);
+        self.define("recs_despawn_row", |g, [table, row]| {
+            let s = g.switch(table);
+            for id in 0..count {
+                g.case(&s, id as i128);
+                g.call(&format!("recs_erase_row_{id}"), &[row]);
+                g.brk();
+            }
+            g.default(&s);
+            if g.module.commands.creates_tables() {
+                let storage = g.table_at(table);
+                g.call("recs_erase_row", &[storage, row]);
+                g.brk();
+            } else {
+                g.unreachable();
+            }
+            g.end_switch(s);
+        });
+    }
+
+    fn erase_seed_row(&mut self, table: usize, row: V) {
+        let module = self.module;
+        let stored: Vec<_> = module.world.tables[table]
+            .signature
+            .iter()
+            .copied()
+            .filter(|&component| self.stores_component(component))
+            .collect();
+        for &component in &stored {
+            let ty = Type::Record(component);
+            if module.layouts.get(ty).owned {
+                let place = self.seed_column(table, component, row);
+                self.drop_value(ty, place);
+            }
+        }
+        let storage = self.addr(self.g(&format!("recs_table_{table}")));
+        let last = self.dec(self.arrow(storage, "count"));
+        let tracked: Vec<_> = self.change_columns(table).collect();
+        for resource in tracked {
+            let versions = self.addr(self.g(&format!("recs_versions_{table}_{resource}")));
+            self.erase_changes(resource, &[versions, row, last]);
+        }
+        self.if_(self.eq(row, last), |g| g.ret(None));
+        for component in stored {
+            let hole = self.seed_column(table, component, row);
+            let tail = self.seed_column(table, component, last);
+            self.copy(hole, tail);
+        }
+        self.call("recs_repair_row", &[storage, row, last]);
+    }
+
+    /// Erases a row of a table that appeared at run time.
     fn row_erasure(&mut self) {
         let migrating = self.tracks_components();
         let types = self.op_types();
         let table = self.named("recs_table");
         let ptable = self.ptr(table);
-        if self.module.commands.has_despawn() {
+        if self.module.commands.has_despawn() && self.module.commands.creates_tables() {
             self.func("recs_erase_row", VOID, &[ptable, U32], 0);
             self.define("recs_erase_row", |g, [table, row]| {
                 let owned = g.load(g.arrow(table, "owned"));
@@ -858,6 +921,16 @@ impl Gen<'_> {
         self.index(base, row)
     }
 
+    /// The component of a row that exists. A stored column then has a base, so
+    /// callers of a lookup test the row alone.
+    fn found_column(&mut self, table: usize, component: DeclId, row: V) -> L {
+        let place = self.seed_column(table, component, row);
+        if self.stores_component(component) {
+            self.assume_base(place);
+        }
+        place
+    }
+
     pub(in super::super) fn archetype_route(&mut self, component: DeclId, address: bool) {
         let id = component.index();
         let (result, missing) = if address {
@@ -943,13 +1016,11 @@ impl Gen<'_> {
         let (Some(table), None) = (homes.next(), homes.next()) else {
             return false;
         };
-        let index = self.cast(entity, U32);
-        let outside = self.ge(index, self.get("recs_slot_count"));
-        self.if_(outside, |g| g.ret(Some(missing)));
         let row = self.row_in_table(entity, table);
+        // An unconditional load leaves the loops of the callers.
+        let place = self.found_column(table, component, row);
         let absent = self.gt(row, self.u64(NO_ROW));
         self.if_(absent, |g| g.ret(Some(missing)));
-        let place = self.seed_column(table, component, row);
         let pointer = self.addr(place);
         self.ret(Some(pointer));
         true
@@ -1063,7 +1134,7 @@ impl Gen<'_> {
             return !fallback;
         }
         let s = self.switch(table);
-        for (table, column) in matches {
+        for (table, _) in matches {
             self.case(&s, table as i128);
             let row = self.slot_row(slot);
             if let Some(history) = history
@@ -1074,11 +1145,8 @@ impl Gen<'_> {
                 let versions = self.addr(versions);
                 self.bind_version_outputs(versions, row, history);
             }
-            let entries = self.g(&format!("recs_entries_{table}"));
-            let entry = self.elem(entries, self.u32(column as u64));
-            let base = self.load(self.member(entry, "base"));
-            let base = self.cast(base, ty);
-            let v = self.addr(self.index(base, row));
+            let place = self.found_column(table, component, row);
+            let v = self.addr(place);
             self.ret(Some(v));
         }
         self.default(&s);

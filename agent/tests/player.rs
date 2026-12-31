@@ -144,8 +144,7 @@ fn an_export_runs_alone() {
     std::fs::create_dir_all(&out).unwrap();
     let stop = AtomicBool::new(false);
     let sandbox = Sandbox::new().unwrap();
-    let folder =
-        forge::export::export(&sandbox, &game, &out, forge::export::Target::Linux, &stop).unwrap();
+    let folder = forge::export::export(&sandbox, &game, &out, &stop).unwrap();
     let launcher = folder.join(game.file_name().unwrap());
     let run = std::process::Command::new(launcher)
         .args(["--ticks", "3"])
@@ -161,8 +160,7 @@ fn an_export_runs_alone() {
         "scenario \"x\"\nat 1 expect score == 5\n",
     )
     .unwrap();
-    let error = forge::export::export(&sandbox, &game, &out, forge::export::Target::Linux, &stop)
-        .unwrap_err();
+    let error = forge::export::export(&sandbox, &game, &out, &stop).unwrap_err();
     assert!(error.contains("`bad` fails"), "{error}");
 }
 

@@ -170,7 +170,7 @@ impl Gen<'_> {
                     },
                     |g| {
                         let count = g.load(g.arrow(graph, "count"));
-                        let first = g.next_change_run(id, 1, next, count);
+                        let first = g.following_change_run(id, 1, next, count);
                         let finished = g.eq(first, count);
                         g.goto_if(finished, &done);
                         let first = g.add(first, g.u32(1));

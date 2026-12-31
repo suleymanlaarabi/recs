@@ -2,7 +2,7 @@
 use crate::ir::{BufferOp, Constant, LocalId, Type};
 use crate::native::{low::*, world::Binding};
 use crate::syntax::ast::{Binary, DeclId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 fn global(m: &Module<'_>, p: PlaceId) -> Option<DeclId> {
     match m.places[p.0].address {
@@ -41,38 +41,11 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
     }
     let mut flow = Flow::default();
     flow.collect(hir, m, &mut facts);
-    flow.bind_limits(m);
-    flow.bind_lookups(m);
-    flow.comparisons(m);
-    flow.short_circuits(m, &mut facts);
     flow.member_rows(m, &mut facts);
-    let partitions = flow.parallel_bounds(m, &mut facts);
-    flow.partition_entries(m, &mut facts, &partitions);
-    flow.branches(hir, m, &mut facts);
-    flow.loop_indices(m, &mut facts);
+    flow.intervals(m, &mut facts);
+    flow.reserved_pushes(hir, m, &mut facts);
     facts
 }
-
-/// A buffer in a local or in a field: its root and the fields to it.
-type Path = (Result<LocalId, DeclId>, Vec<crate::ir::FieldId>);
-
-fn path(m: &Module<'_>, mut p: PlaceId) -> Option<Path> {
-    let mut fields = Vec::new();
-    loop {
-        match m.places[p.0].address {
-            Address::Field(base, field) => {
-                fields.push(field);
-                p = base;
-            }
-            Address::Local(id) => return Some((Ok(id), fields)),
-            Address::Global(id) => return Some((Err(id), fields)),
-            Address::Index(..) => return None,
-        }
-    }
-}
-
-/// The rows and destination buffers of each partitioned loop index.
-type Partitions = HashMap<LocalId, (DeclId, DeclId)>;
 
 /// What the single-assignment temps and stable locals hold.
 #[derive(Default)]
@@ -80,30 +53,15 @@ struct Flow {
     /// Query whose source entity a local holds.
     sources: HashMap<LocalId, usize>,
     constants: HashMap<usize, u32>,
-    /// Temps holding `min(count, constant)`.
-    clipped: HashMap<usize, (Bound, u32)>,
-    /// Temps holding the missing row, `u32::MAX`.
-    missing: HashSet<usize>,
-    lookups: HashMap<usize, usize>,
+    /// The least constant that a `min` takes.
+    clipped: HashMap<usize, u32>,
     /// Local read by a temp.
     reads: HashMap<usize, LocalId>,
-    counts: HashMap<usize, Bound>,
-    /// Buffers that are not plain globals, for `Bound::Path`.
-    paths: Vec<Path>,
-    /// Temps of steps that replace a value holding buffers.
-    replaced: BTreeSet<usize>,
-    /// Temps proven within one of `paths`.
-    within: HashMap<usize, usize>,
-    limits: HashMap<LocalId, Bound>,
-    /// Temps of steps that can shorten a buffer.
-    invalidations: BTreeSet<usize>,
+    /// Global buffer whose length a temp holds.
+    counts: HashMap<usize, DeclId>,
     borrowed: HashSet<LocalId>,
-    /// Locals holding a lookup result: a row of the query or missing.
-    candidates: HashMap<LocalId, usize>,
-    /// Conditions that prove a local within a bound.
-    guards: HashMap<usize, (LocalId, Bound)>,
-    /// Guards that prove it when false.
-    inverted: HashSet<usize>,
+    /// Conditions `local < buffer.count`.
+    guards: HashMap<usize, (LocalId, DeclId)>,
 }
 
 impl Flow {
@@ -117,26 +75,10 @@ impl Flow {
         }
         for step in &m.steps {
             match step.op {
-                Op::Literal(out, Constant::Int(n)) => {
-                    if let Ok(n) = u32::try_from(n) {
-                        if !m.parallel_loops.is_empty() {
-                            self.constants.insert(out.0, n);
-                        }
-                        if n == u32::MAX {
-                            self.missing.insert(out.0);
-                        }
-                    }
-                }
+                Op::Literal(out, Constant::Int(n)) => self.constant(out, n),
                 Op::Prepared(out, id) => {
-                    if let Constant::Int(n) = hir.constants[id.index()]
-                        && let Ok(n) = u32::try_from(n)
-                    {
-                        if n == u32::MAX {
-                            self.missing.insert(out.0);
-                        }
-                        if !m.parallel_loops.is_empty() {
-                            self.constants.insert(out.0, n);
-                        }
+                    if let Constant::Int(n) = hir.constants[id.index()] {
+                        self.constant(out, n);
                     }
                 }
                 Op::Compute {
@@ -144,41 +86,20 @@ impl Flow {
                     scalar: Scalar::Builtin(crate::ir::Builtin::Min, a, Some(b), None),
                     ..
                 } => {
-                    for (count, limit) in [(a, b), (b, a)] {
-                        if let Some(&bound) = self.counts.get(&count.0)
-                            && let Some(&n) = self.constants.get(&limit.0)
-                        {
-                            self.clipped.insert(out.0, (bound, n));
-                        }
+                    let limits = [a, b].map(|t| self.constants.get(&t.0).copied());
+                    if let Some(limit) = limits.into_iter().flatten().min() {
+                        self.clipped.insert(out.0, limit);
                     }
                 }
-                Op::Store(place, value) if m.layouts.get(m.places[place.0].ty).owned => {
-                    self.replaced.insert(value.0);
-                }
-                Op::QueryIndex(out, q, ..) => {
-                    self.lookups.insert(out.0, q);
-                }
-                // Include nested expression steps. A saved end is usable only
-                // in a function that cannot shorten the buffer.
-                Op::Buffer { out, op, .. } if op.shrinks() => {
-                    self.invalidations.insert(out.0);
-                }
-                Op::Observe(out, _) | Op::Derived(out, ..) => {
-                    self.invalidations.insert(out.0);
-                }
-                Op::Call(out, callee, ..)
-                    if !hir.declarations[callee.index()].constant_function =>
-                {
-                    self.invalidations.insert(out.0);
-                }
-                Op::Buffer {
+                Op::Compute {
                     out,
-                    base,
-                    op: BufferOp::CheckedEnd,
+                    scalar: Scalar::Binary(Binary::Less, a, b),
                     ..
                 } => {
-                    if let Some(id) = global(m, base) {
-                        self.counts.insert(out.0, Bound::Range(id));
+                    if let Some(&local) = self.reads.get(&a.0)
+                        && let Some(&buffer) = self.counts.get(&b.0)
+                    {
+                        self.guards.insert(out.0, (local, buffer));
                     }
                 }
                 Op::Borrow(_, p, _) => match m.places[p.0].address {
@@ -197,31 +118,16 @@ impl Flow {
                         self.reads.insert(out.0, id);
                     }
                 }
-                Op::QueryRows {
-                    out,
-                    query,
-                    index: None,
-                    ..
-                } => {
-                    self.counts.insert(out.0, Bound::Query(query.index()));
-                }
                 Op::Buffer {
                     out,
                     base,
                     op: BufferOp::Count,
                     ..
                 } => {
-                    if let Some(id) = global(m, base) {
-                        self.counts.insert(
-                            out.0,
-                            facts
-                                .columns
-                                .get(&id)
-                                .map_or(Bound::Buffer(id), |&q| Bound::Query(q)),
-                        );
-                    } else if let Some(path) = path(m, base) {
-                        self.counts.insert(out.0, Bound::Path(self.paths.len()));
-                        self.paths.push(path);
+                    if let Some(id) = global(m, base)
+                        && !facts.columns.contains_key(&id)
+                    {
+                        self.counts.insert(out.0, id);
                     }
                 }
                 _ => {}
@@ -229,102 +135,14 @@ impl Flow {
         }
     }
 
-    fn bind_limits(&mut self, m: &Module<'_>) {
-        for step in &m.steps {
-            if let Op::Bind(id, value) = step.op
-                && m.stable_locals[id.index()]
-                && let Some(&bound) = self.counts.get(&value.0)
-            {
-                self.limits.insert(
-                    id,
-                    match bound {
-                        Bound::Buffer(src) => Bound::Range(src),
-                        other => other,
-                    },
-                );
-            }
-        }
-    }
-
-    // An immutable lookup result is either missing or a valid row of this
-    // query until publication. Only the non-missing branch carries the proof.
-    fn bind_lookups(&mut self, m: &Module<'_>) {
-        for step in &m.steps {
-            if let Op::Bind(id, value) = step.op
-                && m.stable_locals[id.index()]
-                && let Some(&query) = self.lookups.get(&value.0)
-            {
-                self.candidates.insert(id, query);
-            }
-        }
-    }
-
-    fn comparisons(&mut self, m: &Module<'_>) {
-        for step in &m.steps {
-            if let Op::Compute {
-                out,
-                scalar: Scalar::Binary(op @ (Binary::Equal | Binary::NotEqual), a, b),
-                ..
-            } = step.op
-                && let Some(&local) = self.reads.get(&a.0)
-                && self.missing.contains(&b.0)
-                && let Some(&query) = self.candidates.get(&local)
-            {
-                self.guards.insert(out.0, (local, Bound::Query(query)));
-                if op == Binary::Equal {
-                    self.inverted.insert(out.0);
-                }
-            }
-            if let Op::Compute {
-                out,
-                scalar: Scalar::Binary(Binary::Less, a, b),
-                ..
-            } = step.op
-                && let Some(&local) = self.reads.get(&a.0)
-                && let Some(&bound) = self
-                    .counts
-                    .get(&b.0)
-                    .or_else(|| self.reads.get(&b.0).and_then(|l| self.limits.get(l)))
-            {
-                self.guards.insert(out.0, (local, bound));
-            }
-        }
-    }
-
-    fn short_circuits(&mut self, m: &Module<'_>, facts: &mut BufferFacts) {
-        // For "row != missing && ..." and "row == missing || ...", the
-        // short-circuit RHS and the continuing branch have the same valid row.
-        for step in &m.steps {
-            if let Op::ShortCircuit {
-                out,
-                left,
-                on,
-                ref right,
-                otherwise: None,
-                ..
-            } = step.op
-                && let Some(&(local, Bound::Query(query))) = self.guards.get(&left.0)
-                && self.candidates.get(&local) == Some(&query)
-                && on != self.inverted.contains(&left.0)
-            {
-                for rhs in &m.steps[right.clone()] {
-                    if let Op::Read { out, .. } = rhs.op
-                        && self.reads.get(&out.0) == Some(&local)
-                    {
-                        facts.valid.insert(out.0, query);
-                    }
-                }
-                self.guards.insert(out.0, (local, Bound::Query(query)));
-                if !on {
-                    self.inverted.insert(out.0);
-                }
-            }
+    fn constant(&mut self, out: Temp, value: i128) {
+        if let Ok(value) = u32::try_from(value) {
+            self.constants.insert(out.0, value);
         }
     }
 
     /// Lookups of a query's own source entity always find a row.
     fn member_rows(&self, m: &Module<'_>, facts: &mut BufferFacts) {
-        let mut rows = HashMap::new();
         for step in &m.steps {
             if let Op::QueryIndex(out, q, entity, _) = step.op
                 && self
@@ -334,36 +152,13 @@ impl Flow {
                     == Some(&q)
             {
                 facts.members.insert(out.0, q);
-                facts.valid.insert(out.0, q);
-            }
-        }
-        for step in &m.steps {
-            if let Op::Bind(id, value) = step.op
-                && m.stable_locals[id.index()]
-                && let Some(&q) = facts
-                    .members
-                    .get(&value.0)
-                    .or_else(|| self.reads.get(&value.0).and_then(|l| rows.get(l)))
-            {
-                rows.insert(id, q);
-            }
-        }
-        for (&temp, id) in &self.reads {
-            if let Some(&q) = rows.get(id) {
-                facts.valid.insert(temp, q);
             }
         }
     }
 
-    fn parallel_bounds(&self, m: &Module<'_>, facts: &mut BufferFacts) -> Partitions {
-        // Half-open bounds for direct induction-variable accesses. Only use
-        // literal limits and a direct count clipped by a literal. The parallel
-        // body cannot resize its inputs.
-        // A partition freezes all three shapes. The runtime verifies that the
-        // dispatched interval covers rows exactly, including on cached dispatches.
+    /// Half-open bounds of the index of a parallel loop with constant limits.
+    fn intervals(&self, m: &Module<'_>, facts: &mut BufferFacts) {
         let mut intervals = HashMap::new();
-        let mut iteration_bounds = HashMap::new();
-        let mut partitions = Partitions::new();
         for block in &m.blocks {
             if let Exit::ParallelFor {
                 loop_id,
@@ -372,26 +167,13 @@ impl Flow {
                 ..
             } = block.exit
             {
-                let ploop = &m.parallel_loops[loop_id];
                 let lo = self.constants.get(&start.0).copied().unwrap_or(0);
-                let hi = self
-                    .clipped
-                    .get(&end.0)
-                    .map(|x| x.1)
-                    .or_else(|| self.constants.get(&end.0).copied())
+                let hi = [&self.clipped, &self.constants]
+                    .iter()
+                    .find_map(|limits| limits.get(&end.0).copied())
                     .unwrap_or(u32::MAX);
                 if lo != 0 || hi != u32::MAX {
-                    intervals.insert(ploop.index, (lo, hi));
-                }
-                if let Some(&bound) = self
-                    .counts
-                    .get(&end.0)
-                    .or_else(|| self.clipped.get(&end.0).map(|x| &x.0))
-                {
-                    iteration_bounds.insert(ploop.index, bound);
-                }
-                if let Some(([rows, _, dst], _)) = ploop.partition {
-                    partitions.insert(ploop.index, (rows, dst));
+                    intervals.insert(m.parallel_loops[loop_id].index, (lo, hi));
                 }
             }
         }
@@ -399,237 +181,38 @@ impl Flow {
             if let Some(&bounds) = intervals.get(local) {
                 facts.intervals.insert(temp, bounds);
             }
-            match iteration_bounds.get(local) {
-                Some(Bound::Buffer(id) | Bound::Range(id)) => {
-                    facts.in_range.insert(temp, *id);
-                }
-                Some(Bound::Query(q)) => {
-                    facts.valid.insert(temp, *q);
-                }
-                Some(Bound::Path(_)) | None => {}
-            }
-        }
-        partitions
-    }
-
-    fn partition_entries(&self, m: &Module<'_>, facts: &mut BufferFacts, partitions: &Partitions) {
-        let mut entries = HashMap::new();
-        for step in &m.steps {
-            if let Op::Read { out, place, .. } = step.op
-                && let Address::Index(record, _) = m.places[place.0].address
-                && let Address::Index(base, i) = m.places[record.0].address
-                && let Some(&(rows, dst)) = self.reads.get(&i.0).and_then(|l| partitions.get(l))
-                && global(m, base) == Some(rows)
-            {
-                entries.insert(out.0, dst);
-            }
-        }
-        for step in &m.steps {
-            if let Op::BufferSubscript(base, i) = step.op
-                && let Some(buffer) = global(m, base)
-            {
-                // The interval may be bounded by a different buffer's count.
-                // Apply the row-table proof only to reads of that table.
-                if let Some(&(rows, _)) = self.reads.get(&i.0).and_then(|l| partitions.get(l))
-                    && rows == buffer
-                {
-                    facts.in_range.insert(i.0, rows);
-                }
-                if entries.get(&i.0) == Some(&buffer) {
-                    facts.partition_entries.insert(i.0);
-                }
-            }
         }
     }
 
-    fn branches(&mut self, hir: &crate::ir::Hir, m: &Module<'_>, facts: &mut BufferFacts) {
+    /// Pushes into a buffer that its loop reserved beforehand.
+    fn reserved_pushes(&self, hir: &crate::ir::Hir, m: &Module<'_>, facts: &mut BufferFacts) {
+        if self.guards.is_empty() {
+            return;
+        }
         let mut pred = vec![Vec::new(); m.blocks.len()];
         for (i, block) in m.blocks.iter().enumerate() {
             for next in block.exit.targets().into_iter().flatten() {
                 pred[next.0].push(i);
             }
         }
-        let mut stable = vec![false; m.blocks.len()];
-        // No step replaces a record with its buffers either.
-        let mut whole = stable.clone();
         for function in m.functions.iter().flatten() {
             // A `derive` is an expression without blocks: its entry is the next
             // function's, or past the end.
             if !function.blocks.is_empty() {
                 pred[function.entry.0].push(usize::MAX);
             }
-            if self
-                .invalidations
-                .range(function.temps.clone())
-                .next()
-                .is_none()
-            {
-                stable[function.blocks.clone()].fill(true);
-            }
-            if self.replaced.range(function.temps.clone()).next().is_none() {
-                whole[function.blocks.clone()].fill(true);
-            }
         }
         for (header, block) in m.blocks.iter().enumerate() {
-            // The address is consumed in the same expression as its subscript.
-            // Keep the second check when an intervening RHS may shrink storage,
-            // even if the buffer was large enough when evaluating the LHS.
-            for step in m.steps[block.code.clone()].iter().rev() {
-                match step.op {
-                    Op::BufferSubscript(_, i) => {
-                        facts.stable_shape.insert(i.0);
-                    }
-                    Op::ShortCircuit { .. } | Op::Call(..) | Op::Observe(..) | Op::Derived(..)
-                        if !stable[header] =>
-                    {
-                        break;
-                    }
-                    Op::Buffer { op, .. } if op.shrinks() && !stable[header] => break,
-                    _ => {}
-                }
-            }
-            let Exit::Branch(cond, yes, no) = block.exit else {
-                continue;
-            };
-            let yes = if self.inverted.contains(&cond.0) {
-                no
-            } else {
-                yes
-            };
-            let Some(&(id, bound)) = self.guards.get(&cond.0) else {
-                continue;
-            };
-            if self.borrowed.contains(&id) {
-                continue;
-            }
-            if let Bound::Buffer(src) = bound
+            if let Exit::Branch(cond, yes, _) = block.exit
+                && let Some(&(id, src)) = self.guards.get(&cond.0)
+                && !self.borrowed.contains(&id)
                 && pred[header].len() == 2
                 && let Some(push) = reserved_push(hir, m, &pred, header, yes, id, src)
             {
                 facts.reserved.insert(push.0);
             }
-            if !matches!(bound, Bound::Query(_)) && !stable[header]
-                || matches!(bound, Bound::Path(_)) && !whole[header]
-            {
-                continue;
-            }
-            let mut within = std::mem::take(&mut self.within);
-            self.prove_from(m, facts, &mut within, &pred, yes, id, bound);
-            self.within = within;
         }
     }
-
-    /// The index of a `for` loop is a copy of its cursor. What the guard proves
-    /// for the cursor holds for the copy.
-    fn loop_indices(&self, m: &Module<'_>, facts: &mut BufferFacts) {
-        #[derive(Clone, Copy)]
-        enum Proof {
-            Global(DeclId),
-            Path(usize),
-        }
-        let mut copies: HashMap<LocalId, Proof> = HashMap::new();
-        for step in &m.steps {
-            if let Op::Bind(id, value) = step.op
-                && m.stable_locals[id.index()]
-                && !self.borrowed.contains(&id)
-            {
-                let proof = if let Some(&source) = facts.in_range.get(&value.0) {
-                    Some(Proof::Global(source))
-                } else if let Some(&path) = self.within.get(&value.0) {
-                    Some(Proof::Path(path))
-                } else {
-                    self.reads
-                        .get(&value.0)
-                        .and_then(|from| copies.get(from))
-                        .copied()
-                };
-                if let Some(proof) = proof {
-                    copies.insert(id, proof);
-                }
-            }
-        }
-        let mut within = self.within.clone();
-        for (&temp, local) in &self.reads {
-            match copies.get(local) {
-                Some(&Proof::Global(source)) => {
-                    facts.in_range.insert(temp, source);
-                }
-                Some(&Proof::Path(path)) => {
-                    within.insert(temp, path);
-                }
-                None => {}
-            }
-        }
-        for step in &m.steps {
-            if let Op::BufferSubscript(base, index) = step.op
-                && let Some(&proven) = within.get(&index.0)
-                && path(m, base).as_ref() == Some(&self.paths[proven])
-            {
-                facts.within.insert(index.0);
-            }
-        }
-    }
-
-    /// Mark the reads of `id` that `bound` covers from block `yes` onwards.
-    fn prove_from(
-        &self,
-        m: &Module<'_>,
-        facts: &mut BufferFacts,
-        within: &mut HashMap<usize, usize>,
-        pred: &[Vec<usize>],
-        yes: BlockId,
-        id: LocalId,
-        bound: Bound,
-    ) {
-        let root = match bound {
-            Bound::Path(path) => self.paths[path].0.ok(),
-            _ => None,
-        };
-        // At a join every predecessor must carry the same proof.
-        let mut incoming = HashMap::new();
-        let mut pending = vec![yes];
-        while let Some(next) = pending.pop() {
-            let left = incoming.entry(next.0).or_insert(pred[next.0].len());
-            *left -= 1;
-            if *left != 0 {
-                continue;
-            }
-            let block = &m.blocks[next.0];
-            let mut unchanged = true;
-            for step in &m.steps[block.code.clone()] {
-                if writes(m, &step.op, id) || root.is_some_and(|root| writes(m, &step.op, root)) {
-                    unchanged = false;
-                    break;
-                }
-                if let Op::Read { out, .. } = step.op
-                    && self.reads.get(&out.0) == Some(&id)
-                {
-                    match bound {
-                        Bound::Query(q) => {
-                            facts.valid.insert(out.0, q);
-                        }
-                        Bound::Buffer(src) | Bound::Range(src) => {
-                            facts.in_range.insert(out.0, src);
-                        }
-                        Bound::Path(path) => {
-                            within.insert(out.0, path);
-                        }
-                    }
-                }
-            }
-            if unchanged {
-                pending.extend(block.exit.targets().into_iter().flatten());
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Bound {
-    Range(DeclId),
-    Query(usize),
-    Buffer(DeclId),
-    Path(usize),
 }
 
 fn writes(m: &Module<'_>, op: &Op, id: LocalId) -> bool {
@@ -810,7 +393,7 @@ pub(super) enum OwnerKey {
 }
 
 // buf[if owners[base + row] == iter { row } else { u32::MAX }]
-// The false arm always fails the ordinary bounds check. Two successful
+// The program promises valid indices, so the false arm never runs. Two
 // accesses to the same row therefore have the same iteration number.
 pub(super) fn checked_owner(
     hir: &crate::ir::Hir,
@@ -875,8 +458,8 @@ pub(super) fn checked_owner(
         }
         _ => return None,
     };
-    // Inspect the sentinel without rewriting the index. The checked addition,
-    // map lookup and destination bounds check still execute in source order.
+    // Inspect the sentinel without rewriting the index. The checked addition
+    // and the map lookup still execute in source order.
     let sentinel = match op(other) {
         Literal(value) => value,
         Global(id)

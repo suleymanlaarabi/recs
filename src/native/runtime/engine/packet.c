@@ -396,10 +396,6 @@ static void *eng_render_loop(void *unused)
 
 static void eng_submit_packet(void)
 {
-#ifdef __wasm__
-    // The browser thread also draws.
-    eng_replay(eng_recording);
-#else
     if (!eng_threaded) {
         // Signals stay on the simulation thread, whose waits they interrupt.
         sigset_t all, previous;
@@ -416,7 +412,6 @@ static void eng_submit_packet(void)
     }
     eng_pending = true;
     sem_post(&eng_ready);
-#endif
     eng_recording = eng_recording == eng_packets ? eng_packets + 1 : eng_packets;
     const size_t shapes_used = eng_recording->sections[ENG_SHAPES].count;
     for (unsigned i = 0; i < ENG_SECTIONS; ++i) eng_recording->sections[i].count = 0;

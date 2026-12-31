@@ -145,7 +145,7 @@ void merge_hot(Module &module, StringRef bytes, StringSet<> &kept)
 }
 
 // The function the C startup code calls.
-bool entry(StringRef name) { return name == "main" || name == "__main_argc_argv"; }
+bool entry(StringRef name) { return name == "main"; }
 
 std::unique_ptr<TargetMachine> machine(const Triple &triple, unsigned level)
 {
@@ -154,10 +154,9 @@ std::unique_ptr<TargetMachine> machine(const Triple &triple, unsigned level)
     if (!target) throw Failure{error};
     TargetOptions options;
     options.FunctionSections = options.DataSections = true;
-    // The same CPU and features as `Target` in the compiler.
-    const bool web = triple.isWasm();
+    // The same CPU as `Object::new` in the compiler.
     return std::unique_ptr<TargetMachine>(target->createTargetMachine(
-        triple, web ? "generic" : "x86-64-v3", web ? "+simd128" : "", options, web ? Reloc::Static : Reloc::PIC_, CodeModel::Small,
+        triple, "x86-64-v3", "", options, Reloc::PIC_, CodeModel::Small,
         level == 0   ? CodeGenOptLevel::None
         : level == 1 ? CodeGenOptLevel::Less
                      : CodeGenOptLevel::Aggressive));
@@ -448,7 +447,7 @@ extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, siz
         for (size_t i = 0; i < count; ++i)
             merge(module, StringRef(archives[i].data, archives[i].size), level == 3, kept);
         if (hot.size) merge_hot(module, StringRef(hot.data, hot.size), kept);
-        if (!module.getTargetTriple().isWasm() && module.getPICLevel() == PICLevel::NotPIC) module.setPICLevel(PICLevel::BigPIC);
+        if (module.getPICLevel() == PICLevel::NotPIC) module.setPICLevel(PICLevel::BigPIC);
         for (GlobalValue &value : module.global_values())
             if (!value.isDeclaration() && !value.hasAppendingLinkage() && !entry(value.getName())) {
                 const bool shared = kept.contains(value.getName());

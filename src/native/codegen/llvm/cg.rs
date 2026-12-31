@@ -2,7 +2,7 @@
 //! variables, places, labels, structured control flow and the usual
 //! arithmetic conversions. Code is built directly in the module. No text is
 //! produced or parsed.
-use super::{EMPTY, Gen, Object, Target, Value};
+use super::{EMPTY, Gen, Object, Value};
 use llvm_sys::{
     LLVMIntPredicate::*, LLVMLinkage, LLVMRealPredicate::*, core::*, prelude::*, target::*,
 };
@@ -44,13 +44,37 @@ impl L {
     pub fn new(p: Value, t: Ty) -> Self {
         Self { p, t, tag: None }
     }
+
+    /// The same place, tagged unless its path already says more.
+    pub fn tagged(self, tag: Tag) -> Self {
+        Self {
+            tag: self.tag.or(Some(tag)),
+            ..self
+        }
+    }
+}
+
+/// What a place belongs to. LLVM learns from it which stores leave a loaded
+/// address or count unchanged. An access without a tag can alias any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Tag {
+    /// A direct field of a struct.
+    Field(u32, u32),
+    /// A value of the program, at an unknown place.
+    Value,
+    /// A scalar element of a buffer of the program.
+    Element,
+    /// A scalar global, by its order. `true` for one of the program.
+    Global(u32, bool),
+    /// The marks of changed rows.
+    Marks,
 }
 
 /// An addressable place and the type it holds.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct L {
     pub p: Value,
-    tag: Option<(u32, u32)>,
+    tag: Option<Tag>,
     pub t: Ty,
 }
 
@@ -133,7 +157,7 @@ pub(super) struct Ir {
     struct_names: HashMap<String, Ty>,
     pub globals: HashMap<String, L>,
     functions: HashMap<String, FnSym>,
-    tags: std::cell::RefCell<HashMap<(u32, u32), Value>>,
+    tags: std::cell::RefCell<HashMap<Tag, Value>>,
     images: std::cell::RefCell<HashMap<Value, Value>>,
     pub prepared: HashMap<(usize, crate::ir::Type), V>,
     frames: Vec<Frame>,
@@ -273,10 +297,11 @@ impl Gen<'_> {
         self.ir.structs.push(StructDef {
             tag_fields: matches!(
                 name,
-                "recs_entry" | "recs_table" | "recs_relation" | "recs_slot"
-            ) || name
-                .strip_prefix("recs_r")
-                .is_some_and(|id| id.parse::<usize>().is_ok()),
+                "recs_entry" | "recs_table" | "recs_relation" | "recs_slot" | "recs_changed_column"
+            ) || name.starts_with("buffer")
+                || name
+                    .strip_prefix("recs_r")
+                    .is_some_and(|id| id.parse::<usize>().is_ok()),
             name: name.into(),
             fields: fields.iter().map(|&(n, t)| (n.to_owned(), t)).collect(),
             raw,
@@ -511,7 +536,13 @@ impl Gen<'_> {
             LLVMSetAlignment(global, self.align_of(ty) as u32);
             global
         };
-        let place = L::new(p, ty);
+        let mut place = L::new(p, ty);
+        let owned = name
+            .strip_prefix('g')
+            .is_some_and(|id| id.parse::<usize>().is_ok());
+        if owned || name.starts_with("recs_") {
+            place = place.tagged(Tag::Global(self.ir.globals.len() as u32, owned));
+        }
         self.ir.globals.insert(name.into(), place);
         place
     }
@@ -714,8 +745,8 @@ impl Gen<'_> {
         v
     }
 
-    /// Registers of an aggregate of at most 16 bytes: SysV on x86-64, the C ABI
-    /// on WebAssembly. None selects memory.
+    /// Registers of an aggregate of at most 16 bytes: SysV. None selects
+    /// memory.
     fn classify(&self, ty: Ty) -> Option<Parts> {
         let size = self.size_of(ty);
         if size > 16 || size == 0 {
@@ -723,20 +754,6 @@ impl Gen<'_> {
         }
         let mut leaves = Vec::new();
         self.leaves(ty, 0, &mut leaves);
-        if self.o.target == Target::Web {
-            // Only a record around one scalar travels as that scalar.
-            let [(0, leaf)] = leaves[..] else {
-                return None;
-            };
-            let raw = unsafe {
-                match leaf {
-                    Leaf::F64 => LLVMDoubleTypeInContext(self.o.context),
-                    Leaf::F32 => LLVMFloatTypeInContext(self.o.context),
-                    Leaf::Int => self.o.int(8 * size as u32),
-                }
-            };
-            return Some(vec![(0, raw)]);
-        }
         let mut parts = Vec::new();
         for word in 0..size.div_ceil(8) {
             let low = word * 8;
@@ -1308,32 +1325,68 @@ impl Gen<'_> {
 
     // Values
 
-    // Only direct fields of disjoint layouts carry a tag. Access through a
-    // borrowed scalar or a byte pointer must still alias its enclosing record.
-    fn tag_access(&self, inst: Value, place: L) {
-        let Some((id, index)) = place.tag else { return };
-        let def = &self.ir.structs[id as usize];
-        if !def.tag_fields || matches!(self.kind(place.t), Kind::Struct(_) | Kind::Array(..)) {
-            return;
+    /// Whether a value of the program holds no header of a buffer or string.
+    fn plain(&self, t: Ty) -> bool {
+        match *self.kind(t) {
+            Kind::Struct(id) => {
+                let def = &self.ir.structs[id as usize];
+                let record = def.name.strip_prefix("recs_r");
+                record.is_some_and(|id| id.parse::<usize>().is_ok())
+                    && def.fields.iter().all(|&(_, t)| self.plain(t))
+            }
+            Kind::Array(t, _) => self.plain(t),
+            Kind::Bool | Kind::Int(..) | Kind::Float(_) | Kind::Simd(_) => true,
+            _ => false,
         }
+    }
+
+    // Tags form a tree: the runtime structures, the headers of buffers, and
+    // the values of the program, whose fields, elements and globals are
+    // disjoint. Access through a borrowed scalar aliases every value.
+    fn tag_access(&self, inst: Value, place: L) {
+        let tag = match (self.kind(place.t), place.tag) {
+            (Kind::Struct(_) | Kind::Array(..), _) if self.plain(place.t) => Tag::Value,
+            (Kind::Struct(_) | Kind::Array(..), _) | (_, None) => return,
+            (_, Some(Tag::Field(id, _))) if !self.ir.structs[id as usize].tag_fields => return,
+            (_, Some(tag)) => tag,
+        };
         let context = self.o.context;
         unsafe {
             let mut tags = self.ir.tags.borrow_mut();
-            let tag = *tags.entry((id, index)).or_insert_with(|| {
-                let node = |items: &mut [LLVMMetadataRef]| {
-                    LLVMMDNodeInContext2(context, items.as_mut_ptr(), items.len())
-                };
-                let text = |s: &str| LLVMMDStringInContext2(context, s.as_ptr().cast(), s.len());
-                let root = node(&mut [text("RECS fields")]);
+            let node = |items: &mut [LLVMMetadataRef]| {
+                LLVMMDNodeInContext2(context, items.as_mut_ptr(), items.len())
+            };
+            let text = |s: &str| LLVMMDStringInContext2(context, s.as_ptr().cast(), s.len());
+            let node_of = *tags.entry(tag).or_insert_with(|| {
                 let zero = LLVMValueAsMetadata(self.u64(0).v);
-                let name = format!("{}.{}", def.name, def.fields[index as usize].0);
-                let ty = node(&mut [text(&name), root, zero]);
+                let root = node(&mut [text("RECS fields")]);
+                let values = node(&mut [text("value"), root, zero]);
+                let (name, parent) = match tag {
+                    Tag::Value => ("value".into(), root),
+                    Tag::Element => ("element".into(), values),
+                    Tag::Global(id, true) => (format!("global {id}"), values),
+                    Tag::Global(id, false) => (format!("global {id}"), root),
+                    Tag::Marks => ("marks".into(), root),
+                    Tag::Field(id, index) => {
+                        let def = &self.ir.structs[id as usize];
+                        let field = &def.fields[index as usize].0;
+                        if def.name.starts_with("buffer") {
+                            (format!("buffer.{field}"), root)
+                        } else {
+                            let record = def.name.strip_prefix("recs_r");
+                            let record = record.is_some_and(|id| id.parse::<usize>().is_ok());
+                            let parent = if record { values } else { root };
+                            (format!("{}.{field}", def.name), parent)
+                        }
+                    }
+                };
+                let ty = node(&mut [text(&name), parent, zero]);
                 LLVMMetadataAsValue(context, node(&mut [ty, ty, zero]))
             });
             LLVMSetMetadata(
                 inst,
                 LLVMGetMDKindIDInContext(context, c"tbaa".as_ptr(), 4),
-                tag,
+                node_of,
             );
         }
     }
@@ -1385,6 +1438,21 @@ impl Gen<'_> {
         }
     }
 
+    /// The base pointer that `place` indexes was loaded and is never null.
+    pub fn assume_base(&self, place: L) {
+        unsafe {
+            let load = LLVMGetOperand(place.p, 0);
+            assert!(!LLVMIsALoadInst(load).is_null(), "a base read from memory");
+            let context = self.o.context;
+            let none = LLVMMDNodeInContext2(context, std::ptr::null_mut(), 0);
+            LLVMSetMetadata(
+                load,
+                LLVMGetMDKindIDInContext(context, c"nonnull".as_ptr(), 7),
+                LLVMMetadataAsValue(context, none),
+            );
+        }
+    }
+
     pub fn store(&self, place: L, value: V) {
         if self.indirect(place.t) {
             self.copy(place, self.image_place(value));
@@ -1432,7 +1500,7 @@ impl Gen<'_> {
         L {
             p,
             t,
-            tag: Some((id, index)),
+            tag: Some(Tag::Field(id, index)),
         }
     }
 
@@ -1960,6 +2028,19 @@ impl Gen<'_> {
         next
     }
 
+    /// `++row`. A table never holds 2^32 rows, which lets LLVM keep one 64-bit
+    /// index in a loop.
+    pub fn next_row(&self, place: L) -> V {
+        let row = self.load(place);
+        let one = self.int(row.t, 1);
+        let next = V {
+            v: unsafe { LLVMBuildNUWAdd(self.builder(), row.v, one.v, EMPTY) },
+            t: row.t,
+        };
+        self.store(place, next);
+        next
+    }
+
     /// `place++`, returning the old value.
     pub fn post_inc(&mut self, place: L) -> V {
         let v = self.load(place);
@@ -2204,14 +2285,17 @@ impl Gen<'_> {
         if size != 0 {
             let n = self.u64(size);
             unsafe {
-                LLVMBuildMemCpy(
+                let copy = LLVMBuildMemCpy(
                     self.builder(),
                     dst.p,
                     self.align_of(dst.t) as u32,
                     src.p,
                     self.align_of(src.t) as u32,
                     n.v,
-                )
+                );
+                if self.plain(dst.t) && self.plain(src.t) {
+                    self.tag_access(copy, dst);
+                }
             };
         }
     }

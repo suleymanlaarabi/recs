@@ -142,8 +142,6 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
         let Some(function) = function else { continue };
 
         let source = declaration(source, hir, DeclId::from_index(id));
-        let mut checks = 0;
-        let mut proved = 0;
         let mut indexed_writes = 0;
         let mut claims = 0;
         for block in &module.blocks[function.blocks.clone()] {
@@ -151,17 +149,6 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
                 use super::low::{Address, Op};
                 match step.op {
                     Op::ParallelClaim { .. } => claims += 1,
-                    Op::BufferSubscript(base, index) => {
-                        let Address::Global(buffer) = module.places[base.0].address else {
-                            continue;
-                        };
-                        if module.buffers.proves_index(buffer, index) {
-                            proved += 1;
-                        } else {
-                            checks += 1;
-                        }
-                    }
-                    Op::Buffer { op, .. } if op.checks_index() => checks += 1,
                     Op::Store(mut place, _) => loop {
                         match module.places[place.0].address {
                             Address::Field(base, _) => place = base,
@@ -176,7 +163,7 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
                 }
             }
         }
-        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"lowered_buffer_checks":{checks},"proved_buffer_indices":{proved},"indexed_stores":{indexed_writes},"parallel_claims":{claims}}}"#, function.inline).unwrap();
+        write!(json, r#"{separator}{{"source":{source},"symbol":"f{id}","inline":{},"indexed_stores":{indexed_writes},"parallel_claims":{claims}}}"#, function.inline).unwrap();
         separator = ",";
     }
     json.push_str("],\"meshes\":[");

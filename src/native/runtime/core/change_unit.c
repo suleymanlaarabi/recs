@@ -1,9 +1,5 @@
 // Change tracking runtime, linked by programs with a `changed` query.
-#ifdef __wasm__
-#include <wasm_simd128.h>
-#else
 #include <immintrin.h>
-#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -108,21 +104,6 @@ RECS_API void recs_open_changes(recs_changed_column *column, uint32_t count, con
     recs_link_lane(column, 0);
 }
 
-#ifdef __wasm__
-static uint64_t recs_take_pending(uint8_t *rows)
-{
-    const v128_t zero = wasm_i8x16_const_splat(0);
-    uint64_t taken = 0;
-    for (unsigned at = 0; at < 64; at += 16) {
-        const v128_t part = wasm_v128_load(rows + at);
-        if (!wasm_v128_any_true(part))
-            continue;
-        taken |= (uint64_t)wasm_i8x16_bitmask(wasm_i8x16_gt(part, zero)) << at;
-        wasm_v128_store(rows + at, zero);
-    }
-    return taken;
-}
-#else
 static uint64_t recs_take_pending(uint8_t *rows)
 {
     const __m256i zero = _mm256_setzero_si256();
@@ -136,7 +117,6 @@ static uint64_t recs_take_pending(uint8_t *rows)
     _mm256_storeu_si256((__m256i *)(rows + 32), zero);
     return (uint64_t)b << 32 | a;
 }
-#endif
 
 // Expose pending rows to every reader. Returns the number of rows.
 RECS_API uint64_t recs_publish_change_rows(void)
@@ -250,11 +230,13 @@ static uint32_t recs_next_change_block(const recs_change_term *term, uint32_t bl
 
 // The next run of rows changed in every term, from `row` on: its first row in
 // the low half and its end in the high half. The first row is `rows` at the end.
+// `rest` receives the changed rows of its block after the run.
 RECS_API uint64_t recs_next_changes(
-    const recs_change_term *terms, uint32_t count, uint32_t row, uint32_t rows)
+    const recs_change_term *terms, uint32_t count, uint32_t row, uint32_t rows, uint64_t *rest)
 {
     const uint32_t blocks = rows / RECS_BLOCK + (rows % RECS_BLOCK != 0);
     uint32_t block = row / RECS_BLOCK;
+    *rest = 0;
     uint64_t word = row < rows ? recs_change_word(terms, count, block) & ~UINT64_C(0) << (row % RECS_BLOCK) : 0;
     while (!word) {
         block = block < blocks ? recs_next_change_block(terms, block + 1, blocks) : blocks;
@@ -263,8 +245,15 @@ RECS_API uint64_t recs_next_changes(
         word = recs_change_word(terms, count, block);
     }
     const uint32_t start = (uint32_t)__builtin_ctzll(word);
-    uint64_t rest = ~(word >> start);
-    uint64_t end = (uint64_t)block * RECS_BLOCK + start + (rest ? (uint32_t)__builtin_ctzll(rest) : 64);
+    const uint64_t first = (uint64_t)block * RECS_BLOCK;
+    const uint64_t clear = ~(word >> start);
+    uint64_t end = first + start + (clear ? (uint32_t)__builtin_ctzll(clear) : 64);
+    if (end - first < RECS_BLOCK && end < rows) {
+        *rest = word & ~UINT64_C(0) << (end - first);
+        if (rows - first < RECS_BLOCK)
+            *rest &= (UINT64_C(1) << (rows - first)) - 1;
+        return end << 32 | (first + start);
+    }
     while (end % RECS_BLOCK == 0 && end < rows) {
         word = recs_change_word(terms, count, (uint32_t)(end / RECS_BLOCK));
         end += ~word ? (uint32_t)__builtin_ctzll(~word) : 64;
@@ -273,7 +262,7 @@ RECS_API uint64_t recs_next_changes(
     }
     if (end > rows)
         end = rows;
-    return end << 32 | (block * RECS_BLOCK + start);
+    return end << 32 | (first + start);
 }
 
 static void recs_set_change(recs_changed_column *column, uint32_t lane, uint32_t row)

@@ -29,32 +29,18 @@ pub(in crate::native) struct Mutation {
 pub(in crate::native) struct MutationRoute {
     pub source: usize,
     pub effect: MutationEffect,
-    pub bound: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::native) enum MutationEffect {
-    Unchanged {
-        column: Option<usize>,
-    },
-    Replace {
-        column: usize,
-    },
+    Unchanged,
+    Replace,
     Migrate {
         target: usize,
         column: usize,
         moves: Vec<RowMove>,
         versions: Vec<VersionMove>,
     },
-}
-
-impl MutationEffect {
-    pub fn column(&self) -> Option<usize> {
-        match *self {
-            Self::Unchanged { column } => column,
-            Self::Replace { column } | Self::Migrate { column, .. } => Some(column),
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -110,7 +96,7 @@ impl Mutation {
         cached: bool,
     ) -> Self {
         let stored = module.world_use.migration_columns[component.index()];
-        let mut routes = edges
+        let routes = edges
             .iter()
             .filter(|edge| sources.is_none_or(|sources| sources.contains(&edge.source)))
             .map(|edge| {
@@ -135,36 +121,7 @@ impl Mutation {
                             target,
                             column: edge.column.expect("transition column"),
                             moves,
-                            versions: Vec::new(),
-                        }
-                    }
-                    None if add && stored => MutationEffect::Replace {
-                        column: edge.column.expect("replacement column"),
-                    },
-                    None => MutationEffect::Unchanged {
-                        column: edge.column,
-                    },
-                };
-                MutationRoute {
-                    source: edge.source,
-                    effect,
-                    bound: false,
-                }
-            })
-            .collect::<Vec<_>>();
-        let migrations = routes.iter().filter_map(|route| match &route.effect {
-            MutationEffect::Migrate { moves, .. } => Some(moves.len()),
-            _ => None,
-        });
-        let bind_migrations = migrations.clone().count() <= 2 && migrations.max().unwrap_or(0) <= 2;
-        let bind_other = routes.len() <= 2;
-        for route in &mut routes {
-            route.bound = match &mut route.effect {
-                MutationEffect::Migrate { versions, .. } => {
-                    if bind_migrations {
-                        versions.extend(
-                            module.world.tables[route.source]
-                                .signature
+                            versions: signature
                                 .iter()
                                 .copied()
                                 .filter(|key| module.host.versioned.contains(&key.index()))
@@ -174,14 +131,19 @@ impl Mutation {
                                     } else {
                                         VersionMove::Transfer(key)
                                     }
-                                }),
-                        );
+                                })
+                                .collect(),
+                        }
                     }
-                    bind_migrations
+                    None if add && stored => MutationEffect::Replace,
+                    None => MutationEffect::Unchanged,
+                };
+                MutationRoute {
+                    source: edge.source,
+                    effect,
                 }
-                _ => bind_other,
-            };
-        }
+            })
+            .collect::<Vec<_>>();
         Self {
             component,
             add,

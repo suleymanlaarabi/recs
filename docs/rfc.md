@@ -33,8 +33,8 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. `1s * x` and `4s / x` take any number `x`: the result is a duration (negative or too large stops the program). `spent / over` between two durations is their ratio, an `f64`. |
 | `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; a slot retires permanently after 1,048,575 generations. A world holds at most 268,435,455 entity slots, as many rows per archetype, and 65,533 archetypes; beyond that it traps with `N107`. |
 | `enum E { A, B }` | 1–256 variants, 1 byte. `E.A`, `== !=`, `as` int (0-based, runtime range check). Valid zero-check index for `[T; E]`. |
-| `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). `a[i]` bounds-checked unless statically proven; `a[name]` is array index unless base is `entity`. |
-| `Buffer<T>` | Mutable global or local (`mut b: Buffer<T> = [];`, a local is freed at the end of its block), borrowed parameter (`&Buffer<T>`, `&mut Buffer<T>`) or struct field (`struct Bag(items: Buffer<T>)`, always starts empty). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity), `.append(&other)` (`other` can be the same buffer), `.insert(i, v)` (`i <= .count`), `.remove(i)` (keeps the order), `.swap_remove(i)` (the last element takes the place), and the order of the standard library. An index out of range traps `N111`. Non-copyable; can be watched when it is a global or a field of a group (section 6); element borrow blocks structural buffer writes. A value with a buffer field moves like one with a string: `copy(v)` duplicates the elements, and they are freed with their component, entity or local. It has no `==` and cannot be an element. |
+| `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). An index out of range is a fault of the program (see `Buffer`); `a[name]` is array index unless base is `entity`. |
+| `Buffer<T>` | Mutable global or local (`mut b: Buffer<T> = [];`, a local is freed at the end of its block), borrowed parameter (`&Buffer<T>`, `&mut Buffer<T>`) or struct field (`struct Bag(items: Buffer<T>)`, always starts empty). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity), `.append(&other)` (`other` can be the same buffer), `.insert(i, v)` (`i <= .count`), `.remove(i)` (keeps the order), `.swap_remove(i)` (the last element takes the place), and the order of the standard library. An index out of range is a fault of the program: `-O0` stops with `N111` where it happens, and the other levels do not check, so the result is undefined. Non-copyable; can be watched when it is a global or a field of a group (section 6); element borrow blocks structural buffer writes. A value with a buffer field moves like one with a string: `copy(v)` duplicates the elements, and they are freed with their component, entity or local. It has no `==` and cannot be an element. |
 
 - **Ordered buffers**: `sort`, `sort_down`, `push_min` and `pop_min` of the [standard library](#standard-library-use-std).
 - **Conversions**: No implicit numeric conversions, with one exception: the index of a loop (`for i in a..b`, `for i, v in items`, the ordinal of a query, an array comprehension), alone where a float is expected or beside a float operand, converts as with `as`: `i * 0.5`, `360deg * i / 8`, `Vec2 {i, 0}`. `i / 8` stays an integer division. `x as T` range-checks; float->int truncates toward zero and rejects NaN/Inf.
@@ -50,11 +50,11 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Loops over ranges and elements**:
   - `for i in start..end`: `i: u32` is immutable, both bounds are read once, and nothing runs if `start >= end`.
   - `for v in items`, `for &mut v in items`, `for i, v in items`: `items` is a buffer or a `[T; N]` in a variable or a field. `v` is the element itself, not a copy: `copy(v)` keeps one. The length is read once.
-  - A call that changes the length of `items` in the loop, or lends it with `&mut`, is `E320`. If a function called by the loop shortens it, the next access traps `N111`.
+  - A call that changes the length of `items` in the loop, or lends it with `&mut`, is `E320`. A function called by the loop must not shorten it: the next access would be out of range.
   - A lone name after `in` is a variable if one has this name, else a query.
 - **Buffer checks & multi-borrows**:
-  - `buf.checked_end(n) -> u32`: traps `N111` if `n > buf.count`. Compiler elides checks for indices `< end` when buffer cannot shrink and index is unchanged.
-  - Multi-element call borrows (`f(&mut b[i], &mut b[j])`, incl. dense query columns): bounds-checked; equal literal exclusive indices -> `E320`; runtime overlap -> `N105` (guard with `if i != j`).
+  - `buf.checked_end(n) -> u32`: returns `n`, which must be `<= buf.count`. `-O0` checks it once and stops with `N111`.
+  - Multi-element call borrows (`f(&mut b[i], &mut b[j])`, incl. dense query columns): equal literal exclusive indices -> `E320`; runtime overlap -> `N105` (guard with `if i != j`).
 - **Built-ins**:
   - `trailing_zeros(x)`, `leading_zeros(x)`, `count_ones(x)` (any int -> `u32`; `0` returns bit width for tz/lz).
   - `fma(a, b, c)` (single-rounding `a*b+c` for `f32/f64/f32x4/f32x8`); `select(cond, yes, no)` (`yes` if `cond > 0` else `no`, lane-wise on SIMD).
@@ -210,7 +210,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - `any Q where ...` is a `bool` and stops at the first match. `count Q where ...` is a `u32`.
   - `first` exists only in a condition or `let ... else` (`E315`). `any` and `count` run once, before their statement: in a branch of an `if` or `match` value, or in a `bind`, which has no statement, name the result first or call a function that returns it (`E315`). On the right of `&&` and `||`, in an `if` chain and in a `while` header, they run at their place, only when it is reached. Not in `parallel for`.
 - **Lookup term**: `x: Comp of Rel` binds target's `Comp` (skips missing pair/comp; non-exclusive yields 1 row/target; add `(Rel, as t)` to bind target). All the lookups through `Rel`, and the first `(Rel, as t)`, `d: (Rel, as t)` or `(Rel, _)` of the loop, read the same pair: `a: A of T, b: B of T, (T, as t)` gives one row per target. A second `(T, as u)` crosses the pairs. `x: Comp of Second of First` follows `First` from the source, then `Second`. Every relation after the first one taken must be `exclusive`. Loops only (forbidden in projections/per-entity systems).
-- **Cardinality & indexing**: `Q.count -> u32`, `Q.nth(i: u32) -> entity` (traps if `>= count`). Requires named query without `changed`, relation, or projection terms; membership updates only at publication.
+- **Cardinality & indexing**: `Q.count -> u32`, `Q.nth(i: u32) -> entity` (`i < count`; only `-O0` checks it, with `N105`). Requires named query without `changed`, relation, or projection terms; membership updates only at publication.
 - **Query locals** (named single-entity queries):
   - Dense columns initialized from consts: `Q.col[i]`, `Q.nth(i)`, `Q.index(id) -> u32` (`4294967295u32` if absent; offsets are temporary).
   - Dense loop bindings (optional, non-positional): `for id, body, row: index, t: quiet in Bodies`.
@@ -293,13 +293,13 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Auto-parallelism**: systems run one after another in schedule order. The worker pool splits eligible scans into contiguous ranges of published archetypes. Small ranges run locally. A system with one scan is divided when each row writes only its own fields. The scan can follow exclusive relations (`Signal of DrivenBy`) as long as no row writes what another row reads from its target. Its setup must be effect-free and can run once per range; guards run before the split and publication after the join. The grain follows the estimated cost of a row. When several rows of a split scan fail, the error reported may differ from serial order. Render invalidation is combined at the join.
 - **Explicit parallel loop (`parallel for i in start..end { ... }`)**: `u32` bounds eval'd once (empty if `start >= end`).
   - Forbidden (`E310`/`E315`): structural commands, `emit`, `transition`, `stop`, `print`/`println`, buffer structural ops (`push/clear/truncate/reserve`), `break`, `return`, mutating outer locals/non-indexed globals, or calling fns with those effects.
-  - Direct `buf[i]` accesses are statically disjoint. A read-only reverse map can also prove exclusivity when every access to the written buffer uses `buf[if owners[base + row] == i { row } else { 4294967295u32 }]` with the same captured base. The sentinel may also be an immutable global with that value. A failed owner check takes the ordinary out-of-bounds trap.
+  - Direct `buf[i]` accesses are statically disjoint. A read-only reverse map can also prove exclusivity when every access to the written buffer uses `buf[if owners[base + row] == i { row } else { 4294967295u32 }]` with the same captured base. The sentinel may also be an immutable global with that value. A failed owner check gives an index out of range, so the program must not reach it.
   - A compact reverse map may use `owners[offsets[row] + count_ones(masks[row] & lower)] == i - start` in the same guard. Every access must use the same read-only tables and captured `lower` and `start`. Both lookups must use the returned row. Arithmetic and bounds checks retain their source order. The proof lasts for one dispatch. Reusing the tables across dispatches requires the caller to update them when membership or rows change.
   - Other indirect accesses to written buffers and dense query columns use per-element atomic generation stamps. Cross-iteration write-read or write-write conflicts trap with `N105`. Concurrent reads are allowed.
   - A buffer in a component (`m.points[i] = ...` through a query, `if let` or parameter borrow) is written only at the loop index itself. In that loop the written buffer has no other index, and its component cannot be passed to a function (`E315`). Other buffers of the component can be read anywhere.
   - Parallel loops cannot nest directly (E315).
   - `parallel for i in 0..n partition(rows, ends, dst) { ... }` orders conflicting iterations. Three distinct global buffers declare the partition. `rows: Buffer<[u32; W]>` has one record per iteration, with unused entries set to `4294967295u32`. `ends: Buffer<u32>` contains strictly increasing exclusive group ends ending at n (empty for n=0). Each non-sentinel row must be in bounds for dst and unique in its group. Validation proceeds in group and lane order before dispatch. Invalid ranges, ends or rows trap with N111 and duplicate writers with N105.
-  - The tables and destination shape are frozen until join. All destination indexing must use `dst[rows[i][lane]]` directly. Reading a sentinel through dst still traps. E315 rejects writes to the tables, unmatched indices and indirect calls accessing dst. Ordinary borrow restrictions prohibit escaping references. The proof covers only this loop, these tables and this destination. A native plan can be reused only for identical membership, group boundaries and destination length. Update the tables before dispatch after any relocation or ownership change. Writes to each destination row follow group order. Other parallel effects and checks retain the explicit parallel loop contract.
+  - The tables and destination shape are frozen until join. All destination indexing must use `dst[rows[i][lane]]` directly. Never read a sentinel through dst: it is an index out of range. E315 rejects writes to the tables, unmatched indices and indirect calls accessing dst. Ordinary borrow restrictions prohibit escaping references. The proof covers only this loop, these tables and this destination. A native plan can be reused only for identical membership, group boundaries and destination length. Update the tables before dispatch after any relocation or ownership change. Writes to each destination row follow group order. Other parallel effects and checks retain the explicit parallel loop contract.
 - **Reductions**: Auto-parallel reductions require proof of identical results across permutations incl. overflow/effects.
 - **Stop & Execution**:
   - `stop;`: normal stop after current body/batch/tick -> `Shutdown` -> free world (`Startup`: skips ticks; `Shutdown`: no-op; `bind`: forbidden; SIGINT/SIGTERM: normal stop; fatal error: skips `Shutdown`).
@@ -320,7 +320,6 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Meshes: `recs mesh FILE ['Name(arg: value)'] [-o PNG]` prints size, triangles, vertices and bytes per level and the most expensive parts. The PNG shows four angles, then each level at its switching size, without a window. `recs check FILE --emit=meshes` prints the triangles as JSON. `--state` accepts mesh names, and `--explain` lists meshes with bytes and constant steps.
   - Warnings (codes in `W`) go to standard error and do not change the exit status.
   - Optimization & target: `recs run` and `recs build` default to `-O3`; both compile the program from its sources every time, through the same pipeline and without a cache. `-O0/-O1/-O3` behave identically except float accumulation rounding. Linux `x86-64-v3` (AVX2, FMA, BMI1/2, POPCNT): native exe default, `--emit=obj` (`.o` ELF + runtime), `--emit=llvm-ir` (`.ll`).
-  - Web: `recs build FILE --target=web` writes one `.html` page with the program inside. With `-o NAME.js` it writes only the script, for Node or another page. It needs Emscripten when the compiler is built and when it links. The program is 64-bit WebAssembly with SIMD and waits through JSPI, so the engine that loads it must support Memory64 and JSPI. It runs on one thread: `parallel for` runs in order and keeps its checks. It takes the same arguments as an executable, in `Module.arguments` on a page. Behavior matches Linux, except that standard output goes to the console, line by line. Rendering uses WebGPU, with the `indirect-first-instance` and `depth-clip-control` features, and draws in the element `#canvas`. Each frame waits for the browser to show the last one. Windows, input, cameras, meshes and directional light are supported. UI, shadows, visual effects, surfaces, textures, avatars, dynamic meshes, audio and persistent storage are not yet (`N029`). `--emit=llvm-ir` is available, `--emit=obj` is not.
 - **Diagnostics** (dest paths must differ from sources & build artifact):
   - `recs run FILE -O3 --profile PATH`: versioned JSON after `Shutdown`; host monotonic ns clock; buckets for Startup, first 64 frames, later frames, Shutdown; per catch-up step, handler batch, non-`inline` direct call site of a program function (library functions count in their caller); the measured cost of the probes is subtracted; inclusive/exclusive ns, exact buckets `<=7ns` then 4/power-of-2 capped at max, saturating `u64`, 64-level stack discard count; counters for commands, migrations, versioned updates, event rows, deliveries, scan candidates/rows, point probes, LLVM storage growth sites/bytes copied (excludes allocator realloc moves & peak live). Profiling runtime linked only when profiling.
   - Stages running partition loops also report `partition` with plan builds, validation and rebuild time (`maintenance_ns`), aggregate worker time waiting for a group to finish (`idle_ns`), largest group count (`max_chain`), and non-sentinel writers versus total row slots.
@@ -404,7 +403,7 @@ The files of [`std/`](../std/std.ecs) are RECS code inside the compiler. They fo
 - **`Paused`** is a tag: the motions and the ends of its entity wait until it leaves. It does not reach the children. `time.scale = 0` stops everything.
 - **Order of a buffer**, by a field of its elements, `sort<Item.cost>(&mut list)`, or by the elements, `sort<u32>(&mut list)`. The field is of a type with `<`.
   - `sort<F>(&mut list)` goes from the smallest and `sort_down<F>(&mut list)` from the largest. Equal elements keep their order.
-  - `push_min<F>(&mut heap, item)` and `pop_min<F>(&mut heap) -> F.Owner` keep a binary heap in a buffer: `heap[0]` is the smallest, and `pop_min` takes it out. It traps on an empty buffer (`N111`). Use the same `F` for every operation on a heap.
+  - `push_min<F>(&mut heap, item)` and `pop_min<F>(&mut heap) -> F.Owner` keep a binary heap in a buffer: `heap[0]` is the smallest, and `pop_min` takes it out. The buffer must not be empty. Use the same `F` for every operation on a heap.
 
 ## 10. Retained Window UI (`use ui;`)
 
@@ -519,7 +518,7 @@ Always design for archetype locality, auto-parallelism, and zero wasted per-fram
 | **Hot/Cold Split** | Keep hot structs tiny & numeric (`Position`, `Velocity`); put `string`/UI/metadata in separate cold components. | Monolithic "God" structs mixing floats, flags, and strings. |
 | **Tags over Booleans** | Model states/filters as `tag Frozen()` + `!Frozen` in queries (zero branch, archetype-level skip). | `struct Unit(frozen: bool, active: bool)` checked inside `for` loops. |
 | **Dense Scans over Pointer Chasing** | Split logic into focused systems with `&` / `&mut` queries (enables row-range parallelism, SIMD). | Nested `e[Comp]` random lookups inside hot `for` loops when a query or `Comp of Rel` works. |
-| **Zero-Overhead Lookups** | Use `[T; Enum]` (no bounds check), `query` `local` dense columns, and `buf.checked_end(n)` before hot loops. | External entity-to-index lookup tables or unchecked repeated dynamic indexing. |
+| **Zero-Overhead Lookups** | Use `[T; Enum]` and `query` `local` dense columns. | External entity-to-index lookup tables. |
 | **Declarative Scenes** | Build static worlds/grids with `prefab`, `const` params, `with`, and scene `for` loops (enables compact templates). | Spawning static grids in `Startup` loops. |
 | **Meshes** | Write what does not move alone as parts of one `mesh` per object. | Trees of 30 primitive entities per prop, or one mesh for a whole building. |
 | **Reactivity & Strings** | Put formatting/derived state in `bind` / `when changed` / `changed Comp`; explicit `copy()` only when storing strings. | Formatting strings, rebuilding UI, or polling unchanged data every tick. |
@@ -529,7 +528,7 @@ Always design for archetype locality, auto-parallelism, and zero wasted per-fram
 ### Reference Pattern (Canonical RECS)
 
 ```ecs
-// 1. Hot/cold split, tags (not bools), enum-indexed LUT (no bounds check)
+// 1. Hot/cold split, tags (not bools), enum-indexed LUT
 enum Kind { Scout, Tank }
 const SPEED: [f32; Kind] = [6.0, 2.5];
 
@@ -591,15 +590,14 @@ system SyncUi for (view: HpBadge, &mut meta: UnitMeta) when changed view.text {
     meta.label = copy(view.text);
 }
 
-// 7. Data-parallel SIMD batch on Buffer<T> with hoisted bounds check
+// 7. Data-parallel SIMD batch on Buffer<T>
 mut simd_pos: Buffer<f32x8> = [];
 mut simd_vel: Buffer<f32x8> = [];
 
 system StepParticles in Physics {
-    let n = simd_pos.checked_end(min(simd_pos.count, simd_vel.count));
-    let n2 = simd_vel.checked_end(n);
+    let n = min(simd_pos.count, simd_vel.count);
     let dt = f32x8(time.dt);
-    parallel for i in 0u32..n2 {
+    parallel for i in 0u32..n {
         simd_pos[i] = fma(simd_vel[i], dt, simd_pos[i]);
     }
 }

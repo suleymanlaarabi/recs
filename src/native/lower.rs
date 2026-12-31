@@ -95,8 +95,8 @@ pub(super) fn change_modes(
                     mutable[route.source] = true;
                     mutable[target] = true;
                 }
-                MutationEffect::Replace { .. } => mutable[route.source] = true,
-                MutationEffect::Unchanged { .. } => {}
+                MutationEffect::Replace => mutable[route.source] = true,
+                MutationEffect::Unchanged => {}
             }
         }
     }

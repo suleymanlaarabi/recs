@@ -63,7 +63,8 @@ static void recs_register_query(const recs_query_plan *plan, recs_table *table, 
     memcpy(row, &table, sizeof(table));
     for (size_t i = 0; i < plan->columns; ++i) {
         const uint32_t column = recs_key_index(table, keys[i]);
-        memcpy(row + sizeof(table) + i * sizeof(column), &column, sizeof(column));
+        const recs_entry *entry = column == UINT32_MAX ? NULL : &table->entries[column];
+        memcpy(row + sizeof(table) + i * sizeof(entry), &entry, sizeof(entry));
     }
     *plan->count = n + 1;
 }

@@ -21,6 +21,7 @@ mod state;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod trig;
 #[cfg(test)]
 pub(in crate::native) use tests::{
     Build, build_program, engine_probe, inspect_source, run_build, run_with_limit as run_source,
@@ -29,7 +30,7 @@ pub(in crate::native) use tests::{
 mod values;
 mod world;
 
-use super::{Optimization, Target};
+use super::Optimization;
 use crate::ir::{Constant, Type};
 use crate::native::{low::*, verify::Verified};
 use crate::source::Source;
@@ -47,13 +48,13 @@ type Value = LLVMValueRef;
 const EMPTY: *const c_char = c"".as_ptr();
 
 struct Object {
-    target: Target,
     engine: Option<engine::EngineLink>,
     context: LLVMContextRef,
     module: LLVMModuleRef,
     builder: LLVMBuilderRef,
     machine: LLVMTargetMachineRef,
     layout: LLVMTargetDataRef,
+    pub(super) opt: Optimization,
     tables: std::cell::RefCell<Vec<super::data::Table>>,
     strings: std::cell::RefCell<std::collections::HashMap<Vec<u8>, Value>>,
     records: Vec<LLVMTypeRef>,
@@ -84,7 +85,7 @@ unsafe fn message(raw: *mut c_char) -> String {
 }
 
 impl Object {
-    fn new(opt: Optimization, platform: Target) -> Result<Self> {
+    fn new(opt: Optimization) -> Result<Self> {
         static INIT: Once = Once::new();
         INIT.call_once(|| unsafe {
             LLVMInitializeX86TargetInfo();
@@ -92,13 +93,9 @@ impl Object {
             LLVMInitializeX86TargetMC();
             LLVMInitializeX86AsmPrinter();
             LLVMInitializeX86Disassembler();
-            LLVMInitializeWebAssemblyTargetInfo();
-            LLVMInitializeWebAssemblyTarget();
-            LLVMInitializeWebAssemblyTargetMC();
-            LLVMInitializeWebAssemblyAsmPrinter();
         });
         unsafe {
-            let triple = platform.triple();
+            let triple = c"x86_64-pc-linux-gnu";
             let mut target = null_mut();
             let mut error = null_mut();
             if LLVMGetTargetFromTriple(triple.as_ptr(), &mut target, &mut error) != 0 {
@@ -113,17 +110,15 @@ impl Object {
             let machine = LLVMCreateTargetMachine(
                 target,
                 triple.as_ptr(),
-                platform.cpu().as_ptr(),
-                platform.features().as_ptr(),
+                // The same CPU as `machine` in native-llvm.
+                c"x86-64-v3".as_ptr(),
+                c"".as_ptr(),
                 level,
-                match platform {
-                    Target::Linux => LLVMRelocMode::LLVMRelocPIC,
-                    Target::Web => LLVMRelocMode::LLVMRelocStatic,
-                },
+                LLVMRelocMode::LLVMRelocPIC,
                 LLVMCodeModel::LLVMCodeModelSmall,
             );
             if machine.is_null() {
-                return Err(format!("cannot create the target machine for {platform:?}"));
+                return Err(format!("cannot create the target machine "));
             }
             let context = LLVMContextCreate();
             let module = LLVMModuleCreateWithNameInContext(c"recs".as_ptr(), context);
@@ -134,13 +129,13 @@ impl Object {
             LLVMSetModuleDataLayout(module, layout);
             let builder = LLVMCreateBuilderInContext(context);
             Ok(Self {
-                target: platform,
                 engine: None,
                 context,
                 module,
                 builder,
                 machine,
                 layout,
+                opt,
                 tables: Default::default(),
                 strings: Default::default(),
                 records: Vec::new(),
@@ -170,32 +165,6 @@ impl Object {
                     LLVMSetLinkage(function, LLVMLinkage::LLVMExternalLinkage);
                 }
                 function = LLVMGetNextFunction(function);
-            }
-        }
-    }
-
-    /// Define the prepared tables in the module instead of a separate ELF object.
-    fn embed_tables(&self) {
-        for table in self.tables.take() {
-            let name = std::ffi::CString::new(table.name).unwrap();
-            unsafe {
-                let global = LLVMGetNamedGlobal(self.module, name.as_ptr());
-                assert!(!global.is_null(), "undeclared table {name:?}");
-                let init = LLVMConstStringInContext2(
-                    self.context,
-                    table.bytes.as_ptr().cast(),
-                    table.bytes.len(),
-                    1,
-                );
-                // The declaration has the type of its rows, not of the bytes.
-                let data = LLVMAddGlobal(self.module, LLVMTypeOf(init), c"".as_ptr());
-                LLVMSetInitializer(data, init);
-                LLVMSetAlignment(data, table.align as u32);
-                LLVMSetGlobalConstant(data, table.read_only.into());
-                LLVMSetLinkage(data, LLVMLinkage::LLVMInternalLinkage);
-                LLVMReplaceAllUsesWith(global, data);
-                LLVMDeleteGlobal(global);
-                LLVMSetValueName2(data, name.as_ptr(), name.as_bytes().len());
             }
         }
     }
@@ -461,13 +430,12 @@ struct Gen<'a> {
 fn generate(
     source: &Source<'_>,
     verified: Verified<'_>,
-    target: Target,
     catch_up: u32,
     opt: Optimization,
     profile: bool,
 ) -> Result<Object> {
     let m = verified.module();
-    let mut object = Object::new(opt, target)?;
+    let mut object = Object::new(opt)?;
     object.check_layouts(m)?;
     object.engine = program::emit(
         &object,
@@ -477,9 +445,6 @@ fn generate(
         catch_up,
         profile.then(|| profile::Plan::new(verified.hir())),
     )?;
-    if target == Target::Web {
-        object.embed_tables();
-    }
     #[cfg(test)]
     if TEST_HOOKS.get().export {
         object.export_program();
@@ -494,19 +459,17 @@ fn lower(
     catch_up: u32,
     opt: Optimization,
 ) -> Result<Object> {
-    let object = generate(source, verified, Target::Linux, catch_up, opt, false)?;
+    let object = generate(source, verified, catch_up, opt, false)?;
     object.prepare(opt)?;
     object.optimize(opt)?;
     Ok(object)
 }
 
 use super::{Artifact, BuildError, Stage};
-pub use artifact::{Archives, LinkError, Runtime, WebRuntime};
+pub use artifact::{Archives, LinkError, Runtime};
 
 /// The generated program and the exact runtime requirements for this build.
 pub struct Unit {
-    /// Write a web program as a script instead of a page.
-    pub(super) script: bool,
     explanation: Option<String>,
     pub(super) inline: Vec<bool>,
     link_remarks: bool,
@@ -533,7 +496,6 @@ pub(super) struct Staged {
 pub(in crate::native) fn emit(
     source: &Source<'_>,
     module: Verified<'_>,
-    target: Target,
     catch_up: u32,
     artifact: Artifact,
     opt: Optimization,
@@ -545,7 +507,6 @@ pub(in crate::native) fn emit(
     let mut object = generate(
         source,
         module,
-        target,
         catch_up,
         opt,
         diagnostics == Diagnostics::Profile,
@@ -559,10 +520,7 @@ pub(in crate::native) fn emit(
     } else {
         Code::Module(object)
     };
-    let inline = if target == Target::Linux
-        && explanation.is_some()
-        && matches!(artifact, Artifact::Executable)
-    {
+    let inline = if explanation.is_some() && matches!(artifact, Artifact::Executable) {
         module
             .module()
             .functions
@@ -573,7 +531,6 @@ pub(in crate::native) fn emit(
         Vec::new()
     };
     Ok(Unit {
-        script: false,
         warnings: Vec::new(),
         inline,
         explanation,
@@ -622,19 +579,13 @@ impl Unit {
             }
             Code::Module(object) => object,
         };
-        let target = object.target;
         let output = match self.artifact {
             Artifact::Object => artifact::Output::Relocatable,
             _ => artifact::Output::Executable,
         };
-        let requirements = artifact::Requirements::new(
-            runtime,
-            target,
-            self.engine.as_ref(),
-            self.audio,
-            self.opt,
-        )
-        .map_err(BuildError::Link)?;
+        let requirements =
+            artifact::Requirements::new(runtime, self.engine.as_ref(), self.audio, self.opt)
+                .map_err(BuildError::Link)?;
         let remarks = self
             .link_remarks
             .then(|| stage.0.join("vectorization.yaml"));
@@ -661,8 +612,6 @@ impl Unit {
                 .map_err(BuildError::Link)?;
             let path = artifact::link(
                 stage,
-                target,
-                self.script,
                 &objects,
                 has_data,
                 &requirements.native,

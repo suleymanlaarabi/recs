@@ -240,6 +240,8 @@ ECS_CASES = {
     "spawn_despawn": (2000, 100, 2100),
     "spawn_despawn_changed": (2000, 100, 1100),
     "migrate": (10000, 50, 550),
+    "wide_churn": (5000, 100, 1100),
+    "many_tables": (64, 500, 40500),
     "lookup": (100000, 20, 220),
     "lookup_large": (2097152, 2, 12),
     "children": (800, 100, 5100),

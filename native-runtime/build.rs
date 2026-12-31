@@ -9,25 +9,7 @@ use std::{
 /// Includes that cross a folder of the runtime start here.
 const RUNTIME: &str = "../src/native/runtime";
 
-struct Platform {
-    machine: &'static [&'static str],
-    pic: &'static [&'static str],
-    sysroot: Option<PathBuf>,
-}
-
-const LINUX: Platform = Platform {
-    machine: &["--target=x86_64-pc-linux-gnu", "-march=x86-64-v3"],
-    pic: &["-fPIC"],
-    sysroot: None,
-};
-
-/// Built by the same clang as the rest: the compiler merges this bitcode, and
-/// the LLVM of Emscripten can be newer than its own.
-const WEB: Platform = Platform {
-    machine: &["--target=wasm64-unknown-emscripten", "-msimd128"],
-    pic: &[],
-    sysroot: None,
-};
+const MACHINE: [&str; 3] = ["--target=x86_64-pc-linux-gnu", "-march=x86-64-v3", "-fPIC"];
 
 const FLAGS: [&str; 9] = [
     "-std=c11",
@@ -45,31 +27,15 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let runtime = Path::new(RUNTIME);
     println!("cargo:rerun-if-changed={}", runtime.display());
-    core(runtime, &out, &LINUX);
-    // Web programs link with Emscripten. Without it the archive stays empty.
-    let web = out.join("web");
-    fs::create_dir_all(&web).unwrap();
-    if let Some(sysroot) = emscripten_sysroot() {
-        let platform = Platform {
-            sysroot: Some(sysroot),
-            ..WEB
-        };
-        core(runtime, &web, &platform);
-        engine_web(runtime, &web, &platform);
-    } else {
-        println!("cargo:warning=web target unavailable: emcc was not found");
-        fs::write(web.join("librecs.a"), b"").unwrap();
-        fs::write(web.join("librecs.native.a"), b"").unwrap();
-        (0..8).for_each(|variant| empty_engine(&web, variant));
-    }
+    core(runtime, &out);
 
     let audio = out.join("libaudio.a");
     if let Some(flags) = pkg_config(&["--cflags", "sdl3 >= 3.2"]) {
         let object = out.join("audio.o");
-        compile(&runtime.join("audio/audio.c"), &object, &flags, &LINUX);
+        compile(&runtime.join("audio/audio.c"), &object, &flags);
         let spatial = out.join("audio_spatial.o");
-        compile(&runtime.join("audio/spatial.c"), &spatial, &flags, &LINUX);
-        publish(&audio, &[object, spatial], &LINUX);
+        compile(&runtime.join("audio/spatial.c"), &spatial, &flags);
+        publish(&audio, &[object, spatial]);
     } else {
         fs::write(&audio, b"").unwrap();
         fs::write(native_library(&audio), b"").unwrap();
@@ -101,7 +67,7 @@ fn main() {
                 };
                 let object = out.join(format!("engine{variant}.o"));
                 let args = [flags.as_slice(), &engine_layout(variant)].concat();
-                compile(&runtime.join("engine/engine.c"), &object, &args, &LINUX);
+                compile(&runtime.join("engine/engine.c"), &object, &args);
                 publish_engine(&library, &object);
             });
         }
@@ -109,7 +75,7 @@ fn main() {
 }
 
 /// The units every program can use, whatever its engine.
-fn core(runtime: &Path, out: &Path, platform: &Platform) {
+fn core(runtime: &Path, out: &Path) {
     let units: [(&str, &str, &[String]); 12] = [
         ("core/core.c", "core.o", &[]),
         ("core/transition_unit.c", "edges.o", &[]),
@@ -130,10 +96,10 @@ fn core(runtime: &Path, out: &Path, platform: &Platform) {
     ];
     let objects = units.map(|(source, object, extra)| {
         let object = out.join(object);
-        compile(&runtime.join(source), &object, extra, platform);
+        compile(&runtime.join(source), &object, extra);
         object
     });
-    publish(&out.join("librecs.a"), &objects, platform);
+    publish(&out.join("librecs.a"), &objects);
 }
 
 /// A variant that this compiler cannot link.
@@ -142,82 +108,6 @@ fn empty_engine(out: &Path, variant: u8) {
     fs::write(&library, b"").unwrap();
     fs::write(native_library(&library), b"").unwrap();
     fs::write(library.with_extension("hot.bc"), b"").unwrap();
-}
-
-/// The variants without UI, over WebGPU. The first build downloads the SDL and
-/// WebGPU ports of Emscripten.
-fn engine_web(runtime: &Path, out: &Path, platform: &Platform) {
-    let ports = emcc(&[
-        "-sMEMORY64=1",
-        "--use-port=sdl3",
-        "--use-port=emdawnwebgpu",
-        "--cflags",
-    ]);
-    // The renderer names formats and states as Vulkan does. Its headers sit
-    // next to those of the system libc, which must stay hidden.
-    let headers = out.join("headers");
-    fs::create_dir_all(&headers).unwrap();
-    let mut found = true;
-    for name in ["vulkan", "vk_video"] {
-        let _ = fs::remove_file(headers.join(name));
-        let system = Path::new("/usr/include").join(name);
-        found &= system.is_dir() && std::os::unix::fs::symlink(system, headers.join(name)).is_ok();
-    }
-    let (true, Some(ports)) = (found, ports) else {
-        println!(
-            "cargo:warning=web engine unavailable: it needs the Vulkan headers and Emscripten ports"
-        );
-        (0..8).for_each(|variant| empty_engine(out, variant));
-        return;
-    };
-    let mut flags = vec![format!("-I{}", headers.display())];
-    let mut words = ports.split_ascii_whitespace();
-    while let Some(word) = words.next() {
-        if word == "-isystem" || word == "-I" {
-            flags.extend([word.to_owned(), words.next().unwrap().to_owned()]);
-        } else if word.starts_with("-I") || word.starts_with("-isystem") {
-            flags.push(word.to_owned());
-        }
-    }
-    thread::scope(|scope| {
-        for variant in 0..8u8 {
-            if variant & 4 != 0 {
-                empty_engine(out, variant);
-                continue;
-            }
-            let flags = &flags;
-            scope.spawn(move || {
-                let object = out.join(format!("engine{variant}.o"));
-                let args = [flags.as_slice(), &engine_layout(variant)].concat();
-                compile(&runtime.join("engine/engine.c"), &object, &args, platform);
-                // Clang inlines some hot functions here: fast builds link the engine whole.
-                let library = out.join(format!("libengine{variant}.a"));
-                publish(&library, &[object], platform);
-                fs::write(library.with_extension("hot.bc"), b"").unwrap();
-            });
-        }
-    });
-}
-
-/// The output of `emcc`. The Arch package only extends the PATH of new login shells.
-fn emcc(arguments: &[&str]) -> Option<String> {
-    ["emcc", "/usr/lib/emscripten/emcc"]
-        .iter()
-        .find_map(|emcc| {
-            let output = Command::new(emcc).args(arguments).output().ok()?;
-            output
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-        })
-}
-
-/// The headers of Emscripten, which `emcc` prepares in its cache.
-fn emscripten_sysroot() -> Option<PathBuf> {
-    println!("cargo:rerun-if-env-changed=PATH");
-    emcc(&["-sMEMORY64=1", "--cflags"])?
-        .split_ascii_whitespace()
-        .find_map(|flag| flag.strip_prefix("--sysroot=").map(PathBuf::from))
 }
 
 fn pkg_config(args: &[&str]) -> Option<Vec<String>> {
@@ -237,17 +127,10 @@ fn pkg_config(args: &[&str]) -> Option<Vec<String>> {
     )
 }
 
-fn compile(source: &Path, object: &Path, extra: &[String], platform: &Platform) {
+fn compile(source: &Path, object: &Path, extra: &[String]) {
     let status = Command::new("clang")
-        .args(platform.machine)
+        .args(MACHINE)
         .args(FLAGS)
-        .args(platform.pic)
-        .args(
-            platform
-                .sysroot
-                .iter()
-                .map(|path| format!("--sysroot={}", path.display())),
-        )
         .args(["-I", RUNTIME])
         .args(extra)
         .arg("-c")
@@ -305,17 +188,17 @@ fn publish_engine(library: &Path, object: &Path) {
     extract(&library.with_extension("hot.bc"), false);
     let rest = object.with_extension("rest.o");
     extract(&rest, true);
-    publish_native(library, &[rest], &LINUX);
+    publish_native(library, &[rest]);
 }
 
 /// Archive bitcode for whole-program builds, and the machine code of the same
 /// objects for fast builds.
-fn publish(library: &Path, objects: &[PathBuf], platform: &Platform) {
+fn publish(library: &Path, objects: &[PathBuf]) {
     archive(library, objects);
-    publish_native(library, objects, platform);
+    publish_native(library, objects);
 }
 
-fn publish_native(library: &Path, objects: &[PathBuf], platform: &Platform) {
+fn publish_native(library: &Path, objects: &[PathBuf]) {
     let native: Vec<_> = objects
         .iter()
         .map(|object| object.with_extension("native.o"))
@@ -324,8 +207,7 @@ fn publish_native(library: &Path, objects: &[PathBuf], platform: &Platform) {
         for (object, native) in objects.iter().zip(&native) {
             scope.spawn(move || {
                 let status = Command::new("clang")
-                    .args(platform.machine)
-                    .args(platform.pic)
+                    .args(MACHINE)
                     .args(["-O3", "-ffunction-sections", "-fdata-sections"])
                     .args(["-x", "ir", "-c"])
                     .arg(object)

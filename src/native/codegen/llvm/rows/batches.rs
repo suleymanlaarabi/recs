@@ -71,7 +71,7 @@ impl Gen<'_> {
             "recs_collect_moves",
             U32,
             &[
-                bytes, SIZE, SIZE, U32, U32, bytes, SIZE, U32, U32, U32, U32, rows,
+                bytes, SIZE, SIZE, U32, U32, bytes, SIZE, U32, U32, U32, rows,
             ],
         );
         self.runtime("recs_rows_adjacent", BOOL, &[rows, U32]);
@@ -203,7 +203,6 @@ impl Gen<'_> {
             self.cast(limit, U32),
             self.cast(slots, bytes),
             self.size(self.size_of(slot)),
-            self.get("recs_slot_count"),
             self.u32(source as u64),
             self.u32(target as u64),
             to,
@@ -247,14 +246,11 @@ impl Gen<'_> {
                 let last = g.sub(count, i);
                 let last = g.sub(last, g.u32(1));
                 if erased {
-                    g.call("recs_erase_change_row", &[input, from, last]);
+                    g.erase_changes(index, &[input, from, last]);
                 } else {
                     let output = g.addr(g.g(&format!("recs_versions_{target}_{index}")));
                     let row = g.add(to, i);
-                    g.call(
-                        "recs_transfer_change_row",
-                        &[output, row, input, from, last, site],
-                    );
+                    g.transfer_changes(index, &[output, row, input, from, last, site]);
                 }
             });
         }

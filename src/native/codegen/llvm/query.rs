@@ -94,7 +94,7 @@ impl Gen<'_> {
     /// `if (++q_row == count) goto label;`
     fn advance_row(&mut self, id: usize, count: V, label: &str) {
         let row = self.var(&format!("q{id}_row"));
-        let next = self.inc(row);
+        let next = self.next_row(row);
         let done = self.eq(next, count);
         self.goto_if(done, label);
     }
@@ -151,7 +151,7 @@ impl Gen<'_> {
             let entities = self.dense_entities(query.index());
             if let Some(index) = index {
                 let row = self.tv(index);
-                if module.buffers.valid.get(&index.0) != Some(&query.index()) {
+                if self.checks_indices() {
                     let count = self.dense_count(query.index());
                     self.fail_if(
                         self.ge(row, count),
@@ -188,9 +188,11 @@ impl Gen<'_> {
                 let left = g.sub(i, rows);
                 g.assign(index, left);
             });
-            let entity = self.load(out);
-            let missing = self.eq(entity, self.zero(entity.t));
-            self.fail_if(missing, "N105", "query index out of bounds", span);
+            if self.checks_indices() {
+                let entity = self.load(out);
+                let missing = self.eq(entity, self.zero(entity.t));
+                self.fail_if(missing, "N105", "query index out of bounds", span);
+            }
         } else {
             self.assign(out, self.u32(0));
             let count = self.get(&format!("recs_matches_{matched}_count"));
@@ -210,7 +212,11 @@ impl Gen<'_> {
         let count = self.get(&format!("q{id}_count"));
         let end_label = format!("b{}", end.0);
         self.advance_change_row(id, count);
+        self.goto(&format!("q{id}_changed"));
+        // Each run has its own loop over its rows.
         self.label(&format!("q{id}_body"));
+        self.goto(&format!("q{id}_changed"));
+        self.label(&format!("q{id}_changed"));
         self.profile_query_row(super::profile::CANDIDATES);
         self.pair_scan_body(id);
         self.bind_scan_row(id);

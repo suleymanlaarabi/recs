@@ -13,7 +13,7 @@
 // `source`, such as one that occurs twice, ends the run.
 RECS_API uint32_t recs_collect_moves(
     const char *command, size_t stride, size_t kind_offset, uint32_t kind, uint32_t limit,
-    char *slots, size_t slot_stride, uint32_t slot_count,
+    char *slots, size_t slot_stride,
     uint32_t source, uint32_t target, uint32_t to, uint32_t *restrict rows)
 {
     uint32_t n = 0;
@@ -21,8 +21,6 @@ RECS_API uint32_t recs_collect_moves(
         if (kind_offset && *(const uint32_t *)(command + kind_offset) != kind)
             break;
         const uint64_t entity = *(const uint64_t *)command;
-        if ((uint32_t)entity >= slot_count)
-            break;
         uint64_t *slot = (uint64_t *)(slots + (size_t)(uint32_t)entity * slot_stride);
         const uint64_t generation = entity >> 32;
         const uint64_t tag = generation << (RECS_PLACE_BITS - RECS_ROW_BITS) | source;

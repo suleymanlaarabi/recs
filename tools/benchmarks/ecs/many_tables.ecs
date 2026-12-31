@@ -1,0 +1,18 @@
+struct P(x: f32)
+struct Q(x: f32)
+tag T0() tag T1() tag T2() tag T3() tag T4() tag T5()
+system Seed in Startup {
+    for i in 0..256 {
+        let e = spawn { P: {1} Q: {1} };
+        if (i & 1) != 0 { e.add(T0); }
+        if (i & 2) != 0 { e.add(T1); }
+        if (i & 4) != 0 { e.add(T2); }
+        if (i & 8) != 0 { e.add(T3); }
+        if (i & 16) != 0 { e.add(T4); }
+        if (i & 32) != 0 { e.add(T5); }
+    }
+}
+// Four rows per table: the cost is that of opening the tables.
+system All { for p: P, q: Q { p.x += q.x; } }
+system Some { for p: P, q: Q, T0 { q.x += p.x * 0.5; } }
+system None { for p: P, q: Q, T0, T1, T2, T3, T4, !T5 { p.x -= q.x; } }

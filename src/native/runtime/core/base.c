@@ -2,8 +2,7 @@
 #ifndef RECS_API
 #define RECS_API static
 #endif
-// Clang does not define the macro for WebAssembly, whose floats are IEEE.
-#if !(defined(__STDC_IEC_559__) || defined(__wasm__)) || defined(__FAST_MATH__)
+#if !defined(__STDC_IEC_559__) || defined(__FAST_MATH__)
 #error "RECS requires IEEE floating-point semantics"
 #endif
 

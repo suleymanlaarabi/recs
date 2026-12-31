@@ -142,7 +142,7 @@ private fn navPlan(layers: u32, height: f32, from: Vec2, goal: Vec2, keep: f32) 
     navOpen.clear();
     navSearch += 1;
     let search = navSearch;
-    let end = navCells.checked_end(navCells.count);
+    let end = navCells.count;
     mut reached = false;
     mut near: f32 = 1e30;
     mut join = Leg {from, nowhere, height};

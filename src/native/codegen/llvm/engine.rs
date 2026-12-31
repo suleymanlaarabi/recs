@@ -1807,7 +1807,7 @@ impl Gen<'_> {
         let half = |g: &mut Self, v: V| {
             let v = g.convert(v, F32);
             let h = g.mul(v, g.f32(0.5));
-            (g.intrinsic(c"llvm.sin", h), g.intrinsic(c"llvm.cos", h))
+            (g.sine(h), g.cosine(h))
         };
         let (sx, cx) = half(self, pitch);
         let (sy, cy) = half(self, yaw);

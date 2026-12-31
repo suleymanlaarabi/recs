@@ -19,7 +19,7 @@ Every decision needed to build v1 is in this document. A result that contradicts
 7. Change any tuning constant by hand, with immediate effect and without the model.
 8. See each accepted change in plain words, with images, and undo or redo it.
 9. Import sounds, textures and models by dropping files.
-10. Export the game as a Linux folder or a web page.
+10. Export the game as a Linux folder.
 
 ### Fixed choices
 

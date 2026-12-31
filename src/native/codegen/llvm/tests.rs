@@ -12,19 +12,6 @@ pub(super) const RUNTIME: Runtime = Runtime {
         engine: recs_runtime::NATIVE_ENGINE,
     },
     hot: recs_runtime::HOT_ENGINE,
-    web: WebRuntime {
-        bitcode: Archives {
-            core: recs_runtime::WEB_CORE,
-            audio: &[],
-            engine: recs_runtime::WEB_ENGINE,
-        },
-        native: Archives {
-            core: recs_runtime::WEB_NATIVE_CORE,
-            audio: &[],
-            engine: recs_runtime::WEB_NATIVE_ENGINE,
-        },
-        hot: recs_runtime::WEB_HOT_ENGINE,
-    },
 };
 
 fn executable(
@@ -36,7 +23,6 @@ fn executable(
     emit(
         source,
         module,
-        Target::Linux,
         catch_up,
         Artifact::Executable,
         opt,
@@ -369,8 +355,6 @@ fn link_diagnostic_preserves_lld_output() {
     let stage = crate::native::codegen::Stage::new(&std::env::temp_dir()).unwrap();
     let error = artifact::link(
         &stage,
-        Target::Linux,
-        false,
         &[b"\x7fELF".to_vec()],
         false,
         &[],

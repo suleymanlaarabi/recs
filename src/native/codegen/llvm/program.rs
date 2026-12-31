@@ -1206,8 +1206,8 @@ impl Gen<'_> {
                     if matches!(self.module.places[base.0].ty, Type::Buffer(_)) {
                         // An assignment RHS can change the length after the LHS check.
                         let span = self.module.places[base.0].span;
-                        if self.dense_buffer(base).is_none()
-                            && !self.module.buffers.stable_shape.contains(&index.0)
+                        if self.checks_indices()
+                            && self.dense_buffer(base).is_none()
                             && self.parallel_done.is_none()
                         {
                             self.check_buffer_index(
@@ -1216,14 +1216,20 @@ impl Gen<'_> {
                                 span,
                             );
                         }
-                        self.elem(self.member(result, "base"), i)
+                        let dense = self.dense_buffer(base).is_some();
+                        let element = self.elem(self.member(result, "base"), i);
+                        if dense {
+                            element
+                        } else {
+                            element.tagged(Tag::Element)
+                        }
                     } else {
                         self.elem(result, i)
                     }
                 }
             };
         }
-        result
+        result.tagged(Tag::Value)
     }
 
     fn invalidate_table(&mut self, id: crate::syntax::ast::DeclId) {
@@ -1248,13 +1254,21 @@ impl Gen<'_> {
         }
     }
 
+    /// A program promises valid indices. Only `-O0` checks them, to find the
+    /// place of a mistake.
+    pub(super) fn checks_indices(&self) -> bool {
+        self.o.opt == crate::native::Optimization::O0
+    }
+
+    /// Stop on an invalid index, at `-O0`.
+    pub(super) fn check_index(&mut self, outside: V, message: &str, span: Span) {
+        if self.checks_indices() {
+            self.fail_if(outside, "N111", message, span);
+        }
+    }
+
     pub(super) fn check_buffer_index(&mut self, count: V, index: V, span: Span) {
-        self.fail_if(
-            self.ge(index, count),
-            "N111",
-            "buffer index out of bounds",
-            span,
-        );
+        self.check_index(self.ge(index, count), "buffer index out of bounds", span);
     }
 
     pub(super) fn buffer_op(
@@ -1289,12 +1303,7 @@ impl Gen<'_> {
             BufferOp::CheckedEnd => {
                 let end = self.tv(first.expect("exclusive end"));
                 let length = self.load(count);
-                self.fail_if(
-                    self.gt(end, length),
-                    "N111",
-                    "buffer range out of bounds",
-                    span,
-                );
+                self.check_index(self.gt(end, length), "buffer range out of bounds", span);
                 end
             }
             BufferOp::Count => self.load(count),
@@ -1322,12 +1331,7 @@ impl Gen<'_> {
                     length
                 } else {
                     let at = self.tv(first.expect("index"));
-                    self.fail_if(
-                        self.gt(at, length),
-                        "N111",
-                        "buffer index out of bounds",
-                        span,
-                    );
+                    self.check_index(self.gt(at, length), "buffer index out of bounds", span);
                     at
                 };
                 let needed = self.add(length, self.u32(1));

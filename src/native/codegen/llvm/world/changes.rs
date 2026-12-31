@@ -9,6 +9,9 @@ use crate::source::Span;
 use crate::syntax::ast::DeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Columns with more readers move their marks in a loop.
+const UNROLLED_READERS: u64 = 4;
+
 /// The versioned components and relations filtered by each query, and the
 /// windows that read each of them.
 #[derive(Default)]
@@ -173,7 +176,7 @@ impl Gen<'_> {
         self.runtime("recs_has_changes", BOOL, &[pcolumn, U32]);
         self.runtime("recs_row_changed", BOOL, &[pcolumn, U32, U32]);
         self.runtime("recs_count_changes", U32, &[pcolumn, U32]);
-        self.runtime("recs_next_changes", U64, &[pterm, U32, U32, U32]);
+        self.runtime("recs_next_changes", U64, &[pterm, U32, U32, U32, pu64]);
         self.runtime("recs_erase_change_row", VOID, &[pcolumn, U32, U32]);
         self.runtime(
             "recs_transfer_change_row",
@@ -195,11 +198,21 @@ impl Gen<'_> {
                 g.call("recs_grow_change_column", &[column, row, site]);
             });
             let pending = g.load(g.arrow(column, "pending"));
-            let cell = g.index(pending, row);
+            let cell = g.index(pending, row).tagged(Tag::Marks);
             let marked = g.ne(g.load(cell), g.u8(0));
             g.if_(marked, |g| g.ret(None));
             g.store(cell, g.u8(1));
-            g.call("recs_touch_change", &[column, row]);
+            let readers = g.load(g.arrow(column, "readers"));
+            let lanes = g.add(readers, g.u32(1));
+            let set = g.u64(1);
+            g.note_change(column, lanes, 0, row, set);
+            // The first mark after a publication links the column.
+            let next = g.load(g.arrow(column, "next"));
+            let link = g.load(g.deref(next));
+            let absent = g.eq(link, g.null(link.t));
+            g.if_(absent, |g| {
+                g.call("recs_touch_change", &[column, row]);
+            });
         });
         self.func("recs_publish_changes", VOID, &[], 0);
         self.define("recs_publish_changes", |g, []| {
@@ -221,6 +234,125 @@ impl Gen<'_> {
                 self.change_column_storage(&format!("recs_versions_{table}_{resource}"), resource);
             }
         }
+    }
+
+    /// Note in the summary of a lane that a row may be set, when `set` is 1.
+    fn note_change(&mut self, column: V, lanes: V, lane: u64, row: V, set: V) {
+        let span = self.shr(row, self.u32(12));
+        let at = self.mul(span, lanes);
+        let at = self.add(at, self.u32(lane));
+        let summary = self.load(self.arrow(column, "summary"));
+        let word = self.index(summary, at).tagged(Tag::Marks);
+        let block = self.shr(row, self.u32(6));
+        let block = self.band(block, self.u32(63));
+        let bit = self.shl(set, self.cast(block, U64));
+        self.compound(Arith::Or, word, bit);
+    }
+
+    /// The word of a reader that holds a row, and the shift of the row.
+    fn change_bit(&mut self, bits: V, readers: u64, reader: u64, row: V) -> (L, V) {
+        let block = self.shr(row, self.u32(6));
+        let at = self.mul(block, self.u32(readers));
+        let at = self.add(at, self.u32(reader));
+        let shift = self.band(row, self.u32(63));
+        (
+            self.index(bits, at).tagged(Tag::Marks),
+            self.cast(shift, U64),
+        )
+    }
+
+    /// Erase the marks of a row of a compiled table. The marks of the last row
+    /// take its place.
+    pub(in super::super) fn erase_changes(&mut self, resource: usize, args: &[V; 3]) {
+        let readers = self.change_readers(resource).len() as u64;
+        if readers > UNROLLED_READERS {
+            self.call("recs_erase_change_row", args);
+            return;
+        }
+        let name = format!("recs_erase_changes_{readers}");
+        if !self.has_function(&name) {
+            self.func(&name, VOID, &args.map(|v| v.t), attr::INLINE);
+            self.define(&name, |g, [column, row, last]| {
+                g.erase_unrolled(readers, column, row, last)
+            });
+        }
+        self.call(&name, args);
+    }
+
+    /// Every lane moves its mark without a branch. A set mark means that its
+    /// lane is already linked.
+    fn erase_unrolled(&mut self, readers: u64, column: V, row: V, last: V) {
+        let capacity = self.load(self.arrow(column, "capacity"));
+        self.if_(self.ge(last, capacity), |g| {
+            g.if_(g.lt(row, capacity), |g| {
+                g.call("recs_erase_change_row", &[column, row, last]);
+            });
+            g.ret(None);
+        });
+        let lanes = self.u32(readers + 1);
+        let pending = self.load(self.arrow(column, "pending"));
+        let bits = self.load(self.arrow(column, "bits"));
+        let tail = self.index(pending, last).tagged(Tag::Marks);
+        let moved = self.load(tail);
+        self.store(self.index(pending, row).tagged(Tag::Marks), moved);
+        self.store(tail, self.u8(0));
+        let moved = self.cast(moved, U64);
+        self.note_change(column, lanes, 0, row, moved);
+        for reader in 0..readers {
+            let (tail, from) = self.change_bit(bits, readers, reader, last);
+            let (hole, to) = self.change_bit(bits, readers, reader, row);
+            let word = self.load(tail);
+            let moved = self.shr(word, from);
+            let moved = self.band(moved, self.u64(1));
+            let mask = self.shl(self.u64(1), to);
+            let word = self.load(hole);
+            let kept = self.band(word, self.compl(mask));
+            let set = self.shl(moved, to);
+            let word = self.bor(kept, set);
+            self.store(hole, word);
+            let mask = self.shl(self.u64(1), from);
+            let word = self.load(tail);
+            let kept = self.band(word, self.compl(mask));
+            self.store(tail, kept);
+            self.note_change(column, lanes, reader + 1, row, moved);
+        }
+    }
+
+    /// Move the marks of a row to another compiled table. The arguments are
+    /// those of `recs_transfer_change_row`.
+    pub(in super::super) fn transfer_changes(&mut self, resource: usize, args: &[V; 6]) {
+        let readers = self.change_readers(resource).len() as u64;
+        if readers > UNROLLED_READERS {
+            self.call("recs_transfer_change_row", args);
+            return;
+        }
+        let name = format!("recs_transfer_changes_{readers}");
+        if !self.has_function(&name) {
+            self.func(&name, VOID, &args.map(|v| v.t), attr::INLINE);
+            self.define(&name, |g, args: [V; 6]| {
+                let [_, _, source, from, last, _] = args;
+                let capacity = g.load(g.arrow(source, "capacity"));
+                g.if_(g.ge(from, capacity), |g| g.ret(None));
+                let pending = g.load(g.arrow(source, "pending"));
+                let bits = g.load(g.arrow(source, "bits"));
+                let mark = g.load(g.index(pending, from).tagged(Tag::Marks));
+                let mut marks = g.cast(mark, U64);
+                for reader in 0..readers {
+                    let (word, shift) = g.change_bit(bits, readers, reader, from);
+                    let word = g.load(word);
+                    let bit = g.shr(word, shift);
+                    marks = g.bor(marks, bit);
+                }
+                let marks = g.band(marks, g.u64(1));
+                let any = g.ne(marks, g.u64(0));
+                g.if_(any, |g| {
+                    g.call("recs_transfer_change_row", &args);
+                    g.ret(None);
+                });
+                g.erase_unrolled(readers, source, from, last);
+            });
+        }
+        self.call(&name, args);
     }
 
     /// Borrowed places carry plain pointers. Resolve their column only when
@@ -567,7 +699,7 @@ impl Gen<'_> {
     fn scan_change_cell(&mut self, scan: usize, resource: usize) -> L {
         let pending = self.get(&format!("q{scan}_write_version_{resource}"));
         let row = self.get(&format!("q{scan}_row"));
-        self.index(pending, row)
+        self.index(pending, row).tagged(Tag::Marks)
     }
 
     /// Record a store through a scanned row without a branch, when nothing
@@ -643,6 +775,7 @@ impl Gen<'_> {
         let terms = types.map_or(usize::from(pair_driver), Vec::len);
         if terms != 0 {
             self.local(&format!("q{id}_run"), U32);
+            self.local(&format!("q{id}_rest"), U64);
             let term = self.named("recs_change_term");
             let terms = self.array(term, terms as u64);
             self.local(&format!("q{id}_changes"), terms);
@@ -737,10 +870,45 @@ impl Gen<'_> {
         let place = self.var(&format!("q{id}_changes"));
         let changes = self.decay(place);
         let terms = self.u32(terms as u64);
-        let found = self.call("recs_next_changes", &[changes, terms, from, count]);
+        let place = self.var(&format!("q{id}_rest"));
+        let rest = self.addr(place);
+        let found = self.call("recs_next_changes", &[changes, terms, from, count, rest]);
         let end = self.shr(found, self.u64(32));
         self.set(&format!("q{id}_run"), self.cast(end, U32));
         self.cast(found, U32)
+    }
+
+    /// The run after the one that ended at `next`. The other runs of its block
+    /// are in `q{id}_rest`, so most need no search.
+    pub(in super::super) fn following_change_run(
+        &mut self,
+        id: usize,
+        terms: usize,
+        next: V,
+        count: V,
+    ) -> V {
+        let place = self.var(&format!("q{id}_rest"));
+        let rest = self.load(place);
+        let some = self.ne(rest, self.u64(0));
+        self.ternary(
+            some,
+            |g| {
+                let base = g.band(next, g.u32(!63 & u64::from(u32::MAX)));
+                let start = g.ctz(rest);
+                let lowest = g.band(rest, g.neg(rest));
+                let past = g.add(rest, lowest);
+                let left = g.band(rest, past);
+                g.store(place, left);
+                // The end of the last block does not fit in the word.
+                let shifted = g.shr(rest, start);
+                let length = g.ctz(g.compl(shifted));
+                let end = g.add(start, length);
+                let end = g.add(base, g.cast(end, U32));
+                g.set(&format!("q{id}_run"), end);
+                g.add(base, g.cast(start, U32))
+            },
+            |g| g.next_change_run(id, terms, next, count),
+        )
     }
 
     pub(in super::super) fn bind_changed_rows(&mut self, id: usize, count: V, columns: &[V]) {
@@ -772,16 +940,17 @@ impl Gen<'_> {
         let terms = self.module.host.scans[id].changed.len();
         let advance = format!("q{id}_advance");
         let row = self.var(&format!("q{id}_row"));
-        let next = self.inc(row);
+        let next = self.next_row(row);
         let end = self.get(&format!("q{id}_run"));
         let finished = self.eq(next, end);
         self.if_(finished, |g| {
             let last = g.eq(next, count);
             g.goto_if(last, &advance);
-            let first = g.next_change_run(id, terms, next, count);
+            let first = g.following_change_run(id, terms, next, count);
             g.store(row, first);
             let none = g.eq(first, count);
             g.goto_if(none, &advance);
+            g.goto(&format!("q{id}_body"));
         });
     }
 }

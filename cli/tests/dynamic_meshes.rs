@@ -93,7 +93,7 @@ system drop after fill { for id: entity, Bag, Old { id.despawn(); } }
 }
 
 #[test]
-fn a_buffer_index_out_of_range_stops_the_program() {
+fn a_buffer_index_out_of_range_stops_a_checked_program() {
     let fixture = fixture("buffer-index");
     for text in [
         "mut b: Buffer<u32> = []; b.push(1); b.remove(1);",
@@ -109,14 +109,12 @@ fn a_buffer_index_out_of_range_stops_the_program() {
             ),
         )
         .unwrap();
-        for level in ["-O0", "-O3"] {
-            let output = recs(&fixture.0, &["run", "index.ecs", level, "--ticks", "1"]);
-            let errors = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !output.status.success() && errors.contains("N111"),
-                "{text}\n{errors}"
-            );
-        }
+        let output = recs(&fixture.0, &["run", "index.ecs", "-O0", "--ticks", "1"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && errors.contains("N111"),
+            "{text}\n{errors}"
+        );
     }
 }
 

@@ -60,20 +60,6 @@ RECS_API uint64_t recs_now(void)
     return recs_clock_add(seconds, (uint64_t)time.tv_nsec) - recs_paused;
 }
 
-#ifdef __wasm__
-// Suspend the program, so that the page stays responsive.
-RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals)
-{
-    (void)signals;
-    uint64_t now = recs_now();
-    while (!recs_stop && now < target) {
-        const uint64_t delay = (target - now + 999999) / 1000000;
-        emscripten_sleep(delay < INT_MAX ? (unsigned)delay : INT_MAX);
-        now = recs_now();
-    }
-    return now;
-}
-#else
 RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals)
 {
     uint64_t now = recs_now();
@@ -98,7 +84,6 @@ RECS_API uint64_t recs_wait(uint64_t target, const sigset_t *signals)
         recs_host_error("cannot restore signal mask");
     return now;
 }
-#endif
 #endif
 
 #ifndef RECS_TEST_BOUNDARY

@@ -102,10 +102,13 @@ impl Gen<'_> {
                 }
                 Op::Subscript(_, None) => {}
                 Op::Subscript(index, Some(length)) => {
+                    if !self.checks_indices() {
+                        continue;
+                    }
                     let i = self.tv(*index);
                     let i = self.cast(i, U64);
                     let outside = self.ge(i, self.u64((*length).into()));
-                    self.fail_if(outside, "N111", "array index out of bounds", step.span);
+                    self.check_index(outside, "array index out of bounds", step.span);
                 }
                 Op::BufferSubscript(base, index) => self.buffer_subscript(*base, *index, step.span),
                 Op::ParallelClaim {
@@ -423,22 +426,7 @@ impl Gen<'_> {
     }
 
     fn buffer_subscript(&mut self, base: PlaceId, index: Temp, span: Span) {
-        if let Address::Global(id) = self.module.places[base.0].address
-            && self.module.buffers.proves_index(id, index)
-        {
-            return;
-        }
-        if self.module.buffers.within.contains(&index.0) {
-            return;
-        }
-        if self.module.buffers.partition_entries.contains(&index.0) {
-            // The dispatcher validated all non-sentinel entries.
-            self.fail_if(
-                self.eq(self.tv(index), self.u32(u32::MAX.into())),
-                "N111",
-                "buffer index out of bounds",
-                span,
-            );
+        if !self.checks_indices() {
             return;
         }
         let count = if let Some(query) = self.dense_buffer(base) {

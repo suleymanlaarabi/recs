@@ -3,7 +3,7 @@ pub(super) mod cadences;
 pub(super) mod ready;
 
 use super::cg::*;
-use super::{Gen, Target, host::cadences::Tick, profile::Series};
+use super::{Gen, host::cadences::Tick, profile::Series};
 use crate::ir::{EngineFunction, Work, engine::Table};
 use crate::native::ecs::Stage;
 
@@ -50,13 +50,8 @@ impl Gen<'_> {
         self.host_tick();
         self.finite_ticks();
         let argv = self.ptr(PCHAR);
-        // C compilers give this name to a WebAssembly `main` with arguments.
-        let main = match self.o.target {
-            Target::Linux => "main",
-            Target::Web => "__main_argc_argv",
-        };
-        self.func(main, I32, &[I32, argv], attr::EXTERN);
-        self.define(main, |g, [argc, argv]| {
+        self.func("main", I32, &[I32, argv], attr::EXTERN);
+        self.define("main", |g, [argc, argv]| {
             let options_ty = g.named("recs_options");
             let options = g.temp(options_ty);
             g.clear(options);

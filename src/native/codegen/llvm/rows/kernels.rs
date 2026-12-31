@@ -39,7 +39,7 @@ impl Gen<'_> {
             let ctx = g.addr(item);
             let ctx = g.cast(ctx, PVOID);
             let some = g.ne(rows, g.u32(0));
-            g.if_(some, |g| g.open_scan_changes(scan, item, table, rows));
+            g.if_(some, |g| g.open_scan_changes(scan, item, rows));
             // Keep the call visible to LLVM when the table is too small.
             let large = g.ge(rows, g.u32(2 * grain as u64));
             g.if_else(

@@ -16,9 +16,6 @@
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
-#ifdef __wasm__
-#include <emscripten.h>
-#endif
 
 #define RECS_API __attribute__((visibility("hidden")))
 

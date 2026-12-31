@@ -11,7 +11,7 @@ target/release/recs run examples/dodge.ecs
 
 ## Requirements
 
-Linux on x86-64, a nightly Rust toolchain, and LLVM 23 with clang and LLD. Graphics needs SDL3 and Vulkan, the interface Pango and ATK. Emscripten is optional and enables `--target=web`. A missing library disables only the programs that use it.
+Linux on x86-64, a nightly Rust toolchain, and LLVM 23 with clang and LLD. Graphics needs SDL3 and Vulkan, the interface Pango and ATK. A missing library disables only the programs that use it.
 
 ## Find your way
 

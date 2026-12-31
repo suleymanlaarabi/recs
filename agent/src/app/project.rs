@@ -9,7 +9,7 @@ use super::{
     ShowAssets, ShowHistory, ShowTasks, ShowTuning, Step, Stop, Undo, choose, picture,
 };
 use crate::draft::{Entry, Files, History};
-use crate::export::{self, Target};
+use crate::export;
 use crate::model::{Failure, Quota, Usage};
 use crate::plan::Plan;
 use crate::player::{Player, Said};
@@ -432,21 +432,16 @@ impl Project {
         });
     }
 
-    fn ask_export(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.export.is_none() {
-            choose(
-                false,
-                window,
-                cx,
-                move |project: &mut Self, folders, _, cx| {
-                    project.export(folders.into_iter().next().unwrap_or_default(), target);
-                    cx.notify();
-                },
-            );
+            choose(false, window, cx, |project: &mut Self, folders, _, cx| {
+                project.export(folders.into_iter().next().unwrap_or_default());
+                cx.notify();
+            });
         }
     }
 
-    pub fn export(&mut self, folder: PathBuf, target: Target) {
+    pub fn export(&mut self, folder: PathBuf) {
         self.settle();
         let stop = Arc::new(AtomicBool::new(false));
         self.export = Some(stop.clone());
@@ -461,8 +456,7 @@ impl Project {
         self.jobs.thread(move |_| {
             let _ = wait.recv();
             Message::Exported(
-                Sandbox::new()
-                    .and_then(|sandbox| export::export(&sandbox, &root, &folder, target, &stop)),
+                Sandbox::new().and_then(|sandbox| export::export(&sandbox, &root, &folder, &stop)),
             )
         });
     }
@@ -1011,36 +1005,9 @@ impl Project {
                 .child(cancel)
                 .into_any_element();
         }
-        let button = theme::tool("export", IconName::Download, "").tooltip_with_action(
-            lang.t("Export", "Exporter"),
-            &Export,
-            KEYS,
-        );
-        if !export::web() {
-            return button
-                .on_click(cx.listener(|project, _, window, cx| {
-                    project.ask_export(Target::Linux, window, cx)
-                }))
-                .into_any_element();
-        }
-        let project = cx.weak_entity();
-        button
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                [
-                    ("Linux", IconName::Monitor, Target::Linux),
-                    ("Web", IconName::Globe, Target::Web),
-                ]
-                .into_iter()
-                .fold(menu, |menu, (name, icon, target)| {
-                    let project = project.clone();
-                    menu.item(PopupMenuItem::new(name).icon(Icon::new(icon)).on_click(
-                        move |_, window, cx| {
-                            let _ = project
-                                .update(cx, |project, cx| project.ask_export(target, window, cx));
-                        },
-                    ))
-                })
-            })
+        theme::tool("export", IconName::Download, "")
+            .tooltip_with_action(lang.t("Export", "Exporter"), &Export, KEYS)
+            .on_click(cx.listener(|project, _, window, cx| project.ask_export(window, cx)))
             .into_any_element()
     }
 }
@@ -1070,9 +1037,9 @@ impl Render for Project {
             .on_action(
                 cx.listener(|project, _: &Import, window, cx| project.ask_import(window, cx)),
             )
-            .on_action(cx.listener(|project, _: &Export, window, cx| {
-                project.ask_export(Target::Linux, window, cx)
-            }))
+            .on_action(
+                cx.listener(|project, _: &Export, window, cx| project.ask_export(window, cx)),
+            )
             .on_action(cx.listener(|project, _: &ShowTasks, _, cx| project.show_tab(0, cx)))
             .on_action(cx.listener(|project, _: &ShowTuning, _, cx| project.show_tab(1, cx)))
             .on_action(cx.listener(|project, _: &ShowHistory, _, cx| project.show_tab(2, cx)))

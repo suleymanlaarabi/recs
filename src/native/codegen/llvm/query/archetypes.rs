@@ -11,6 +11,8 @@ impl Gen<'_> {
         let dynamic = self.module.commands.creates_tables();
         let table = self.named("recs_table");
         let ptable = self.ptr(table);
+        let entry = self.named("recs_entry");
+        let pentry = self.ptr(entry);
         // Register a newly interned table from immutable descriptors. The
         // hot scan still uses its own typed, prebound match array.
         let descriptor = self.struct_ty(
@@ -31,7 +33,7 @@ impl Gen<'_> {
         for (id, plan) in queries.iter().enumerate() {
             let names: Vec<_> = plan.columns.iter().map(|key| format!("c{key}")).collect();
             let mut fields = vec![("table", ptable)];
-            fields.extend(names.iter().map(|name| (name.as_str(), U32)));
+            fields.extend(names.iter().map(|name| (name.as_str(), pentry)));
             let ty = self.struct_ty(&format!("recs_match_{id}"), &fields);
             let ptr = self.ptr(ty);
             let mut items = Vec::new();
@@ -39,7 +41,13 @@ impl Gen<'_> {
                 let mut values = vec![self.g(&format!("recs_table_{t}")).p];
                 for &key in &plan.columns {
                     let col = self.module.world.tables[t].signature_index(DeclId::from_index(key));
-                    values.push(self.u32(col.map_or(u32::MAX as u64, |i| i as u64)).v);
+                    values.push(match col {
+                        Ok(index) => {
+                            let entries = self.g(&format!("recs_entries_{t}"));
+                            self.elem(entries, self.u32(index as u64)).p
+                        }
+                        Err(_) => self.null(pentry).v,
+                    });
                 }
                 items.push(self.const_struct(ty, &mut values));
             }
@@ -146,8 +154,7 @@ impl Gen<'_> {
         }
         let changes = &self.module.host.scans[id];
         let versions = |g: &mut Self, key: usize| {
-            let col = g.load(g.member(item, &format!("c{key}")));
-            let entry = g.entry_at(table, col);
+            let entry = g.load(g.member(item, &format!("c{key}")));
             g.load(g.arrow(entry, "versions"))
         };
         if changes.tracked() {
@@ -159,12 +166,12 @@ impl Gen<'_> {
             self.bind_changed_rows(id, count, &columns);
         }
         if open {
-            self.open_scan_changes(id, item, table, count);
+            self.open_scan_changes(id, item, count);
         }
         for &key in &changes.version_columns {
             // An optional column can be absent from the table.
-            let col = self.load(self.member(item, &format!("c{key}")));
-            let present = self.ne(col, self.u32(u32::MAX as u64));
+            let entry = self.load(self.member(item, &format!("c{key}")));
+            let present = self.ne(entry, self.null(entry.t));
             let pending = self.var(&format!("q{id}_write_version_{key}"));
             self.store(pending, self.null(pending.t));
             self.if_(present, |g| {
@@ -182,10 +189,9 @@ impl Gen<'_> {
                 continue;
             }
             let out = self.var(&scan_column(id, col.component));
-            let index = self.load(self.member(item, &format!("c{}", col.component.index())));
-            let present = self.ne(index, self.u32(u32::MAX as u64));
+            let entry = self.load(self.member(item, &format!("c{}", col.component.index())));
+            let present = self.ne(entry, self.null(entry.t));
             let bind = |g: &mut Self| {
-                let entry = g.entry_at(table, index);
                 g.assign(out, g.load(g.arrow(entry, "base")));
             };
             if !col.address {
@@ -199,12 +205,11 @@ impl Gen<'_> {
     }
 
     /// Prepare the tracked columns that a scan of `count` rows writes.
-    pub(in super::super) fn open_scan_changes(&mut self, id: usize, item: L, table: V, count: V) {
+    pub(in super::super) fn open_scan_changes(&mut self, id: usize, item: L, count: V) {
         for &key in &self.module.host.scans[id].version_columns {
-            let col = self.load(self.member(item, &format!("c{key}")));
-            let present = self.ne(col, self.u32(u32::MAX as u64));
+            let entry = self.load(self.member(item, &format!("c{key}")));
+            let present = self.ne(entry, self.null(entry.t));
             self.if_(present, |g| {
-                let entry = g.entry_at(table, col);
                 let column = g.load(g.arrow(entry, "versions"));
                 let site = g.cstr("change tracking");
                 g.call("recs_open_changes", &[column, count, site]);

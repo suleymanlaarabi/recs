@@ -375,6 +375,8 @@ impl Gen<'_> {
                 }
             }
             Builtin::Abs => self.intrinsic(c"llvm.fabs", x),
+            Builtin::Sin if x.t == F32 => self.sine(x),
+            Builtin::Cos if x.t == F32 => self.cosine(x),
             Builtin::Seconds => self.call("recs_seconds", &[x]),
             Builtin::Chosen => self.call("recs_chosen", &[x]),
             Builtin::Min | Builtin::Max => {

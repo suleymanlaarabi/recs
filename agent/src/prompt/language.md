@@ -19,5 +19,5 @@
 - `key_down(Key.A)`, `key_pressed(Key.Space)`. Read a press in `Update`, never in a phase with a period.
 - `world_pose(id).position`, `distance`, `length`, `normalize`, `lerp`, `clamp`, `rotation_y(a)`, `rand01(seed)`, `hash(n)`. `id.add(Tween<Color>, {to: #ff0000, over: 120ms});` with `use std;`.
 - Your names go before those of a library (`kit.Health`). Those of the engine are taken: `Text`, `Color`, `Row`, `Window`, `Scene`. And `after`, `before`, `in`, `for`, `every`, `when` are words of the language.
-- These stop the program: a subtraction below zero on `u32`, an index out of range, `normalize` of zero, division by zero, a cast that does not fit.
+- Indices are not checked. These stop the game: a subtraction below zero on `u32`, `normalize` of zero, division by zero, a cast that does not fit.
 - Faces that share a plane flicker: a part overhangs its support or stands 5 mm proud.

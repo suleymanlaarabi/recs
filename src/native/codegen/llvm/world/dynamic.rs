@@ -43,11 +43,13 @@ impl Gen<'_> {
         let pslot = self.ptr(slot);
         let slots = world.entities.len();
         assert!(slots as u64 <= NO_ROW && world.tables.len() as u64 <= RETIRED);
-        let image = if slots == 0 {
-            self.null(pslot).v
+        // A handle that names no entity still reads a slot: the first one, which
+        // never matches the generation 0.
+        let stride = self.size_of(slot) as usize;
+        let mut bytes = vec![0; slots.max(1) * stride];
+        if slots == 0 {
+            bytes[..8].copy_from_slice(&(RETIRED << ROW_BITS).to_le_bytes());
         } else {
-            let stride = self.size_of(slot) as usize;
-            let mut bytes = vec![0; slots * stride];
             data::fill_rows(&mut bytes, stride, |row, bytes| {
                 let at = world.location(world.entities[row]);
                 let word = 1 << (ROW_BITS + TABLE_BITS)
@@ -55,9 +57,10 @@ impl Gen<'_> {
                     | u64::from(at.row);
                 bytes[..8].copy_from_slice(&word.to_le_bytes());
             });
-            self.table_global("recs_initial_slots", slot, &bytes, false)
-                .p
-        };
+        }
+        let image = self
+            .table_global("recs_initial_slots", slot, &bytes, false)
+            .p;
         self.global("recs_slots", pslot, Some(image));
         let count = self.u32(slots as u64).v;
         self.global("recs_slot_count", U32, Some(count));
@@ -77,15 +80,10 @@ impl Gen<'_> {
         }
     }
 
-    /// `RECS_SLOT_IMAGE`: the initial slots, or null.
+    /// The slots of the initial world.
     fn slot_image(&mut self) -> V {
-        if self.module.world.entities.is_empty() {
-            self.null(PVOID)
-        } else {
-            let image = self.g("recs_initial_slots");
-            let image = self.addr(image);
-            self.cast(image, PVOID)
-        }
+        let image = self.addr(self.g("recs_initial_slots"));
+        self.cast(image, PVOID)
     }
 
     /// The shared command stream: headers, payload bytes and their growth.
@@ -195,12 +193,8 @@ impl Gen<'_> {
         let pslot = self.ptr(slot);
         self.func("recs_live_slot", pslot, &[U64], attr::INLINE);
         self.define("recs_live_slot", |g, [entity]| {
+            // Every handle comes from a slot, and slots are never removed.
             let index = g.cast(entity, U32);
-            let outside = g.ge(index, g.get("recs_slot_count"));
-            g.if_(outside, |g| {
-                let null = g.null(pslot);
-                g.ret(Some(null));
-            });
             let slots = g.get("recs_slots");
             let place = g.index(slots, index);
             // The difference is the table when the generations match, and
@@ -323,8 +317,7 @@ impl Gen<'_> {
     }
 
     /// The row of a live `entity` if it is in `table`, and a larger number
-    /// otherwise: one comparison covers the generation and the table. The
-    /// index of the entity must be in range.
+    /// otherwise: one comparison covers the generation and the table.
     pub(in super::super) fn row_in_table(&mut self, entity: V, table: usize) -> V {
         let slots = self.get("recs_slots");
         let index = self.cast(entity, U32);
@@ -399,7 +392,6 @@ impl Gen<'_> {
             return;
         }
         let row = self.get(&format!("q{scan}_row"));
-        let slots = self.get("recs_slot_count");
         let far = self.add(row, self.u32(AHEAD));
         let useful = self.lt(row, self.get(&format!("q{scan}_ahead")));
         let stride = self.size_of(self.named("recs_slot"));
@@ -421,8 +413,6 @@ impl Gen<'_> {
                 g.prefetch(slot);
                 let near = g.add(row, g.u32(AHEAD / 2));
                 let index = handle(g, near);
-                let known = g.lt(index, slots);
-                let index = g.select(known, index, g.u32(0));
                 let slot = g.addr(g.index(all, index));
                 let table = g.slot_table(slot);
                 let at = g.slot_row(slot);

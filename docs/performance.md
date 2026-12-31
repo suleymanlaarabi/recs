@@ -11,7 +11,7 @@ recs build "$scene" -O3 --explain target/plan.json -o target/inspected-scene
 python3 tools/recs-perf.py inspect target/plan.json "$symbol"
 ```
 
-The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, automatic parallel kernels, explicit parallel claims and lowered buffer checks where available. Each serial system carries the first reason that prevented a row kernel. `transform_writes` lists each write of a rendered `Transform3d` with the tables and initial rows it can reach, widest first. Those rows and their descendants stay out of the baked tree, so a lookup write that reaches the whole scene deserves a component that narrows it, as in `if let &m, &mut t = e[Mover, Transform3d]`. The full explain report also contains LLVM vectorization remarks when emitted.
+The profile summary ranks steady work by exclusive CPU time and shows inclusive P95 and ECS counters. The compiled plan reports selected storage, automatic parallel kernels and explicit parallel claims where available. Each serial system carries the first reason that prevented a row kernel. `transform_writes` lists each write of a rendered `Transform3d` with the tables and initial rows it can reach, widest first. Those rows and their descendants stay out of the baked tree, so a lookup write that reaches the whole scene deserves a component that narrows it, as in `if let &m, &mut t = e[Mover, Transform3d]`. The full explain report also contains LLVM vectorization remarks when emitted.
 
 Library systems appear under their own name, such as `__engine_transforms` or `Tweens<F>`. The profiler measures the cost of its probes at startup and subtracts it. Probes still limit inlining, so confirm a small function that ranks high with an ordinary build.
 
@@ -59,6 +59,28 @@ make bench-ecs BENCH_ARGS="migrate lookup --baseline /tmp/recs-before"
 ```
 
 Instruction counts are stable. Cycles still move with cache and memory contention, so repeat a surprising ratio on an idle machine.
+
+Measured on 2026-12-31 against `6cf665a`, best of five runs, in cycles per item:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| `spawn_despawn_changed` | 54.9 | 41.4 |
+| `spawn_despawn` | 25.3 | 20.0 |
+| `many_tables` | 10.1 | 8.3 |
+| `children_large` | 16.6 | 13.7 |
+| `changed_sparse` | 82.4 | 73.0 |
+| `wide_churn` | 36.9 | 33.1 |
+
+The pyramid takes 3% fewer cycles and 8% fewer instructions. Port Soleil does not change: its time goes to the poses of vehicles and pedestrians.
+
+What keeps the generated loops short:
+
+- Indices and entity slots are not checked, except indices at `-O0`.
+- Accesses carry alias tags (`Tag` in `cg.rs`): a store to a value of the program never makes LLVM load the address or the count of a buffer or table again. Never reach the same memory through two different tags.
+- A despawn or a migration of a compiled table moves its known columns directly. Only tables that appear at run time go through a description.
+- `sin` and `cos` of an `f32` are emitted inline (`trig.rs`), so a loop over rows can be vectorized. A wave per row went from 10.8 to 3.5 cycles.
+
+Loading the arrays of a parallel loop once, before it, gained nothing.
 
 ## Meshes
 

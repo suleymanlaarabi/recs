@@ -44,6 +44,7 @@ impl Gen<'_> {
                 );
             }
         }
+        self.typed_erasure();
         self.migration_helpers();
         self.batch_helpers();
         if plan.owns_payloads() {
@@ -281,8 +282,7 @@ impl Gen<'_> {
         }
         let row = self.slot_row(slot);
         let table = self.slot_table(slot);
-        let storage = self.table_at(table);
-        self.call("recs_erase_row", &[storage, row]);
+        self.call("recs_despawn_row", &[table, row]);
         let index = self.cast(entity, U32);
         self.touch_dense_despawn(entity);
         if module.uses_spatial_audio() {
