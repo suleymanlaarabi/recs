@@ -1746,9 +1746,11 @@ impl Collector<'_> {
         };
         let detail = self.def_detail(def);
         let doc = if d.library {
+            let doc = d.doc.as_deref().map(|doc| format!("\n\n{doc}"));
             format!(
-                "```recs\nfn {name}{}\n```",
-                detail.as_deref().unwrap_or_default()
+                "```recs\nfn {name}{}\n```{}",
+                detail.as_deref().unwrap_or_default(),
+                doc.unwrap_or_default()
             )
         } else {
             self.def_doc(def)

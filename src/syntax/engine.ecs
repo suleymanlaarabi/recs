@@ -1,26 +1,42 @@
 // ChildOf is supplied by the scene expander when a hierarchy is used.
+
 struct Vec2(x: f32 = 0, y: f32 = 0)
 struct Vec3(x: f32 = 0, y: f32 = 0, z: f32 = 0)
 struct Quat(x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1)
+// An RGB color with three 8-bit channels. A literal such as `#afdbea` initializes
+// all three channels.
 struct Color(r: u8 = 255, g: u8 = 255, b: u8 = 255)
 struct Transform3d(position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 {1, 1, 1})
+// Configures a native window. In `name : Window { ... }`, use `size: {width,
+// height}` for its initial size in logical pixels and `clear` for its background.
+// Attach a camera with `(View, camera)`.
 struct Window(title: string = "RECS", width: u32 = 960, height: u32 = 540,
               clear: Color = Color {18, 22, 32}, close_on_request: bool = true, relative_mouse: bool = false, fullscreen: bool = false)
 struct CameraCanvas(width: u32 = 960, height: u32 = 540, layers: u64 = 1, refresh: duration = 0ns,
                     clear: Color = Color {18,22,32}, resolution_scale: f32 = 1)
 enum CubeFace { PositiveZ, NegativeZ, PositiveX, NegativeX, PositiveY, NegativeY }
 relation CameraDisplay(face: CubeFace = CubeFace.PositiveZ, interactive: bool = true)
+// Configures a perspective camera. Its view comes from the entity's `Transform3d`. A
+// `View` relation attaches it to a window.
 struct Camera3d(fov_y_degrees: f32 = 60, near: f32 = 0.1, far: f32 = 1000)
+// Lights the scene from local -Z. Set `shadows: true` to cast shadows up to
+// `shadow_distance` world units from the camera, 64 by default. `ambient` sets the
+// uniform fill from zero to one and defaults to 0.25. `ambient_sky` and
+// `ambient_ground` tint it by the side a surface faces.
 struct DirectionalLight(color: Color = Color {}, intensity: f32 = 1, priority: i32 = 0,
                         shadows: bool = false, ambient: f32 = 0.25, shadow_distance: f32 = 64,
                         ambient_sky: Color = Color {}, ambient_ground: Color = Color {})
-// Fades the scene and its sky into `color`. The density is per world unit at the
-// entity. Above it, it falls by a factor of e every `height`; zero keeps it even.
+// Fades the scene and its sky into `color`. `density` is per world unit at the
+// height of the entity. It falls by a factor of e every `height` units above, zero
+// keeps it even.
 struct Fog(color: Color = Color {}, density: f32 = 0.01, height: f32 = 0)
-// Darkens the corners and the foot of solids that touch. `radius` is how far a
-// solid hides the light of another, in units of the world.
+// Darkens corners and the foot of solids that touch, in every view of its layers.
+// `radius` is how far a solid hides the light, in world units.
 struct ContactShadow(radius: f32 = 0.6, strength: f32 = 1)
+// Lights nearby surfaces in every direction up to its `range` in world units.
 struct PointLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0)
+// Lights a cone along local -Z. Use `look_at` to aim it and `shadows: true` to
+// request a shadow map.
 struct SpotLight(color: Color = Color {}, intensity: f32 = 1, range: f32 = 6, priority: i32 = 0,
                  outer_angle_degrees: f32 = 60, shadows: bool = false, volumetric: f32 = 0)
 struct Water(shallow_color: Color = Color {72, 218, 210}, deep_color: Color = Color {21, 136, 179},
@@ -29,11 +45,11 @@ struct Water(shallow_color: Color = Color {72, 218, 210}, deep_color: Color = Co
 struct ParticleEmitter(color: Color = Color {}, lifetime: f32 = 4, rise: f32 = 0.6,
                        drift_x: f32 = 0, drift_z: f32 = 0, spread: f32 = 0.25,
                        size: f32 = 0.16, end_size: f32 = 1, opacity: f32 = 0.45, duty: f32 = 1)
-// Fills the box of the entity with `count` particles that drift at `velocity`
-// and wrap around. The GPU computes every particle from the clock. With
-// `follow_view` the box is centered on each camera and the particles keep their
-// place in the world. `stretch` is the time of motion a particle shows.
-// `glow` goes from lit by the scene to lit by itself.
+// Fills the box of the entity with particles computed on the GPU, for snow, rain or
+// dust. `follow_view: true` centers it on each camera. `glow` goes from lit by the
+// scene to lit by itself. The particles drift at `velocity` and wrap around, and keep their
+// place in the world with `follow_view`. `stretch` is the time of motion a particle
+// shows.
 struct ParticleVolume(count: u32 = 1000, velocity: Vec3 = Vec3 {}, turbulence: f32 = 0, size: f32 = 0.05,
                       stretch: f32 = 0, color: Color = Color {}, opacity: f32 = 1, glow: f32 = 0,
                       follow_view: bool = false)
@@ -41,14 +57,19 @@ struct ParticleVolume(count: u32 = 1000, velocity: Vec3 = Vec3 {}, turbulence: f
 tag ShelterBox()
 struct Trail(color: Color = Color {}, lifetime: f32 = 2, spacing: f32 = 0.12,
              width: f32 = 0.1, end_width: f32 = 0.7, foam: bool = false)
-// A character exported by mz2, standing on its origin and facing +Z.
+// Draws a character exported by mz2, standing on its origin and facing local +Z.
+// `model` is the path of a `.rchar` file relative to this source.
 struct Avatar(model: AvatarModel)
-// Plays a motion on an Avatar. A new clip starts at `offset` seconds and
-// blends in over `fade` seconds. Other changes keep the current phase.
+// Plays an `.ranim` motion on an `Avatar`. Changing `clip` blends from the previous
+// motion over `fade` seconds. `offset` starts the motion later, which keeps a crowd
+// from moving in step. Other changes keep the current phase.
 struct Animator(clip: AnimationClip, speed: f32 = 1, offset: f32 = 0, fade: f32 = 0.2, loop: bool = true)
+// Adds a colored halo to a visible mesh. Its `intensity` is between zero and
+// sixteen. Local lights illuminate nearby surfaces.
 struct Bloom(color: Color = Color {}, intensity: f32 = 1)
 enum Text3dAlign { Left, Center, Right }
-// Extruded text in the XY plane, read from +Z. `size` is the line height.
+// Extruded lettering that faces local +Z. `size` is the height of a line in local
+// units and `depth` its thickness. `value` can change at runtime.
 struct Text3d(value: string = "", size: f32 = 1, depth: f32 = 0.1, color: Color = Color {},
               align: Text3dAlign = Text3dAlign.Center, spacing: f32 = 0)
 struct RenderLayers(mask: u64 = 1)
@@ -70,12 +91,15 @@ fn mesh_bounds(id: entity) -> MeshBounds {
     if let &mesh = source[MeshData] { return __engine_mesh_box(&mesh); }
     return MeshBounds {};
 }
-// Hides an entity and its descendants. Transforms and simulation go on.
+// Hides its entity and every descendant while `shown` is false. Poses keep updating
+// and hidden branches cast no shadow.
 struct Visible(shown: bool = true)
-// Turns +Z toward the camera of the first enabled View. `upright` keeps the
-// entity vertical. The engine writes `facing`, a rotation local to the parent.
+// Turns local +Z toward the camera of the first view. With `upright`, the default,
+// it only turns around the vertical axis. The engine writes `facing`, a rotation
+// local to the parent.
 struct Billboard(upright: bool = true, facing: Quat = Quat {})
 tag KeepAlive()
+// Keeps a mesh out of shadow maps. The mesh still receives shadows.
 tag NoShadowCast()
 
 relation View(x: f32 = 0, y: f32 = 0, width: f32 = 1, height: f32 = 1,
@@ -88,6 +112,7 @@ prefab Spatial {
     expose Transform3d.scale
 }
 
+// A box that the particles of a `ParticleVolume` avoid, such as the inside of a car.
 prefab ParticleShelter : Spatial {
     ShelterBox
 }
@@ -98,30 +123,37 @@ prefab Mesh3d : Spatial {
 }
 
 const NO_BONE: u32 = 4294967295;
-// A joint of a skeleton. `rest` is where it is in the shape as written, from
-// its parent, which comes earlier in the table.
+// A joint of a skeleton in `MeshData.bones`. `rest` is its place in the shape as
+// written, from its parent, which comes earlier in the table.
 struct MeshBone(parent: u32 = NO_BONE, rest: Transform3d = Transform3d {})
-// How far a slider at one moves a point.
+// How far a slider at one moves a point of a `MeshData`. Moves of one slider on one
+// point add up.
 struct SliderMove(slider: u32, point: u32, move: Vec3)
-// A mesh that the program writes. `points` and `faces` make the shape: a face
-// names three points, counterclockwise from outside. `colors`, `normals`,
-// `joints` and `weights` hold one value per point, or nothing. Each point
-// follows four `bones`. `moves` describe the sliders, in any order. `uvs` hold
-// one value per point, or nothing: a `surface` reads them.
+// The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from
+// outside. `colors` and `normals` hold one value per point, or none: normals are
+// then computed around the points that move. `bones`, `joints`, `weights` and
+// `moves` let a `MeshPose` bend it. A `surface` reads `uvs`. `load_mesh` fills
+// everything from a `.glb` file. Each point follows four `bones`.
 struct MeshData(points: Buffer<Vec3>, faces: Buffer<[u32; 3]>, colors: Buffer<Color>, normals: Buffer<Vec3>,
                 bones: Buffer<MeshBone>, joints: Buffer<[u16; 4]>, weights: Buffer<[f32; 4]>, moves: Buffer<SliderMove>,
                 uvs: Buffer<Vec2>, __changes: u32 = 33489407, __index: Buffer<u32>)
-// Bends what one entity draws. `bones` hold where each bone is from its
-// parent, or nothing for the rest pose. A missing slider is at zero.
+// Bends what one entity draws, on the GPU. `bones` hold where each bone is from its
+// parent, or nothing for the rest pose. `sliders` scale the `moves` of the shape. A
+// missing slider is at zero.
 struct MeshPose(bones: Buffer<Transform3d>, sliders: Buffer<f32>)
 // A line around what one entity draws from a `MeshData`. `width` is in units of the
 // world. From afar the line keeps at least `pixels`.
 struct Outline(color: Color = Color {0, 0, 0}, width: f32 = 0.01, pixels: f32 = 1)
-// Draws the `MeshData` of the target.
+// An exclusive relation to the entity whose `MeshData` this one draws and answers
+// questions with.
 relation ShapeOf() exclusive
 
+// Draws the `MeshData` of another entity: `MeshInstance { (ShapeOf, clay) position:
+// at }`. It has its own transform, color and `MeshPose`.
 prefab MeshInstance : Mesh3d {}
 
+// A mesh whose points and faces the program writes in `MeshData`, at any time. The
+// engine finds what changed and sends only that.
 prefab DynamicMesh : Mesh3d {
     MeshData: {}
 }
@@ -756,12 +788,17 @@ fn world_pose(id: entity) -> Transform3d {
     return result;
 }
 
+// A half line in the world. `view_ray(window, camera, point)` gives the one under a
+// point of the window, such as the pointer.
 // With `inside`, a ray meets the back of the faces.
 struct Ray3d(origin: Vec3 = Vec3 {}, direction: Vec3 = Vec3 {}, inside: bool = false)
-// `distance`, `position` and `normal` are in the world, `local` and
+// The answer of `mesh_hit(entity, ray)`: the first face of a `MeshData` whose front
+// the ray meets. `position` and `normal` are in the world, `local` and
 // `local_normal` in the axes of the mesh.
 struct MeshHit(hit: bool = false, face: u32 = 0, distance: f32 = 0, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {},
                local: Vec3 = Vec3 {}, local_normal: Vec3 = Vec3 {})
+// The answer of `mesh_near(entity, center, radius)`: the points of a `MeshData` in a
+// sphere of the world, in the order of the table, with their distances.
 struct MeshNear(points: Buffer<u32>, distances: Buffer<f32>)
 struct __MeshCross(face: u32 = 4294967295, distance: f32 = 0)
 fn __engine_mesh_hit(data: &MeshData, origin: Vec3, direction: Vec3, inside: bool) -> __MeshCross { return __MeshCross {}; }
@@ -830,14 +867,17 @@ fn shape_near(data: &MeshData, center: Vec3, radius: f32) -> MeshNear {
 }
 fn shape_bounds(data: &MeshData) -> MeshBounds { return __engine_mesh_box(&data); }
 
-// One point of a `MeshData` with a value from each of its tables.
+// Everything one point of a `MeshData` carries. `mesh_at(&data, &hit)` gives the one
+// under a ray, `mesh_point(&data, i)` one of the table.
 struct MeshPoint(position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {}, color: Color = Color {}, uv: Vec2 = Vec2 {},
                  joints: [u16; 4] = [0; 4], weights: [f32; 4] = [0; 4])
-// A plane that a point stays above, by at least `height`.
+// What `mesh_relax` keeps a point above: `height` over the plane at `position`.
 struct MeshFloor(position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {0, 1, 0}, height: f32 = 0)
-// A ring of a tube. `width` lies across the normal of `at`, `thick` along it.
+// A ring of a tube for `mesh_tube`. `width` lies across the normal of `at`, `thick`
+// along it.
 struct TubeStop(at: MeshPoint, width: f32 = 0.01, thick: f32 = 0.01)
-// The open sides of a shape as loops. One ends at `ends[i]`, where the next one begins.
+// The open edges of a shape, from `mesh_rims(&data)`: loop `i` ends before `ends[i]`
+// in `points`. The next one begins there.
 struct MeshRims(points: Buffer<u32>, ends: Buffer<u32>)
 // Keeps the part of the faces where `keep`, one value per point, is positive.
 fn mesh_cut(data: &mut MeshData, keep: &Buffer<f32>) {}

@@ -14,6 +14,8 @@ pub use parser::{
 
 /// Source for the public built-in engine declarations.
 pub const ENGINE_SOURCE: &str = engine::BASE;
+/// Every library that the compiler adds to a program.
+pub const LIBRARY_SOURCE: &str = engine::SOURCE;
 pub use engine::{MESH_PARTS, PART_PROPERTIES, TRANSFORM_PROPERTIES, scene_properties};
 
 pub(crate) fn duration_literal(text: &str, number: ast::Number) -> Option<u64> {

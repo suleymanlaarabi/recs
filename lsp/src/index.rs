@@ -17,6 +17,7 @@ use recs::syntax::{
     Scene, SceneAlias, SceneItem, SceneIteration, TRANSFORM_PROPERTIES, scene_properties,
 };
 
+use crate::docs;
 use crate::model::{self, *};
 
 mod declarations;
@@ -564,7 +565,7 @@ impl<'a, 's> Walk<'a, 's> {
                 library,
                 members: Vec::new(),
                 doc: if library {
-                    None
+                    docs::library(&name_text).map(str::to_owned)
                 } else {
                     doc_before(self.text, full.start)
                 },

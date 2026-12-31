@@ -1,6 +1,11 @@
-//! Short reference texts for keywords and built-ins, condensed from the RFC.
+//! Short reference texts for keywords and built-ins, condensed from the RFC. The
+//! declarations of the engine are documented by the comments of their `.ecs` files.
 
+use crate::index::doc_before;
 use crate::model::Builtin;
+use recs::syntax::LIBRARY_SOURCE;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Contextual names remain available as ordinary identifiers.
 pub fn animation(word: &str) -> Option<&'static str> {
@@ -272,113 +277,36 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
     }
 }
 
-pub fn engine(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "Window" => {
-            "Configures a native window. In `name : Window { ... }`, use `size: {width, height}` for its initial size in logical pixels and `clear` for its background. Attach a camera with `(View, camera)`."
+/// The comment above each public declaration of the libraries of the engine.
+pub fn library(name: &str) -> Option<&'static str> {
+    static DOCS: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
+    let docs = DOCS.get_or_init(|| {
+        let mut docs = HashMap::new();
+        let mut start = 0;
+        for line in LIBRARY_SOURCE.split_inclusive('\n') {
+            if let Some(name) = declared(line)
+                && let Some(doc) = doc_before(LIBRARY_SOURCE, start)
+            {
+                docs.entry(name).or_insert(doc);
+            }
+            start += line.len() as u32;
         }
-        "Camera3d" => {
-            "Configures a perspective camera. Its view comes from the entity's `Transform3d`. A `View` relation attaches it to a window."
-        }
-        "DirectionalLight" => {
-            "Lights the scene from local -Z. Set `shadows: true` to cast shadows up to `shadow_distance` world units from the camera, 64 by default. `ambient` sets the uniform fill from zero to one and defaults to 0.25. `ambient_sky` and `ambient_ground` tint it by the side a surface faces."
-        }
-        "Fog" => {
-            "Fades the scene and its sky into `color`. `density` is per world unit at the height of the entity. It falls by a factor of e every `height` units above, zero keeps it even."
-        }
-        "ContactShadow" => {
-            "Darkens corners and the foot of solids that touch, in every view of its layers. `radius` is how far a solid hides the light, in world units."
-        }
-        "ParticleVolume" => {
-            "Fills the box of the entity with particles computed on the GPU, for snow, rain or dust. `follow_view: true` centers it on each camera. `glow` goes from lit by the scene to lit by itself."
-        }
-        "ParticleShelter" => {
-            "A box that the particles of a `ParticleVolume` avoid, such as the inside of a car."
-        }
-        "PointLight" => {
-            "Lights nearby surfaces in every direction up to its `range` in world units."
-        }
-        "SpotLight" => {
-            "Lights a cone along local -Z. Use `look_at` to aim it and `shadows: true` to request a shadow map."
-        }
-        "Bloom" => {
-            "Adds a colored halo to a visible mesh. Its `intensity` is between zero and sixteen. Local lights illuminate nearby surfaces."
-        }
-        "Avatar" => {
-            "Draws a character exported by mz2, standing on its origin and facing local +Z. `model` is the path of a `.rchar` file relative to this source."
-        }
-        "DynamicMesh" => {
-            "A mesh whose points and faces the program writes in `MeshData`, at any time. The engine finds what changed and sends only that."
-        }
-        "MeshData" => {
-            "The shape of a `DynamicMesh`. A face names three `points`, counterclockwise from outside. `colors` and `normals` hold one value per point, or none: normals are then computed around the points that move. `bones`, `joints`, `weights` and `moves` let a `MeshPose` bend it. A `surface` reads `uvs`. `load_mesh` fills everything from a `.glb` file."
-        }
-        "MeshInstance" => {
-            "Draws the `MeshData` of another entity: `MeshInstance { (ShapeOf, clay) position: at }`. It has its own transform, color and `MeshPose`."
-        }
-        "ShapeOf" => {
-            "An exclusive relation to the entity whose `MeshData` this one draws and answers questions with."
-        }
-        "MeshPose" => {
-            "Bends what one entity draws, on the GPU. `bones` hold where each bone is from its parent, or nothing for the rest pose. `sliders` scale the `moves` of the shape."
-        }
-        "MeshFile" => {
-            "A `.glb` model embedded by the compiler, written as a path relative to this source. `load_mesh(&mut data, file)` copies it into a `MeshData`, `mesh_bone(file, name)` finds a bone. `\"body.glb#Hair\"` keeps one shape of the file."
-        }
-        "Outline" => {
-            "A line around what one entity draws from a `MeshData`. `width` is in units of the world. From afar the line keeps at least `pixels`."
-        }
-        "Texture" => {
-            "A PNG or JPEG picture embedded by the compiler, written as a path relative to this source. `sample(texture, p.uv)` reads it in a `surface`."
-        }
-        "Texel" => {
-            "A place of a `Texture`: its `color`, and an `alpha` of one where the picture hides everything."
-        }
-        "MeshPoint" => {
-            "Everything one point of a `MeshData` carries. `mesh_at(&data, &hit)` gives the one under a ray, `mesh_point(&data, i)` one of the table."
-        }
-        "MeshFloor" => {
-            "What `mesh_relax` keeps a point above: `height` over the plane at `position`."
-        }
-        "TubeStop" => {
-            "A ring of a tube for `mesh_tube`. `width` lies across the normal of `at`, `thick` along it."
-        }
-        "MeshRims" => {
-            "The open edges of a shape, from `mesh_rims(&data)`: loop `i` ends before `ends[i]` in `points`."
-        }
-        "MeshBone" => {
-            "A joint of a skeleton in `MeshData.bones`. `rest` is its place in the shape as written, from its parent, which comes earlier in the table."
-        }
-        "SliderMove" => {
-            "How far a slider at one moves a point of a `MeshData`. Moves of one slider on one point add up."
-        }
-        "MeshHit" => {
-            "The answer of `mesh_hit(entity, ray)`: the first face of a `MeshData` whose front the ray meets. `position` and `normal` are in the world, `local` and `local_normal` in the axes of the mesh."
-        }
-        "MeshNear" => {
-            "The answer of `mesh_near(entity, center, radius)`: the points of a `MeshData` in a sphere of the world, in the order of the table, with their distances."
-        }
-        "Ray3d" => {
-            "A half line in the world. `view_ray(window, camera, point)` gives the one under a point of the window, such as the pointer."
-        }
-        "Animator" => {
-            "Plays an `.ranim` motion on an `Avatar`. Changing `clip` blends from the previous motion over `fade` seconds. `offset` starts the motion later, which keeps a crowd from moving in step."
-        }
-        "Visible" => {
-            "Hides its entity and every descendant while `shown` is false. Poses keep updating and hidden branches cast no shadow."
-        }
-        "Text3d" => {
-            "Extruded lettering that faces local +Z. `size` is the height of a line in local units and `depth` its thickness. `value` can change at runtime."
-        }
-        "Billboard" => {
-            "Turns local +Z toward the camera of the first view. With `upright`, the default, it only turns around the vertical axis."
-        }
-        "NoShadowCast" => "Keeps a mesh out of shadow maps. The mesh still receives shadows.",
-        "Color" => {
-            "An RGB color with three 8-bit channels. A literal such as `#afdbea` initializes all three channels."
-        }
-        _ => return None,
-    })
+        docs
+    });
+    docs.get(name).map(String::as_str)
+}
+
+/// The name that a line at the root of a library declares.
+fn declared(line: &str) -> Option<&str> {
+    let mut words = line
+        .split(|c: char| c != '_' && !c.is_alphanumeric())
+        .skip_while(|word| matches!(*word, "const" | "inline" | "private"));
+    let kind = words.next()?;
+    let known = matches!(
+        kind,
+        "struct" | "tag" | "relation" | "event" | "enum" | "prefab" | "fn"
+    );
+    words.next().filter(|name| known && !name.starts_with("__"))
 }
 
 pub fn primitive(name: &str) -> Option<&'static str> {
@@ -397,6 +325,12 @@ pub fn primitive(name: &str) -> Option<&'static str> {
         }
         "entity" => {
             "Opaque entity handle: index and generation. A stale handle never designates a new entity."
+        }
+        "MeshFile" => {
+            "A `.glb` model embedded by the compiler, written as a path relative to this source. `load_mesh(&mut data, file)` copies it into a `MeshData`, `mesh_bone(file, name)` finds a bone. `\"body.glb#Hair\"` keeps one shape of the file."
+        }
+        "Texture" => {
+            "A PNG or JPEG picture embedded by the compiler, written as a path relative to this source. `sample(texture, p.uv)` reads it in a `surface`."
         }
         "unit" => "The result of a function without a returned value.",
         _ => return None,

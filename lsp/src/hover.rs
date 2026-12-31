@@ -216,11 +216,7 @@ fn def_markdown(ix: &Index, text: &str, def: DefId) -> String {
         }
         _ => {}
     }
-    if let Some(doc) = d
-        .doc
-        .as_deref()
-        .or_else(|| d.library.then(|| docs::engine(&d.name)).flatten())
-    {
+    if let Some(doc) = &d.doc {
         out.push_str("\n\n");
         out.push_str(doc);
     }

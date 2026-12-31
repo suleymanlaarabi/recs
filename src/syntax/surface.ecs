@@ -19,7 +19,8 @@ struct SurfacePoint(position: Vec3 = Vec3 {}, local: Vec3 = Vec3 {}, normal: Vec
 struct Material(color: Color = Color {}, bump: f32 = 0, roughness: f32 = 1, metallic: f32 = 0,
                 sparkle: f32 = 0, glow: f32 = 0, toon: f32 = 0, shade: Color = Color {0, 0, 0},
                 limit: f32 = 0, rim: Color = Color {0, 0, 0}, alpha: f32 = 1)
-// A place of a `Texture`. `alpha` is one where the picture hides everything.
+// A place of a `Texture`: its `color`, and an `alpha` of one where the picture hides
+// everything.
 struct Texel(color: Color = Color {255, 255, 255}, alpha: f32 = 1)
 
 // The GPU keeps colors linear and unrounded: these bodies answer for the CPU.

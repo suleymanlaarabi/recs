@@ -313,6 +313,15 @@ fn semantic_tokens_and_hints_follow_name_resolution() {
             .contains("fn rotation_euler(pitch: f32, yaw: f32, roll: f32) -> Quat")
     );
     assert!(nav::prepare_rename(&ix, rotate).is_none());
+    // The comments of the libraries document their declarations.
+    for name in [
+        "ContactShadow",
+        "ParticleShelter",
+        "scene_wheel",
+        "Material",
+    ] {
+        assert!(recs_lsp::docs::library(name).is_some(), "{name}");
+    }
 }
 
 #[test]
