@@ -1,6 +1,8 @@
 use ui;
 
 mut settings_open = false;
+// Without them, the engine draws no shadow map and no contact shadow.
+mut shadows_enabled = true;
 
 const fn hud_theme() -> UiTheme {
     mut palette = UiDark.palette;
@@ -97,6 +99,12 @@ prefab SceneSettings : Column {
                     }
                 }
             }
+            TrafficSwitch {
+                accessible_name: "Shadows"
+                Text { value: "Shadows" }
+                checked: bind shadows_enabled
+                on ToggleRequested(action) { shadows_enabled = action.checked; }
+            }
             Row {
                 padding: {2, 4} gap: 8 align: Center
                 Column {
@@ -127,6 +135,7 @@ prefab SceneSettings : Column {
                     buses_enabled = true;
                     pedestrians_enabled = true;
                     night = false;
+                    shadows_enabled = true;
                     forced = false;
                 }
             }
