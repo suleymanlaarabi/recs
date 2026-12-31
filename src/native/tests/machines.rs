@@ -203,7 +203,7 @@ fn machines_refuse_what_they_cannot_keep() {
     refused(
         &show("if let t = a[Trip] { println(t.ticket); }"),
         "E308",
-        "unknown field",
+        "has no field",
     );
     refused(&show("println(a[Trip.Waiting].ticket);"), "E306", "if let");
     refused(

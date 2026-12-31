@@ -24,7 +24,7 @@ fn overlaps(a: &[Name], b: &[Name]) -> bool {
 }
 
 impl<T: TokenStream> Parser<'_, T> {
-    fn keyword(&mut self, word: &'static str) -> Parsed<()> {
+    pub(super) fn keyword(&mut self, word: &'static str) -> Parsed<()> {
         if !self.word(word) {
             return self.expected(word);
         }

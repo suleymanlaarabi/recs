@@ -376,7 +376,11 @@ impl<T: TokenStream> Parser<'_, T> {
             let from = self.ast.expressions.len();
             let value = self.expr()?;
             if let Some((variant, binding)) = payload {
-                self.place_payload(from, binding, scrutinee, variant);
+                let kind = Expr::Member {
+                    base: scrutinee,
+                    field: variant,
+                };
+                self.place_payload(from, binding, kind, true);
             }
             if !self.at(Kind::RBrace) {
                 self.require(Kind::Comma, "expected , after the arm")?;
@@ -476,7 +480,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         let mut parts = vec![first];
         for tagged in tags {
-            parts.push(Condition::Value(self.tag_test(tagged)));
+            parts.extend(self.tag_test(tagged).map(Condition::Value));
         }
         for tagged in tags {
             parts.extend(self.tag_view(tagged));
@@ -625,7 +629,7 @@ impl<T: TokenStream> Parser<'_, T> {
             ListEnd::LoopBindings,
             false,
             |ast| &mut ast.terms,
-            |p| p.query_term(true),
+            |p| p.query_term(decl::Takes::Values),
         )?;
         let terms = self.from_clause(terms)?;
         let mut source = None;

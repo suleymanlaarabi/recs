@@ -9,6 +9,17 @@ pub(super) enum FieldContext {
     Event,
 }
 
+/// What the terms of a query can hold.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Takes {
+    /// Whole components: a declared query.
+    Components,
+    /// Also a variant or a field: a system.
+    Parts,
+    /// Also a computed pair target, read once before the rows: a loop.
+    Values,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ScheduleContext {
     Phase,
@@ -118,7 +129,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::Query => {
                 let name = self.name()?;
-                let terms = self.query_terms()?;
+                let terms = self.query_terms(Takes::Components)?;
                 for term in self.ast.terms(terms) {
                     if term.borrow.is_some() {
                         self.diagnostics.push(Diagnostic::new(
@@ -193,7 +204,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 let name = self.name()?;
                 let schedule = self.schedule(ScheduleContext::System)?;
                 let guard = self.row_guard.take();
-                let mut body = self.block()?;
+                let tags = std::mem::take(&mut self.row_tags);
+                let body = self.block()?;
+                let mut body = self.tag_body(&tags, body);
                 if let Some(guard) = guard {
                     // `for (...) where cond` leaves the row when it is false.
                     let span = self.ast.expression(guard).span;
@@ -387,6 +400,17 @@ impl<T: TokenStream> Parser<'_, T> {
                 ..inner
             });
         }
+        // `F.Type`, where `F` stands for a field.
+        let name = if self.at(Kind::Dot)
+            && let Some((component, fields)) = self.field_path(name.symbol)
+        {
+            self.bump();
+            self.keyword("Type")?;
+            let span = self.span_from(start);
+            self.field_type_name(component, fields, span)
+        } else {
+            name
+        };
         Ok(TypeRef {
             span: self.span_from(start),
             name,
@@ -406,22 +430,21 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    fn query_terms(&mut self) -> Parsed<List<QueryTerm>> {
+    fn query_terms(&mut self, takes: Takes) -> Parsed<List<QueryTerm>> {
         self.require(Kind::LParen, "expected ( before the query terms")?;
         self.separated(
             ListEnd::Token(Kind::RParen),
             true,
             |ast| &mut ast.terms,
-            |p| p.query_term(false),
+            |p| p.query_term(takes),
         )
     }
 
-    /// `values`: a pair target can be computed, once before the rows are read,
-    /// and a component can be a variant.
-    pub(super) fn query_term(&mut self, values: bool) -> Parsed<QueryTerm> {
+    pub(super) fn query_term(&mut self, takes: Takes) -> Parsed<QueryTerm> {
         let start = self.current.start;
         let borrow = self.binding_borrow();
-        let binding = if self.at(Kind::Name) && self.next.kind == Kind::Colon {
+        let mut fields = Vec::new();
+        let mut binding = if self.at(Kind::Name) && self.next.kind == Kind::Colon {
             let name = self.name()?;
             self.not_private(name);
             self.bump();
@@ -445,7 +468,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 "expected , between the relation and its target",
             )?;
             let target = if self.eat(Kind::Equal) {
-                if values {
+                if takes == Takes::Values {
                     let value = self.expr()?;
                     match self.ast.expression(value).kind {
                         Expr::Name(name) => QueryTarget::Fixed(name),
@@ -472,17 +495,39 @@ impl<T: TokenStream> Parser<'_, T> {
             Selector::Pair { relation, target }
         } else {
             let name = self.name()?;
-            if self.at(Kind::Dot) {
-                if !values || filter != Filter::Required {
+            let name = match self.field_path(name.symbol) {
+                Some((component, path)) => {
+                    fields = path;
+                    Name {
+                        span: name.span,
+                        ..component
+                    }
+                }
+                None => name,
+            };
+            while self.at(Kind::Dot) {
+                // Variants begin with a capital letter, fields do not.
+                let variant = fields.is_empty()
+                    && self.source[self.next.span(self.file).range()]
+                        .starts_with(|c: char| c.is_ascii_uppercase());
+                if takes == Takes::Components || variant && filter != Filter::Required {
                     return self.error(
                         "E207",
-                        "a variant is only a plain term of a loop or a search",
-                        "take the machine, then test it: where trip == Trip.Home",
+                        "only a loop, a search or a system takes a part of a component",
+                        if variant {
+                            "take the machine, then test it: where trip == Trip.Home"
+                        } else {
+                            "take the whole component, then read its field"
+                        },
                     );
                 }
                 self.bump();
-                let variant = self.name()?;
-                let tagged = self.tag(name, variant, binding, borrow);
+                let part = self.name()?;
+                if !variant {
+                    fields.push(part);
+                    continue;
+                }
+                let tagged = self.tag(name, part, binding, borrow);
                 self.keep_tag(tagged);
                 return Ok(QueryTerm {
                     span: self.span_from(start),
@@ -491,6 +536,21 @@ impl<T: TokenStream> Parser<'_, T> {
                     filter,
                     selector: Selector::Name(name),
                 });
+            }
+            if !fields.is_empty() && matches!(filter, Filter::Optional | Filter::Changed) {
+                return self.error(
+                    "E207",
+                    "a field is a plain term",
+                    "write ? and changed before the whole component",
+                );
+            }
+            // Without a name, the term only asks for the component.
+            if let Some(name_of_field) = binding
+                && !fields.is_empty()
+            {
+                let tagged = self.field_tag(name, &fields, name_of_field, borrow);
+                self.keep_tag(tagged);
+                binding = Some(tagged.hidden);
             }
             if self.word("of") {
                 self.bump();
@@ -520,6 +580,13 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn handler(&mut self) -> Parsed<Decl> {
+        // `on<K> Full<K>(f)`: the parameters are bound when this is read.
+        if self.eat(Kind::Less) {
+            while !self.eat(Kind::Greater) {
+                self.name()?;
+                self.eat(Kind::Comma);
+            }
+        }
         let leaving = self.at(Kind::Name)
             && self.source.get(self.current.span(self.file).range()) == Some("leave")
             && self.next.kind == Kind::Name;
@@ -640,7 +707,7 @@ impl<T: TokenStream> Parser<'_, T> {
     fn derive_decl(&mut self) -> Parsed<Decl> {
         let name = self.name()?;
         if self.eat(Kind::For) {
-            let query = self.query_terms()?;
+            let query = self.query_terms(Takes::Components)?;
             self.require(Kind::LBrace, "expected { before the projection fields")?;
             let mark = self.ast.values.mark();
             let result = self.projection_fields();
@@ -689,12 +756,16 @@ impl<T: TokenStream> Parser<'_, T> {
 
     pub(super) fn schedule(&mut self, context: ScheduleContext) -> Parsed<Schedule> {
         let mut schedule = Schedule::default();
+        self.row_tags.clear();
+        let from = self.ast.expressions.len();
         if matches!(context, ScheduleContext::System | ScheduleContext::Event) && self.eat(Kind::In)
         {
             schedule.phase = Some(self.name()?);
         }
         if matches!(context, ScheduleContext::System) && self.eat(Kind::For) {
-            schedule.query = Some(self.query_terms()?);
+            let mark = self.tags();
+            schedule.query = Some(self.query_terms(Takes::Parts)?);
+            self.row_tags = self.take_tags(mark);
             if self.word("where") {
                 self.bump();
                 let condition = self.header_expr(false)?;
@@ -714,6 +785,11 @@ impl<T: TokenStream> Parser<'_, T> {
             self.watches_row = schedule.query.is_some();
             schedule.condition =
                 Some(self.header_expr(matches!(context, ScheduleContext::System))?);
+        }
+        if !self.row_tags.is_empty() {
+            let tags = std::mem::take(&mut self.row_tags);
+            self.row_guard = self.tag_filter(&tags, from, self.row_guard);
+            self.row_tags = tags;
         }
         let mark = self.ast.orders.mark();
         let result = self.order_constraints();

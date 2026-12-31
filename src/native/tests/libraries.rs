@@ -136,3 +136,64 @@ system Run in Startup {
         "",
     );
 }
+
+#[test]
+fn a_generic_declaration_takes_types_and_fields() {
+    let text = r#"
+use engine;
+struct Tween<F>(to: F.Type, over: duration, from: F.Type = to, spent: duration = 0ns)
+event Tweened<F>(target: entity)
+system Tweens<F> for (id: entity, &mut v: F, &mut t: Tween<F>) {
+    if t.spent == 0ns { t.from = v; }
+    t.spent = min(t.spent + time.delta, t.over);
+    v = lerp(t.from, t.to, (t.spent.seconds() / t.over.seconds()) as f32);
+    if t.spent == t.over { id.remove(Tween<F>); emit Tweened<F>(id); }
+}
+struct Pair<A, B>(a: A, b: B)
+fn second<A, B>(p: &Pair<A, B>) -> B { return p.b; }
+fn read<F>(id: entity, none: F.Type) -> F.Type { if let v = id[F] { return v; } return none; }
+struct Lamp(power: f32 = 0, lit: bool = false)
+ball { Transform3d: {{0, 0, 0}} Lamp }
+system Go in Startup {
+    ball.add(Tween<Transform3d.position>, {{4, 0, 0}, 40ms});
+    ball.add(Tween<Lamp.power>, {10, 20ms});
+    let p = Pair<u32, Pair<f32, bool>> {7, {2.5, true}};
+    println("{p.a} {second<u32, Pair<f32, bool>>(&p).a} {read<Lamp.lit>(ball, true)}");
+}
+on Tweened<Lamp.power>(e) { println("lamp"); }
+on<F> Tweened<F>(e) { println("any"); }
+system Show for (p: Transform3d.position, w: Lamp.power) where p.x > 0 after Tweens<Transform3d.position> after Tweens<Lamp.power> { println("{p.x} {w}"); }
+system Light in Shutdown {
+    for &mut lit: Lamp.lit where !lit { lit = true; }
+    if let lit = ball[Lamp].lit { println(lit); }
+}
+"#;
+    for output in run_llvm(text, &["--ticks", "5", "--tick-period", "10ms"]) {
+        let shown = String::from_utf8(success(output)).unwrap();
+        let mut lines: Vec<_> = shown.lines().collect();
+        // Two handlers of one event have no order between them.
+        assert_eq!(lines.iter().filter(|&&line| line == "any").count(), 2);
+        assert_eq!(lines.iter().filter(|&&line| line == "lamp").count(), 1);
+        lines.retain(|&line| line != "any" && line != "lamp");
+        assert_eq!(
+            lines,
+            ["7 2.5 false", "1 5", "2 10", "3 10", "4 10", "4 10", "true"]
+        );
+    }
+    refused("system Lost<K> {}", "E205", "which arguments");
+    refused(
+        "struct L<A, B>(a: A, b: B) x { L<u32>: {1, 2} }",
+        "E205",
+        "takes 2 arguments",
+    );
+    refused(
+        "struct T<F>(to: F.Type) struct C(a: f32) x { T<C.b>: {1} }",
+        "E306",
+        "no single value",
+    );
+    refused(
+        "struct More<T>(n: u32 = 0) fn grow<T>() { grow<More<T>>(); } system R { grow<u32>(); }",
+        "E205",
+        "too many instances",
+    );
+}

@@ -5,9 +5,11 @@
 //! which keeps its own: `kit.Health` always reaches it. When two libraries
 //! declare one name, only the qualified forms are left.
 //!
-//! A declaration with a parameter, `struct Stat<K>(base: f32)`, is written
-//! again for each name that the program gives: `Stat<Speed>`. All those of one
-//! file go together, so its systems exist for each of its types in use.
+//! A declaration with parameters, `struct Tween<F>(to: F.Type)`, is written
+//! again for each list of arguments that the program gives it. An argument is a
+//! type, `Stat<Speed>`, or a field of a component, `Tween<Transform3d.scale>`.
+//! A system or a handler has no user to name its arguments: it exists for each
+//! list with which the program uses a type that it names with its parameters.
 use super::*;
 use std::ops::Range;
 
@@ -17,8 +19,8 @@ pub(super) struct Item {
     pub(super) kind: Option<Kind>,
     pub(super) word: Range<usize>,
     pub(super) name: Option<Range<usize>>,
-    /// `K` in `Stat<K>`.
-    parameter: Option<Range<usize>>,
+    /// `A` and `B` in `Link<A, B>`.
+    parameters: Vec<Range<usize>>,
     pub(super) whole: Range<usize>,
 }
 
@@ -43,9 +45,26 @@ impl Item {
     }
 }
 
+const MAX_INSTANCES: usize = 10_000;
+
 struct Generic {
-    parameter: Range<usize>,
-    items: Vec<Range<usize>>,
+    parameters: Vec<Range<usize>>,
+    whole: Range<usize>,
+}
+
+/// A field of a component, given as an argument.
+struct FieldPath {
+    /// What stands for it where a name is expected.
+    symbol: Symbol,
+    component: Name,
+    fields: Vec<Name>,
+}
+
+/// `F.Type`, resolved once every declaration is known.
+struct FieldType {
+    alias: Name,
+    component: Name,
+    fields: Vec<Name>,
 }
 
 #[derive(Default)]
@@ -57,14 +76,20 @@ pub(super) struct Names<'a> {
     twice: HashMap<&'a str, [&'a str; 2]>,
     /// What a word stands for at a place, when it is not its own symbol.
     chosen: HashMap<u32, Symbol>,
-    /// The file of each generic name, by its symbol.
-    generics: HashMap<Symbol, usize>,
-    families: Vec<Generic>,
-    instances: HashMap<(Symbol, Symbol), Symbol>,
-    /// Each family and argument, in the order they were asked for.
-    asked: Vec<(usize, Symbol)>,
-    /// `K` and what it stands for while a family is written.
-    bound: Option<(&'a str, Symbol)>,
+    /// The declarations of each generic name: functions can share one.
+    generics: HashMap<Symbol, Vec<usize>>,
+    declared: Vec<Generic>,
+    /// The systems and handlers that exist for each list of arguments of a
+    /// type, and the place of each of their own arguments in that list.
+    wakes: HashMap<Symbol, Vec<(usize, Vec<usize>)>>,
+    instances: HashMap<(Symbol, Vec<Symbol>), Symbol>,
+    /// Each declaration and its arguments, in the order they were asked for.
+    asked: Vec<(usize, Vec<Symbol>)>,
+    known: std::collections::HashSet<(usize, Vec<Symbol>)>,
+    /// The parameters and what they stand for while a declaration is written.
+    bound: Vec<(&'a str, Symbol)>,
+    paths: Vec<FieldPath>,
+    types: Vec<FieldType>,
 }
 
 /// The declarations of one file. Errors are left to the parser.
@@ -173,20 +198,21 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
                 usize::MAX
             };
         }
-        let head = if kind(start) == Kind::On {
-            start + 1
-        } else {
-            name
-        };
-        let mut parameter = None;
-        for from in [head, name] {
-            if from != usize::MAX
-                && kind(from) == Kind::Name
-                && kind(from + 1) == Kind::Less
-                && kind(from + 2) == Kind::Name
-                && kind(from + 3) == Kind::Greater
-            {
-                parameter = Some(span(tokens[from + 2]));
+        // `on<K> Full<K>(f)` declares its parameters before the event.
+        let head = if kind(start) == Kind::On { start } else { name };
+        let mut parameters = Vec::new();
+        if head != usize::MAX && kind(head + 1) == Kind::Less {
+            let mut from = head + 2;
+            while kind(from) == Kind::Name {
+                parameters.push(span(tokens[from]));
+                match kind(from + 1) {
+                    Kind::Comma => from += 2,
+                    Kind::Greater => break,
+                    _ => {
+                        parameters.clear();
+                        break;
+                    }
+                }
             }
         }
         loop {
@@ -222,7 +248,7 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
                 && kind(name) == Kind::Name
                 && !matches!(word(start), "use" | "save" | "settings" | "profile"))
             .then(|| span(tokens[name])),
-            parameter,
+            parameters,
             whole,
         });
     }
@@ -367,53 +393,108 @@ impl<'a, T: TokenStream> Parser<'a, T> {
                 }
             }
         }
-        for list in &lists {
-            let mut family: Option<Generic> = None;
-            for item in list {
-                let Some(parameter) = item.parameter.clone() else {
-                    continue;
-                };
-                // `on Full<Speed>(f) { ... }` of a game answers one instance.
-                let on = item.kind == Some(Kind::On);
-                if on
-                    && !family.as_ref().is_some_and(|family| {
-                        text[family.parameter.clone()] == text[parameter.clone()]
-                    })
-                {
-                    continue;
+        self.find_generics(&lists);
+    }
+
+    fn find_generics(&mut self, lists: &[Vec<Item>]) {
+        let mut behaviors = Vec::new();
+        let mut data = std::collections::HashSet::new();
+        for item in lists.iter().flatten() {
+            if item.parameters.is_empty() {
+                continue;
+            }
+            let index = self.names.declared.len();
+            self.names.declared.push(Generic {
+                parameters: item.parameters.clone(),
+                whole: item.whole.clone(),
+            });
+            if matches!(item.kind, Some(Kind::System | Kind::On)) {
+                behaviors.push(index);
+            }
+            let Some(name) = item.name.clone() else {
+                continue;
+            };
+            let token = Token {
+                kind: Kind::Name,
+                start: name.start as u32,
+                end: name.end as u32,
+            };
+            let symbol = self.intern(token).symbol;
+            self.names.generics.entry(symbol).or_default().push(index);
+            if matches!(
+                item.kind,
+                Some(Kind::Struct | Kind::Tag | Kind::Relation | Kind::Event)
+            ) {
+                data.insert(symbol);
+            }
+        }
+        for index in behaviors {
+            self.find_wakes(index, &data);
+        }
+    }
+
+    /// The types that a system or a handler names with all its parameters.
+    fn find_wakes(&mut self, index: usize, data: &std::collections::HashSet<Symbol>) {
+        let Generic { parameters, whole } = &self.names.declared[index];
+        let (parameters, whole) = (parameters.clone(), whole.clone());
+        let source = self.source;
+        let words: Vec<_> = parameters.iter().map(|p| &source[p.clone()]).collect();
+        let linked = self.linked;
+        let mut lexer = Lexer::range(&linked, whole.start, whole.end);
+        let mut ignored = Diagnostics::default();
+        let mut tokens = Vec::new();
+        loop {
+            let token = lexer.next(&mut ignored);
+            if token.kind == Kind::Eof {
+                break;
+            }
+            tokens.push(token);
+        }
+        let mut found = false;
+        for at in 0..tokens.len() {
+            if tokens[at].kind != Kind::Name
+                || tokens.get(at + 1).map(|t| t.kind) != Some(Kind::Less)
+            {
+                continue;
+            }
+            let mut arguments = Vec::new();
+            let mut from = at + 2;
+            while let Some(token) = tokens.get(from).filter(|token| token.kind == Kind::Name) {
+                arguments.push(&source[token.span(self.file).range()]);
+                from += 1;
+                if tokens.get(from).map(|t| t.kind) != Some(Kind::Comma) {
+                    break;
                 }
-                let family = family.get_or_insert_with(|| Generic {
-                    parameter: parameter.clone(),
-                    items: Vec::new(),
-                });
-                if text[family.parameter.clone()] != text[parameter.clone()] {
-                    let span = self.place(&parameter);
-                    let first = self.place(&family.parameter);
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "E205",
-                            span,
-                            "the generic declarations of a file share one parameter",
-                        )
-                        .note(first, "the first one is here")
-                        .help("use the same name, or another file"),
-                    );
-                    continue;
-                }
-                family.items.push(item.whole.clone());
-                if let Some(name) = item.name.clone() {
-                    let token = Token {
-                        kind: Kind::Name,
-                        start: name.start as u32,
-                        end: name.end as u32,
-                    };
-                    let symbol = self.intern(token).symbol;
-                    self.names
-                        .generics
-                        .insert(symbol, self.names.families.len());
+                from += 1;
+            }
+            let closed = matches!(
+                tokens.get(from).map(|t| t.kind),
+                Some(Kind::Greater | Kind::Shr)
+            );
+            let order: Option<Vec<_>> = (words.iter())
+                .map(|word| arguments.iter().position(|argument| argument == word))
+                .collect();
+            let (true, Some(order)) = (closed, order) else {
+                continue;
+            };
+            if arguments.iter().any(|argument| !words.contains(argument)) {
+                continue;
+            }
+            let symbol = self.intern(tokens[at]).symbol;
+            if data.contains(&symbol) {
+                found = true;
+                let wakes = self.names.wakes.entry(symbol).or_default();
+                if !wakes.contains(&(index, order.clone())) {
+                    wakes.push((index, order));
                 }
             }
-            self.names.families.extend(family);
+        }
+        if !found {
+            let span = self.place(&parameters[0]);
+            self.diagnostics.push(
+                Diagnostic::new("E205", span, "nothing tells which arguments this one runs for")
+                    .help("name a generic component or event with all of its parameters, as in `for (t: Tween<F>)`"),
+            );
         }
     }
 
@@ -448,12 +529,11 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         self.names.chosen.get(&at).copied()
     }
 
-    /// `K` while a generic declaration is written for an argument.
+    /// A parameter while a generic declaration is written for its arguments.
     pub(super) fn bound_symbol(&self, text: &str) -> Option<Symbol> {
-        self.names
-            .bound
-            .filter(|(parameter, _)| *parameter == text)
-            .map(|(_, symbol)| symbol)
+        (self.names.bound.iter())
+            .find(|(parameter, _)| *parameter == text)
+            .map(|&(_, symbol)| symbol)
     }
 
     /// Two libraries declare this word, and the game did not say which.
@@ -490,8 +570,8 @@ impl<'a, T: TokenStream> Parser<'a, T> {
             return;
         }
         let source = self.source;
-        // The same words are read again for each argument of a family.
-        if self.names.bound.is_some() {
+        // The same words are read again for each list of arguments.
+        if !self.names.bound.is_empty() {
             self.names.chosen.remove(&self.current.start);
         }
         if self.next.kind == Kind::Dot && !self.names.libraries.is_empty() {
@@ -516,82 +596,309 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         if self.next.kind == Kind::Less && !self.names.generics.is_empty() {
             let name = self.current;
             let base = self.intern(name).symbol;
-            let Some(&family) = self.names.generics.get(&base) else {
-                return;
-            };
-            if self.ahead(2) != Kind::Name || !matches!(self.ahead(3), Kind::Greater | Kind::Shr) {
-                let span = name.span(self.file);
-                self.diagnostics.push(
-                    Diagnostic::new("E205", span, "a generic name takes the name of one type")
-                        .help("write Stat<Speed>"),
-                );
+            if !self.names.generics.contains_key(&base) {
                 return;
             }
-            let argument = self.lookahead[0];
-            let close = self.lookahead[1];
-            let argument = self.intern(argument).symbol;
-            let written = Span {
-                file: self.file,
-                start: name.start,
-                end: close.start + 1,
+            let Some((symbol, end)) = self.arguments_of(name, base, 0) else {
+                return;
             };
-            let symbol = self.generic_instance(base, argument, written);
-            if !self.names.asked.contains(&(family, argument)) {
-                self.names.asked.push((family, argument));
-            }
-            self.lookahead.pop_front();
-            self.lookahead.pop_front();
-            self.next = if close.kind == Kind::Shr {
-                Token {
-                    kind: Kind::Greater,
-                    start: close.start + 1,
-                    end: close.end,
-                }
-            } else {
-                self.lookahead
-                    .pop_front()
-                    .unwrap_or_else(|| self.tokens.next(&mut self.diagnostics))
-            };
+            self.lookahead.drain(..end);
+            self.next = self
+                .lookahead
+                .pop_front()
+                .unwrap_or_else(|| self.tokens.next(&mut self.diagnostics));
             self.names.chosen.insert(name.start, symbol);
         }
     }
 
-    fn generic_instance(&mut self, generic: Symbol, argument: Symbol, written: Span) -> Symbol {
-        let bound = self.names.bound.is_some();
-        if let Some(&symbol) = self.names.instances.get(&(generic, argument)) {
+    /// The instance that `<A, B>` names, read ahead from `at`, and its end.
+    fn arguments_of(
+        &mut self,
+        name: Token,
+        base: Symbol,
+        mut at: usize,
+    ) -> Option<(Symbol, usize)> {
+        let mut arguments = Vec::new();
+        let end = loop {
+            let (argument, next) = self.argument(at)?;
+            arguments.push(argument);
+            at = next;
+            match self.ahead(at + 2) {
+                Kind::Comma => at += 1,
+                Kind::Greater => {
+                    at += 1;
+                    break self.lookahead[at - 1].end;
+                }
+                // `Buffer<Stat<Speed>>`: the second half closes the other list.
+                Kind::Shr => {
+                    let token = &mut self.lookahead[at];
+                    token.kind = Kind::Greater;
+                    token.start += 1;
+                    break token.start;
+                }
+                _ => return self.argument_error(at),
+            }
+        };
+        let expected = self.names.generics[&base]
+            .iter()
+            .map(|&index| self.names.declared[index].parameters.len())
+            .find(|&count| count != arguments.len());
+        let written = Span {
+            file: self.file,
+            start: name.start,
+            end,
+        };
+        if let Some(count) = expected {
+            let plural = if count == 1 { "" } else { "s" };
+            self.diagnostics.push(Diagnostic::new(
+                "E205",
+                written,
+                format!("this name takes {count} argument{plural}"),
+            ));
+            return None;
+        }
+        Some((self.generic_instance(base, arguments, written), at))
+    }
+
+    fn argument_error<R>(&mut self, at: usize) -> Option<R> {
+        self.ahead(at + 2);
+        let span = self.lookahead[at].span(self.file);
+        self.diagnostics.push(
+            Diagnostic::new("E205", span, "expected a type or a field of a component")
+                .help("write Stat<Speed>, Tween<Transform3d.position> or Link<A, B>"),
+        );
+        None
+    }
+
+    /// One argument, read ahead from `at`: a type, an instance or a field.
+    fn argument(&mut self, mut at: usize) -> Option<(Symbol, usize)> {
+        if self.ahead(at + 2) != Kind::Name {
+            return self.argument_error(at);
+        }
+        let source = self.source;
+        let mut first = self.lookahead[at];
+        let mut symbol = None;
+        let word = &source[first.span(self.file).range()];
+        if self.names.libraries.contains(&word)
+            && self.ahead(at + 3) == Kind::Dot
+            && self.ahead(at + 4) == Kind::Name
+        {
+            let name = self.lookahead[at + 2];
+            let text = &source[name.span(self.file).range()];
+            symbol = self.names.public.get(&(word, text)).copied();
+            if symbol.is_some() {
+                first = name;
+                at += 2;
+            }
+        }
+        let mut component = match symbol {
+            Some(symbol) => Name {
+                symbol,
+                span: first.span(self.file),
+            },
+            None => self.intern(first),
+        };
+        at += 1;
+        if self.ahead(at + 2) == Kind::Less && self.names.generics.contains_key(&component.symbol) {
+            let (symbol, end) = self.arguments_of(first, component.symbol, at + 1)?;
+            component.symbol = symbol;
+            at = end;
+        }
+        if self.ahead(at + 2) != Kind::Dot {
+            return Some((component.symbol, at));
+        }
+        // A field of what a parameter stands for goes on from there.
+        let mut fields = Vec::new();
+        if let Some((owner, start)) = self.field_path(component.symbol) {
+            component = owner;
+            fields = start;
+        }
+        while self.ahead(at + 2) == Kind::Dot {
+            if self.ahead(at + 3) != Kind::Name {
+                return self.argument_error(at + 1);
+            }
+            let field = self.lookahead[at + 1];
+            at += 2;
+            if !fields.is_empty() && &source[field.span(self.file).range()] == "Type" {
+                let alias = self.field_type_name(component, fields, field.span(self.file));
+                return Some((alias.symbol, at));
+            }
+            let field = self.intern(field);
+            fields.push(field);
+        }
+        let end = self.lookahead[at - 1].end;
+        let written = Span {
+            end,
+            ..component.span
+        };
+        Some((self.path_symbol(component, fields, written), at))
+    }
+
+    /// The name that stands for a field of a component.
+    fn path_symbol(&mut self, component: Name, fields: Vec<Name>, written: Span) -> Symbol {
+        let same = |path: &&FieldPath| {
+            path.component.symbol == component.symbol
+                && (path.fields.iter().map(|field| field.symbol))
+                    .eq(fields.iter().map(|field| field.symbol))
+        };
+        if let Some(path) = self.names.paths.iter().find(same) {
+            return path.symbol;
+        }
+        let symbol = Symbol::from_index(self.ast.symbols.len());
+        self.ast.symbols.push(written);
+        self.names.paths.push(FieldPath {
+            symbol,
+            component,
+            fields,
+        });
+        symbol
+    }
+
+    /// The component and the fields, when a name stands for a field.
+    pub(super) fn field_path(&self, symbol: Symbol) -> Option<(Name, Vec<Name>)> {
+        (self.names.paths.iter())
+            .find(|path| path.symbol == symbol)
+            .map(|path| (path.component, path.fields.clone()))
+    }
+
+    /// `F.Type`: a name for the type of a field.
+    pub(super) fn field_type_name(
+        &mut self,
+        component: Name,
+        fields: Vec<Name>,
+        span: Span,
+    ) -> Name {
+        let symbol = Symbol::from_index(self.ast.symbols.len());
+        self.ast.symbols.push(span);
+        let alias = Name { symbol, span };
+        self.names.types.push(FieldType {
+            alias,
+            component,
+            fields,
+        });
+        alias
+    }
+
+    /// Give each `F.Type` its type, once the declarations are all known.
+    pub(super) fn expand_field_types(&mut self) {
+        let mut found = HashMap::default();
+        for FieldType {
+            alias,
+            component,
+            fields,
+        } in std::mem::take(&mut self.names.types)
+        {
+            let mut ty = Some(self.plain_type(component));
+            for &field in &fields {
+                ty = ty
+                    .filter(|ty| !ty.buffer && self.ast.args(ty.dims).is_empty())
+                    .and_then(|ty| self.field_type(ty.name, field));
+            }
+            match ty {
+                Some(ty) if !ty.buffer && self.ast.args(ty.dims).is_empty() => {
+                    let symbol = found
+                        .get(&ty.name.symbol)
+                        .copied()
+                        .unwrap_or(ty.name.symbol);
+                    found.insert(alias.symbol, symbol);
+                    self.ast.place_aliases.push((alias.symbol, symbol));
+                }
+                _ => {
+                    let field = fields[fields.len() - 1].span;
+                    self.diagnostics.push(
+                        Diagnostic::new("E306", field, "this argument has no single value")
+                            .note(alias.span, "its type is needed here")
+                            .help("give a field of a component that is not a list or an array"),
+                    );
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        for field in self.ast.fields.iter_mut() {
+            if let Some(&symbol) = found.get(&field.ty.name.symbol) {
+                field.ty.name.symbol = symbol;
+            }
+        }
+        for node in &mut self.ast.declarations {
+            if let Decl::Global { ty: Some(ty), .. }
+            | Decl::Function {
+                result: Some(ty), ..
+            } = &mut node.kind
+                && let Some(&symbol) = found.get(&ty.name.symbol)
+            {
+                ty.name.symbol = symbol;
+            }
+        }
+    }
+
+    fn generic_instance(
+        &mut self,
+        generic: Symbol,
+        arguments: Vec<Symbol>,
+        written: Span,
+    ) -> Symbol {
+        let key = (generic, arguments);
+        if let Some(&symbol) = self.names.instances.get(&key) {
             // The words of the game say more than those of the library.
-            if !bound {
+            if self.names.bound.is_empty() {
                 self.ast.symbols[symbol.index()] = written;
             }
             return symbol;
         }
         let symbol = Symbol::from_index(self.ast.symbols.len());
         self.ast.symbols.push(written);
-        self.names.instances.insert((generic, argument), symbol);
+        for index in self.names.generics[&generic].clone() {
+            self.ask(index, key.1.clone());
+        }
+        for (index, order) in self.names.wakes.get(&generic).cloned().unwrap_or_default() {
+            let arguments = order.iter().map(|&at| key.1[at]).collect();
+            self.ask(index, arguments);
+        }
+        self.names.instances.insert(key, symbol);
         symbol
     }
 
+    fn ask(&mut self, index: usize, arguments: Vec<Symbol>) {
+        if self.names.known.insert((index, arguments.clone())) {
+            self.names.asked.push((index, arguments));
+        }
+    }
+
     /// The end of the generic declaration that begins here. It is read later,
-    /// once for each argument.
+    /// once for each list of arguments.
     pub(super) fn generic_end(&self, start: u32) -> Option<u32> {
-        if self.names.bound.is_some() {
+        if !self.names.bound.is_empty() {
             return None;
         }
-        (self.names.families.iter().flat_map(|family| &family.items))
-            .find(|item| item.start == start as usize)
-            .map(|item| item.end as u32)
+        (self.names.declared.iter())
+            .find(|item| item.whole.start == start as usize)
+            .map(|item| item.whole.end as u32)
     }
 
-    /// The parts of the text to read for the next family, with its argument bound.
-    pub(super) fn next_family(&mut self, done: usize) -> Option<Vec<Range<usize>>> {
-        let &(family, argument) = self.names.asked.get(done)?;
-        let family = &self.names.families[family];
-        let parameter = &self.source[family.parameter.clone()];
-        self.names.bound = Some((parameter, argument));
-        Some(family.items.clone())
+    /// The text to read for the next instance, with its parameters bound.
+    pub(super) fn next_instance(&mut self, done: usize) -> Option<Range<usize>> {
+        let (index, arguments) = self.names.asked.get(done)?.clone();
+        // `Next<List<K>>` inside `List<K>` never ends.
+        if done >= MAX_INSTANCES {
+            let item = &self.names.declared[index];
+            let span = self.place(&item.parameters[0]);
+            self.diagnostics.push(
+                Diagnostic::new("E205", span, "too many instances of generic declarations")
+                    .help("a declaration cannot use itself with longer arguments each time"),
+            );
+            return None;
+        }
+        let item = &self.names.declared[index];
+        self.names.bound = (item.parameters.iter())
+            .map(|parameter| &self.source[parameter.clone()])
+            .zip(arguments)
+            .collect();
+        Some(item.whole.clone())
     }
 
-    pub(super) fn end_families(&mut self) {
-        self.names.bound = None;
+    pub(super) fn end_instances(&mut self) {
+        self.names.bound.clear();
     }
 }

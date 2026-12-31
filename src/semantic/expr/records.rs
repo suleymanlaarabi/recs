@@ -123,6 +123,10 @@ impl Checker<'_, '_> {
             }
             let field = &self.hir.fields[index as usize];
             if !field.has_default {
+                // The field that it follows is the one to write.
+                if self.mirrors.contains_key(&index) {
+                    continue;
+                }
                 self.diagnostics.push(
                     Diagnostic::new("E313", span, "missing initializer field")
                         .note(field.span, "field declared here"),

@@ -327,7 +327,7 @@ impl Checker<'_, '_> {
                 Decl::Struct { fields, .. }
                 | Decl::Relation { fields, .. }
                 | Decl::Event { fields, .. } => {
-                    for (at, field) in ast.fields(fields).iter().enumerate() {
+                    'fields: for (at, field) in ast.fields(fields).iter().enumerate() {
                         // A buffer belongs to its component and starts empty.
                         let ty = if field.ty.buffer && matches!(node.kind, Decl::Struct { .. }) {
                             let element = self.value_type_ref(field.ty, false);
@@ -351,16 +351,9 @@ impl Checker<'_, '_> {
                                 self.mirrors
                                     .entry(fid.index() as u32)
                                     .or_insert((first + from) as u32);
+                                // `from: f32 = to` where `to` is always given.
                                 let Some(default) = ast.fields(fields)[from].default else {
-                                    self.diagnostics.push(
-                                        Diagnostic::new(
-                                            "E304",
-                                            name.span,
-                                            "this field has no default to fall back on",
-                                        )
-                                        .help("give it one: value: f32 = 3, most: f32 = value"),
-                                    );
-                                    break;
+                                    continue 'fields;
                                 };
                                 expr = default;
                             }

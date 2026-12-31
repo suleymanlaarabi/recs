@@ -33,6 +33,7 @@ use super::lexer::{Kind, Lexer, Token};
 pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     let mut parser = run_files(source, false);
     parser.append_engine();
+    parser.expand_field_types();
     parser.expand_rounding();
     parser.expand_optional();
     parser.expand_machines();
@@ -59,6 +60,7 @@ pub(crate) fn parse_selected<'a>(
         parser.splits = splits;
         parser.expanded_ranges.clone_from(&expanded);
         parser.append_engine();
+        parser.expand_field_types();
         parser.expand_rounding();
         parser.expand_optional();
         parser.expand_machines();
@@ -89,6 +91,7 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     let mut parser = run_files(source, true);
     let source_count = parser.ast.declarations.len();
     parser.append_engine();
+    parser.expand_field_types();
     parser.expand_rounding();
     parser.expand_optional();
     parser.expand_machines();
@@ -150,19 +153,17 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         parser.declarations();
     }
     let mut done = 0;
-    while let Some(parts) = parser.next_family(done) {
+    while let Some(part) = parser.next_instance(done) {
         done += 1;
-        for part in parts {
-            parser.tokens = Lexer::range(source, part.start, part.end);
-            parser.current = parser.tokens.next(&mut parser.diagnostics);
-            parser.next = parser.tokens.next(&mut parser.diagnostics);
-            parser.previous_end = part.start as u32;
-            parser.lookahead.clear();
-            parser.settle();
-            parser.declarations();
-        }
+        parser.tokens = Lexer::range(source, part.start, part.end);
+        parser.current = parser.tokens.next(&mut parser.diagnostics);
+        parser.next = parser.tokens.next(&mut parser.diagnostics);
+        parser.previous_end = part.start as u32;
+        parser.lookahead.clear();
+        parser.settle();
+        parser.declarations();
     }
-    parser.end_families();
+    parser.end_instances();
     parser.expand_scopes();
     parser.expand_places();
     parser.expand_persist();
@@ -209,6 +210,8 @@ struct Parser<'a, T> {
     compact: bool,
     /// The `where` of the rows of a system.
     row_guard: Option<ExprId>,
+    /// The variants and fields that the rows of a system take.
+    row_tags: Vec<machine::Tagged>,
     expanded_ranges: Vec<Span>,
     splits: HashMap<Span, Vec<u32>>,
     new_splits: Vec<(Span, u32)>,
@@ -255,6 +258,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             partial: false,
             compact: false,
             row_guard: None,
+            row_tags: Vec::new(),
             expanded_ranges: Vec::new(),
             splits: HashMap::default(),
             new_splits: Vec::new(),

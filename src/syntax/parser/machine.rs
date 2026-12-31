@@ -63,14 +63,17 @@ struct Lease {
     text: String,
 }
 
-/// A variant written where a component is expected. `hidden` names the machine.
+/// A part of a component written where a component is expected: a variant of a
+/// machine or a field. `hidden` names the whole component.
 #[derive(Clone, Copy)]
 pub(super) struct Tagged {
     pub binding: Option<Name>,
     pub borrow: Option<PassMode>,
     pub hidden: Name,
-    pub machine: Name,
-    pub variant: Name,
+    pub component: Name,
+    /// The variant alone, or the fields that lead to the value.
+    pub path: List<Name>,
+    pub variant: bool,
 }
 
 #[derive(Default)]
@@ -119,7 +122,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Name { symbol, ..name }
     }
 
-    fn plain_type(&self, name: Name) -> TypeRef {
+    pub(super) fn plain_type(&self, name: Name) -> TypeRef {
         TypeRef {
             span: name.span,
             name,
@@ -476,11 +479,30 @@ impl<T: TokenStream> Parser<'_, T> {
             binding,
             borrow,
             hidden: self.fresh(variant.span),
-            machine,
-            variant,
+            component: machine,
+            path: self.ast.variants.store([variant]),
+            variant: true,
         };
         self.machines.uses.push((machine, variant));
         tagged
+    }
+
+    /// Note a field where a component is expected.
+    pub(super) fn field_tag(
+        &mut self,
+        component: Name,
+        fields: &[Name],
+        binding: Name,
+        borrow: Option<PassMode>,
+    ) -> Tagged {
+        Tagged {
+            binding: Some(binding),
+            borrow,
+            hidden: self.fresh(binding.span),
+            component,
+            path: self.ast.variants.store(fields.iter().copied()),
+            variant: false,
+        }
     }
 
     pub(super) fn tags(&self) -> usize {
@@ -506,12 +528,14 @@ impl<T: TokenStream> Parser<'_, T> {
         for tagged in tags {
             if let Some(binding) = tagged.binding {
                 let base = self.node(binding.span, Expr::Name(tagged.hidden));
-                self.place_payload(from, binding, base, tagged.variant);
+                let place = self.tag_place(base, tagged);
+                let kind = self.ast.expression(place).kind;
+                self.place_payload(from, binding, kind, tagged.variant);
             }
         }
         let mut tests = Vec::new();
         for tagged in tags {
-            tests.push(self.tag_test(tagged));
+            tests.extend(self.tag_test(tagged));
         }
         tests.extend(filter);
         tests.into_iter().reduce(|left, right| {
@@ -584,10 +608,19 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// `hidden.__state == Machine.Variant`
-    pub(super) fn tag_test(&mut self, tagged: &Tagged) -> ExprId {
-        let span = tagged.variant.span;
-        let left = self.node(span, Expr::Name(tagged.hidden));
-        self.state_test(left, tagged.machine, tagged.variant)
+    pub(super) fn tag_test(&mut self, tagged: &Tagged) -> Option<ExprId> {
+        if !tagged.variant {
+            return None;
+        }
+        let variant = self.ast.variants(tagged.path)[0];
+        let left = self.node(variant.span, Expr::Name(tagged.hidden));
+        Some(self.state_test(left, tagged.component, variant))
+    }
+
+    /// The part of the component, from its value.
+    fn tag_place(&mut self, base: ExprId, tagged: &Tagged) -> ExprId {
+        let path = self.ast.variants(tagged.path).to_vec();
+        self.path_value(Some(base), &path)
     }
 
     pub(super) fn state_test(&mut self, value: ExprId, machine: Name, variant: Name) -> ExprId {
@@ -616,13 +649,7 @@ impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn tag_view(&mut self, tagged: &Tagged) -> Option<Condition> {
         let binding = tagged.binding?;
         let base = self.node(binding.span, Expr::Name(tagged.hidden));
-        let value = self.node(
-            binding.span,
-            Expr::Member {
-                base,
-                field: tagged.variant,
-            },
-        );
+        let value = self.tag_place(base, tagged);
         Some(Condition::View {
             binding,
             borrow: tagged.borrow,
@@ -631,22 +658,14 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// In the expressions made since `from`, a payload name becomes its place.
-    pub(super) fn place_payload(
-        &mut self,
-        from: usize,
-        binding: Name,
-        base: ExprId,
-        variant: Name,
-    ) {
-        let kind = Expr::Member {
-            base,
-            field: variant,
-        };
+    pub(super) fn place_payload(&mut self, from: usize, binding: Name, kind: Expr, payload: bool) {
         for index in from..self.ast.expressions.len() {
             let node = &mut self.ast.expressions[index];
             if matches!(node.kind, Expr::Name(name) if name.symbol == binding.symbol) {
                 node.kind = kind;
-                self.machines.places.insert(ExprId::from_index(index));
+                if payload {
+                    self.machines.places.insert(ExprId::from_index(index));
+                }
             }
         }
     }
@@ -660,7 +679,7 @@ impl<T: TokenStream> Parser<'_, T> {
     ) -> Option<Condition> {
         let Node { span, kind } = *self.ast.expression(value);
         let Expr::Index { base, index } = kind else {
-            return None;
+            return self.field_condition(binding, borrow, value);
         };
         let (machine, variant) = self.named_variant(index)?;
         let tagged = self.tag(machine, variant, Some(binding), borrow);
@@ -677,7 +696,41 @@ impl<T: TokenStream> Parser<'_, T> {
             borrow,
             value,
         }];
-        parts.push(Condition::Value(self.tag_test(&tagged)));
+        parts.extend(self.tag_test(&tagged).map(Condition::Value));
+        parts.extend(self.tag_view(&tagged));
+        Some(Condition::Chain(self.ast.conditions.store(parts)))
+    }
+
+    /// `if let &mut p = e[Component].field`: the component, then the field.
+    fn field_condition(
+        &mut self,
+        binding: Name,
+        borrow: Option<PassMode>,
+        value: ExprId,
+    ) -> Option<Condition> {
+        let mut fields = Vec::new();
+        let mut access = value;
+        while let Expr::Member { base, field } = self.ast.expression(access).kind {
+            fields.push(field);
+            access = base;
+        }
+        let Expr::Access { key, .. } = self.ast.expression(access).kind else {
+            return None;
+        };
+        if fields.is_empty() {
+            return None;
+        }
+        fields.reverse();
+        let component = match key {
+            WorldKey::Component(name) => name,
+            WorldKey::Pair { relation, .. } => relation,
+        };
+        let tagged = self.field_tag(component, &fields, binding, borrow);
+        let mut parts = vec![Condition::Let {
+            binding: tagged.hidden,
+            borrow,
+            value: access,
+        }];
         parts.extend(self.tag_view(&tagged));
         Some(Condition::Chain(self.ast.conditions.store(parts)))
     }

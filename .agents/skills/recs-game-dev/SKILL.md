@@ -40,6 +40,7 @@ Before any code, write one line per need: which entity, component or relation, a
 | It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Slowed, {0.5}) for 2s;` | A flag and a countdown |
 | One stage among several | `machine` | An enum with fields that mean something in one stage |
 | Every so often | `every 500ms`, or a `phase` | A clock counted by hand |
+| The same behavior for several components or fields | A generic: `struct Tween<F>(to: F.Type, over: duration)` and `system Tweens<F> for (&mut v: F, &mut t: Tween<F>)`, used as `Tween<Transform3d.position>` | One copy for each |
 | It happened | An event, handled by who cares | A global that others poll |
 | A value that follows from others | `derive`, `bind`, `when changed` | Computing it again each tick |
 | The nearest, the first, any | `first Q where ... by key`, `any`, `count` | A loop with `mut best` |

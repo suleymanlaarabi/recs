@@ -97,7 +97,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 |p| {
                     let mark = p.ast.terms.mark();
                     loop {
-                        let term = p.query_term(true)?;
+                        let term = p.query_term(decl::Takes::Values)?;
                         p.ast.terms.push(term);
                         if !p.eat(Kind::Comma) {
                             break;
@@ -439,6 +439,18 @@ impl<T: TokenStream> Parser<'_, T> {
                         "expected ] after the index, component or pair",
                     )?;
                     match self.ast.expression(index).kind {
+                        // `id[F]`, where `F` stands for a field.
+                        Expr::Name(name) if self.field_path(name.symbol).is_some() => {
+                            let (component, fields) = self.field_path(name.symbol).unwrap();
+                            let component = Name {
+                                span: name.span,
+                                ..component
+                            };
+                            let key = WorldKey::Component(component);
+                            let access = self.expression_node(start, Expr::Access { base, key });
+                            let place = self.path_value(Some(access), &fields);
+                            self.ast.expression(place).kind
+                        }
                         Expr::Name(name) => Expr::Access {
                             base,
                             key: WorldKey::Component(name),

@@ -80,8 +80,8 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   supertypes: ($) => [$._declaration, $._statement],
-  conflicts: ($) => [[$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
-    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path], [$.place_expression, $._atom]],
+  conflicts: ($) => [[$.field_path], [$.field_path, $._type], [$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
+    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path], [$.place_expression, $._atom]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -131,11 +131,13 @@ module.exports = grammar({
     // `Stat<Speed>`, `kit.Health`: a declaration for a name, a name of a library.
     _declared_name: ($) => prec.right(seq($._type_name, optional($.type_argument))),
     generic_name: ($) => seq($._type_name, $.type_argument),
-    type_argument: ($) => seq('<', $._type_name, '>'),
+    // A type, another instance or a field: `Pair<u32, Tween<Transform3d.scale>>`.
+    type_argument: ($) => seq('<', commaSep1(choice($.primitive_type, $._type_name, $.generic_name, $.field_path)), '>'),
+    field_path: ($) => seq(field('component', $._type_name), repeat1(seq('.', field('field', alias($.identifier, $.field_identifier))))),
 
     primitive_type: (_) => choice(...PRIMITIVES),
 
-    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.array_type, $.buffer_type, $.place_type),
+    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.field_path, $.array_type, $.buffer_type, $.place_type),
 
     // `place f32` names a variable of that type, `place Design.gap` is such a name.
     place_type: ($) => seq('place', field('type', choice($.primitive_type, $._type_name))),
@@ -310,6 +312,7 @@ module.exports = grammar({
         optional(field('filter', choice('!', '?', 'changed'))),
         choice(
           $.state_path,
+          $.field_path,
           seq(field('component', choice($._type_name, $.generic_name, $.primitive_type)), repeat(seq('of', field('relation', $._type_name)))),
           $.term_pair,
         ),
@@ -363,7 +366,7 @@ module.exports = grammar({
 
     phase_clause: ($) => seq('in', field('phase', alias($.identifier, $.phase_identifier))),
 
-    handler_name: ($) => seq('as', field('name', $.identifier)),
+    handler_name: ($) => seq('as', field('name', $._declared_name)),
 
     // ----- systems, handlers, hooks ------------------------------------------------
 
@@ -385,9 +388,10 @@ module.exports = grammar({
     handler_declaration: ($) =>
       seq(
         'on',
+        optional($.type_argument),
         choice(
           seq(
-            field('event', $._type_name),
+            field('event', $._declared_name),
             optional(seq(
               '(',
               choice(
@@ -564,7 +568,7 @@ module.exports = grammar({
     break_statement: (_) => seq('break', ';'),
     continue_statement: (_) => seq('continue', ';'),
     stop_statement: (_) => seq('stop', ';'),
-    emit_statement: ($) => seq('emit', field('event', $._type_name), field('arguments', $.arguments), ';'),
+    emit_statement: ($) => seq('emit', field('event', $._declared_name), field('arguments', $.arguments), ';'),
     transition_statement: ($) => seq('transition', choice(field('state', $.state_path),
       seq(field('entity', $._expression), '->', field('state', $.state_path), optional(field('fields', $.record)))), ';'),
     despawn_statement: ($) => seq('despawn', $._expression, ';'),
