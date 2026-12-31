@@ -1,6 +1,38 @@
 //! Query terms, and the names a row binds.
 use super::*;
 
+/// A component or a relation, with its static target.
+type Matched = (DeclId, Option<DeclId>);
+
+/// What a query already names, while its terms are read in order.
+#[derive(Default)]
+struct QueryNames {
+    projection: bool,
+    names: Vec<Name>,
+    unique: HashMap<Symbol, Span>,
+    /// Where each match is required, then excluded.
+    filters: HashMap<Matched, (Option<Span>, Option<Span>)>,
+    source: Option<Span>,
+    fixed_exclusive: HashMap<DeclId, (DeclId, Span)>,
+    multiple_rows: bool,
+    /// The pair that the lookups through a relation read. The first term
+    /// `(Rel, as t)` or `(Rel, _)` names the same pair, whatever the order.
+    shared: HashMap<DeclId, u32>,
+    named: HashMap<DeclId, u32>,
+    /// Names a loop binds: visible bindings and lookups.
+    slots: u32,
+}
+
+/// What a term selects.
+struct Selected {
+    selector: Match,
+    ty: Type,
+    mutable: bool,
+    key: Option<Matched>,
+    /// The name of the target of a pair.
+    target: Option<Name>,
+}
+
 impl Checker<'_, '_> {
     pub(super) fn query(&mut self, list: List<QueryTerm>, projection: bool) -> QueryId {
         self.query_with_names(self.ast.terms(list), projection).0
@@ -13,136 +45,37 @@ impl Checker<'_, '_> {
     ) -> (QueryId, Vec<Name>) {
         let terms = self.hir.terms.len() as u32;
         let bindings = self.hir.bindings.len() as u32;
-        let mut names: Vec<Name> = Vec::new();
-        let mut unique = HashMap::<Symbol, Span>::default();
-        let mut filters = HashMap::default();
-        let mut source = None;
-        let mut fixed_exclusive = HashMap::default();
-        let mut multiple_rows = false;
         let lookups = self.hir.lookups.len() as u32;
-        // The pair that the lookups through a relation read. The first term
-        // `(Rel, as t)` or `(Rel, _)` names the same pair, whatever the order.
-        let mut shared = HashMap::<DeclId, u32>::default();
-        let mut named = HashMap::<DeclId, u32>::default();
-        // Names a loop binds: visible bindings and lookups.
-        let mut slots = 0u32;
+        let mut q = QueryNames {
+            projection,
+            ..QueryNames::default()
+        };
         for term in list {
             let term = &self.plain_term(*term);
-            let mut target_name = None;
-            let (selector, ty, mutable, key) = match term.selector {
+            let selected = match term.selector {
                 Selector::From(_) => {
                     self.error(
                         "E314",
                         term.span,
                         "from belongs in a for loop, or in any or count",
                     );
-                    continue;
+                    None
                 }
                 Selector::Lookup {
                     component,
                     relation,
                     path,
                 } => {
-                    let Some(name) = term.binding else {
-                        self.error("E314", term.span, "a lookup term needs a binding name");
-                        continue;
-                    };
-                    if projection {
-                        self.error("E314", term.span, "a projection cannot read a pair target");
-                        continue;
-                    }
-                    if term.filter != Filter::Required {
-                        self.error("E314", term.span, "a lookup term cannot be filtered");
-                    }
-                    let Some(relation) = self.expect_decl(relation, "a relation", |decl| {
-                        matches!(decl, Decl::Relation { .. })
-                    }) else {
-                        continue;
-                    };
-                    let Some(component) = self.expect_decl(component, "a component", |decl| {
-                        matches!(decl, Decl::Struct { .. })
-                    }) else {
-                        continue;
-                    };
-                    let first = self.hir.paths.len() as u32;
-                    for &step in self.ast.variants(path) {
-                        let Some(id) = self.expect_decl(step, "a relation", |decl| {
-                            matches!(decl, Decl::Relation { .. })
-                        }) else {
-                            continue;
-                        };
-                        if !matches!(
-                            self.ast.declaration(id).kind,
-                            Decl::Relation {
-                                exclusive: true,
-                                ..
-                            }
-                        ) {
-                            self.error(
-                                "E314",
-                                step.span,
-                                "only an exclusive relation can be followed from a pair target",
-                            );
-                        }
-                        self.hir.paths.push(id);
-                    }
-                    let path = (first, self.hir.paths.len() as u32);
-                    let Decl::Relation { exclusive, .. } = self.ast.declaration(relation).kind
-                    else {
-                        unreachable!()
-                    };
-                    multiple_rows |= !exclusive;
-                    let included: &mut (Option<Span>, Option<Span>) =
-                        filters.entry((relation, None)).or_default();
-                    included.0 = Some(term.span);
-                    let index = match shared.get(&relation).or_else(|| named.get(&relation)) {
-                        Some(&index) => index,
-                        None => {
-                            self.hir.terms.push(Term {
-                                filter: Filter::Required,
-                                selector: Match::Pair {
-                                    relation,
-                                    target: None,
-                                },
-                                span: term.span,
-                            });
-                            self.hir.terms.len() as u32 - 1
-                        }
-                    };
-                    shared.insert(relation, index);
-                    let mutable = self.binding_mutability(term.borrow, true, true, term.span);
-                    self.hir.lookups.push(crate::ir::Lookup {
-                        component,
-                        binding: self.hir.bindings.len() as u32,
-                        slot: slots,
-                        mutable,
-                        path,
-                        span: name.span,
-                    });
-                    self.hir.bindings.push(Binding {
-                        ty: Type::Entity,
-                        place: Place::Addressable {
-                            mutable: false,
-                            alias: false,
-                        },
-                        term: index,
-                        span: term.span,
-                        kind: BindingKind::Target,
-                    });
-                    if let Some(previous) = unique.insert(name.symbol, name.span) {
-                        self.duplicate(name.span, previous);
-                    }
-                    names.push(name);
-                    slots += 1;
-                    continue;
+                    self.lookup_term(&mut q, term, [component, relation], path);
+                    None
                 }
                 Selector::Name(name) if self.spelling(name) == "entity" => {
-                    if let Some(previous) = source.replace(term.span) {
+                    if let Some(previous) = q.source.replace(term.span) {
                         self.duplicate(term.span, previous);
                     }
                     if term.binding.is_none()
                         || term.filter != Filter::Required
-                        || !names.is_empty()
+                        || !q.names.is_empty()
                     {
                         self.error(
                             "E314",
@@ -150,247 +83,398 @@ impl Checker<'_, '_> {
                             "the source must be the first binding and cannot be filtered",
                         );
                     }
-                    (Match::Source, Type::Entity, false, None)
+                    Some(Selected {
+                        selector: Match::Source,
+                        ty: Type::Entity,
+                        mutable: false,
+                        key: None,
+                        target: None,
+                    })
                 }
-                Selector::Name(name) => {
-                    let mesh = self.hir.engine.as_ref().and_then(|engine| {
-                        crate::ir::Engine::PRIMITIVES
-                            .iter()
-                            .position(|&(prefab, _)| prefab == self.spelling(name))
-                            .and_then(|index| engine.meshes[index])
-                    });
-                    if self.ast.mesh_names.contains(&name.symbol) {
-                        self.diagnostics.push(
-                            Diagnostic::new(
-                                "E311",
-                                term.span,
-                                format!("mesh `{}` cannot be queried", self.spelling(name)),
-                            )
-                            .help("declare a tag, put it on the entities and query the tag"),
-                        );
-                        continue;
-                    }
-                    let Some(id) = mesh.or_else(|| {
-                        self.expect_decl(name, "a component, tag, or projection", |decl| {
-                            matches!(
-                                decl,
-                                Decl::Struct { .. } | Decl::Tag { .. } | Decl::Projection { .. }
-                            )
-                        })
-                    }) else {
-                        continue;
-                    };
-                    let kind = self.ast.declaration(id).kind;
-                    (
-                        Match::Component(id),
-                        Type::Record(id),
-                        matches!(kind, Decl::Struct { .. }),
-                        Some((id, None)),
-                    )
-                }
+                Selector::Name(name) => self.component_term(term, name),
                 Selector::Pair { relation, target } => {
-                    let Some(id) = self.expect_decl(relation, "a relation", |decl| {
-                        matches!(decl, Decl::Relation { .. })
-                    }) else {
-                        continue;
-                    };
-                    let Decl::Relation {
-                        exclusive, fields, ..
-                    } = self.ast.declaration(id).kind
-                    else {
-                        unreachable!()
-                    };
-                    let target_id = match target {
-                        QueryTarget::Fixed(name) => {
-                            let Some(target) = self.expect_decl(name, "a static entity", |decl| {
-                                matches!(decl, Decl::Entity { .. })
-                            }) else {
-                                continue;
-                            };
-                            Some(target)
-                        }
-                        QueryTarget::Binding(name) => {
-                            if term.filter == Filter::Excluded {
-                                self.error(
-                                    "E314",
-                                    name.span,
-                                    "excluded terms cannot bind a target",
-                                );
-                            } else {
-                                target_name = Some(name);
-                            }
-                            None
-                        }
-                        QueryTarget::Any => None,
-                        QueryTarget::Value(value) => {
-                            let span = self.ast.expression(value).span;
-                            self.diagnostics.push(
+                    self.pair_term(&mut q, term, relation, target)
+                }
+            };
+            if let Some(selected) = selected {
+                self.bind_term(&mut q, term, selected);
+            }
+        }
+        let end = self.hir.terms.len() as u32;
+        self.contradictions(&q, terms..end);
+        let id = QueryId(self.hir.queries.len() as u32);
+        self.hir.queries.push(Query {
+            terms: terms..end,
+            bindings: bindings..self.hir.bindings.len() as u32,
+            lookups: lookups..self.hir.lookups.len() as u32,
+            multiple_rows: q.multiple_rows,
+            seek: None,
+            outgoing: false,
+            changed: self.hir.terms[terms as usize..end as usize]
+                .iter()
+                .any(|term| term.filter == Filter::Changed),
+        });
+        (id, q.names)
+    }
+
+    /// `component through (relation, path)`: reads the target of a pair.
+    fn lookup_term(
+        &mut self,
+        q: &mut QueryNames,
+        term: &QueryTerm,
+        [component, relation]: [Name; 2],
+        path: List<Name>,
+    ) {
+        let Some(name) = term.binding else {
+            self.error("E314", term.span, "a lookup term needs a binding name");
+            return;
+        };
+        if q.projection {
+            self.error("E314", term.span, "a projection cannot read a pair target");
+            return;
+        }
+        if term.filter != Filter::Required {
+            self.error("E314", term.span, "a lookup term cannot be filtered");
+        }
+        let Some(relation) = self.expect_decl(relation, "a relation", |decl| {
+            matches!(decl, Decl::Relation { .. })
+        }) else {
+            return;
+        };
+        let Some(component) = self.expect_decl(component, "a component", |decl| {
+            matches!(decl, Decl::Struct { .. })
+        }) else {
+            return;
+        };
+        let first = self.hir.paths.len() as u32;
+        for &step in self.ast.variants(path) {
+            let Some(id) = self.expect_decl(step, "a relation", |decl| {
+                matches!(decl, Decl::Relation { .. })
+            }) else {
+                continue;
+            };
+            if !matches!(
+                self.ast.declaration(id).kind,
+                Decl::Relation {
+                    exclusive: true,
+                    ..
+                }
+            ) {
+                self.error(
+                    "E314",
+                    step.span,
+                    "only an exclusive relation can be followed from a pair target",
+                );
+            }
+            self.hir.paths.push(id);
+        }
+        let path = (first, self.hir.paths.len() as u32);
+        let Decl::Relation { exclusive, .. } = self.ast.declaration(relation).kind else {
+            unreachable!()
+        };
+        q.multiple_rows |= !exclusive;
+        let included: &mut (Option<Span>, Option<Span>) =
+            q.filters.entry((relation, None)).or_default();
+        included.0 = Some(term.span);
+        let index = match q.shared.get(&relation).or_else(|| q.named.get(&relation)) {
+            Some(&index) => index,
+            None => {
+                self.hir.terms.push(Term {
+                    filter: Filter::Required,
+                    selector: Match::Pair {
+                        relation,
+                        target: None,
+                    },
+                    span: term.span,
+                });
+                self.hir.terms.len() as u32 - 1
+            }
+        };
+        q.shared.insert(relation, index);
+        let mutable = self.binding_mutability(term.borrow, true, true, term.span);
+        self.hir.lookups.push(crate::ir::Lookup {
+            component,
+            binding: self.hir.bindings.len() as u32,
+            slot: q.slots,
+            mutable,
+            path,
+            span: name.span,
+        });
+        self.hir.bindings.push(Binding {
+            ty: Type::Entity,
+            place: Place::Addressable {
+                mutable: false,
+                alias: false,
+            },
+            term: index,
+            span: term.span,
+            kind: BindingKind::Target,
+        });
+        if let Some(previous) = q.unique.insert(name.symbol, name.span) {
+            self.duplicate(name.span, previous);
+        }
+        q.names.push(name);
+        q.slots += 1;
+    }
+
+    fn component_term(&mut self, term: &QueryTerm, name: Name) -> Option<Selected> {
+        let mesh = self.hir.engine.as_ref().and_then(|engine| {
+            crate::ir::Engine::PRIMITIVES
+                .iter()
+                .position(|&(prefab, _)| prefab == self.spelling(name))
+                .and_then(|index| engine.meshes[index])
+        });
+        if self.ast.mesh_names.contains(&name.symbol) {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E311",
+                    term.span,
+                    format!("mesh `{}` cannot be queried", self.spelling(name)),
+                )
+                .help("declare a tag, put it on the entities and query the tag"),
+            );
+            return None;
+        }
+        let Some(id) = mesh.or_else(|| {
+            self.expect_decl(name, "a component, tag, or projection", |decl| {
+                matches!(
+                    decl,
+                    Decl::Struct { .. } | Decl::Tag { .. } | Decl::Projection { .. }
+                )
+            })
+        }) else {
+            return None;
+        };
+        let kind = self.ast.declaration(id).kind;
+        Some(Selected {
+            selector: Match::Component(id),
+            ty: Type::Record(id),
+            mutable: matches!(kind, Decl::Struct { .. }),
+            key: Some((id, None)),
+            target: None,
+        })
+    }
+
+    fn pair_term(
+        &mut self,
+        q: &mut QueryNames,
+        term: &QueryTerm,
+        relation: Name,
+        target: QueryTarget,
+    ) -> Option<Selected> {
+        let mut target_name = None;
+
+        let Some(id) = self.expect_decl(relation, "a relation", |decl| {
+            matches!(decl, Decl::Relation { .. })
+        }) else {
+            return None;
+        };
+        let Decl::Relation {
+            exclusive, fields, ..
+        } = self.ast.declaration(id).kind
+        else {
+            unreachable!()
+        };
+        let target_id = match target {
+            QueryTarget::Fixed(name) => {
+                let Some(target) = self.expect_decl(name, "a static entity", |decl| {
+                    matches!(decl, Decl::Entity { .. })
+                }) else {
+                    return None;
+                };
+                Some(target)
+            }
+            QueryTarget::Binding(name) => {
+                if term.filter == Filter::Excluded {
+                    self.error("E314", name.span, "excluded terms cannot bind a target");
+                } else {
+                    target_name = Some(name);
+                }
+                None
+            }
+            QueryTarget::Any => None,
+            QueryTarget::Value(value) => {
+                let span = self.ast.expression(value).span;
+                self.diagnostics.push(
                                 Diagnostic::new("E314", span, "this query needs a static target")
                                     .help("a target computed at run time belongs in a for loop, or in first, any or count"),
                             );
-                            continue;
-                        }
-                    };
-                    if target_id.is_none() && term.filter != Filter::Excluded && !exclusive {
-                        multiple_rows = true;
-                        if projection {
-                            self.error(
-                                "E314",
-                                term.span,
-                                "projection query may produce multiple rows per entity",
-                            );
-                        }
-                    }
-                    if exclusive
-                        && matches!(term.filter, Filter::Required | Filter::Changed)
-                        && let Some(target) = target_id
-                        && let Some((previous_target, previous)) =
-                            fixed_exclusive.insert(id, (target, term.span))
-                        && previous_target != target
-                    {
-                        self.diagnostics.push(
-                            Diagnostic::new(
-                                "E314",
-                                term.span,
-                                "query requires two targets of an exclusive relation",
-                            )
-                            .note(previous, "other target required here"),
-                        );
-                    }
-                    if term.binding.is_some() && self.ast.fields(fields).is_empty() {
-                        self.error("E314", term.span, "this relation has no data binding");
-                    }
-                    (
-                        Match::Pair {
-                            relation: id,
-                            target: target_id,
-                        },
-                        Type::Record(id),
-                        true,
-                        Some((id, target_id)),
-                    )
-                }
-            };
-            if let Some(key) = key {
-                let (included, excluded): &mut (Option<Span>, Option<Span>) =
-                    filters.entry(key).or_default();
-                if term.filter == Filter::Excluded {
-                    *excluded = Some(term.span);
-                } else if term.filter != Filter::Optional {
-                    *included = Some(term.span);
-                }
+                return None;
             }
-            let pair = match selector {
-                Match::Pair {
-                    relation,
-                    target: None,
-                } if matches!(term.filter, Filter::Required | Filter::Changed) => Some(relation),
-                _ => None,
-            };
-            let first = pair.filter(|relation| !named.contains_key(relation));
-            let index = match first.and_then(|relation| shared.get(&relation)) {
-                Some(&index) => {
-                    self.hir.terms[index as usize].filter = term.filter;
-                    index
-                }
-                None => {
-                    self.hir.terms.push(Term {
-                        filter: term.filter,
-                        selector,
-                        span: term.span,
-                    });
-                    self.hir.terms.len() as u32 - 1
-                }
-            };
-            if let Some(relation) = first {
-                named.insert(relation, index);
-            }
-            if term.filter == Filter::Excluded && term.binding.is_some() {
-                self.error("E314", term.span, "excluded terms cannot bind data");
-            }
-            let source = matches!(selector, Match::Source);
-            if projection && matches!(term.borrow, Some(PassMode::Exclusive)) {
+        };
+        if target_id.is_none() && term.filter != Filter::Excluded && !exclusive {
+            q.multiple_rows = true;
+            if q.projection {
                 self.error(
                     "E314",
                     term.span,
-                    "a projection can only borrow data for reading",
+                    "projection query may produce multiple rows per entity",
                 );
             }
-            let mutable = self.binding_mutability(
-                term.borrow,
-                mutable,
-                !source && term.binding.is_some(),
-                term.span,
+        }
+        if exclusive
+            && matches!(term.filter, Filter::Required | Filter::Changed)
+            && let Some(target) = target_id
+            && let Some((previous_target, previous)) =
+                q.fixed_exclusive.insert(id, (target, term.span))
+            && previous_target != target
+        {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E314",
+                    term.span,
+                    "query requires two targets of an exclusive relation",
+                )
+                .note(previous, "other target required here"),
             );
-            let place = if term.filter == Filter::Optional {
-                Place::Optional { mutable }
-            } else {
-                Place::Addressable {
-                    mutable,
-                    alias: !source,
-                }
-            };
-            for (name, binding) in term
-                .binding
-                .map(|name| {
-                    (
-                        name,
-                        Binding {
-                            ty,
-                            place,
-                            term: index,
-                            span: name.span,
-                            kind: if source {
-                                BindingKind::Source
-                            } else {
-                                BindingKind::Data
-                            },
-                        },
-                    )
-                })
-                .into_iter()
-                .chain(target_name.map(|name| {
-                    (
-                        name,
-                        Binding {
-                            ty: Type::Entity,
-                            place: if term.filter == Filter::Optional {
-                                Place::Optional { mutable: false }
-                            } else {
-                                Place::Addressable {
-                                    mutable: false,
-                                    alias: false,
-                                }
-                            },
-                            term: index,
-                            span: name.span,
-                            kind: BindingKind::Target,
-                        },
-                    )
-                }))
-            {
-                if let Some(previous) = unique.insert(name.symbol, name.span) {
-                    self.duplicate(name.span, previous);
-                }
-                names.push(name);
-                slots += 1;
-                self.hir.bindings.push(binding);
+        }
+        if term.binding.is_some() && self.ast.fields(fields).is_empty() {
+            self.error("E314", term.span, "this relation has no data binding");
+        }
+        Some(Selected {
+            selector: Match::Pair {
+                relation: id,
+                target: target_id,
+            },
+            ty: Type::Record(id),
+            mutable: true,
+            key: Some((id, target_id)),
+            target: target_name,
+        })
+    }
+
+    /// Adds a term to the query, with the names that it binds.
+    fn bind_term(&mut self, q: &mut QueryNames, term: &QueryTerm, selected: Selected) {
+        let Selected {
+            selector,
+            ty,
+            mutable,
+            key,
+            target,
+        } = selected;
+
+        if let Some(key) = key {
+            let (included, excluded): &mut (Option<Span>, Option<Span>) =
+                q.filters.entry(key).or_default();
+            if term.filter == Filter::Excluded {
+                *excluded = Some(term.span);
+            } else if term.filter != Filter::Optional {
+                *included = Some(term.span);
             }
         }
+        let pair = match selector {
+            Match::Pair {
+                relation,
+                target: None,
+            } if matches!(term.filter, Filter::Required | Filter::Changed) => Some(relation),
+            _ => None,
+        };
+        let first = pair.filter(|relation| !q.named.contains_key(relation));
+        let index = match first.and_then(|relation| q.shared.get(&relation)) {
+            Some(&index) => {
+                self.hir.terms[index as usize].filter = term.filter;
+                index
+            }
+            None => {
+                self.hir.terms.push(Term {
+                    filter: term.filter,
+                    selector,
+                    span: term.span,
+                });
+                self.hir.terms.len() as u32 - 1
+            }
+        };
+        if let Some(relation) = first {
+            q.named.insert(relation, index);
+        }
+        if term.filter == Filter::Excluded && term.binding.is_some() {
+            self.error("E314", term.span, "excluded terms cannot bind data");
+        }
+        let source = matches!(selector, Match::Source);
+        if q.projection && matches!(term.borrow, Some(PassMode::Exclusive)) {
+            self.error(
+                "E314",
+                term.span,
+                "a projection can only borrow data for reading",
+            );
+        }
+        let mutable = self.binding_mutability(
+            term.borrow,
+            mutable,
+            !source && term.binding.is_some(),
+            term.span,
+        );
+        let place = if term.filter == Filter::Optional {
+            Place::Optional { mutable }
+        } else {
+            Place::Addressable {
+                mutable,
+                alias: !source,
+            }
+        };
+        for (name, binding) in term
+            .binding
+            .map(|name| {
+                (
+                    name,
+                    Binding {
+                        ty,
+                        place,
+                        term: index,
+                        span: name.span,
+                        kind: if source {
+                            BindingKind::Source
+                        } else {
+                            BindingKind::Data
+                        },
+                    },
+                )
+            })
+            .into_iter()
+            .chain(target.map(|name| {
+                (
+                    name,
+                    Binding {
+                        ty: Type::Entity,
+                        place: if term.filter == Filter::Optional {
+                            Place::Optional { mutable: false }
+                        } else {
+                            Place::Addressable {
+                                mutable: false,
+                                alias: false,
+                            }
+                        },
+                        term: index,
+                        span: name.span,
+                        kind: BindingKind::Target,
+                    },
+                )
+            }))
+        {
+            if let Some(previous) = q.unique.insert(name.symbol, name.span) {
+                self.duplicate(name.span, previous);
+            }
+            q.names.push(name);
+            q.slots += 1;
+            self.hir.bindings.push(binding);
+        }
+    }
+
+    /// Reports what the query both requires and excludes.
+    fn contradictions(&mut self, q: &QueryNames, terms: std::ops::Range<u32>) {
         // Visit in source order so diagnostics stay deterministic even at the cap.
         let mut reported = std::collections::HashSet::new();
-        let end = self.hir.terms.len() as u32;
-        for index in terms..end {
+        for index in terms {
             let term = self.hir.terms[index as usize];
             let (key, wildcard) = match term.selector {
                 Match::Source => continue,
                 Match::Component(id) => ((id, None), false),
                 Match::Pair { relation, target } => ((relation, target), target.is_some()),
             };
-            let (included, excluded) = filters[&key];
+            let (included, excluded) = q.filters[&key];
             let excluded = excluded.or_else(|| {
                 wildcard
-                    .then(|| filters.get(&(key.0, None)).and_then(|pair| pair.1))
+                    .then(|| q.filters.get(&(key.0, None)).and_then(|pair| pair.1))
                     .flatten()
             });
             if let (Some(included), Some(excluded)) = (included, excluded)
@@ -406,19 +490,6 @@ impl Checker<'_, '_> {
                 );
             }
         }
-        let id = QueryId(self.hir.queries.len() as u32);
-        self.hir.queries.push(Query {
-            terms: terms..end,
-            bindings: bindings..self.hir.bindings.len() as u32,
-            lookups: lookups..self.hir.lookups.len() as u32,
-            multiple_rows,
-            seek: None,
-            outgoing: false,
-            changed: self.hir.terms[terms as usize..end as usize]
-                .iter()
-                .any(|term| term.filter == Filter::Changed),
-        });
-        (id, names)
     }
 
     pub(super) fn bind_query(

@@ -2,7 +2,8 @@
 use super::{ecs, low::*};
 use crate::ir::{
     AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, FieldId, Known, LocalId,
-    Match, Operation, Phase, Site, SlotKind, StaticKey, Structural, Trigger, Type, Work,
+    Match, Operation, Phase, Site, SlotKind, StaticKey, Structural, Subscription, Trigger, Type,
+    ValueId, Work,
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -646,34 +647,7 @@ impl Plan {
                 .collect(),
             ..Self::default()
         };
-        for (index, function) in module.functions.iter().enumerate() {
-            if let Some(function) = function {
-                let id = DeclId::from_index(index);
-                if matches!(hir.declaration_info[index].kind, DeclarationKind::Derive) {
-                    plan.derives.insert(
-                        index,
-                        Derivation {
-                            id,
-                            span: hir.declaration_info[index].span,
-                            ty: function.result,
-                            reads: false,
-                            invalidated: false,
-                            groups: Vec::new(),
-                            parent: None,
-                            readers: Vec::new(),
-                        },
-                    );
-                }
-            }
-        }
-        for (index, function) in module.functions.iter().enumerate() {
-            if let Some(function) = function
-                && hir.declarations[index].query.is_some()
-                && function.expression.is_some()
-            {
-                plan.scans[function.scans.start].guard = Some(index);
-            }
-        }
+        plan.bind_functions(hir, module);
         plan.bind_cadences(hir);
         for &(event, handler) in &hir.analysis.event_routes {
             let Some(Trigger::Event(_, local)) = hir.declarations[handler.index()].trigger else {
@@ -682,250 +656,10 @@ impl Plan {
             plan.works[handler.index()].handler =
                 Some((event, local, hir.declaration_info[handler.index()].span));
         }
-        let mut emitted_events: BTreeSet<_> = module
-            .steps
-            .iter()
-            .filter_map(|step| match step.op {
-                Op::Emit(event, _) => Some(event.index()),
-                _ => None,
-            })
-            .collect();
-        emitted_events.extend(
-            module
-                .dense_queries
-                .values()
-                .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
-        );
-        if let Some(event) = hir
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.id(Known::SpawnParticleBurst))
-            && module.engine_graphics
-            && emitted_events.contains(&event.index())
-        {
-            plan.events.entry(event.index()).or_default();
-            plan.time_elapsed = true;
-        }
-        if let Some(event) = hir
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.id(Known::PlaySound))
-            && emitted_events.contains(&event.index())
-        {
-            plan.events.entry(event.index()).or_default();
-        }
-        for &(event, handler) in &hir.analysis.event_routes {
-            if emitted_events.contains(&event.index()) {
-                plan.events.entry(event.index()).or_default().push(handler);
-            }
-        }
-        // Conditions share the regular expression lowering. Associate calls in
-        // their temporary ranges with the guard, including short-circuit arms.
-        let mut guards = vec![None; module.temps.len()];
-        for (index, function) in module.functions.iter().enumerate() {
-            if let Some(expression) = function.as_ref().and_then(|f| f.expression.as_ref())
-                && hir.declarations[index].condition.is_some()
-            {
-                guards[expression.temps.clone()].fill(Some(index));
-            }
-        }
-        let subscriptions: BTreeMap<_, _> = hir
-            .analysis
-            .subscriptions
-            .iter()
-            .map(|sub| (sub.site.index(), sub))
-            .collect();
+        plan.bind_events(hir, module);
         let mut watched = BTreeSet::new();
-        let mut emitted_commands = std::collections::HashSet::new();
-        for step in &module.steps {
-            match step.op {
-                Op::Observe(_, id) => {
-                    if let Operation::Changed(ref range) = hir.values[id.index()].operation {
-                        let first = hir.operands[range.start as usize];
-                        let owner = subscriptions[&first.index()].consumer.index();
-                        if hir.declarations[owner].query.is_some() {
-                            let index = plan.row_observations.len();
-                            plan.row_observations.insert(id.index(), index);
-                            let scan = module.functions[owner].as_ref().unwrap().scans.start;
-                            plan.scans[scan].reaction = Some(owner);
-                            if hir.queries[module.scans[scan].query.index()].multiple_rows
-                                || module.engine.is_some_and(|engine| {
-                                    engine.bindings.iter().any(|b| b.writer.index() == owner)
-                                })
-                            {
-                                plan.works[owner].rows.get_or_insert_default().indexed = true;
-                            }
-                            plan.works[owner].reaction = Some(Vec::new());
-                            let sources = range
-                                .clone()
-                                .map(|operand| {
-                                    let mut source = hir.operands[operand as usize];
-                                    let ty = hir.values[source.index()].ty;
-                                    let mut fields = Vec::new();
-                                    let (root, optional) = loop {
-                                        match hir.values[source.index()].operation {
-                                            Operation::Field(base, field) => {
-                                                fields.push(field);
-                                                source = base;
-                                            }
-                                            Operation::Local(local) => {
-                                                break (
-                                                    RowSourceRoot::Local(local),
-                                                    matches!(
-                                                        hir.locals[local.index()].place,
-                                                        crate::ir::Place::Optional { .. }
-                                                    ),
-                                                );
-                                            }
-                                            Operation::Global(id) => {
-                                                if let Some(derive) =
-                                                    plan.derives.get_mut(&id.index())
-                                                {
-                                                    derive.reads = true;
-                                                    break (RowSourceRoot::Derived(id), false);
-                                                }
-                                                break (RowSourceRoot::Global(id), false);
-                                            }
-                                            _ => unreachable!("verified row observation"),
-                                        }
-                                    };
-                                    fields.reverse();
-                                    RowSource {
-                                        root,
-                                        ty,
-                                        fields,
-                                        optional,
-                                    }
-                                })
-                                .collect();
-                            plan.works[owner]
-                                .rows
-                                .get_or_insert_default()
-                                .groups
-                                .push(RowGroup { index, sources });
-                            continue;
-                        }
-                        let group = plan.changed.len();
-                        plan.changed.insert(id.index(), group);
-                        plan.works[owner]
-                            .reaction
-                            .get_or_insert_default()
-                            .push(group);
-                        plan.group_owners.push(owner);
-                        for arg in range.clone() {
-                            let source = hir.operands[arg as usize];
-                            let sub = subscriptions[&source.index()];
-                            let access = &hir.analysis.accesses[sub.access.index()];
-                            let AccessRoot::Global(global) = access.root else {
-                                unreachable!("validated subscription");
-                            };
-                            match hir.declaration_info[global.index()].kind {
-                                DeclarationKind::Derive => {
-                                    let entry = (group, access.fields.to_vec());
-                                    let groups =
-                                        &mut plan.derives.get_mut(&global.index()).unwrap().groups;
-                                    if !groups.contains(&entry) {
-                                        groups.push(entry);
-                                    }
-                                }
-                                DeclarationKind::Global { mutable: true } => {
-                                    plan.global_groups.insert(group);
-                                    watched.insert((
-                                        Path {
-                                            global,
-                                            fields: access.fields.to_vec(),
-                                        },
-                                        Signal::Reaction(group),
-                                    ));
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                Op::Command { site, out, .. } => {
-                    emitted_commands.insert(site);
-                    if let Some(guard) = out.and_then(|out| guards[out.0]) {
-                        plan.works[guard].guard_publishes = true;
-                        plan.works[guard].guard_commands = true;
-                        if plan.works[guard].handler.is_some() {
-                            plan.works[guard].event_guard = true;
-                        }
-                    }
-                }
-                Op::Transition(machine, _) => {
-                    plan.machines.insert(machine.index());
-                }
-                Op::Call(out, callee, ..) => {
-                    if let Some(guard) = guards[out.0] {
-                        plan.works[guard].guard_commands |= ecs
-                            .effects(callee)
-                            .any(|kind| matches!(kind, EffectKind::Structure(_)));
-                        plan.works[guard].guard_publishes |= ecs.effects(callee).any(|kind| {
-                            matches!(
-                                kind,
-                                EffectKind::Transition(..)
-                                    | EffectKind::Emit(_)
-                                    | EffectKind::ChangedQuery(_)
-                                    | EffectKind::Stop
-                                    | EffectKind::Access(_, AccessMode::Write)
-                            )
-                        });
-                        plan.works[guard].guard_publishes |= plan.works[guard].guard_commands;
-                        if plan.works[guard].handler.is_some()
-                            && ecs.effects(callee).any(|kind| {
-                                matches!(
-                                    kind,
-                                    EffectKind::Structure(_)
-                                        | EffectKind::Transition(..)
-                                        | EffectKind::Emit(_)
-                                        | EffectKind::Access(_, AccessMode::Write)
-                                )
-                            })
-                        {
-                            plan.works[guard].event_guard = true;
-                        }
-                    }
-                }
-                Op::Derived(_, id, _) => plan.derives.get_mut(&id.index()).unwrap().reads = true,
-                Op::Spent(..) => plan.wall_clock = true,
-                Op::Time(_, elapsed, _, _) => {
-                    if elapsed {
-                        plan.time_elapsed = true;
-                    } else {
-                        plan.time_delta = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (slot, work) in ecs.schedule.scheduled_work() {
-            if !matches!(hir.analysis.slots[slot.index()].kind, SlotKind::Work(_)) {
-                continue;
-            }
-            let index = work.index();
-            let reactive = plan.works[index].reaction.is_some();
-            let handler = plan.works[index].handler;
-            let receives =
-                handler.is_some_and(|(event, _, _)| plan.events.contains_key(&event.index()));
-            if receives || reactive {
-                plan.works[index].slot = Some(slot.index() as u32);
-            }
-            let condition = hir.declarations[index].condition;
-            if condition.is_some() && (handler.is_none() || receives) {
-                let activation = Activation::for_condition(hir, condition);
-                if !activation.states.is_empty()
-                    && (activation.exact || handler.is_none() && reactive && activation.skippable)
-                {
-                    for &state in &activation.states {
-                        if plan.machines.contains(&state) {
-                            plan.state_work.entry(state).or_default().push(index);
-                        }
-                    }
-                    plan.works[index].activation = Some(activation);
-                }
-            }
-        }
+        let emitted_commands = plan.bind_steps(ecs, module, &mut watched);
+        plan.bind_activations(ecs);
         if !module.projections.is_empty() {
             plan.bind_projection_references(hir, module);
             plan.projection_cycles
@@ -1004,6 +738,330 @@ impl Plan {
             }
         }
         plan
+    }
+
+    /// What each step observes, reads and publishes. Returns the sites of its commands.
+    fn bind_steps(
+        &mut self,
+        ecs: &ecs::Module<'_>,
+        module: &Module<'_>,
+        watched: &mut BTreeSet<(Path, Signal)>,
+    ) -> std::collections::HashSet<Site> {
+        let hir = ecs.hir;
+        // Conditions share the regular expression lowering. Associate calls in
+        // their temporary ranges with the guard, including short-circuit arms.
+        let mut guards = vec![None; module.temps.len()];
+        for (index, function) in module.functions.iter().enumerate() {
+            if let Some(expression) = function.as_ref().and_then(|f| f.expression.as_ref())
+                && hir.declarations[index].condition.is_some()
+            {
+                guards[expression.temps.clone()].fill(Some(index));
+            }
+        }
+        let subscriptions: BTreeMap<_, _> = hir
+            .analysis
+            .subscriptions
+            .iter()
+            .map(|sub| (sub.site.index(), sub))
+            .collect();
+        let mut emitted_commands = std::collections::HashSet::new();
+        for step in &module.steps {
+            match step.op {
+                Op::Observe(_, id) => {
+                    self.observe(ecs, module, &subscriptions, id, watched);
+                }
+                Op::Command { site, out, .. } => {
+                    emitted_commands.insert(site);
+                    if let Some(guard) = out.and_then(|out| guards[out.0]) {
+                        self.works[guard].guard_publishes = true;
+                        self.works[guard].guard_commands = true;
+                        if self.works[guard].handler.is_some() {
+                            self.works[guard].event_guard = true;
+                        }
+                    }
+                }
+                Op::Transition(machine, _) => {
+                    self.machines.insert(machine.index());
+                }
+                Op::Call(out, callee, ..) => {
+                    if let Some(guard) = guards[out.0] {
+                        self.guard_calls(ecs, guard, callee);
+                    }
+                }
+                Op::Derived(_, id, _) => self.derives.get_mut(&id.index()).unwrap().reads = true,
+                Op::Spent(..) => self.wall_clock = true,
+                Op::Time(_, elapsed, _, _) => {
+                    if elapsed {
+                        self.time_elapsed = true;
+                    } else {
+                        self.time_delta = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        emitted_commands
+    }
+
+    /// What a condition can publish through a function that it calls.
+    fn guard_calls(&mut self, ecs: &ecs::Module<'_>, guard: usize, callee: DeclId) {
+        self.works[guard].guard_commands |= ecs
+            .effects(callee)
+            .any(|kind| matches!(kind, EffectKind::Structure(_)));
+        self.works[guard].guard_publishes |= ecs.effects(callee).any(|kind| {
+            matches!(
+                kind,
+                EffectKind::Transition(..)
+                    | EffectKind::Emit(_)
+                    | EffectKind::ChangedQuery(_)
+                    | EffectKind::Stop
+                    | EffectKind::Access(_, AccessMode::Write)
+            )
+        });
+        self.works[guard].guard_publishes |= self.works[guard].guard_commands;
+        if self.works[guard].handler.is_some()
+            && ecs.effects(callee).any(|kind| {
+                matches!(
+                    kind,
+                    EffectKind::Structure(_)
+                        | EffectKind::Transition(..)
+                        | EffectKind::Emit(_)
+                        | EffectKind::Access(_, AccessMode::Write)
+                )
+            })
+        {
+            self.works[guard].event_guard = true;
+        }
+    }
+
+    /// A condition that waits for a change, of rows or of globals.
+    fn observe(
+        &mut self,
+        ecs: &ecs::Module<'_>,
+        module: &Module<'_>,
+        subscriptions: &BTreeMap<usize, &Subscription>,
+        id: ValueId,
+        watched: &mut BTreeSet<(Path, Signal)>,
+    ) {
+        let hir = ecs.hir;
+        if let Operation::Changed(ref range) = hir.values[id.index()].operation {
+            let first = hir.operands[range.start as usize];
+            let owner = subscriptions[&first.index()].consumer.index();
+            if hir.declarations[owner].query.is_some() {
+                self.observe_rows(hir, module, owner, id, range);
+                return;
+            }
+            let group = self.changed.len();
+            self.changed.insert(id.index(), group);
+            self.works[owner]
+                .reaction
+                .get_or_insert_default()
+                .push(group);
+            self.group_owners.push(owner);
+            for arg in range.clone() {
+                let source = hir.operands[arg as usize];
+                let sub = subscriptions[&source.index()];
+                let access = &hir.analysis.accesses[sub.access.index()];
+                let AccessRoot::Global(global) = access.root else {
+                    unreachable!("validated subscription");
+                };
+                match hir.declaration_info[global.index()].kind {
+                    DeclarationKind::Derive => {
+                        let entry = (group, access.fields.to_vec());
+                        let groups = &mut self.derives.get_mut(&global.index()).unwrap().groups;
+                        if !groups.contains(&entry) {
+                            groups.push(entry);
+                        }
+                    }
+                    DeclarationKind::Global { mutable: true } => {
+                        self.global_groups.insert(group);
+                        watched.insert((
+                            Path {
+                                global,
+                                fields: access.fields.to_vec(),
+                            },
+                            Signal::Reaction(group),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// A reaction to the changes of single rows.
+    fn observe_rows(
+        &mut self,
+        hir: &crate::ir::Hir,
+        module: &Module<'_>,
+        owner: usize,
+        id: ValueId,
+        range: &std::ops::Range<u32>,
+    ) {
+        let index = self.row_observations.len();
+        self.row_observations.insert(id.index(), index);
+        let scan = module.functions[owner].as_ref().unwrap().scans.start;
+        self.scans[scan].reaction = Some(owner);
+        if hir.queries[module.scans[scan].query.index()].multiple_rows
+            || module
+                .engine
+                .is_some_and(|engine| engine.bindings.iter().any(|b| b.writer.index() == owner))
+        {
+            self.works[owner].rows.get_or_insert_default().indexed = true;
+        }
+        self.works[owner].reaction = Some(Vec::new());
+        let sources = range
+            .clone()
+            .map(|operand| self.row_source(hir, hir.operands[operand as usize]))
+            .collect();
+        self.works[owner]
+            .rows
+            .get_or_insert_default()
+            .groups
+            .push(RowGroup { index, sources });
+    }
+
+    /// The place that a row reaction compares with its last value.
+    fn row_source(&mut self, hir: &crate::ir::Hir, mut source: ValueId) -> RowSource {
+        let ty = hir.values[source.index()].ty;
+        let mut fields = Vec::new();
+        let (root, optional) = loop {
+            match hir.values[source.index()].operation {
+                Operation::Field(base, field) => {
+                    fields.push(field);
+                    source = base;
+                }
+                Operation::Local(local) => {
+                    break (
+                        RowSourceRoot::Local(local),
+                        matches!(
+                            hir.locals[local.index()].place,
+                            crate::ir::Place::Optional { .. }
+                        ),
+                    );
+                }
+                Operation::Global(id) => {
+                    if let Some(derive) = self.derives.get_mut(&id.index()) {
+                        derive.reads = true;
+                        break (RowSourceRoot::Derived(id), false);
+                    }
+                    break (RowSourceRoot::Global(id), false);
+                }
+                _ => unreachable!("verified row observation"),
+            }
+        };
+        fields.reverse();
+        RowSource {
+            root,
+            ty,
+            fields,
+            optional,
+        }
+    }
+
+    /// Which systems wait for a trigger, and for a state.
+    fn bind_activations(&mut self, ecs: &ecs::Module<'_>) {
+        let hir = ecs.hir;
+        for (slot, work) in ecs.schedule.scheduled_work() {
+            if !matches!(hir.analysis.slots[slot.index()].kind, SlotKind::Work(_)) {
+                continue;
+            }
+            let index = work.index();
+            let reactive = self.works[index].reaction.is_some();
+            let handler = self.works[index].handler;
+            let receives =
+                handler.is_some_and(|(event, _, _)| self.events.contains_key(&event.index()));
+            if receives || reactive {
+                self.works[index].slot = Some(slot.index() as u32);
+            }
+            let condition = hir.declarations[index].condition;
+            if condition.is_some() && (handler.is_none() || receives) {
+                let activation = Activation::for_condition(hir, condition);
+                if !activation.states.is_empty()
+                    && (activation.exact || handler.is_none() && reactive && activation.skippable)
+                {
+                    for &state in &activation.states {
+                        if self.machines.contains(&state) {
+                            self.state_work.entry(state).or_default().push(index);
+                        }
+                    }
+                    self.works[index].activation = Some(activation);
+                }
+            }
+        }
+    }
+
+    /// The events that the program emits, with their handlers.
+    fn bind_events(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        let mut emitted_events: BTreeSet<_> = module
+            .steps
+            .iter()
+            .filter_map(|step| match step.op {
+                Op::Emit(event, _) => Some(event.index()),
+                _ => None,
+            })
+            .collect();
+        emitted_events.extend(
+            module
+                .dense_queries
+                .values()
+                .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
+        );
+        if let Some(event) = hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.id(Known::SpawnParticleBurst))
+            && module.engine_graphics
+            && emitted_events.contains(&event.index())
+        {
+            self.events.entry(event.index()).or_default();
+            self.time_elapsed = true;
+        }
+        if let Some(event) = hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.id(Known::PlaySound))
+            && emitted_events.contains(&event.index())
+        {
+            self.events.entry(event.index()).or_default();
+        }
+        for &(event, handler) in &hir.analysis.event_routes {
+            if emitted_events.contains(&event.index()) {
+                self.events.entry(event.index()).or_default().push(handler);
+            }
+        }
+    }
+
+    /// The derived values, and the guard of each row reaction.
+    fn bind_functions(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
+        for (index, function) in module.functions.iter().enumerate() {
+            if let Some(function) = function {
+                let id = DeclId::from_index(index);
+                if matches!(hir.declaration_info[index].kind, DeclarationKind::Derive) {
+                    self.derives.insert(
+                        index,
+                        Derivation {
+                            id,
+                            span: hir.declaration_info[index].span,
+                            ty: function.result,
+                            reads: false,
+                            invalidated: false,
+                            groups: Vec::new(),
+                            parent: None,
+                            readers: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+        for (index, function) in module.functions.iter().enumerate() {
+            if let Some(function) = function
+                && hir.declarations[index].query.is_some()
+                && function.expression.is_some()
+            {
+                self.scans[function.scans.start].guard = Some(index);
+            }
+        }
     }
 
     fn bind_changed_scans(&mut self, hir: &crate::ir::Hir, module: &Module<'_>) {
