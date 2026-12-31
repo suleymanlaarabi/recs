@@ -173,6 +173,54 @@ pub(super) fn dependency(
     }
 }
 
+fn float(value: &Constant) -> Option<f32> {
+    match value {
+        Constant::F32(number) => Some(*number),
+        _ => None,
+    }
+}
+
+/// The first three numbers of a record.
+fn vector(hir: &Hir, value: &Constant) -> Option<[f32; 3]> {
+    let Constant::Record { fields, .. } = value else {
+        return None;
+    };
+    let load = |offset| {
+        let id = hir.constant_fields[(fields.start + offset) as usize];
+        float(&hir.constants[id.index()])
+    };
+    Some([load(0)?, load(1)?, load(2)?])
+}
+
+/// The lanes of a SIMD value: one number for all of them, or one each.
+fn vector_constant(ty: Type, lanes: &[f32]) -> Option<Constant> {
+    fn fill<const N: usize>(lanes: &[f32]) -> Option<[f32; N]> {
+        match lanes {
+            [lane] => Some([*lane; N]),
+            _ => lanes.try_into().ok(),
+        }
+    }
+    match ty {
+        Type::Simd { lanes: 4 } => fill(lanes).map(Constant::Simd4),
+        Type::Simd { lanes: 8 } => fill(lanes).map(Constant::Simd8),
+        _ => None,
+    }
+}
+
+/// A record whose fields are all numbers.
+fn float_record(checker: &mut Checker<'_, '_>, owner: DeclId, values: &[f32]) -> Constant {
+    let start = checker.hir.constant_fields.len() as u32;
+    for &value in values {
+        let id = ConstantId(checker.hir.constants.len() as u32);
+        checker.hir.constants.push(Constant::F32(value));
+        checker.hir.constant_fields.push(id);
+    }
+    Constant::Record {
+        owner,
+        fields: start..start + values.len() as u32,
+    }
+}
+
 pub(super) fn compute(
     checker: &mut Checker<'_, '_>,
     id: ValueId,
@@ -180,6 +228,7 @@ pub(super) fn compute(
     report: impl FnOnce(&mut Checker<'_, '_>, Span),
 ) -> Option<ConstantId> {
     let value = &checker.hir.values[id.index()];
+    let span = value.span;
     if value.ty == Type::Error {
         return None;
     }
@@ -196,16 +245,7 @@ pub(super) fn compute(
                 checker.missing = Some(extent);
                 return None;
             };
-            let start = checker.hir.constant_fields.len() as u32;
-            for value in size {
-                let id = ConstantId(checker.hir.constants.len() as u32);
-                checker.hir.constants.push(Constant::F32(value));
-                checker.hir.constant_fields.push(id);
-            }
-            Some(Constant::Record {
-                owner,
-                fields: start..start + 3,
-            })
+            Some(float_record(checker, owner, &size))
         }
         Operation::Literal(value) => Some(value.clone()),
         Operation::Global(decl) => match checker.ast.declaration(*decl).kind {
@@ -246,24 +286,9 @@ pub(super) fn compute(
             let args = &hir.operands[range.start as usize..range.end as usize];
             let mut lanes = Vec::with_capacity(args.len());
             for (i, &arg) in args.iter().enumerate() {
-                let Constant::F32(n) = *get(i, arg)? else {
-                    return None;
-                };
-                lanes.push(n);
+                lanes.push(float(get(i, arg)?)?);
             }
-            match value.ty {
-                Type::Simd { lanes: 4 } => Some(Constant::Simd4(if lanes.len() == 1 {
-                    [lanes[0]; 4]
-                } else {
-                    lanes.try_into().ok()?
-                })),
-                Type::Simd { lanes: 8 } => Some(Constant::Simd8(if lanes.len() == 1 {
-                    [lanes[0]; 8]
-                } else {
-                    lanes.try_into().ok()?
-                })),
-                _ => None,
-            }
+            Some(vector_constant(value.ty, &lanes)?)
         }
         Operation::Builtin(op, range) => {
             let args = &hir.operands[range.start as usize..range.end as usize];
@@ -282,46 +307,23 @@ pub(super) fn compute(
         Operation::Call(function, range) => {
             let rotation = hir.engine.as_ref()?.rotation(*function)?;
             let args = &hir.operands[range.start as usize..range.end as usize];
-            let f32_value = |index, value| match get(index, value)? {
-                Constant::F32(number) => Some(*number),
-                _ => None,
-            };
-            let vector = |index, value| {
-                let Constant::Record { fields, .. } = get(index, value)? else {
-                    return None;
-                };
-                let load = |offset| match hir.constants
-                    [hir.constant_fields[(fields.start + offset) as usize].index()]
-                {
-                    Constant::F32(number) => Some(number),
-                    _ => None,
-                };
-                Some([load(0)?, load(1)?, load(2)?])
-            };
             let &[a, b, c] = args else { return None };
             let rotation = match rotation {
-                Rotation::LookAt => {
-                    super::engine::look_at(vector(0, a)?, vector(1, b)?, vector(2, c)?)
-                }
+                Rotation::LookAt => super::engine::look_at(
+                    vector(hir, get(0, a)?)?,
+                    vector(hir, get(1, b)?)?,
+                    vector(hir, get(2, c)?)?,
+                ),
                 Rotation::Euler => super::engine::rotation_euler(
-                    f32_value(0, a)?,
-                    f32_value(1, b)?,
-                    f32_value(2, c)?,
+                    float(get(0, a)?)?,
+                    float(get(1, b)?)?,
+                    float(get(2, c)?)?,
                 ),
             };
             let Type::Record(owner) = value.ty else {
                 return None;
             };
-            let start = checker.hir.constant_fields.len() as u32;
-            for value in rotation {
-                let id = ConstantId(checker.hir.constants.len() as u32);
-                checker.hir.constants.push(Constant::F32(value));
-                checker.hir.constant_fields.push(id);
-            }
-            Some(Constant::Record {
-                owner,
-                fields: start..start + 4,
-            })
+            Some(float_record(checker, owner, &rotation))
         }
         Operation::String(parts) => {
             let mut string = String::new();
@@ -425,7 +427,7 @@ pub(super) fn compute(
         checker.hir.constants.push(result);
         Some(id)
     } else {
-        report(checker, value.span);
+        report(checker, span);
         None
     }
 }

@@ -11,17 +11,78 @@ struct Edge {
     span: Span,
 }
 
+/// Phases and work on their way to an order. The nodes of phases are
+/// `Startup`, `Update`, `Shutdown`, then the declarations.
+#[derive(Default)]
+struct Draft {
+    phases: Vec<usize>,
+    phase_edges: Vec<Edge>,
+    /// Phases with work between them.
+    adjacent: Vec<Edge>,
+    /// Systems and handlers, in source order.
+    work: Vec<usize>,
+    work_edges: Vec<Edge>,
+    /// For each declaration, whether it is a state hook, and one that enters.
+    hook: Vec<Option<bool>>,
+    /// The phase that contains the work.
+    placements: Vec<Option<usize>>,
+    /// The phases that the work runs just after and just before.
+    anchors: Vec<Option<(Anchor, Anchor)>>,
+}
+
+type Anchor = Option<(usize, Span)>;
+
+fn phase_node(phase: Phase) -> usize {
+    match phase {
+        Phase::Startup => 0,
+        Phase::Update => 1,
+        Phase::Shutdown => 2,
+        Phase::Custom(id) => id.index() + 3,
+    }
+}
+
+fn node_phase(node: usize) -> Phase {
+    match node {
+        0 => Phase::Startup,
+        1 => Phase::Update,
+        2 => Phase::Shutdown,
+        _ => Phase::Custom(DeclId::from_index(node - 3)),
+    }
+}
+
 impl Pass<'_> {
     pub(super) fn schedule(&mut self) {
         let count = self.hir.declarations.len();
-        let builtin = |phase| match phase {
-            Phase::Startup => 0,
-            Phase::Update => 1,
-            Phase::Shutdown => 2,
-            Phase::Custom(id) => id.index() + 3,
+        self.out.cadences.resize(count, None);
+        self.out.work_slots.resize(count, None);
+        self.out.cadence_owner.resize(count, None);
+        let mut plan = Draft {
+            phases: vec![0, 1, 2],
+            hook: vec![None; count],
+            placements: vec![None; count],
+            anchors: vec![None; count],
+            ..Draft::default()
         };
+        self.collect_work(&mut plan);
+        self.place_work(&mut plan);
+        let phase_order = order_phases(
+            &plan.phases,
+            count + 3,
+            &plan.phase_edges,
+            &plan.adjacent,
+            self.diagnostics,
+        );
+        let (phase, phase_work) = self.rank_work(&plan, &phase_order);
+        let (by_phase, hook_edges) = self.sort_orders(&plan, &phase, phase_work.len());
+        self.phase_schedules(&phase_order, &phase_work, &by_phase);
+        self.order_hooks(&plan, &hook_edges);
+        self.route_events(&plan);
+    }
+
+    /// The node of a phase that an order names, if it names one.
+    fn phase_target(&self, target: OrderTarget) -> Option<usize> {
         let declarations = &self.hir.declaration_info;
-        let resolve_phase = |target| match target {
+        match target {
             OrderTarget::Startup => Some(0),
             OrderTarget::Update => Some(1),
             OrderTarget::Shutdown => Some(2),
@@ -31,16 +92,14 @@ impl Pass<'_> {
                 Some(id.index() + 3)
             }
             _ => None,
-        };
-        let mut phases = vec![0, 1, 2];
-        let mut phase_edges = Vec::new();
-        let mut work = Vec::new();
-        let mut hook = vec![None; count];
-        self.out.cadences.resize(count, None);
-        self.out.work_slots.resize(count, None);
+        }
+    }
+
+    /// Finds the phases, the work and the periods.
+    fn collect_work(&mut self, plan: &mut Draft) {
         let source = self.hir.declaration_info.first().map(|node| node.span);
         if let Some(span) = source {
-            phase_edges.extend([
+            plan.phase_edges.extend([
                 Edge {
                     from: 0,
                     to: 1,
@@ -70,8 +129,8 @@ impl Pass<'_> {
             }
             if matches!(self.kind(id), DeclarationKind::Phase) {
                 let node = index + 3;
-                phases.push(node);
-                phase_edges.extend([
+                plan.phases.push(node);
+                plan.phase_edges.extend([
                     Edge {
                         from: 0,
                         to: node,
@@ -84,8 +143,9 @@ impl Pass<'_> {
                     },
                 ]);
                 for order in slice(&self.hir.orders, declaration.order.clone()) {
-                    if let Some(target) = resolve_phase(order.kind.1) {
-                        phase_edges.push(directed(node, target, order.kind.0, order.span));
+                    if let Some(target) = self.phase_target(order.kind.1) {
+                        plan.phase_edges
+                            .push(directed(node, target, order.kind.0, order.span));
                     } else {
                         self.diagnostics.push(Diagnostic::new(
                             "E323",
@@ -98,24 +158,24 @@ impl Pass<'_> {
                 self.kind(id),
                 DeclarationKind::System | DeclarationKind::Handler
             ) {
-                work.push(index);
+                plan.work.push(index);
                 if let Some(Trigger::State { entering, .. }) = declaration.trigger {
-                    hook[index] = Some(entering);
+                    plan.hook[index] = Some(entering);
                 }
             }
         }
-        let mut placements = vec![None; count];
-        let mut anchors = vec![None; count];
-        let mut work_edges = Vec::new();
-        let mut adjacent = Vec::new();
-        for &index in &work {
+    }
+
+    /// Reads the orders: where work runs among the phases and other work.
+    fn place_work(&mut self, plan: &mut Draft) {
+        for index in plan.work.clone() {
             let declaration = &self.hir.declarations[index];
             let mut before = None;
             let mut after = None;
             for order in slice(&self.hir.orders, declaration.order.clone()) {
                 let (direction, target) = order.kind;
-                if let Some(phase) = resolve_phase(target) {
-                    if hook[index].is_some() {
+                if let Some(phase) = self.phase_target(target) {
+                    if plan.hook[index].is_some() {
                         self.diagnostics.push(Diagnostic::new(
                             "E323",
                             order.span,
@@ -124,8 +184,8 @@ impl Pass<'_> {
                         continue;
                     }
                     if let Some(placement) = declaration.phase {
-                        phase_edges.push(directed(
-                            builtin(placement),
+                        plan.phase_edges.push(directed(
+                            phase_node(placement),
                             phase,
                             direction,
                             order.span,
@@ -152,9 +212,9 @@ impl Pass<'_> {
                     }
                 } else if let OrderTarget::Declaration(target) = target {
                     let edge = directed(index, target.index(), direction, order.span);
-                    match (hook[edge.from], hook[edge.to]) {
+                    match (plan.hook[edge.from], plan.hook[edge.to]) {
                         (None, None) | (Some(false), Some(false)) | (Some(true), Some(true)) => {
-                            work_edges.push(edge);
+                            plan.work_edges.push(edge);
                         }
                         (Some(false), Some(true)) => {}
                         _ => self.diagnostics.push(Diagnostic::new(
@@ -171,46 +231,48 @@ impl Pass<'_> {
                     to: before,
                     span,
                 };
-                phase_edges.push(edge);
-                adjacent.push(edge);
+                plan.phase_edges.push(edge);
+                plan.adjacent.push(edge);
             }
-            anchors[index] = Some((after, before));
-            if hook[index].is_none() && before.is_none() && after.is_none() {
-                placements[index] = Some(declaration.phase.map_or(1, builtin));
+            plan.anchors[index] = Some((after, before));
+            if plan.hook[index].is_none() && before.is_none() && after.is_none() {
+                plan.placements[index] = Some(declaration.phase.map_or(1, phase_node));
             }
         }
-        for edge in &work_edges {
-            if let (Some(from), Some(to)) = (placements[edge.from], placements[edge.to])
+        for edge in &plan.work_edges {
+            if let (Some(from), Some(to)) = (plan.placements[edge.from], plan.placements[edge.to])
                 && from != to
             {
-                phase_edges.push(Edge {
+                plan.phase_edges.push(Edge {
                     from,
                     to,
                     span: edge.span,
                 });
             }
         }
-        let phase_order = order_phases(
-            &phases,
-            count + 3,
-            &phase_edges,
-            &adjacent,
-            self.diagnostics,
-        );
+    }
+
+    /// Gives each work its rank. A phase has an odd rank, the work between
+    /// two phases an even one.
+    fn rank_work(
+        &mut self,
+        plan: &Draft,
+        phase_order: &[usize],
+    ) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
+        let count = plan.hook.len();
         let mut ranks = vec![0; count + 3];
         for (rank, &phase) in phase_order.iter().enumerate() {
             ranks[phase] = rank * 2 + 1;
         }
         let mut phase = vec![None; count];
-        self.out.cadence_owner.resize(count, None);
         let mut phase_work = vec![Vec::new(); phase_order.len() * 2 + 1];
-        for &index in &work {
-            if hook[index].is_some() {
+        for &index in &plan.work {
+            if plan.hook[index].is_some() {
                 continue;
             }
             let declaration = &self.hir.declarations[index];
-            let (after, before) = anchors[index].unwrap();
-            let rank = if let Some(placement) = placements[index] {
+            let (after, before) = plan.anchors[index].unwrap();
+            let rank = if let Some(placement) = plan.placements[index] {
                 if self.out.cadences[index].is_some()
                     && (placement == 0
                         || placement == 2
@@ -253,7 +315,7 @@ impl Pass<'_> {
             self.out.cadence_owner[index] = if self.out.cadences[index].is_some() {
                 Some(DeclId::from_index(index))
             } else {
-                placements[index]
+                plan.placements[index]
                     .and_then(|phase| phase.checked_sub(3))
                     .filter(|&id| self.out.cadences[id].is_some())
                     .map(DeclId::from_index)
@@ -261,10 +323,19 @@ impl Pass<'_> {
             phase[index] = Some(rank);
             phase_work[rank].push(index);
         }
+        (phase, phase_work)
+    }
 
-        let mut by_phase = vec![Vec::new(); phase_work.len()];
+    /// Splits the orders between the ranks and the two kinds of hooks.
+    fn sort_orders(
+        &mut self,
+        plan: &Draft,
+        phase: &[Option<usize>],
+        ranks: usize,
+    ) -> (Vec<Vec<Edge>>, [Vec<Edge>; 2]) {
+        let mut by_phase = vec![Vec::new(); ranks];
         let mut hook_edges = [Vec::new(), Vec::new()];
-        for &edge in &work_edges {
+        for &edge in &plan.work_edges {
             match (phase[edge.from], phase[edge.to]) {
                 (Some(a), Some(b)) if a == b => by_phase[a].push(edge),
                 (Some(a), Some(b)) if a > b => self.diagnostics.push(Diagnostic::new(
@@ -272,7 +343,7 @@ impl Pass<'_> {
                     edge.span,
                     "order contradicts phase placement",
                 )),
-                (None, None) => hook_edges[usize::from(hook[edge.from].unwrap())].push(edge),
+                (None, None) => hook_edges[usize::from(plan.hook[edge.from].unwrap())].push(edge),
                 _ => {}
             }
             self.out.orders.push(OrderEdge {
@@ -281,39 +352,46 @@ impl Pass<'_> {
                 span: edge.span,
             });
         }
+        (by_phase, hook_edges)
+    }
 
+    /// Orders the work of each rank.
+    fn phase_schedules(
+        &mut self,
+        phase_order: &[usize],
+        phase_work: &[Vec<usize>],
+        by_phase: &[Vec<Edge>],
+    ) {
         for (rank, members) in phase_work.iter().enumerate() {
             let start = self.out.slots.len() as u32;
             self.phase_slots(members, &by_phase[rank]);
             let slots = start..self.out.slots.len() as u32;
-            let as_phase = |node| match node {
-                0 => Phase::Startup,
-                1 => Phase::Update,
-                2 => Phase::Shutdown,
-                _ => Phase::Custom(DeclId::from_index(node - 3)),
-            };
             if rank % 2 == 1 {
                 self.out.phases.push(PhaseSchedule {
-                    phase: as_phase(phase_order[rank / 2]),
+                    phase: node_phase(phase_order[rank / 2]),
                     slots,
                 });
             } else if !slots.is_empty() && rank > 0 && rank / 2 < phase_order.len() {
                 self.out
                     .adjacent
-                    .push((as_phase(phase_order[rank / 2 - 1]), slots));
+                    .push((node_phase(phase_order[rank / 2 - 1]), slots));
             }
         }
+    }
 
+    /// Orders the hooks that leave a state, then those that enter one.
+    fn order_hooks(&mut self, plan: &Draft, edges: &[Vec<Edge>; 2]) {
         for entering in [false, true] {
-            let members: Vec<_> = work
+            let members: Vec<_> = plan
+                .work
                 .iter()
                 .copied()
-                .filter(|&id| hook[id] == Some(entering))
+                .filter(|&id| plan.hook[id] == Some(entering))
                 .collect();
             let ordered = topo(
                 &members,
-                count,
-                &hook_edges[usize::from(entering)],
+                plan.hook.len(),
+                &edges[usize::from(entering)],
                 self.diagnostics,
                 "cyclic hook order",
                 "reorder the hook constraints",
@@ -359,13 +437,18 @@ impl Pass<'_> {
                 route.rank,
             )
         });
-        self.out.event_routes.extend(work.iter().filter_map(|&id| {
-            if let Some(Trigger::Event(event, _)) = self.hir.declarations[id].trigger {
-                Some((event, DeclId::from_index(id)))
-            } else {
-                None
-            }
-        }));
+    }
+
+    fn route_events(&mut self, plan: &Draft) {
+        self.out
+            .event_routes
+            .extend(plan.work.iter().filter_map(|&id| {
+                if let Some(Trigger::Event(event, _)) = self.hir.declarations[id].trigger {
+                    Some((event, DeclId::from_index(id)))
+                } else {
+                    None
+                }
+            }));
         self.out
             .event_routes
             .sort_unstable_by_key(|&(event, handler)| (event.index(), handler.index()));

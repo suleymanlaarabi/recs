@@ -698,29 +698,7 @@ impl Gen<'_> {
                 UiPart::FocusUp => next(g, 2),
                 UiPart::FocusDown => next(g, 3),
                 UiPart::Site => {
-                    let mut paths: Vec<Value> = vec![g.null(PCHAR).v];
-                    for &span in sites {
-                        paths.push(g.location(span).v);
-                    }
-                    let count = paths.len() as u64;
-                    let init = g.const_array(PCHAR, &mut paths);
-                    let table = if g.has_global("ui_site_paths") {
-                        g.g("ui_site_paths")
-                    } else {
-                        let ty = g.array(PCHAR, count);
-                        let table = g.global("ui_site_paths", ty, Some(init));
-                        g.constant(table);
-                        table
-                    };
-                    let index = call.scalar(g, 1, 0);
-                    let index = g.convert(index, U64);
-                    let known = g.lt(index, g.u64(count - 1));
-                    g.if_(known, |g| {
-                        let at = g.add(index, g.u64(1));
-                        let path = g.load(g.elem(table, at));
-                        set(g, "site", path);
-                    });
-                    let _ = source;
+                    g.ui_site(call, s, sites);
                 }
                 UiPart::Scroll => {
                     let items = vec![
@@ -884,6 +862,33 @@ impl Gen<'_> {
         });
     }
 
+    /// Where the source declares an element, for the inspector.
+    fn ui_site(&mut self, call: &Call<'_>, style: V, sites: &[crate::source::Span]) {
+        let g = self;
+        let mut paths: Vec<Value> = vec![g.null(PCHAR).v];
+        for &span in sites {
+            paths.push(g.location(span).v);
+        }
+        let count = paths.len() as u64;
+        let init = g.const_array(PCHAR, &mut paths);
+        let table = if g.has_global("ui_site_paths") {
+            g.g("ui_site_paths")
+        } else {
+            let ty = g.array(PCHAR, count);
+            let table = g.global("ui_site_paths", ty, Some(init));
+            g.constant(table);
+            table
+        };
+        let index = call.scalar(g, 1, 0);
+        let index = g.convert(index, U64);
+        let known = g.lt(index, g.u64(count - 1));
+        g.if_(known, |g| {
+            let at = g.add(index, g.u64(1));
+            let path = g.load(g.elem(table, at));
+            g.assign(g.arrow(style, "site"), path);
+        });
+    }
+
     /// Publish one render component of an entity.
     fn scene_function(&mut self, call: &Call<'_>, scene: Scene) {
         let module = self.module;
@@ -964,29 +969,7 @@ impl Gen<'_> {
                 );
             }
             Scene::Water | Scene::Trail | Scene::Particles => {
-                let (flag, function, colors, fields) = if scene == Scene::Water {
-                    (Engine::WATER, "eng_add_water", 3, 7)
-                } else if scene == Scene::Particles {
-                    (Engine::PARTICLES, "eng_add_particles", 1, 10)
-                } else {
-                    (Engine::TRAIL, "eng_add_trail", 1, 6)
-                };
-                if module.engine_effects & flag == 0 {
-                    return;
-                }
-                let id = call.value(self, 0);
-                let pose = call.world_pose(self, 1);
-                let layers = call.value(self, 3);
-                let mut arguments = vec![id, pose, layers];
-                for i in 0..fields {
-                    let v = if i < colors {
-                        call.component(self, 2, i, "eng_color", 3)
-                    } else {
-                        call.scalar(self, 2, i)
-                    };
-                    arguments.push(v);
-                }
-                self.call(function, &arguments);
+                self.scene_effect(call, scene);
             }
             Scene::Volume => {
                 if module.engine_effects & Engine::PARTICLES == 0 {
@@ -1055,36 +1038,7 @@ impl Gen<'_> {
                 self.call("eng_add_avatar", &args);
             }
             Scene::Dynamic | Scene::Instance => {
-                if !module.engine_dynamic {
-                    return;
-                }
-                // An instance names its shape after its own handle.
-                let instance = scene == Scene::Instance;
-                let at = usize::from(instance);
-                let ty = self.named("eng_bloom");
-                let bloom = if module.engine_effects & Engine::BLOOM != 0 {
-                    let color = call.component(self, at + 4, 0, "eng_color", 3);
-                    let intensity = call.scalar(self, at + 4, 1);
-                    self.literal(ty, &[Init::V(color), Init::V(intensity)])
-                } else {
-                    self.literal(ty, &[])
-                };
-                let mut args = vec![
-                    call.value(self, 0),
-                    call.world_pose(self, at + 1),
-                    call.record(self, at + 2, "eng_color", 3),
-                    call.value(self, at + 3),
-                    bloom,
-                    call.value(self, at + 5),
-                ];
-                if instance {
-                    args.push(call.value(self, 1));
-                    self.call("eng_add_instance", &args);
-                } else {
-                    let data = self.addr(call.args[6].0);
-                    args.push(self.cast(data, PVOID));
-                    self.call("eng_add_dynamic", &args);
-                }
+                self.scene_shape(call, scene);
             }
             Scene::MeshPose => {
                 if module.engine_dynamic {
@@ -1115,55 +1069,7 @@ impl Gen<'_> {
                 self.call("eng_animate", &args);
             }
             Scene::Mesh | Scene::Text => {
-                let text = scene == Scene::Text;
-                if text && module.text_glyphs.is_empty() {
-                    return;
-                }
-                let glow = if text { 4 } else { 5 };
-                let ty = self.named("eng_bloom");
-                let bloom = if module.engine_effects & Engine::BLOOM != 0 {
-                    let color = call.component(self, glow, 0, "eng_color", 3);
-                    let intensity = call.scalar(self, glow, 1);
-                    self.literal(ty, &[Init::V(color), Init::V(intensity)])
-                } else {
-                    self.literal(ty, &[])
-                };
-                let id = call.value(self, 0);
-                let pose = call.world_pose(self, 1);
-                let pose = V {
-                    v: pose.v,
-                    t: PVOID,
-                };
-                if text {
-                    let (data, length) = self.string_parts(call.member(self, 2, 0).0);
-                    let arguments = [
-                        id,
-                        pose,
-                        data,
-                        length,
-                        call.scalar(self, 2, 1),
-                        call.scalar(self, 2, 2),
-                        call.component(self, 2, 3, "eng_color", 3),
-                        call.scalar(self, 2, 4),
-                        call.scalar(self, 2, 5),
-                        call.value(self, 3),
-                        bloom,
-                        call.value(self, 5),
-                    ];
-                    self.call("eng_add_text", &arguments);
-                    return;
-                }
-                let color = call.record(self, 2, "eng_color", 3);
-                let arguments = [
-                    id,
-                    pose,
-                    color,
-                    call.value(self, 3),
-                    call.value(self, 4),
-                    bloom,
-                    call.value(self, 6),
-                ];
-                self.call("eng_add_mesh", &arguments);
+                self.scene_mesh(call, scene);
             }
             Scene::Light => {
                 let id = call.value(self, 0);
@@ -1185,36 +1091,7 @@ impl Gen<'_> {
                 self.call("eng_add_light", &arguments);
             }
             Scene::Point | Scene::Spot => {
-                if module.engine_effects & Engine::LOCAL_LIGHTS == 0 {
-                    return;
-                }
-                let spot = scene == Scene::Spot;
-                let id = call.value(self, 0);
-                let pose = call.world_pose(self, 1);
-                let color = call.component(self, 2, 0, "eng_color", 3);
-                let (angle, shadows, volume) = if spot {
-                    (
-                        call.scalar(self, 2, 4),
-                        call.scalar(self, 2, 5),
-                        call.scalar(self, 2, 6),
-                    )
-                } else {
-                    (self.f32(0.), self.bool(false), self.f32(0.))
-                };
-                let arguments = [
-                    id,
-                    pose,
-                    color,
-                    call.scalar(self, 2, 1),
-                    call.scalar(self, 2, 2),
-                    call.scalar(self, 2, 3),
-                    call.value(self, 3),
-                    angle,
-                    shadows,
-                    self.bool(spot),
-                    volume,
-                ];
-                self.call("eng_add_local_light", &arguments);
+                self.scene_lamp(call, scene);
             }
             Scene::View => {
                 let (window, camera) = (call.value(self, 0), call.value(self, 1));
@@ -1224,6 +1101,151 @@ impl Gen<'_> {
                 self.call("eng_add_view", &[window, camera, pose, lens, viewport]);
             }
         }
+    }
+
+    /// The bloom that an argument asks for, zero when nothing glows.
+    fn glow(&mut self, call: &Call<'_>, argument: usize) -> V {
+        let ty = self.named("eng_bloom");
+        if self.module.engine_effects & Engine::BLOOM == 0 {
+            return self.literal(ty, &[]);
+        }
+        let color = call.component(self, argument, 0, "eng_color", 3);
+        let intensity = call.scalar(self, argument, 1);
+        self.literal(ty, &[Init::V(color), Init::V(intensity)])
+    }
+
+    /// A point light or a spot light.
+    fn scene_lamp(&mut self, call: &Call<'_>, scene: Scene) {
+        if self.module.engine_effects & Engine::LOCAL_LIGHTS == 0 {
+            return;
+        }
+        let spot = scene == Scene::Spot;
+        let id = call.value(self, 0);
+        let pose = call.world_pose(self, 1);
+        let color = call.component(self, 2, 0, "eng_color", 3);
+        let (angle, shadows, volume) = if spot {
+            (
+                call.scalar(self, 2, 4),
+                call.scalar(self, 2, 5),
+                call.scalar(self, 2, 6),
+            )
+        } else {
+            (self.f32(0.), self.bool(false), self.f32(0.))
+        };
+        let arguments = [
+            id,
+            pose,
+            color,
+            call.scalar(self, 2, 1),
+            call.scalar(self, 2, 2),
+            call.scalar(self, 2, 3),
+            call.value(self, 3),
+            angle,
+            shadows,
+            self.bool(spot),
+            volume,
+        ];
+        self.call("eng_add_local_light", &arguments);
+    }
+
+    /// A mesh of the scene, or a text drawn as one.
+    fn scene_mesh(&mut self, call: &Call<'_>, scene: Scene) {
+        let text = scene == Scene::Text;
+        if text && self.module.text_glyphs.is_empty() {
+            return;
+        }
+        let glow = if text { 4 } else { 5 };
+        let bloom = self.glow(call, glow);
+        let id = call.value(self, 0);
+        let pose = call.world_pose(self, 1);
+        let pose = V {
+            v: pose.v,
+            t: PVOID,
+        };
+        if text {
+            let (data, length) = self.string_parts(call.member(self, 2, 0).0);
+            let arguments = [
+                id,
+                pose,
+                data,
+                length,
+                call.scalar(self, 2, 1),
+                call.scalar(self, 2, 2),
+                call.component(self, 2, 3, "eng_color", 3),
+                call.scalar(self, 2, 4),
+                call.scalar(self, 2, 5),
+                call.value(self, 3),
+                bloom,
+                call.value(self, 5),
+            ];
+            self.call("eng_add_text", &arguments);
+            return;
+        }
+        let color = call.record(self, 2, "eng_color", 3);
+        let arguments = [
+            id,
+            pose,
+            color,
+            call.value(self, 3),
+            call.value(self, 4),
+            bloom,
+            call.value(self, 6),
+        ];
+        self.call("eng_add_mesh", &arguments);
+    }
+
+    /// A shape that the program makes, owned by the call or by an instance.
+    fn scene_shape(&mut self, call: &Call<'_>, scene: Scene) {
+        if !self.module.engine_dynamic {
+            return;
+        }
+        // An instance names its shape after its own handle.
+        let instance = scene == Scene::Instance;
+        let at = usize::from(instance);
+        let bloom = self.glow(call, at + 4);
+        let mut args = vec![
+            call.value(self, 0),
+            call.world_pose(self, at + 1),
+            call.record(self, at + 2, "eng_color", 3),
+            call.value(self, at + 3),
+            bloom,
+            call.value(self, at + 5),
+        ];
+        if instance {
+            args.push(call.value(self, 1));
+            self.call("eng_add_instance", &args);
+        } else {
+            let data = self.addr(call.args[6].0);
+            args.push(self.cast(data, PVOID));
+            self.call("eng_add_dynamic", &args);
+        }
+    }
+
+    /// Water, a trail or particles: colors, then numbers.
+    fn scene_effect(&mut self, call: &Call<'_>, scene: Scene) {
+        let (flag, function, colors, fields) = if scene == Scene::Water {
+            (Engine::WATER, "eng_add_water", 3, 7)
+        } else if scene == Scene::Particles {
+            (Engine::PARTICLES, "eng_add_particles", 1, 10)
+        } else {
+            (Engine::TRAIL, "eng_add_trail", 1, 6)
+        };
+        if self.module.engine_effects & flag == 0 {
+            return;
+        }
+        let id = call.value(self, 0);
+        let pose = call.world_pose(self, 1);
+        let layers = call.value(self, 3);
+        let mut arguments = vec![id, pose, layers];
+        for i in 0..fields {
+            let v = if i < colors {
+                call.component(self, 2, i, "eng_color", 3)
+            } else {
+                call.scalar(self, 2, i)
+            };
+            arguments.push(v);
+        }
+        self.call(function, &arguments);
     }
 
     /// Window state and input.

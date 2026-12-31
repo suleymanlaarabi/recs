@@ -122,123 +122,8 @@ impl Checker<'_, '_> {
         if let Expr::Name(name) = self.ast.expression(base).kind
             && self.scope.get(name.symbol).is_none()
         {
-            if self.spelling(field) == "subscribed"
-                && let Some(id) = self.find(name)
-                && matches!(self.ast.declaration(id).kind, Decl::Event { .. })
-            {
-                return self.value(
-                    span,
-                    Type::Bool,
-                    Place::Owned,
-                    Operation::Literal(Constant::Bool(
-                        self.ast.subscriptions.contains(&name.symbol)
-                            || self.hir.engine.as_ref().is_some_and(|engine| {
-                                engine.id(Known::PlaySound) == Some(id)
-                                    || engine.id(Known::SpawnParticleBurst) == Some(id)
-                            }),
-                    )),
-                );
-            }
-            if self.spelling(name) == "time" && self.spelling(field) == "step" {
-                let Some(owner) = self.step_owner else {
-                    self.error(
-                        "E305",
-                        field.span,
-                        "time.step requires a periodic system or handler",
-                    );
-                    return self.bad(span);
-                };
-                let value = self.value(
-                    span,
-                    Type::Duration,
-                    Place::Owned,
-                    Operation::Literal(Constant::Duration(0)),
-                );
-                self.step_reads.push((value, owner));
+            if let Some(value) = self.named_field(span, name, field) {
                 return value;
-            }
-            if self.spelling(name) == "time" && self.spelling(field) == "dt" {
-                return self.frame_seconds(span, field);
-            }
-            if self.spelling(name) == "time" && matches!(self.spelling(field), "delta" | "elapsed")
-            {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                return self.value(
-                    span,
-                    Type::Duration,
-                    Place::Owned,
-                    Operation::Time {
-                        elapsed: self.spelling(field) == "elapsed",
-                        since: None,
-                    },
-                );
-            }
-            if self.spelling(name) == "time" && self.spelling(field) == "spent" {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                return self.value(span, Type::Duration, Place::Owned, Operation::Spent);
-            }
-            if let Some(id) = self.find(name)
-                && let Decl::Query { locals, .. } = self.ast.declaration(id).kind
-            {
-                if self.spelling(field) == "count" {
-                    return self.query_rows(span, field, id, None);
-                }
-                for index in locals.start..locals.end {
-                    let column = DeclId::from_index(index as usize);
-                    let Decl::QueryLocal { name, .. } = self.ast.declaration(column).kind else {
-                        unreachable!()
-                    };
-                    if name.symbol == field.symbol {
-                        if self.initial != Initial::Runtime {
-                            self.world_read(span);
-                        }
-                        let ty = self.result(column);
-                        return self.value(
-                            span,
-                            ty,
-                            Place::Addressable {
-                                mutable: true,
-                                alias: false,
-                            },
-                            Operation::Global(column),
-                        );
-                    }
-                }
-            }
-            if let Some(id) = self.find(name)
-                && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
-            {
-                let Some(&index) = self.members.get(&(id, field.symbol)) else {
-                    let label = self.spelling(name).to_owned();
-                    self.error("E308", field.span, format!("unknown variant of {label}"));
-                    return self.bad(span);
-                };
-                return self.value(
-                    span,
-                    Type::Enum(id),
-                    Place::Owned,
-                    Operation::Literal(Constant::Int(index.into())),
-                );
-            }
-            if let Some(state) = self.find(name)
-                && matches!(self.ast.declaration(state).kind, Decl::State { .. })
-            {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                if let Some(index) = self.variant(state, field) {
-                    return self.value(
-                        span,
-                        Type::Bool,
-                        Place::Owned,
-                        Operation::Variant { state, index },
-                    );
-                }
-                return self.bad(span);
             }
         }
         let base = self.expression(base, None);
@@ -320,6 +205,138 @@ impl Checker<'_, '_> {
             );
         }
         self.bad(span)
+    }
+
+    /// A field of a declared name: an event, `time`, a query, an enum or a state.
+    fn named_field(&mut self, span: Span, name: Name, field: Name) -> Option<ValueId> {
+        if self.spelling(field) == "subscribed"
+            && let Some(id) = self.find(name)
+            && matches!(self.ast.declaration(id).kind, Decl::Event { .. })
+        {
+            return Some(self.value(
+                span,
+                Type::Bool,
+                Place::Owned,
+                Operation::Literal(Constant::Bool(
+                    self.ast.subscriptions.contains(&name.symbol)
+                        || self.hir.engine.as_ref().is_some_and(|engine| {
+                            engine.id(Known::PlaySound) == Some(id)
+                                || engine.id(Known::SpawnParticleBurst) == Some(id)
+                        }),
+                )),
+            ));
+        }
+        if self.spelling(name) == "time"
+            && let Some(value) = self.time_field(span, field)
+        {
+            return Some(value);
+        }
+        if let Some(id) = self.find(name)
+            && let Decl::Query { locals, .. } = self.ast.declaration(id).kind
+        {
+            if self.spelling(field) == "count" {
+                return Some(self.query_rows(span, field, id, None));
+            }
+            for index in locals.start..locals.end {
+                let column = DeclId::from_index(index as usize);
+                let Decl::QueryLocal { name, .. } = self.ast.declaration(column).kind else {
+                    unreachable!()
+                };
+                if name.symbol == field.symbol {
+                    if self.initial != Initial::Runtime {
+                        self.world_read(span);
+                    }
+                    let ty = self.result(column);
+                    return Some(self.value(
+                        span,
+                        ty,
+                        Place::Addressable {
+                            mutable: true,
+                            alias: false,
+                        },
+                        Operation::Global(column),
+                    ));
+                }
+            }
+        }
+        if let Some(id) = self.find(name)
+            && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
+        {
+            let Some(&index) = self.members.get(&(id, field.symbol)) else {
+                let label = self.spelling(name).to_owned();
+                self.error("E308", field.span, format!("unknown variant of {label}"));
+                return Some(self.bad(span));
+            };
+            return Some(self.value(
+                span,
+                Type::Enum(id),
+                Place::Owned,
+                Operation::Literal(Constant::Int(index.into())),
+            ));
+        }
+        if let Some(state) = self.find(name)
+            && matches!(self.ast.declaration(state).kind, Decl::State { .. })
+        {
+            if self.initial != Initial::Runtime {
+                self.world_read(span);
+            }
+            if let Some(index) = self.variant(state, field) {
+                return Some(self.value(
+                    span,
+                    Type::Bool,
+                    Place::Owned,
+                    Operation::Variant { state, index },
+                ));
+            }
+            return Some(self.bad(span));
+        }
+        None
+    }
+
+    /// `time.step`, `time.dt`, `time.delta`, `time.elapsed` or `time.spent`.
+    fn time_field(&mut self, span: Span, field: Name) -> Option<ValueId> {
+        if self.spelling(field) == "step" {
+            let Some(owner) = self.step_owner else {
+                self.error(
+                    "E305",
+                    field.span,
+                    "time.step requires a periodic system or handler",
+                );
+                return Some(self.bad(span));
+            };
+            let value = self.value(
+                span,
+                Type::Duration,
+                Place::Owned,
+                Operation::Literal(Constant::Duration(0)),
+            );
+            self.step_reads.push((value, owner));
+            return Some(value);
+        }
+        if self.spelling(field) == "dt" {
+            return Some(self.frame_seconds(span, field));
+        }
+        if matches!(self.spelling(field), "delta" | "elapsed") {
+            if self.initial != Initial::Runtime {
+                self.world_read(span);
+            }
+            return Some(self.value(
+                span,
+                Type::Duration,
+                Place::Owned,
+                Operation::Time {
+                    elapsed: self.spelling(field) == "elapsed",
+                    since: None,
+                },
+            ));
+        }
+        if self.spelling(field) == "spent" {
+            if self.initial != Initial::Runtime {
+                self.world_read(span);
+            }
+            return Some(self.value(span, Type::Duration, Place::Owned, Operation::Spent));
+        }
+        None
     }
 
     /// `trip.age`: the time since the machine is in its variant.

@@ -650,7 +650,14 @@ impl Gen<'_> {
 
     /// Define the relation runtime, after the incidence helpers it uses.
     fn pair_runtime(&mut self) {
-        let incidence = self.pair_incidence();
+        self.pair_lookup();
+        self.pair_growth();
+        self.pair_unlink();
+        self.pair_changes();
+    }
+
+    /// Finds pairs: buckets, chains and the direct table of sources.
+    fn pair_lookup(&mut self) {
         self.define("recs_pair_bucket", |g, [entity, capacity]| {
             let entity = g.spill(entity);
             let e = entity;
@@ -818,6 +825,11 @@ impl Gen<'_> {
             let none = g.u32(0);
             g.ret(Some(none));
         });
+    }
+
+    /// Links a pair to the indexes and grows them.
+    fn pair_growth(&mut self) {
+        let incidence = self.pair_incidence();
         self.define("recs_pair_link", |g, [graph, axis, row]| {
             let pair = g.pair_row(graph, row);
             let pointer = g.addr(pair);
@@ -899,6 +911,10 @@ impl Gen<'_> {
                 }
             },
         );
+    }
+
+    /// Takes a pair out of the indexes.
+    fn pair_unlink(&mut self) {
         self.define("recs_pair_redirect", |g, [graph, pair, axis, row]| {
             let link = g.elem(g.arrow(pair, "link"), axis);
             let previous = g.load(g.member(link, "previous"));
@@ -930,6 +946,11 @@ impl Gen<'_> {
                 g.store(g.member(link, "previous"), previous);
             });
         });
+    }
+
+    /// Retargets and erases a pair, and frees a relation.
+    fn pair_changes(&mut self) {
+        let incidence = self.pair_incidence();
         // An exclusive relation never has the third (full pair) index.
         self.define(
             "recs_pair_retarget",

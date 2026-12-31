@@ -207,12 +207,19 @@ impl Gen<'_> {
     }
 
     fn ui_types(&mut self) {
+        self.ui_style_types();
+        self.ui_theme_types();
+        self.ui_exchange_types();
+    }
+
+    /// The groups of properties of a style.
+    fn ui_style_types(&mut self) {
         let length = self.struct_ty("ui_length", &[("value", F32), ("unit", U8)]);
         let paint = self.struct_ty("ui_paint", &[("r", U8), ("g", U8), ("b", U8), ("a", U8)]);
         let four = self.array(F32, 4);
         let two = self.array(F32, 2);
         let edges = self.struct_ty("ui_edges", &[("v", four)]);
-        let size = self.struct_ty(
+        self.struct_ty(
             "ui_size",
             &[
                 ("width", length),
@@ -224,8 +231,8 @@ impl Gen<'_> {
                 ("ratio", F32),
             ],
         );
-        let spacing = self.struct_ty("ui_spacing", &[("margin", edges), ("padding", edges)]);
-        let flex = self.struct_ty(
+        self.struct_ty("ui_spacing", &[("margin", edges), ("padding", edges)]);
+        self.struct_ty(
             "ui_flex",
             &[
                 ("axis", U8),
@@ -236,7 +243,7 @@ impl Gen<'_> {
                 ("content", U8),
             ],
         );
-        let item = self.struct_ty(
+        self.struct_ty(
             "ui_item",
             &[
                 ("basis", length),
@@ -245,7 +252,7 @@ impl Gen<'_> {
                 ("align", U8),
             ],
         );
-        let position = self.struct_ty(
+        self.struct_ty(
             "ui_position",
             &[
                 ("absolute", U8),
@@ -256,16 +263,16 @@ impl Gen<'_> {
                 ("z", I32),
             ],
         );
-        let appearance = self.struct_ty(
+        self.struct_ty(
             "ui_appearance",
             &[("visibility", U8), ("opacity", F32), ("overflow", U8)],
         );
-        let border = self.struct_ty("ui_border", &[("width", edges), ("color", paint)]);
+        self.struct_ty("ui_border", &[("width", edges), ("color", paint)]);
         let shadow = self.struct_ty(
             "ui_shadow",
             &[("x", F32), ("y", F32), ("blur", F32), ("color", paint)],
         );
-        let font = self.struct_ty(
+        self.struct_ty(
             "ui_font",
             &[
                 ("size", F32),
@@ -276,7 +283,7 @@ impl Gen<'_> {
                 ("direction", U8),
             ],
         );
-        let control = self.struct_ty(
+        self.struct_ty(
             "ui_control",
             &[
                 ("role", U8),
@@ -294,7 +301,7 @@ impl Gen<'_> {
                 ("accent", paint),
             ],
         );
-        let state = self.struct_ty(
+        self.struct_ty(
             "ui_state",
             &[
                 ("background", paint),
@@ -305,6 +312,15 @@ impl Gen<'_> {
                 ("shadow", shadow),
             ],
         );
+    }
+
+    /// The theme: palette, typography, metrics and recipes.
+    fn ui_theme_types(&mut self) {
+        let paint = self.named("ui_paint");
+        let edges = self.named("ui_edges");
+        let border = self.named("ui_border");
+        let shadow = self.named("ui_shadow");
+        let state = self.named("ui_state");
         let colors = [
             "canvas",
             "surface",
@@ -411,7 +427,7 @@ impl Gen<'_> {
                 ("tabs", variants),
             ],
         );
-        let theme = self.struct_ty(
+        self.struct_ty(
             "ui_theme",
             &[
                 ("palette", palette),
@@ -420,7 +436,7 @@ impl Gen<'_> {
                 ("recipes", recipes),
             ],
         );
-        let look = self.struct_ty(
+        self.struct_ty(
             "ui_look",
             &[
                 ("kind", U8),
@@ -431,6 +447,26 @@ impl Gen<'_> {
                 ("status", U8),
             ],
         );
+    }
+
+    /// What the interface and the program exchange, then the whole style.
+    fn ui_exchange_types(&mut self) {
+        let paint = self.named("ui_paint");
+        let two = self.array(F32, 2);
+        let edges = self.named("ui_edges");
+        let size = self.named("ui_size");
+        let spacing = self.named("ui_spacing");
+        let flex = self.named("ui_flex");
+        let item = self.named("ui_item");
+        let position = self.named("ui_position");
+        let appearance = self.named("ui_appearance");
+        let border = self.named("ui_border");
+        let shadow = self.named("ui_shadow");
+        let font = self.named("ui_font");
+        let control = self.named("ui_control");
+        let state = self.named("ui_state");
+        let theme = self.named("ui_theme");
+        let look = self.named("ui_look");
         let widget = self.struct_ty(
             "ui_widget",
             &[
@@ -586,6 +622,12 @@ impl Gen<'_> {
 
     /// Declare the engine API of the archive.
     fn engine_api(&mut self) {
+        self.scene_api();
+        self.ui_api();
+    }
+
+    /// The functions and the state of the engine.
+    fn scene_api(&mut self) {
         let pose = self.named("eng_pose");
         let color = self.named("eng_color");
         let bloom = self.named("eng_bloom");
@@ -735,6 +777,10 @@ impl Gen<'_> {
         self.extern_global("eng_keep_alive", BOOL);
         self.extern_global("eng_windows", PVOID);
         self.extern_global("eng_window_count", SIZE);
+    }
+
+    /// The functions of the interface.
+    fn ui_api(&mut self) {
         let request = self.named("ui_widget_request");
         let step = self.named("ui_step");
         let task = self.named("ui_row_task");

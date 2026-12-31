@@ -63,6 +63,19 @@ pub(super) fn emit(
     Ok(g.services.engine)
 }
 
+/// A parallel loop while its workers are emitted.
+struct ParallelSite<'a> {
+    id: usize,
+    captures: &'a [crate::ir::LocalId],
+    claims: &'a [crate::syntax::ast::DeclId],
+    index: crate::ir::LocalId,
+    blocks: Vec<BlockId>,
+    /// Loans of the function that the body checks against.
+    loans: Vec<String>,
+    /// The type of the context.
+    context: Ty,
+}
+
 impl Gen<'_> {
     /// Types and functions of the fixed runtime archive.
     fn runtime_types(&mut self) {
@@ -590,49 +603,26 @@ impl Gen<'_> {
         let fn_index = self.parallel_function;
         let function = self.module.functions[fn_index].as_ref().unwrap();
         let ploop = &self.module.parallel_loops[loop_id];
-        let captures = ploop.captures.clone();
-        let claims = ploop.claims.clone();
-        let index_local = ploop.index;
-        let body_blocks = self
+        let blocks = self
             .parallel_blocks
             .get(&loop_id)
             .cloned()
             .unwrap_or_default();
-
-        let mut field_specs: Vec<(String, Ty)> = Vec::new();
-        for &cap in captures.iter() {
-            let place = self.lp(cap.index());
-            let ptr_ty = self.ptr(place.t);
-            field_specs.push((format!("cap_{}", cap.index()), ptr_ty));
-        }
-        for &g in claims.iter() {
-            field_specs.push((format!("gen_{}", g.index()), U64));
-        }
-        // The body checks loans against those that the function received.
-        let mut loans: Vec<String> = Vec::new();
-        for param in &self.module.loans.parameters[fn_index] {
-            loans.push(format!("a{}", param.id));
-            if param.trace {
-                loans.push(format!("c{}", param.id));
-            }
-        }
-        for name in &loans {
-            let ty = self.get(name).t;
-            field_specs.push((name.clone(), ty));
-        }
-        if field_specs.is_empty() {
-            field_specs.push(("empty".into(), U8));
-        }
-        let field_refs: Vec<(&str, Ty)> =
-            field_specs.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-        let ctx_name = format!("recs_pfor_ctx_{fn_index}_{loop_id}");
-        let ctx_ty = self.struct_ty(&ctx_name, &field_refs);
-        let pctx_ty = self.ptr(ctx_ty);
+        let mut site = ParallelSite {
+            id: loop_id,
+            captures: &ploop.captures,
+            claims: &ploop.claims,
+            index: ploop.index,
+            blocks,
+            loans: Vec::new(),
+            context: VOID,
+        };
+        self.parallel_context(&mut site);
 
         // A callback through the worker pool hides constant arguments from
         // LLVM. Specialize one small by-value enum at dispatch so its branches
         // fold inside the loop, even when the caller has been inlined.
-        let mode = captures.iter().find_map(|cap| {
+        let mode = ploop.captures.iter().find_map(|cap| {
             let i = cap.index();
             let Type::Enum(id) = self.module.local_types[i] else {
                 return None;
@@ -645,71 +635,19 @@ impl Gen<'_> {
             .then_some((i, count))
         });
         let mut worker = None;
-        let captured_set: std::collections::BTreeSet<usize> =
-            captures.iter().map(|l| l.index()).collect();
         let prev_done = self.parallel_done.take();
         let prev_profile = self.profile_function;
         self.profile_function = false;
         for variant in 0..mode.map_or(1, |(_, count)| count) {
             let worker_name = format!("recs_pfor_{fn_index}_{loop_id}_{variant}");
             self.func(&worker_name, VOID, &[U32, U32, PVOID], 0);
-            self.define(&worker_name, |g, [first, end, raw_ctx]| {
-                let ctx = g.cast(raw_ctx, pctx_ty);
-                for &cap in captures.iter() {
-                    if mode.is_some_and(|(i, _)| i == cap.index()) {
-                        let local = g.local(&format!("l{}", cap.index()), U8);
-                        g.assign(local, g.u8(variant as u64));
-                        continue;
-                    }
-                    let p = g.load(g.arrow(ctx, &format!("cap_{}", cap.index())));
-                    let ty = g.pointee(p.t);
-                    g.bind_place(&format!("l{}", cap.index()), L::new(p.v, ty));
-                }
-                for &id in claims.iter() {
-                    let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
-                    g.let_(&format!("pgen_{}", id.index()), epoch);
-                }
-                for name in &loans {
-                    let loan = g.load(g.arrow(ctx, name));
-                    g.let_(name, loan);
-                }
-                let inputs = function.parameters.len()
-                    + usize::from(g.module.host.works[fn_index].handler.is_some());
-                for local in function.locals.iter().skip(inputs) {
-                    let li = local.index();
-                    if captured_set.contains(&li) {
-                        continue;
-                    }
-
-                    if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
-                        continue;
-                    }
-                    let ty = g.module.local_types[li];
-                    let mut storage = g.module.storage[li];
-                    if storage == Storage::Exclusive
-                        && let Type::Record(component) = ty
-                        && g.module.world_use.read_only(component)
-                    {
-                        storage = Storage::Shared;
-                    }
-                    let ty = g.declaration(ty, storage);
-                    g.local(&format!("l{li}"), ty);
-                }
-                g.temps(function.temps.clone());
-                let done_label = format!("pfor_done_{loop_id}");
-                g.parallel_done = Some(done_label.clone());
-                g.range(U32, first, end, |g, pfor_iter| {
-                    let iter_val = pfor_iter;
-                    g.assign(g.lp(index_local.index()), iter_val);
-                    g.goto(&format!("b{}", body.0));
-                    for (pos, &b) in body_blocks.iter().enumerate() {
-                        g.label(&format!("b{}", b.0));
-                        let fallthrough = body_blocks.get(pos + 1).copied();
-                        g.emit_block(b, result, fallthrough);
-                    }
-                    g.label(&done_label);
-                });
-            });
+            self.parallel_worker(
+                &site,
+                &worker_name,
+                mode.map(|(i, _)| (i, variant)),
+                body,
+                result,
+            );
             let addr = self.fn_addr(&worker_name);
             worker = Some(match (mode, worker) {
                 (Some((i, _)), Some(prev)) => {
@@ -722,36 +660,15 @@ impl Gen<'_> {
         self.parallel_done = prev_done;
         self.profile_function = prev_profile;
 
-        self.mark_parallel_meshes(&body_blocks);
-        self.mark_parallel_tables(&body_blocks);
+        self.mark_parallel_meshes(&site.blocks);
+        self.mark_parallel_tables(&site.blocks);
         // Invalidate once on the dispatcher, never concurrently per row.
         for id in &ploop.writes {
             self.invalidate_table(*id);
         }
-        let ctx = self.local(&format!("pfor_ctx_{loop_id}"), ctx_ty);
-        for &cap in captures.iter() {
-            let ptr = self.addr(self.lp(cap.index()));
-            self.store(self.member(ctx, &format!("cap_{}", cap.index())), ptr);
-        }
-        for name in &loans {
-            let loan = self.get(name);
-            self.store(self.member(ctx, name), loan);
-        }
-        for &id in claims.iter() {
-            let count = if let Some(&query) = self.module.buffers.columns.get(&id) {
-                self.dense_count(query)
-            } else {
-                let storage = self.g(&format!("g{}", id.index()));
-                self.load(self.member(storage, "count"))
-            };
-            let claims_ptr = self.addr(self.g(&format!("recs_claims_{}", id.index())));
-            let epoch = self.call("recs_claims_begin", &[claims_ptr, count]);
-            self.store(self.member(ctx, &format!("gen_{}", id.index())), epoch);
-        }
+        let raw_ctx = self.fill_parallel_context(&site);
         let s = self.tv(start);
         let e = self.tv(end);
-        let ctx_ptr = self.addr(ctx);
-        let raw_ctx = self.cast(ctx_ptr, PVOID);
         if let Some(([rows, ends, dst], width)) = ploop.partition {
             let row_stamp = self.addr(self.g(&format!("partition_stamp_{}", rows.index())));
             let end_stamp = self.addr(self.g(&format!("partition_stamp_{}", ends.index())));
@@ -782,12 +699,151 @@ impl Gen<'_> {
                     worker.unwrap(),
                     s,
                     e,
-                    self.u32(if claims.is_empty() { RANGE_GRAIN } else { 48 }),
+                    self.u32(if ploop.claims.is_empty() {
+                        RANGE_GRAIN
+                    } else {
+                        48
+                    }),
                     raw_ctx,
                 ],
             );
         }
         self.goto(&format!("b{}", next.0));
+    }
+
+    /// Declares what the function hands to the workers of a loop.
+    fn parallel_context(&mut self, site: &mut ParallelSite<'_>) {
+        let fn_index = self.parallel_function;
+        let mut field_specs: Vec<(String, Ty)> = Vec::new();
+        for &cap in site.captures.iter() {
+            let place = self.lp(cap.index());
+            let ptr_ty = self.ptr(place.t);
+            field_specs.push((format!("cap_{}", cap.index()), ptr_ty));
+        }
+        for &g in site.claims.iter() {
+            field_specs.push((format!("gen_{}", g.index()), U64));
+        }
+        // The body checks loans against those that the function received.
+        let mut loans: Vec<String> = Vec::new();
+        for param in &self.module.loans.parameters[fn_index] {
+            loans.push(format!("a{}", param.id));
+            if param.trace {
+                loans.push(format!("c{}", param.id));
+            }
+        }
+        for name in &loans {
+            let ty = self.get(name).t;
+            field_specs.push((name.clone(), ty));
+        }
+        if field_specs.is_empty() {
+            field_specs.push(("empty".into(), U8));
+        }
+        let field_refs: Vec<(&str, Ty)> =
+            field_specs.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let ctx_name = format!("recs_pfor_ctx_{fn_index}_{}", site.id);
+        let ctx_ty = self.struct_ty(&ctx_name, &field_refs);
+        site.loans = loans;
+        site.context = ctx_ty;
+    }
+
+    /// The function that runs a range of a loop. With a `mode`, the captured
+    /// enum has a value known at compile time.
+    fn parallel_worker(
+        &mut self,
+        site: &ParallelSite<'_>,
+        name: &str,
+        mode: Option<(usize, usize)>,
+        body: BlockId,
+        result: Type,
+    ) {
+        let fn_index = self.parallel_function;
+        let function = self.module.functions[fn_index].as_ref().unwrap();
+        let pctx_ty = self.ptr(site.context);
+        let captured_set: std::collections::BTreeSet<usize> =
+            site.captures.iter().map(|l| l.index()).collect();
+        self.define(name, |g, [first, end, raw_ctx]| {
+            let ctx = g.cast(raw_ctx, pctx_ty);
+            for &cap in site.captures.iter() {
+                if let Some((_, variant)) = mode.filter(|&(i, _)| i == cap.index()) {
+                    let local = g.local(&format!("l{}", cap.index()), U8);
+                    g.assign(local, g.u8(variant as u64));
+                    continue;
+                }
+                let p = g.load(g.arrow(ctx, &format!("cap_{}", cap.index())));
+                let ty = g.pointee(p.t);
+                g.bind_place(&format!("l{}", cap.index()), L::new(p.v, ty));
+            }
+            for &id in site.claims.iter() {
+                let epoch = g.load(g.arrow(ctx, &format!("gen_{}", id.index())));
+                g.let_(&format!("pgen_{}", id.index()), epoch);
+            }
+            for name in &site.loans {
+                let loan = g.load(g.arrow(ctx, name));
+                g.let_(name, loan);
+            }
+            let inputs = function.parameters.len()
+                + usize::from(g.module.host.works[fn_index].handler.is_some());
+            for local in function.locals.iter().skip(inputs) {
+                let li = local.index();
+                if captured_set.contains(&li) {
+                    continue;
+                }
+
+                if g.module.storage[li] != Storage::Value && !g.module.world_use.locals[li] {
+                    continue;
+                }
+                let ty = g.module.local_types[li];
+                let mut storage = g.module.storage[li];
+                if storage == Storage::Exclusive
+                    && let Type::Record(component) = ty
+                    && g.module.world_use.read_only(component)
+                {
+                    storage = Storage::Shared;
+                }
+                let ty = g.declaration(ty, storage);
+                g.local(&format!("l{li}"), ty);
+            }
+            g.temps(function.temps.clone());
+            let done_label = format!("pfor_done_{}", site.id);
+            g.parallel_done = Some(done_label.clone());
+            g.range(U32, first, end, |g, pfor_iter| {
+                let iter_val = pfor_iter;
+                g.assign(g.lp(site.index.index()), iter_val);
+                g.goto(&format!("b{}", body.0));
+                for (pos, &b) in site.blocks.iter().enumerate() {
+                    g.label(&format!("b{}", b.0));
+                    let fallthrough = site.blocks.get(pos + 1).copied();
+                    g.emit_block(b, result, fallthrough);
+                }
+                g.label(&done_label);
+            });
+        });
+    }
+
+    /// Fills the context on the stack of the dispatcher, and returns its address.
+    fn fill_parallel_context(&mut self, site: &ParallelSite<'_>) -> V {
+        let ctx = self.local(&format!("pfor_ctx_{}", site.id), site.context);
+        for &cap in site.captures.iter() {
+            let ptr = self.addr(self.lp(cap.index()));
+            self.store(self.member(ctx, &format!("cap_{}", cap.index())), ptr);
+        }
+        for name in &site.loans {
+            let loan = self.get(name);
+            self.store(self.member(ctx, name), loan);
+        }
+        for &id in site.claims.iter() {
+            let count = if let Some(&query) = self.module.buffers.columns.get(&id) {
+                self.dense_count(query)
+            } else {
+                let storage = self.g(&format!("g{}", id.index()));
+                self.load(self.member(storage, "count"))
+            };
+            let claims_ptr = self.addr(self.g(&format!("recs_claims_{}", id.index())));
+            let epoch = self.call("recs_claims_begin", &[claims_ptr, count]);
+            self.store(self.member(ctx, &format!("gen_{}", id.index())), epoch);
+        }
+        let ctx = self.addr(ctx);
+        self.cast(ctx, PVOID)
     }
 
     pub(super) fn temps(&mut self, range: std::ops::Range<usize>) {

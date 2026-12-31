@@ -298,7 +298,6 @@ impl Gen<'_> {
         let float = matches!(ty, Type::Float { .. } | Type::Simd { .. });
         let simd = matches!(ty, Type::Simd { .. });
         let narrow = matches!(ty, Type::Float { bits: 32 } | Type::Simd { .. });
-        let target = self.rty(ty);
         match op {
             Builtin::Fma => {
                 let b = y.expect("verified fma operand");
@@ -334,27 +333,12 @@ impl Gen<'_> {
                     }
                 }
             }
-            Builtin::Clamp => {
-                let low = y.expect("verified lower bound");
-                let high = z.expect("verified upper bound");
-                if simd {
-                    let b = self.builder();
-                    unsafe {
-                        let above = LLVMBuildFCmp(b, LLVMRealOGT, x.v, high.v, EMPTY);
-                        let capped = LLVMBuildSelect(b, above, high.v, x.v, EMPTY);
-                        let below = LLVMBuildFCmp(b, LLVMRealOLT, x.v, low.v, EMPTY);
-                        return V {
-                            v: LLVMBuildSelect(b, below, low.v, capped, EMPTY),
-                            t: x.t,
-                        };
-                    }
-                }
-                let above = self.gt(x, high);
-                let capped = self.select(above, high, x);
-                let below = self.lt(x, low);
-                let v = self.select(below, low, capped);
-                self.convert(v, target)
-            }
+            Builtin::Clamp => self.clamp(
+                ty,
+                x,
+                y.expect("verified lower bound"),
+                z.expect("verified upper bound"),
+            ),
             Builtin::Stir => {
                 let top = self.shr(x, self.u32(15));
                 let mixed = self.arith(Arith::Xor, x, top);
@@ -362,58 +346,9 @@ impl Gen<'_> {
                 let top = self.shr(mixed, self.u32(14));
                 self.arith(Arith::Xor, mixed, top)
             }
-            Builtin::Hash | Builtin::Rand01 => {
-                let mut n = if x.t == U64 {
-                    let lo = self.convert(x, U32);
-                    let s32 = self.u64(32);
-                    let shifted = self.shr(x, s32);
-                    let hi = self.convert(shifted, U32);
-                    let mask = self.u32(0x9e3779b1);
-                    let mixed = self.mul(hi, mask);
-                    self.arith(Arith::Xor, lo, mixed)
-                } else {
-                    self.convert(x, U32)
-                };
-                for (shift, multiplier) in [(16, 0x7feb352d), (15, 0x846ca68b), (16, 1)] {
-                    let top = self.shr(n, self.u32(shift));
-                    n = self.arith(Arith::Xor, n, top);
-                    if multiplier != 1 {
-                        n = self.mul(n, self.u32(multiplier));
-                    }
-                }
-                if op == Builtin::Hash {
-                    return n;
-                }
-                let fraction = self.shr(n, self.u32(9));
-                let fraction = self.cast(fraction, F32);
-                self.mul(fraction, self.f32(2f32.powi(-23)))
-            }
+            Builtin::Hash | Builtin::Rand01 => self.hash(x, op == Builtin::Rand01),
             Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
-                let raw = unsafe {
-                    let name = match op {
-                        Builtin::TrailingZeros => c"llvm.cttz",
-                        Builtin::LeadingZeros => c"llvm.ctlz",
-                        Builtin::CountOnes => c"llvm.ctpop",
-                        _ => unreachable!(),
-                    };
-                    let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
-                    let mut ty = self.raw(x.t);
-                    let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut ty, 1);
-                    let mut args = [x.v, self.bool(false).v];
-                    let argc = if op == Builtin::CountOnes { 1 } else { 2 };
-                    V {
-                        v: LLVMBuildCall2(
-                            self.builder(),
-                            LLVMGlobalGetValueType(f),
-                            f,
-                            args.as_mut_ptr(),
-                            argc,
-                            EMPTY,
-                        ),
-                        t: x.t,
-                    }
-                };
-                self.convert(raw, U32)
+                self.count_bits(op, x)
             }
             Builtin::Abs if let Type::Int { signed: true, bits } = ty => {
                 let min = self.int(x.t, -(1i128 << (bits - 1)));
@@ -443,75 +378,162 @@ impl Gen<'_> {
             Builtin::Seconds => self.call("recs_seconds", &[x]),
             Builtin::Chosen => self.call("recs_chosen", &[x]),
             Builtin::Min | Builtin::Max => {
-                let y = y.expect("verified builtin");
-                let less = op == Builtin::Min;
-                if simd {
-                    let b = self.builder();
-                    let Type::Simd { lanes } = ty else {
-                        unreachable!()
-                    };
-                    unsafe {
-                        let pred = if less { LLVMRealOLT } else { LLVMRealOGT };
-                        let pick = LLVMBuildFCmp(b, pred, x.v, y.v, EMPTY);
-                        let result = LLVMBuildSelect(b, pick, x.v, y.v, EMPTY);
-                        let int = LLVMVectorType(self.o.int(32), u32::from(lanes));
-                        let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
-                        let right = LLVMBuildBitCast(b, y.v, int, EMPTY);
-                        let combined = if less {
-                            LLVMBuildOr(b, left, right, EMPTY)
-                        } else {
-                            LLVMBuildAnd(b, left, right, EMPTY)
-                        };
-                        let same = LLVMBuildFCmp(b, LLVMRealOEQ, x.v, y.v, EMPTY);
-                        let tied = LLVMBuildSelect(
-                            b,
-                            same,
-                            LLVMBuildBitCast(b, combined, self.raw(x.t), EMPTY),
-                            result,
-                            EMPTY,
-                        );
-                        let nan = LLVMBuildFCmp(b, LLVMRealUNO, x.v, x.v, EMPTY);
-                        return V {
-                            v: LLVMBuildSelect(b, nan, x.v, tied, EMPTY),
-                            t: x.t,
-                        };
-                    }
-                }
-                let pick = if less { self.lt(x, y) } else { self.gt(x, y) };
-                let result = self.select(pick, x, y);
-                if !float {
-                    return self.convert(result, target);
-                }
-                // Choose the ordered value after NaN and signed-zero handling.
-                let b = self.builder();
-                unsafe {
-                    let int = self.o.int(if narrow { 32 } else { 64 });
-                    let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
-                    let right = LLVMBuildBitCast(b, y.v, int, EMPTY);
-                    let combined = if less {
-                        LLVMBuildOr(b, left, right, EMPTY)
-                    } else {
-                        LLVMBuildAnd(b, left, right, EMPTY)
-                    };
-                    let same = LLVMBuildFCmp(b, LLVMRealOEQ, x.v, y.v, EMPTY);
-                    let tied = LLVMBuildSelect(
-                        b,
-                        same,
-                        LLVMBuildBitCast(b, combined, self.raw(x.t), EMPTY),
-                        result.v,
-                        EMPTY,
-                    );
-                    let nan = LLVMBuildFCmp(b, LLVMRealUNO, x.v, x.v, EMPTY);
-                    V {
-                        v: LLVMBuildSelect(b, nan, x.v, tied, EMPTY),
-                        t: x.t,
-                    }
-                }
+                self.extremum(op == Builtin::Min, ty, x, y.expect("verified builtin"))
             }
             Builtin::Copy => unreachable!("copy was bound to a typed read"),
             _ => {
                 let intrinsic = op.row().intrinsic;
                 self.intrinsic(intrinsic.expect("a builtin with its own emission"), x)
+            }
+        }
+    }
+
+    /// Keeps a value between two bounds. NaN stays NaN.
+    fn clamp(&mut self, ty: Type, x: V, low: V, high: V) -> V {
+        let simd = matches!(ty, Type::Simd { .. });
+        let target = self.rty(ty);
+        if simd {
+            let b = self.builder();
+            unsafe {
+                let above = LLVMBuildFCmp(b, LLVMRealOGT, x.v, high.v, EMPTY);
+                let capped = LLVMBuildSelect(b, above, high.v, x.v, EMPTY);
+                let below = LLVMBuildFCmp(b, LLVMRealOLT, x.v, low.v, EMPTY);
+                return V {
+                    v: LLVMBuildSelect(b, below, low.v, capped, EMPTY),
+                    t: x.t,
+                };
+            }
+        }
+        let above = self.gt(x, high);
+        let capped = self.select(above, high, x);
+        let below = self.lt(x, low);
+        let v = self.select(below, low, capped);
+        self.convert(v, target)
+    }
+
+    /// Counts bits, always as a `u32`.
+    fn count_bits(&mut self, op: Builtin, x: V) -> V {
+        let raw = unsafe {
+            let name = match op {
+                Builtin::TrailingZeros => c"llvm.cttz",
+                Builtin::LeadingZeros => c"llvm.ctlz",
+                Builtin::CountOnes => c"llvm.ctpop",
+                _ => unreachable!(),
+            };
+            let id = LLVMLookupIntrinsicID(name.as_ptr(), name.count_bytes());
+            let mut ty = self.raw(x.t);
+            let f = LLVMGetIntrinsicDeclaration(self.o.module, id, &mut ty, 1);
+            let mut args = [x.v, self.bool(false).v];
+            let argc = if op == Builtin::CountOnes { 1 } else { 2 };
+            V {
+                v: LLVMBuildCall2(
+                    self.builder(),
+                    LLVMGlobalGetValueType(f),
+                    f,
+                    args.as_mut_ptr(),
+                    argc,
+                    EMPTY,
+                ),
+                t: x.t,
+            }
+        };
+        self.convert(raw, U32)
+    }
+
+    /// Mixes the bits of a number, as an integer or as a fraction of one.
+    fn hash(&mut self, x: V, fraction: bool) -> V {
+        let mut n = if x.t == U64 {
+            let lo = self.convert(x, U32);
+            let s32 = self.u64(32);
+            let shifted = self.shr(x, s32);
+            let hi = self.convert(shifted, U32);
+            let mask = self.u32(0x9e3779b1);
+            let mixed = self.mul(hi, mask);
+            self.arith(Arith::Xor, lo, mixed)
+        } else {
+            self.convert(x, U32)
+        };
+        for (shift, multiplier) in [(16, 0x7feb352d), (15, 0x846ca68b), (16, 1)] {
+            let top = self.shr(n, self.u32(shift));
+            n = self.arith(Arith::Xor, n, top);
+            if multiplier != 1 {
+                n = self.mul(n, self.u32(multiplier));
+            }
+        }
+        if !fraction {
+            return n;
+        }
+        let fraction = self.shr(n, self.u32(9));
+        let fraction = self.cast(fraction, F32);
+        self.mul(fraction, self.f32(2f32.powi(-23)))
+    }
+
+    /// The smaller or the larger value. NaN and signed zeros give the same result everywhere.
+    fn extremum(&mut self, less: bool, ty: Type, x: V, y: V) -> V {
+        let float = matches!(ty, Type::Float { .. } | Type::Simd { .. });
+        let simd = matches!(ty, Type::Simd { .. });
+        let narrow = matches!(ty, Type::Float { bits: 32 } | Type::Simd { .. });
+        let target = self.rty(ty);
+        if simd {
+            let b = self.builder();
+            let Type::Simd { lanes } = ty else {
+                unreachable!()
+            };
+            unsafe {
+                let pred = if less { LLVMRealOLT } else { LLVMRealOGT };
+                let pick = LLVMBuildFCmp(b, pred, x.v, y.v, EMPTY);
+                let result = LLVMBuildSelect(b, pick, x.v, y.v, EMPTY);
+                let int = LLVMVectorType(self.o.int(32), u32::from(lanes));
+                let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
+                let right = LLVMBuildBitCast(b, y.v, int, EMPTY);
+                let combined = if less {
+                    LLVMBuildOr(b, left, right, EMPTY)
+                } else {
+                    LLVMBuildAnd(b, left, right, EMPTY)
+                };
+                let same = LLVMBuildFCmp(b, LLVMRealOEQ, x.v, y.v, EMPTY);
+                let tied = LLVMBuildSelect(
+                    b,
+                    same,
+                    LLVMBuildBitCast(b, combined, self.raw(x.t), EMPTY),
+                    result,
+                    EMPTY,
+                );
+                let nan = LLVMBuildFCmp(b, LLVMRealUNO, x.v, x.v, EMPTY);
+                return V {
+                    v: LLVMBuildSelect(b, nan, x.v, tied, EMPTY),
+                    t: x.t,
+                };
+            }
+        }
+        let pick = if less { self.lt(x, y) } else { self.gt(x, y) };
+        let result = self.select(pick, x, y);
+        if !float {
+            return self.convert(result, target);
+        }
+        // Choose the ordered value after NaN and signed-zero handling.
+        let b = self.builder();
+        unsafe {
+            let int = self.o.int(if narrow { 32 } else { 64 });
+            let left = LLVMBuildBitCast(b, x.v, int, EMPTY);
+            let right = LLVMBuildBitCast(b, y.v, int, EMPTY);
+            let combined = if less {
+                LLVMBuildOr(b, left, right, EMPTY)
+            } else {
+                LLVMBuildAnd(b, left, right, EMPTY)
+            };
+            let same = LLVMBuildFCmp(b, LLVMRealOEQ, x.v, y.v, EMPTY);
+            let tied = LLVMBuildSelect(
+                b,
+                same,
+                LLVMBuildBitCast(b, combined, self.raw(x.t), EMPTY),
+                result.v,
+                EMPTY,
+            );
+            let nan = LLVMBuildFCmp(b, LLVMRealUNO, x.v, x.v, EMPTY);
+            V {
+                v: LLVMBuildSelect(b, nan, x.v, tied, EMPTY),
+                t: x.t,
             }
         }
     }

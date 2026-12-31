@@ -237,20 +237,7 @@ impl Checker<'_, '_> {
                     && let Some(query) = self.hir.declarations[id.index()].query
                     && self.hir.query_locals.contains_key(&query.index()) =>
             {
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                self.arity(span, args.len(), 1);
-                let Some(&arg) = args.first() else {
-                    return self.bad(span);
-                };
-                let entity = self.owned(arg, Some(Type::Entity), false);
-                return self.value(
-                    span,
-                    U32,
-                    Place::Owned,
-                    Operation::QueryIndex { query, entity },
-                );
+                return self.row_index(span, query, args);
             }
             Expr::Member { base, field }
                 if self.spelling(field) == "nth"
@@ -286,120 +273,7 @@ impl Checker<'_, '_> {
                 return self.buffer_call(span, base, field, args);
             }
             Expr::Name(name) if self.scope.get(name.symbol).is_none() => {
-                let spelling = self.spelling(name);
-                if matches!(spelling, "print" | "println") {
-                    return self.print_call(span, args, spelling == "println");
-                }
-                if matches!(spelling, "f32x4" | "f32x8") {
-                    let lanes = if spelling == "f32x4" { 4 } else { 8 };
-                    return self.simd_call(span, lanes, args);
-                }
-                let declared = self.symbols[name.symbol.index()].is_some()
-                    || self.overloads.contains_key(&name.symbol);
-                if let Some(op) = Builtin::named(spelling)
-                    && !(declared && op.row().naming == Naming::Replaceable)
-                {
-                    return match op {
-                        Builtin::Clamp => self.clamp_call(span, args, expected),
-                        Builtin::Fma | Builtin::Select => {
-                            self.ternary_float_call(span, op, args, expected)
-                        }
-                        _ => self.builtin_call(span, op, args, expected),
-                    };
-                }
-                let mut chosen = None;
-                let id = if self.overloads.contains_key(&name.symbol) {
-                    let Some((id, values)) = self.overloaded(span, name, args, expected) else {
-                        return self.bad(span);
-                    };
-                    chosen = Some(values);
-                    Some(id)
-                } else {
-                    self.expect_decl(name, "a function", |kind| {
-                        matches!(kind, Decl::Function { .. })
-                    })
-                };
-                if let Some(id) = id {
-                    if self.spelling(name) == "__engine_uniform"
-                        && self.ast.engine == Some(name.span)
-                        && let [arg] = args
-                    {
-                        return self.scale_argument(span, id, *arg);
-                    }
-                    let id = match self.hir.primary_key_overload(self.spelling(name)) {
-                        Some(primary) if args.len() == 1 => primary,
-                        Some(_) if args.len() != 2 => {
-                            self.error(
-                                "E309",
-                                span,
-                                format!(
-                                    "expected a key or a window and a key, got {} arguments",
-                                    args.len()
-                                ),
-                            );
-                            return self.bad(span);
-                        }
-                        _ => id,
-                    };
-                    if self.initial != Initial::Runtime
-                        && !self.hir.declarations[id.index()].constant_function
-                        && self
-                            .hir
-                            .engine
-                            .as_ref()
-                            .and_then(|engine| engine.rotation(id))
-                            .is_none()
-                    {
-                        if self.initial == Initial::Function {
-                            self.error(
-                                "E311",
-                                span,
-                                "constant functions can only call other constant functions",
-                            );
-                        } else {
-                            self.world_read(span);
-                        }
-                    }
-                    if let Some(caller) = self.function {
-                        self.calls.push((caller, id, span));
-                    }
-                    let ty = self.result(id);
-                    let values = match chosen {
-                        Some(values) => values,
-                        None => {
-                            let params = self.hir.declarations[id.index()].parameters.clone();
-                            self.arity(span, args.len(), params.len());
-                            let mut values = Vec::with_capacity(args.len());
-                            for (arg, param) in args.iter().zip(params) {
-                                let param = self.hir.locals[param as usize];
-                                if self.ast.ui.is_some()
-                                    && self.spelling(name) == "percent"
-                                    && id.index() >= self.ast.engine_start
-                                {
-                                    let hint = self.contextual_number(*arg).map(|_| param.ty);
-                                    let value = self.owned(*arg, hint, true);
-                                    let actual = self.get(value).ty;
-                                    if actual.is_numeric() && actual != param.ty {
-                                        values.push(self.value(
-                                            span,
-                                            param.ty,
-                                            Place::Owned,
-                                            Operation::Cast(value),
-                                        ));
-                                    } else {
-                                        self.require(span, actual, param.ty);
-                                        values.push(value);
-                                    }
-                                } else {
-                                    values.push(self.argument(*arg, Some(param.ty), param.origin));
-                                }
-                            }
-                            values
-                        }
-                    };
-                    let args = self.operands(values);
-                    return self.value(span, ty, Place::Owned, Operation::Call(id, args));
-                }
+                return self.named_call(span, name, args, expected);
             }
             Expr::Member { base, field }
                 if self.spelling(field) == "since"
@@ -407,42 +281,7 @@ impl Checker<'_, '_> {
                     && self.spelling(clock) == "time"
                     && self.scope.get(clock.symbol).is_none() =>
             {
-                self.arity(span, args.len(), 1);
-                let target = args.first().and_then(|&arg| {
-                    match self.ast.expression(arg).kind {
-                    Expr::Name(name) => self.expect_decl(
-                        name,
-                        "a periodic system or phase",
-                        |kind| {
-                            matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
-                                || matches!(kind, Decl::Phase { cadence: Some(_), .. })
-                        },
-                    ),
-                    _ => {
-                        self.error(
-                            "E305",
-                            span,
-                            "time.since takes a periodic system or phase name",
-                        );
-                        None
-                    }
-                }
-                });
-                let Some(target) = target else {
-                    return self.bad(span);
-                };
-                if self.initial != Initial::Runtime {
-                    self.world_read(span);
-                }
-                return self.value(
-                    span,
-                    Type::Duration,
-                    Place::Owned,
-                    Operation::Time {
-                        elapsed: true,
-                        since: Some(target),
-                    },
-                );
+                return self.time_since(span, args);
             }
             Expr::Member { base, field } => match self.spelling(field) {
                 "seconds" => {
@@ -461,6 +300,193 @@ impl Checker<'_, '_> {
             ),
         }
         self.bad(span)
+    }
+
+    /// A call by name: a conversion, a built-in, an overload or a declared function.
+    fn named_call(
+        &mut self,
+        span: Span,
+        name: Name,
+        args: &[ExprId],
+        expected: Option<Type>,
+    ) -> ValueId {
+        let spelling = self.spelling(name);
+        if matches!(spelling, "print" | "println") {
+            return self.print_call(span, args, spelling == "println");
+        }
+        if matches!(spelling, "f32x4" | "f32x8") {
+            let lanes = if spelling == "f32x4" { 4 } else { 8 };
+            return self.simd_call(span, lanes, args);
+        }
+        let declared = self.symbols[name.symbol.index()].is_some()
+            || self.overloads.contains_key(&name.symbol);
+        if let Some(op) = Builtin::named(spelling)
+            && !(declared && op.row().naming == Naming::Replaceable)
+        {
+            return match op {
+                Builtin::Clamp => self.clamp_call(span, args, expected),
+                Builtin::Fma | Builtin::Select => self.ternary_float_call(span, op, args, expected),
+                _ => self.builtin_call(span, op, args, expected),
+            };
+        }
+        let mut chosen = None;
+        let id = if self.overloads.contains_key(&name.symbol) {
+            let Some((id, values)) = self.overloaded(span, name, args, expected) else {
+                return self.bad(span);
+            };
+            chosen = Some(values);
+            Some(id)
+        } else {
+            self.expect_decl(name, "a function", |kind| {
+                matches!(kind, Decl::Function { .. })
+            })
+        };
+        if let Some(id) = id {
+            if self.spelling(name) == "__engine_uniform"
+                && self.ast.engine == Some(name.span)
+                && let [arg] = args
+            {
+                return self.scale_argument(span, id, *arg);
+            }
+            let id = match self.hir.primary_key_overload(self.spelling(name)) {
+                Some(primary) if args.len() == 1 => primary,
+                Some(_) if args.len() != 2 => {
+                    self.error(
+                        "E309",
+                        span,
+                        format!(
+                            "expected a key or a window and a key, got {} arguments",
+                            args.len()
+                        ),
+                    );
+                    return self.bad(span);
+                }
+                _ => id,
+            };
+            if self.initial != Initial::Runtime
+                && !self.hir.declarations[id.index()].constant_function
+                && self
+                    .hir
+                    .engine
+                    .as_ref()
+                    .and_then(|engine| engine.rotation(id))
+                    .is_none()
+            {
+                if self.initial == Initial::Function {
+                    self.error(
+                        "E311",
+                        span,
+                        "constant functions can only call other constant functions",
+                    );
+                } else {
+                    self.world_read(span);
+                }
+            }
+            if let Some(caller) = self.function {
+                self.calls.push((caller, id, span));
+            }
+            let ty = self.result(id);
+            let values = match chosen {
+                Some(values) => values,
+                None => self.typed_arguments(span, name, id, args),
+            };
+            let args = self.operands(values);
+            return self.value(span, ty, Place::Owned, Operation::Call(id, args));
+        }
+        self.bad(span)
+    }
+
+    /// The arguments of a declared function, typed by its parameters.
+    fn typed_arguments(
+        &mut self,
+        span: Span,
+        name: Name,
+        id: DeclId,
+        args: &[ExprId],
+    ) -> Vec<ValueId> {
+        let params = self.hir.declarations[id.index()].parameters.clone();
+        self.arity(span, args.len(), params.len());
+        let mut values = Vec::with_capacity(args.len());
+        for (arg, param) in args.iter().zip(params) {
+            let param = self.hir.locals[param as usize];
+            if self.ast.ui.is_some()
+                && self.spelling(name) == "percent"
+                && id.index() >= self.ast.engine_start
+            {
+                let hint = self.contextual_number(*arg).map(|_| param.ty);
+                let value = self.owned(*arg, hint, true);
+                let actual = self.get(value).ty;
+                if actual.is_numeric() && actual != param.ty {
+                    values.push(self.value(span, param.ty, Place::Owned, Operation::Cast(value)));
+                } else {
+                    self.require(span, actual, param.ty);
+                    values.push(value);
+                }
+            } else {
+                values.push(self.argument(*arg, Some(param.ty), param.origin));
+            }
+        }
+        values
+    }
+
+    /// `time.since(work)`: the time since a periodic system or phase last ran.
+    fn time_since(&mut self, span: Span, args: &[ExprId]) -> ValueId {
+        self.arity(span, args.len(), 1);
+        let target = args
+            .first()
+            .and_then(|&arg| match self.ast.expression(arg).kind {
+                Expr::Name(name) => self.expect_decl(name, "a periodic system or phase", |kind| {
+                    matches!(kind, Decl::System { schedule, .. } if schedule.cadence.is_some())
+                        || matches!(
+                            kind,
+                            Decl::Phase {
+                                cadence: Some(_),
+                                ..
+                            }
+                        )
+                }),
+                _ => {
+                    self.error(
+                        "E305",
+                        span,
+                        "time.since takes a periodic system or phase name",
+                    );
+                    None
+                }
+            });
+        let Some(target) = target else {
+            return self.bad(span);
+        };
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        return self.value(
+            span,
+            Type::Duration,
+            Place::Owned,
+            Operation::Time {
+                elapsed: true,
+                since: Some(target),
+            },
+        );
+    }
+
+    /// `query.index(entity)`: the row of an entity.
+    fn row_index(&mut self, span: Span, query: QueryId, args: &[ExprId]) -> ValueId {
+        if self.initial != Initial::Runtime {
+            self.world_read(span);
+        }
+        self.arity(span, args.len(), 1);
+        let Some(&arg) = args.first() else {
+            return self.bad(span);
+        };
+        let entity = self.owned(arg, Some(Type::Entity), false);
+        return self.value(
+            span,
+            U32,
+            Place::Owned,
+            Operation::QueryIndex { query, entity },
+        );
     }
 
     pub(in super::super) fn arity(&mut self, span: Span, count: usize, expected: usize) {

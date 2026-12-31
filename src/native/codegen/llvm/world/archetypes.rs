@@ -153,16 +153,17 @@ impl Gen<'_> {
     /// The table runtime: key lookup, growth, appends, erasure and
     /// migration along an edge.
     fn archetype_runtime(&mut self) {
-        let migrating = self.tracks_components();
-        let addresses = self.change_addresses();
-        let types = self.op_types();
+        self.key_lookup();
+        self.row_growth();
+        self.row_erasure();
+        self.row_migration();
+        self.table_drop();
+    }
+
+    /// Finds the column of a component in a table.
+    fn key_lookup(&mut self) {
         let table = self.named("recs_table");
         let ptable = self.ptr(table);
-        let edge = self.named("recs_edge");
-        let pedge = self.ptr(edge);
-        let slot = self.named("recs_slot");
-        let pslot = self.ptr(slot);
-
         self.func("recs_key_lower_bound", U32, &[ptable, U32], 0);
         self.define("recs_key_lower_bound", |g, [table, key]| {
             let low = g.spill(g.u32(0));
@@ -208,7 +209,14 @@ impl Gen<'_> {
             let v = g.select(found, index, g.u32(u32::MAX.into()));
             g.ret(Some(v));
         });
+    }
 
+    /// Appends a row, and repairs the slot of a moved one.
+    fn row_growth(&mut self) {
+        let addresses = self.change_addresses();
+        let types = self.op_types();
+        let table = self.named("recs_table");
+        let ptable = self.ptr(table);
         let cold = attr::COLD | attr::NOINLINE;
         self.func("recs_grow_archetype", VOID, &[ptable, U32, PCHAR], cold);
         self.define("recs_grow_archetype", |g, [table, needed, site]| {
@@ -298,7 +306,14 @@ impl Gen<'_> {
             let place = g.bor(place, row);
             g.store(word, place);
         });
+    }
 
+    /// Erases a row and fills its hole with the last one.
+    fn row_erasure(&mut self) {
+        let migrating = self.tracks_components();
+        let types = self.op_types();
+        let table = self.named("recs_table");
+        let ptable = self.ptr(table);
         if self.module.commands.has_despawn() {
             self.func("recs_erase_row", VOID, &[ptable, U32], 0);
             self.define("recs_erase_row", |g, [table, row]| {
@@ -338,7 +353,18 @@ impl Gen<'_> {
                 g.call("recs_repair_row", &[table, row, last]);
             });
         }
+    }
 
+    /// Moves a row to the table that has one component more or less.
+    fn row_migration(&mut self) {
+        let migrating = self.tracks_components();
+        let types = self.op_types();
+        let table = self.named("recs_table");
+        let ptable = self.ptr(table);
+        let edge = self.named("recs_edge");
+        let pedge = self.ptr(edge);
+        let slot = self.named("recs_slot");
+        let pslot = self.ptr(slot);
         self.func(
             "recs_migrate",
             U32,
@@ -436,7 +462,14 @@ impl Gen<'_> {
                 g.ret(Some(to));
             },
         );
+    }
 
+    /// Frees what a table owns.
+    fn table_drop(&mut self) {
+        let migrating = self.tracks_components();
+        let types = self.op_types();
+        let table = self.named("recs_table");
+        let ptable = self.ptr(table);
         let creates = self.module.commands.creates_tables();
         self.func("recs_drop_table", VOID, &[ptable], 0);
         self.define("recs_drop_table", |g, [table]| {
@@ -492,10 +525,165 @@ impl Gen<'_> {
     pub(in super::super) fn archetype_storage(&mut self) {
         let module = self.module;
         let creates_tables = module.commands.creates_tables();
-        let migrating = self.tracks_components();
-        let addresses = self.change_addresses();
         self.archetype_types();
         self.archetype_runtime();
+        self.component_keys();
+        let table_ty = self.named("recs_table");
+        let ptable = self.ptr(table_ty);
+        for (id, table) in module.world.tables.iter().enumerate() {
+            self.initial_table(id, table);
+        }
+        let count = module.world.tables.len();
+        let mut items: Vec<Value> = (0..count)
+            .map(|id| self.g(&format!("recs_table_{id}")).p)
+            .collect();
+        let init = self.const_array(ptable, &mut items);
+        let array = self.array(ptable, count as u64);
+        if creates_tables {
+            let image = self.global("recs_table_image", array, Some(init));
+            let pptable = self.ptr(ptable);
+            self.global("recs_tables", pptable, Some(image.p));
+            let n = self.u32(count as u64).v;
+            self.global("recs_table_count", U32, Some(n));
+            self.global("recs_table_capacity", U32, Some(n));
+            self.signature_image();
+        } else {
+            let place = self.global("recs_tables", array, Some(init));
+            self.constant(place);
+        }
+        self.archetype_queries();
+        if creates_tables {
+            self.transitions_runtime();
+        }
+    }
+
+    /// The initial rows and columns of a table.
+    fn initial_table(&mut self, id: usize, table: &crate::native::world::Table) {
+        let module = self.module;
+        let creates_tables = module.commands.creates_tables();
+        let migrating = self.tracks_components();
+        let entry_ty = self.named("recs_entry");
+        let table_ty = self.named("recs_table");
+        let pu64 = self.ptr(U64);
+        let pu32 = self.ptr(U32);
+        let pentry = self.ptr(entry_ty);
+        let len = table.entities.len();
+        let entities = if len == 0 {
+            self.null(pu64).v
+        } else {
+            self.entity_image(id, &entity_array(id), false).p
+        };
+        let mut columns = table
+            .columns
+            .iter()
+            .zip(&module.world_use.initial[id])
+            .peekable();
+        let mut images = Vec::with_capacity(table.signature.len());
+        for &component in &table.signature {
+            if let Some(&(col, &initial)) = columns.peek()
+                && col.component == component
+            {
+                columns.next();
+                if len != 0 && self.stores_component(component) {
+                    let name = column(id, component);
+                    images.push(self.column_image(col, &name, false, initial).p);
+                    continue;
+                }
+            }
+            images.push(self.null(PVOID).v);
+        }
+        let width = table.signature.len();
+        let entries = if width > 0 {
+            let mut items = Vec::with_capacity(width);
+            for (&key, image) in table.signature.iter().zip(images) {
+                let key_place = self.g(&format!("recs_key_{}", key.index()));
+                let mut fields = vec![key_place.p, image, image];
+                if migrating {
+                    let resource = key.index();
+                    fields.push(if self.has_change_rows(id, resource) {
+                        self.g(&format!("recs_versions_{id}_{resource}")).p
+                    } else {
+                        let versions = self.named("recs_changed_column");
+                        let pversions = self.ptr(versions);
+                        self.null(pversions).v
+                    });
+                }
+                items.push(self.const_struct(entry_ty, &mut fields));
+            }
+            let init = self.const_array(entry_ty, &mut items);
+            let array = self.array(entry_ty, width as u64);
+            self.global(&format!("recs_entries_{id}"), array, Some(init))
+                .p
+        } else {
+            self.null(pentry).v
+        };
+        let (owned, plain): (Vec<_>, Vec<_>) = table
+            .signature
+            .iter()
+            .enumerate()
+            .filter(|&(_, &key)| self.stores_component(key))
+            .map(|(index, &key)| (index, module.layouts.get(Type::Record(key)).owned))
+            .partition(|&(_, owned)| owned);
+        let stored_count = owned.len() + plain.len();
+        let owned_count = owned.len();
+        let column_list = if stored_count == 0 {
+            self.null(pu32).v
+        } else {
+            let bytes: Vec<u8> = owned
+                .into_iter()
+                .chain(plain)
+                .flat_map(|(index, _)| (index as u32).to_le_bytes())
+                .collect();
+            self.table_global(&format!("recs_columns_{id}"), U32, &bytes, true)
+                .p
+        };
+        let u32v = |g: &Self, n: usize| g.u32(n as u64).v;
+        let mut fields = vec![
+            u32v(self, id),
+            u32v(self, len),
+            u32v(self, len),
+            u32v(self, width),
+            u32v(self, stored_count),
+            u32v(self, owned_count),
+        ];
+        if creates_tables {
+            fields.push(self.u64(signature_hash(&table.signature)).v);
+        }
+        fields.extend([entities, entities, entries, column_list]);
+        if migrating {
+            let tracked: Vec<_> = table
+                .signature
+                .iter()
+                .enumerate()
+                .filter_map(|(index, key)| self.has_change_rows(id, key.index()).then_some(index))
+                .collect();
+            fields.push(u32v(self, tracked.len()));
+            fields.push(if tracked.is_empty() {
+                self.null(pu32).v
+            } else {
+                let bytes: Vec<u8> = tracked
+                    .iter()
+                    .flat_map(|&i| (i as u32).to_le_bytes())
+                    .collect();
+                let name = format!("recs_version_columns_{id}");
+                self.table_global(&name, U32, &bytes, true).p
+            });
+            if creates_tables {
+                let versions = self.named("recs_changed_column");
+                let pversions = self.ptr(versions);
+                fields.push(self.null(pversions).v);
+            }
+        }
+        let init = self.const_struct(table_ty, &mut fields);
+        self.global(&format!("recs_table_{id}"), table_ty, Some(init));
+    }
+
+    /// Describes each component that a table or a change uses.
+    fn component_keys(&mut self) {
+        let module = self.module;
+        let creates_tables = module.commands.creates_tables();
+        let migrating = self.tracks_components();
+        let addresses = self.change_addresses();
         let world = &module.world;
         let mut keys: BTreeSet<_> = world
             .tables
@@ -546,148 +734,6 @@ impl Gen<'_> {
             let init = self.const_struct(key_ty, &mut fields);
             let place = self.global(&format!("recs_key_{index}"), key_ty, Some(init));
             self.constant(place);
-        }
-
-        let entry_ty = self.named("recs_entry");
-        let table_ty = self.named("recs_table");
-        let ptable = self.ptr(table_ty);
-        let pu64 = self.ptr(U64);
-        let pu32 = self.ptr(U32);
-        let pentry = self.ptr(entry_ty);
-        for (id, table) in world.tables.iter().enumerate() {
-            let len = table.entities.len();
-            let entities = if len == 0 {
-                self.null(pu64).v
-            } else {
-                self.entity_image(id, &entity_array(id), false).p
-            };
-            let mut columns = table
-                .columns
-                .iter()
-                .zip(&module.world_use.initial[id])
-                .peekable();
-            let mut images = Vec::with_capacity(table.signature.len());
-            for &component in &table.signature {
-                if let Some(&(col, &initial)) = columns.peek()
-                    && col.component == component
-                {
-                    columns.next();
-                    if len != 0 && self.stores_component(component) {
-                        let name = column(id, component);
-                        images.push(self.column_image(col, &name, false, initial).p);
-                        continue;
-                    }
-                }
-                images.push(self.null(PVOID).v);
-            }
-            let width = table.signature.len();
-            let entries = if width > 0 {
-                let mut items = Vec::with_capacity(width);
-                for (&key, image) in table.signature.iter().zip(images) {
-                    let key_place = self.g(&format!("recs_key_{}", key.index()));
-                    let mut fields = vec![key_place.p, image, image];
-                    if migrating {
-                        let resource = key.index();
-                        fields.push(if self.has_change_rows(id, resource) {
-                            self.g(&format!("recs_versions_{id}_{resource}")).p
-                        } else {
-                            let versions = self.named("recs_changed_column");
-                            let pversions = self.ptr(versions);
-                            self.null(pversions).v
-                        });
-                    }
-                    items.push(self.const_struct(entry_ty, &mut fields));
-                }
-                let init = self.const_array(entry_ty, &mut items);
-                let array = self.array(entry_ty, width as u64);
-                self.global(&format!("recs_entries_{id}"), array, Some(init))
-                    .p
-            } else {
-                self.null(pentry).v
-            };
-            let (owned, plain): (Vec<_>, Vec<_>) = table
-                .signature
-                .iter()
-                .enumerate()
-                .filter(|&(_, &key)| self.stores_component(key))
-                .map(|(index, &key)| (index, module.layouts.get(Type::Record(key)).owned))
-                .partition(|&(_, owned)| owned);
-            let stored_count = owned.len() + plain.len();
-            let owned_count = owned.len();
-            let column_list = if stored_count == 0 {
-                self.null(pu32).v
-            } else {
-                let bytes: Vec<u8> = owned
-                    .into_iter()
-                    .chain(plain)
-                    .flat_map(|(index, _)| (index as u32).to_le_bytes())
-                    .collect();
-                self.table_global(&format!("recs_columns_{id}"), U32, &bytes, true)
-                    .p
-            };
-            let u32v = |g: &Self, n: usize| g.u32(n as u64).v;
-            let mut fields = vec![
-                u32v(self, id),
-                u32v(self, len),
-                u32v(self, len),
-                u32v(self, width),
-                u32v(self, stored_count),
-                u32v(self, owned_count),
-            ];
-            if creates_tables {
-                fields.push(self.u64(signature_hash(&table.signature)).v);
-            }
-            fields.extend([entities, entities, entries, column_list]);
-            if migrating {
-                let tracked: Vec<_> = table
-                    .signature
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, key)| {
-                        self.has_change_rows(id, key.index()).then_some(index)
-                    })
-                    .collect();
-                fields.push(u32v(self, tracked.len()));
-                fields.push(if tracked.is_empty() {
-                    self.null(pu32).v
-                } else {
-                    let bytes: Vec<u8> = tracked
-                        .iter()
-                        .flat_map(|&i| (i as u32).to_le_bytes())
-                        .collect();
-                    let name = format!("recs_version_columns_{id}");
-                    self.table_global(&name, U32, &bytes, true).p
-                });
-                if creates_tables {
-                    let versions = self.named("recs_changed_column");
-                    let pversions = self.ptr(versions);
-                    fields.push(self.null(pversions).v);
-                }
-            }
-            let init = self.const_struct(table_ty, &mut fields);
-            self.global(&format!("recs_table_{id}"), table_ty, Some(init));
-        }
-        let count = world.tables.len();
-        let mut items: Vec<Value> = (0..count)
-            .map(|id| self.g(&format!("recs_table_{id}")).p)
-            .collect();
-        let init = self.const_array(ptable, &mut items);
-        let array = self.array(ptable, count as u64);
-        if creates_tables {
-            let image = self.global("recs_table_image", array, Some(init));
-            let pptable = self.ptr(ptable);
-            self.global("recs_tables", pptable, Some(image.p));
-            let n = self.u32(count as u64).v;
-            self.global("recs_table_count", U32, Some(n));
-            self.global("recs_table_capacity", U32, Some(n));
-            self.signature_image();
-        } else {
-            let place = self.global("recs_tables", array, Some(init));
-            self.constant(place);
-        }
-        self.archetype_queries();
-        if creates_tables {
-            self.transitions_runtime();
         }
     }
 
