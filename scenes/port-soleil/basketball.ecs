@@ -103,7 +103,7 @@ system PlayBasketball in Animate {
         let ball = ball_path(play.index,play.t);
         play.ball = Vec3 {ball.x*play.direction,ball.y,ball.z*play.direction};
         if previous < 7.25 && play.t >= 7.25 {
-            tween(id[Signal].value, to: if play.index == 2 { 0.37 } else { 1 }, over: 720ms, ease: EaseInOut, ping_pong: true);
+            id.add(Tween<Signal.value>, {to: if play.index == 2 { 0.37 } else { 1 }, over: 720ms, ease: Ease.InOut, back: true});
         }
     }
     for &mut p: Transform3d, Basketball, play: Possession of ChildOf {

@@ -144,7 +144,6 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
             "machine"
                 | "mesh"
                 | "surface"
-                | "animation"
                 | "track"
                 | "scope"
                 | "save"
@@ -172,7 +171,7 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         }
         // `;` ends these, a group ends the others.
         let line = !entity
-            && (matches!(kind(start), Kind::Mut | Kind::Phase)
+            && (kind(start) == Kind::Mut
                 || matches!(word(start), "scope" | "use")
                 || kind(start) == Kind::Const
                     && !matches!(kind(start + 1), Kind::Fn | Kind::Operator)
@@ -215,11 +214,21 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
                 }
             }
         }
+        let phase = !entity && kind(start) == Kind::Phase;
         loop {
             match kind(at) {
                 Kind::Eof => break,
                 Kind::Semicolon => {
                     at += 1;
+                    break;
+                }
+                // A phase has no end of its own: the order it gives, or its line.
+                Kind::Before | Kind::After if phase => at += 2,
+                _ if phase
+                    && at > name
+                    && text[tokens[at - 1].end as usize..tokens[at].start as usize]
+                        .contains('\n') =>
+                {
                     break;
                 }
                 Kind::LParen if fields => {
@@ -536,6 +545,11 @@ impl<'a, T: TokenStream> Parser<'a, T> {
             .map(|&(_, symbol)| symbol)
     }
 
+    /// What a parameter stands for, in the declaration being written.
+    pub(super) fn is_argument(&self, symbol: Symbol) -> bool {
+        self.names.bound.iter().any(|&(_, given)| given == symbol)
+    }
+
     /// Two libraries declare this word, and the game did not say which.
     pub(super) fn ambiguous_name(&mut self, text: &'a str, span: Span) {
         let Some(&[first, second]) = self.names.twice.get(text) else {
@@ -706,6 +720,13 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         }
         if self.ahead(at + 2) != Kind::Dot {
             return Some((component.symbol, at));
+        }
+        if self.is_argument(component.symbol)
+            && self.field_path(component.symbol).is_none()
+            && self.ahead(at + 3) == Kind::Name
+            && &source[self.lookahead[at + 1].span(self.file).range()] == "Type"
+        {
+            return Some((component.symbol, at + 2));
         }
         // A field of what a parameter stands for goes on from there.
         let mut fields = Vec::new();

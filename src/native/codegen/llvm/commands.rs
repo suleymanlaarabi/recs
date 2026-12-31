@@ -209,9 +209,6 @@ impl Gen<'_> {
             Action::Mutate { component, add } => {
                 let slot = self.live_receiver(cmd);
                 self.guard_bound_command(*component, cmd, slot);
-                if !add {
-                    self.cancel_tweens(Some(*component), self.field(cmd, "entity"));
-                }
                 let value = self.load(cmd);
                 self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);
                 let entity = self.field(cmd, "entity");
@@ -250,7 +247,6 @@ impl Gen<'_> {
 
     fn despawn_command(&mut self, entity: V, slot: V) {
         let module = self.module;
-        self.cancel_tweens(None, entity);
         if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
             let sources: Vec<_> = module
                 .world

@@ -4,7 +4,7 @@
 use super::*;
 
 /// The words before the name of a declaration, and whether it names a value.
-const WORDS: [(&str, bool); 21] = [
+const WORDS: [(&str, bool); 20] = [
     ("inline", true),
     ("const", true),
     ("fn", true),
@@ -24,7 +24,6 @@ const WORDS: [(&str, bool); 21] = [
     ("prefab", false),
     ("mesh", false),
     ("surface", false),
-    ("animation", false),
     ("scope", false),
 ];
 

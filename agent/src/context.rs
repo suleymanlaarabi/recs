@@ -163,12 +163,7 @@ fn module(world: &World, index: usize, level: usize) -> String {
         level == 1
             || matches!(
                 kind,
-                Kind::System
-                    | Kind::Handler
-                    | Kind::Entity
-                    | Kind::Scene
-                    | Kind::Track
-                    | Kind::Animation
+                Kind::System | Kind::Handler | Kind::Entity | Kind::Scene | Kind::Track
             )
     };
     let mut names: Vec<(Kind, Vec<&str>)> = Vec::new();

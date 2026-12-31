@@ -188,13 +188,6 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn simple_statement(&mut self) -> Parsed<Stmt> {
-        if self.ast.engine.is_some()
-            && self.word("tween")
-            && self.next.kind == Kind::LParen
-            && self.tween_options()
-        {
-            return self.tween();
-        }
         if self.word("restart") && self.next.kind == Kind::Name {
             return self.restart();
         }

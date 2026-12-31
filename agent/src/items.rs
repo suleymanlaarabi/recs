@@ -28,7 +28,6 @@ pub enum Kind {
     Machine,
     Surface,
     Track,
-    Animation,
     Persist,
     Scope,
     /// `for` and `if` around scene entities.
@@ -59,7 +58,6 @@ impl Kind {
             Self::Machine => "machine",
             Self::Surface => "surface",
             Self::Track => "track",
-            Self::Animation => "animation",
             Self::Persist => "persist",
             Self::Scope => "scope",
             Self::Scene => "scene",
@@ -242,9 +240,6 @@ impl Scanner<'_> {
                 (Kind::Surface, named(self, 1), End::Brace)
             }
             K::Name if contextual && word == "track" => (Kind::Track, named(self, 1), End::Brace),
-            K::Name if contextual && word == "animation" => {
-                (Kind::Animation, named(self, 1), End::Brace)
-            }
             K::Name if contextual && matches!(&*word, "save" | "settings" | "profile") => {
                 (Kind::Persist, named(self, 1), End::Either)
             }

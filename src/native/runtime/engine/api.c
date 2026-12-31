@@ -229,7 +229,6 @@ ENG_API void eng_add_mesh(uint64_t id, const eng_pose *transform, eng_color colo
 ENG_API void eng_add_text(uint64_t id, const eng_pose *transform, const char *text, size_t length, float size,
                           float depth, eng_color color, uint8_t align, float spacing, uint64_t layers,
                           eng_bloom bloom, bool casts);
-ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress);
 // Restyle one instance in place.
 ENG_API void eng_restyle_color(uint64_t id, eng_color color);
 ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);

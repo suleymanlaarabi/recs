@@ -9,7 +9,7 @@ How a program goes through the compiler, and which files to open for a change. E
   │  src/source/      link the imported files into one source
   ▼
 AST                   src/syntax/
-  │  parser/          parse, then expand scenes, prefabs, machines, tweens
+  │  parser/          parse, then expand scenes, prefabs, machines
   │                   and persistence into ordinary declarations
   ▼
 HIR                   src/ir.rs, written by src/semantic/
@@ -38,7 +38,8 @@ ELF executable        src/native/codegen/llvm/artifact.rs links with LLD
 
 | Subject | Files |
 | --- | --- |
-| Built-in declarations | `src/syntax/*.ecs`: `engine.ecs`, `ui.ecs`, `surface.ecs`, `tween.ecs`, `persist.ecs` |
+| Built-in declarations | `src/syntax/*.ecs`: `engine.ecs`, `ui.ecs`, `surface.ecs`, `persist.ecs` |
+| Standard library | `std/*.ecs`, listed in `STD` of `src/source/imports.rs` |
 | Scene expansion | `src/syntax/parser/scene/expand.rs`: `prefabs` prepares, `instance` merges layers, `instantiate` places, `items` walks loops |
 | Names and types | `src/semantic/collect.rs`, `types.rs`, `declarations.rs` |
 | Statements and expressions | `src/semantic/body.rs`, `src/semantic/expr/` |

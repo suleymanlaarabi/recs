@@ -116,7 +116,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 | Rock, snow, bark, lava, metal: any look | `surface Name(fields) { return Material {...}; }` ([engine.md](references/engine.md), Surfaces) |
 | Any shape beyond the primitives | `mesh Name { Lathe {...} Sweep {...} }`, seen with `recs mesh game.ecs Name -o /tmp/m.png` |
 | Show or hide a branch, 3D lettering, camera-facing marker | `Visible`, `Text3d`, `Billboard` |
-| Recoil, pop, flash, UI pulse | `tween(e[C].f, to: ..., over: ...)`, or `animation` + `play(e, Clip)` |
+| Recoil, pop, flash, UI pulse | `use std;`: `e.add(Tween<C.f>, {to: ..., over: ...});`, or a `track` + `e.add(Play<C.f, Track>);` |
 | Smoke, wake, ribbon, glow | `ParticleEmitter`, `Trail`, `Bloom` (up to 16) |
 | HUD values, live lists, tables | `derive`, `bind expr`, `for id, c in Q order by c.name` in `Column`/`VirtualList`/`Table` |
 | Collision between two types | `on Event(hit, a: CompA, b: CompB)` and `Event.subscribed` |

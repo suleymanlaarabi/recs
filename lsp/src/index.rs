@@ -501,15 +501,6 @@ impl<'a, 's> Walk<'a, 's> {
                     (DefKind::Entity, name)
                 }
                 Decl::Prefab { name, .. } => (DefKind::Prefab, Some(name)),
-                Decl::Function { name, .. } if self.ast.editor_clips.contains_key(&id) => {
-                    let (ns, count) = self.ast.editor_clips[&id];
-                    let time = std::time::Duration::from_nanos(ns);
-                    let unit = if count == 1 { "track" } else { "tracks" };
-                    self.ix
-                        .clips
-                        .insert(id.index() as DefId, format!("{time:?} · {count} {unit}"));
-                    (DefKind::Animation, Some(name))
-                }
                 Decl::Function { name, body, .. } if self.hook(name, node.span, body) => {
                     (DefKind::Handler, None)
                 }
@@ -534,13 +525,7 @@ impl<'a, 's> Walk<'a, 's> {
             } else {
                 sp(node.span)
             };
-            let head = if kind == DefKind::Animation {
-                model::Span::new(full.start, name.unwrap().span.end)
-            } else if library {
-                full
-            } else {
-                self.head(node)
-            };
+            let head = if library { full } else { self.head(node) };
             let (name_text, name_span) = match name {
                 Some(name) => (
                     self.name_text(name).to_owned(),

@@ -324,13 +324,6 @@ impl<T: TokenStream> Parser<'_, T> {
             for surface in &mut self.ast.surfaces {
                 surface.paint = DeclId::from_index(surface.paint.index() + extra);
             }
-            for track in &mut self.ast.tweens {
-                track.start = DeclId::from_index(track.start.index() + extra);
-                track.tick = DeclId::from_index(track.tick.index() + extra);
-                if track.component.index() >= self.ast.engine_start {
-                    track.component = DeclId::from_index(track.component.index() + extra);
-                }
-            }
             for set in &mut self.ast.instances {
                 set.declarations.start -= moved;
                 set.declarations.end -= moved;

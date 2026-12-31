@@ -935,7 +935,15 @@ fn import_location(
     span: Span,
     encoding: Encoding,
 ) -> Option<Location> {
-    let path = path.canonicalize().ok()?;
+    // The standard library is inside the compiler: open its copy of the checkout.
+    let checkout = recs::source::embedded(path).and_then(|text| {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../std");
+        let copy = folder.join(path.file_name()?);
+        std::fs::read_to_string(&copy)
+            .is_ok_and(|found| found == text)
+            .then_some(copy)
+    });
+    let path = checkout.as_deref().unwrap_or(path).canonicalize().ok()?;
     let uri = file_uri(&path)?;
     let location = |text: &str, lines: &Lines| Location::new(uri.clone(), lines.range(text, span));
     match documents.get(&uri) {
@@ -1012,7 +1020,7 @@ fn symbol_kind(kind: crate::model::DefKind) -> SymbolKind {
         D::Const => SymbolKind::CONSTANT,
         D::Mut | D::Derive => SymbolKind::VARIABLE,
         D::Entity => SymbolKind::OBJECT,
-        D::Animation | D::Function => SymbolKind::FUNCTION,
+        D::Function => SymbolKind::FUNCTION,
         D::Query => SymbolKind::KEY,
         D::State | D::Enum => SymbolKind::ENUM,
         D::Variant => SymbolKind::ENUM_MEMBER,

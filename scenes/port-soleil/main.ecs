@@ -7,6 +7,7 @@ use "./lighthouse.ecs";
 use "./windmill.ecs";
 use "./crane.ecs";
 use engine;
+use std;
 use first_person;
 use "./traffic_light.ecs";
 use "../libs/city/city.ecs";
@@ -399,13 +400,13 @@ system ToggleNight {
 }
 
 fn light_room(id: entity, bright: Color, dim: Color, glow: f32, start: duration) {
-    tween(id[Bloom].intensity, to: if night { glow } else { 0 }, delay: start, over: 380ms, ease: EaseOut);
-    tween(id[Color], to: if night { bright } else { dim }, delay: start, over: 380ms, ease: EaseOut);
+    id.add(Tween<Bloom.intensity>, {to: if night { glow } else { 0 }, over: 380ms, ease: Ease.Out, delay: start});
+    id.add(Tween<Color>, {to: if night { bright } else { dim }, over: 380ms, ease: Ease.Out, delay: start});
 }
 system DayNight when changed night after ToggleNight {
-    tween(sun[DirectionalLight].intensity, to: if night { 0 } else { 1.12 }, over: 2s, ease: EaseInOut);
-    tween(sun[DirectionalLight].ambient, to: if night { 0.065 } else { 0.25 }, over: 2200ms, ease: EaseInOut);
-    tween(screen[Window].clear, to: if night { #1c233b } else { #afdbea }, over: 2200ms, ease: EaseInOut);
+    sun.add(Tween<DirectionalLight.intensity>, {to: if night { 0 } else { 1.12 }, over: 2s, ease: Ease.InOut});
+    sun.add(Tween<DirectionalLight.ambient>, {to: if night { 0.065 } else { 0.25 }, over: 2200ms, ease: Ease.InOut});
+    screen.add(Tween<Window.clear>, {to: if night { #1c233b } else { #afdbea }, over: 2200ms, ease: Ease.InOut});
 
     // Stagger the windows without consuming simulation RNG.
     mut offset = 0ms;
@@ -416,7 +417,7 @@ system DayNight when changed night after ToggleNight {
     }
     let warmup = if night { 850ms } else { 250ms };
     for id: entity, StreetLight {
-        tween(id[PointLight].intensity, to: if night { 1.25 } else { 0 }, delay: warmup, over: 640ms, ease: EaseInOut);
+        id.add(Tween<PointLight.intensity>, {to: if night { 1.25 } else { 0 }, over: 640ms, ease: Ease.InOut, delay: warmup});
     }
     for id: entity, StreetBulb { light_room(id, #ffce75, #e4e6d9, 0.62, warmup); }
 }

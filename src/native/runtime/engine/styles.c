@@ -61,22 +61,6 @@ static uint32_t eng_styled_rows(uint64_t id)
     return eng_refs[(uint32_t)id].count;
 }
 
-// Interpolate in linear light, directly into the row.
-static void eng_tween_item(eng_item *item, eng_color from, eng_color to, double progress)
-{
-    if (!item) return;
-    const float t = (float)progress;
-    const float r = eng_linear(from.r), g = eng_linear(from.g), b = eng_linear(from.b);
-    item->color_rg = eng_half(r + (eng_linear(to.r) - r) * t) | eng_half(g + (eng_linear(to.g) - g) * t) << 16;
-    item->color_ba = eng_half(b + (eng_linear(to.b) - b) * t) | (item->color_ba & UINT32_C(0xffff0000));
-}
-
-static void eng_style_tween(uint64_t id, eng_color from, eng_color to, double progress)
-{
-    eng_tween_item(eng_styled_item(id), from, to, progress);
-    eng_tween_item(eng_style_dynamic(id), from, to, progress);
-}
-
 static void eng_style_color(uint64_t id, eng_color color)
 {
     eng_item *shape = eng_style_dynamic(id);

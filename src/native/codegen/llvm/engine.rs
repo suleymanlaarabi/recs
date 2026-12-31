@@ -740,7 +740,6 @@ impl Gen<'_> {
                     U64, PVOID, PCHAR, SIZE, F32, F32, color, U8, F32, U64, bloom, BOOL,
                 ],
             ),
-            ("eng_tween_color", BOOL, vec![U64, color, color, F64]),
             ("eng_restyle_color", VOID, vec![U64, color]),
             ("eng_restyle_bloom", VOID, vec![U64, bloom]),
             ("eng_forget_paints", VOID, vec![]),

@@ -7,13 +7,8 @@ const GUNS: [Weapon; Kind] = [
 ];
 struct Tower(kind: Kind, pos: Vec2, cooldown: u32 = 0)
 relation Targets() exclusive
-animation Construct {
-    keyframes Transform3d.scale.y { 0ms: 0.02, 240ms: 1.12 ease EaseOut, 360ms: 1 ease EaseInOut }
-}
-animation Recoil {
-    tween Transform3d.scale.y to 0.78 over 55ms ease EaseOut
-    tween Transform3d.scale.y to 1 over 175ms ease EaseInOut
-}
+track Construct -> f32 { 0ms: 0.02, 240ms: 1.12 ease Out, 360ms: 1 ease InOut }
+track Recoil -> f32 { 0ms: 1, 55ms: 0.78 ease Out, 230ms: 1 ease InOut }
 prefab Turret(kind: Kind, p: Vec2) : Spatial {
     Tower: {kind, p} RoundPiece position: {p.x, 0, p.y}
     Cylinder { RoundPiece position: {0, 0.38, 0} scale: {0.72, 0.76, 0.72} color: #384562 }
@@ -46,7 +41,7 @@ system Attack in Battle when Game.Playing after AcquireTarget {
         if let &path = victim[PathFollower] {
             let gun = GUNS[t.kind];
             t.cooldown = gun.interval;
-            play(id, Recoil);
+            id.add(Play<Transform3d.scale.y, Recoil>);
             emit Hit(victim, gun.damage, false);
             trace(t.pos, path.pos, t.kind);
             match t.kind {

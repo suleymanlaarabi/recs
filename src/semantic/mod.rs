@@ -22,7 +22,7 @@ pub(crate) mod texture;
 mod types;
 mod world;
 
-use bindings::{check_ui_bindings, resolve_tween_targets};
+use bindings::check_ui_bindings;
 use collect::decl_name;
 pub(crate) use constants::{Data, Expect, NoConstant, SceneConstants};
 use types::{asset, primitive};
@@ -85,9 +85,6 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
     let (mut hir, mut diagnostics) = build_hir(source, ast);
     if diagnostics.is_empty() {
         hir.analysis = analysis::run(&hir, &mut diagnostics);
-        if !ast.tweens.is_empty() {
-            resolve_tween_targets(ast, &mut hir, &mut diagnostics);
-        }
         if diagnostics.is_empty() && !ast.ui_bindings.is_empty() {
             check_ui_bindings(ast, &mut hir, &mut diagnostics);
         }

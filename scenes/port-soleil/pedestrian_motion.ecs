@@ -4,12 +4,13 @@ use "./residents.ecs";
 query WalkPoses(w: Walker, g: Gesture, p: Transform3d, c: Circuit of ChildOf, origin: PoolOrigin of ChildOf)
 
 // A visit owns the arms. Walking, breathing and looking continue independently.
-animation Serve {
-    parallel {
-        keyframes Gesture.wave { 0ms: 0, 320ms: 1 ease EaseOut, 1100ms: 0 ease EaseInOut }
-        keyframes Gesture.reach { 0ms: 0, 980ms: 0.9, 1850ms: 0.75, 2400ms: 0 ease EaseInOut }
-        keyframes Gesture.nod { 0ms: 0, 480ms: 13deg, 900ms: 0, 1800ms: 9deg, 2400ms: 0 }
-    }
+track ServeWave -> f32 { 0ms: 0, 320ms: 1 ease Out, 1100ms: 0 ease InOut }
+track ServeReach -> f32 { 0ms: 0, 980ms: 0.9, 1850ms: 0.75, 2400ms: 0 ease InOut }
+track ServeNod -> f32 { 0ms: 0, 480ms: 13deg, 900ms: 0, 1800ms: 9deg, 2400ms: 0 }
+fn serve(id: entity) {
+    id.add(Play<Gesture.wave, ServeWave>);
+    id.add(Play<Gesture.reach, ServeReach>);
+    id.add(Play<Gesture.nod, ServeNod>);
 }
 
 system PlacePedestrians in Animate when pedestrians_enabled {

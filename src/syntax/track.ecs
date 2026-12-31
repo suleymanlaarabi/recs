@@ -18,7 +18,7 @@ inline fn __bounce(x: f32) -> f32 {
     let from = x - hop;
     return 7.5625 * from * from + floor;
 }
-inline fn __cubic(x: f32, a: f32, b: f32, c: f32) -> f32 { return x * (a + x * (b + x * c)); }
+inline fn __smooth(x: f32) -> f32 { return x * x * (3 - 2 * x); }
 // The place in a cycle, for a time in seconds.
 inline fn __turn(t: f32, cycle: f32) -> f32 { return t - floor(t / cycle) * cycle; }
 inline fn __long_turn(t: duration, cycle: duration) -> f32 { return (t % cycle).seconds() as f32; }

@@ -63,10 +63,7 @@ system PlayFootball in Animate {
     }
 }
 
-animation CatchBall {
-    tween Gesture.wave to 1 over 775ms ease EaseInOut
-    tween Gesture.wave to 0 over 380ms ease EaseInOut
-}
+track CatchBall -> f32 { 0ms: 0, 775ms: 1 ease InOut, 1155ms: 0 ease InOut }
 
 system MovePlayers in Animate after PlayFootball {
     let rate = time.dt*360deg;
@@ -84,7 +81,7 @@ system MovePlayers in Animate after PlayFootball {
         g.nod = 8deg;
         if i%5 == 0 {
             let receiving = PASSES[(game.beat+1)%10] == i && u >= 0.48;
-            if receiving && !role.receiving { play(id, CatchBall); }
+            if receiving && !role.receiving { id.add(Play<Gesture.wave, CatchBall>); }
             role.receiving = receiving;
         } else { g.wave = g.kick*0.42; }
         p.position = from_xz(at,0.09-0.05*g.swing*g.swing);

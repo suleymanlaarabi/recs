@@ -4,7 +4,6 @@ use crate::source::{FileId, Source, Span};
 pub(super) const BASE: &str = include_str!("engine.ecs");
 pub(super) const TREE: &str = concat!(include_str!("engine.ecs"), include_str!("engine_tree.ecs"));
 
-pub(super) const TWEEN: &str = include_str!("tween.ecs");
 pub(super) const PERSIST: &str = include_str!("persist.ecs");
 pub(super) const PERSIST_SPAWN: &str = include_str!("persist_spawn.ecs");
 pub(super) const MACHINE: &str = include_str!("machine.ecs");
@@ -28,8 +27,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("track.ecs"),
     include_str!("scope.ecs"),
     include_str!("persist_spawn.ecs"),
-    include_str!("persist.ecs"),
-    include_str!("tween.ecs")
+    include_str!("persist.ecs")
 );
 
 pub(super) fn file(source: FileId) -> FileId {

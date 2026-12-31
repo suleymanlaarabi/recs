@@ -95,7 +95,7 @@ fn a_track_is_a_function_of_time() {
     let text = r#"
 use engine;
 track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2, 16.2s: 0 ease Smooth }
-track Path -> Vec2 { 0s: Vec2 {0, 0}, 2s: Vec2 {4, 2}, 3s: Vec2 {4, 0} ease EaseOut, 4s: Vec2 {} ease Step }
+track Path -> Vec2 { 0s: Vec2 {0, 0}, 2s: Vec2 {4, 2}, 3s: Vec2 {4, 0} ease Out, 4s: Vec2 {} ease Step }
 track Way -> Quat { 0s: rotation_y(0deg), 1s: rotation_y(90deg) }
 track Dye -> Color { 0s: #ff0000, 1s: #0000ff }
 track Hop(cycle: 2s) -> f32 { 0s: 0, 1s: 1 ease Bounce, 2s: 0 ease Elastic }
@@ -126,9 +126,9 @@ system Run in Startup {
         "end of the cycle",
     );
     refused(
-        "use engine; track A -> bool { 2s: true }",
-        "E205",
-        "a track gives",
+        "use engine; track A -> bool { 2s: true, 3s: false }",
+        "E309",
+        "no function lerp takes bool",
     );
     refused(
         "use engine; mut v = 1.0f32; track A -> f32 { 2s: v }",

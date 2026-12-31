@@ -28,7 +28,6 @@ impl Section {
     /// Where the section stands in the text of the engine.
     fn range(self) -> std::ops::Range<usize> {
         let start = crate::syntax::engine::SOURCE.len()
-            - crate::syntax::engine::TWEEN.len()
             - crate::syntax::engine::PERSIST.len()
             - TEMPLATE.len();
         let marks = [

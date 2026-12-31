@@ -49,29 +49,11 @@ impl<'a, 'm> Writes<'a, 'm> {
                 continue;
             }
             let work = DeclId::from_index(index);
-            let mut tween = None;
             for effect in ecs.body_effects(work) {
                 if !pass.writes_component(effect) {
                     continue;
                 }
-                let tables = if let Some(targets) =
-                    module.engine.and_then(|e| e.tween_targets.get(&work))
-                {
-                    let mut tables = vec![false; module.world.tables.len()];
-                    for &target in targets {
-                        tables[module.world.location(target).table] = true;
-                    }
-                    tables
-                } else if let Some(tables) = tween.get_or_insert_with(|| {
-                    let mut tables = vec![false; module.world.tables.len()];
-                    super::tween_tables(ecs.hir, module, work, false, &mut tables).then_some(tables)
-                }) {
-                    let mut tables = tables.clone();
-                    pass.intersect(&mut tables, |table| table.contains(component));
-                    tables
-                } else {
-                    pass.reach(effect, &mut HashSet::new())
-                };
+                let tables = pass.reach(effect, &mut HashSet::new());
                 writes.push(Write {
                     work,
                     span: effect.span,
@@ -218,7 +200,13 @@ impl<'a, 'm> Writes<'a, 'm> {
         else {
             return None;
         };
-        let first = world::handle_tables(hir, &module.world, &self.bindings, entity)?;
+        let first = module.sources.tables(
+            hir,
+            &module.world,
+            &self.bindings,
+            |spawn| module.commands.spawned(spawn),
+            entity,
+        )?;
         // A command moves an entity between tables that differ by the
         // components it names.
         let fixed = |table: &world::Table| -> Vec<DeclId> {

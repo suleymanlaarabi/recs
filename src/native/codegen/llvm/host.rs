@@ -194,7 +194,6 @@ impl Gen<'_> {
             if g.module.engine_graphics {
                 g.call("eng_shutdown", &[]);
             }
-            g.drop_tweens();
             g.drop_events();
 
             g.drop_changes();

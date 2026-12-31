@@ -34,14 +34,10 @@ prefab Offer(const kind: Kind, label: string) : Row {
     background: bind if choice == kind { #425773 } else { #17263c }
     Text { value: label color: GUNS[kind].tint size: 16 weight: 700 }
 }
-animation Inspect {
-    keyframes UiPosition.right.value { 0ms: -194, 240ms: 16 ease EaseOut }
-}
-animation BreachFlash {
-    keyframes UiForeground.color { 0ms: #ff524aff, 110ms: #ff524aff, 550ms: #fff2caff ease EaseOut }
-}
+track Inspect -> f32 { 0ms: -194, 240ms: 16 ease Out }
+track BreachFlash -> UiPaint { 0ms: #ff524aff, 110ms: #ff524aff, 550ms: #fff2caff ease Out }
 system InspectSelection when changed selected after SelectTile {
-    if selected != nobody { play(screen.hud.inspector, Inspect); }
+    if selected != nobody { screen.hud.inspector.add(Play<UiPosition.right.value, Inspect>); }
 }
 
 prefab Dashboard : Root {

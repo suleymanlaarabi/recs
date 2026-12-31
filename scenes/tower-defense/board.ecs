@@ -80,7 +80,7 @@ system SelectTile after Controls {
         if buildable && gold >= GUNS[choice].price {
             gold -= GUNS[choice].price;
             let tower = spawn Turret(kind: choice, p: cursor) {};
-            play(tower, Construct);
+            tower.add(Play<Transform3d.scale.y, Construct>);
             buildable = false;
         } else if Game.Playing || Game.Paused {
             let hit = pick(0.3);

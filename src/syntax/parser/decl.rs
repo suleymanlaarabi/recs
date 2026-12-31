@@ -30,9 +30,6 @@ pub(super) enum ScheduleContext {
 
 impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn declaration(&mut self) -> Parsed<Decl> {
-        if self.word("animation") && self.next.kind == Kind::Name {
-            return self.animation();
-        }
         if self.word("mesh") && self.next.kind == Kind::Name {
             return self.mesh_declaration();
         }
@@ -400,14 +397,15 @@ impl<T: TokenStream> Parser<'_, T> {
                 ..inner
             });
         }
-        // `F.Type`, where `F` stands for a field.
-        let name = if self.at(Kind::Dot)
-            && let Some((component, fields)) = self.field_path(name.symbol)
-        {
+        // `F.Type`: the type of the field that `F` stands for, or `F` itself.
+        let name = if self.at(Kind::Dot) && self.is_argument(name.symbol) {
             self.bump();
             self.keyword("Type")?;
             let span = self.span_from(start);
-            self.field_type_name(component, fields, span)
+            match self.field_path(name.symbol) {
+                Some((component, fields)) => self.field_type_name(component, fields, span),
+                None => name,
+            }
         } else {
             name
         };

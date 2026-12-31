@@ -1,17 +1,13 @@
 struct Flash(left: duration = 200ms)
-animation HitFlash {
-    keyframes Bloom.intensity { 0ms: 1.6, 160ms: 0 ease EaseOut }
-}
-animation Discharge {
-    keyframes Bloom.intensity { 0ms: 3, 60ms: 0.25, 85ms: 2, 190ms: 0 }
-}
+track HitFlash -> f32 { 0ms: 1.6, 160ms: 0 ease Out }
+track Discharge -> f32 { 0ms: 3, 60ms: 0.25, 85ms: 2, 190ms: 0 }
 fn beam(a: Vec3, b: Vec3, tint: Color) {
     let bolt = spawn Cube {
         RoundPiece Flash NoShadowCast color: tint Bloom: {tint, 1.5}
         position: (a+b)*0.5 rotation: look_at(a,b,Vec3 {0,1,0}) scale: {0.05,0.05,distance(a,b)}
     };
-    play(bolt, Discharge);
-    tween(bolt[Transform3d].scale, to: Vec3 {0.001,0.001,0.001}, over: 190ms, ease: EaseIn);
+    bolt.add(Play<Bloom.intensity, Discharge>);
+    bolt.add(Tween<Transform3d.scale>, {to: Vec3 {0.001,0.001,0.001}, over: 190ms, ease: Ease.In});
 }
 fn trace(start: Vec2, end: Vec2, kind: Kind) {
     let a = from_xz(start, 1.02);
@@ -23,7 +19,7 @@ fn trace(start: Vec2, end: Vec2, kind: Kind) {
                 RoundPiece Flash: {130ms} NoShadowCast position: a scale: {0.16,0.5,0.16} color: tint
                 rotation: look_at(a,b,Vec3 {0,1,0}) * axis_angle(Vec3 {1,0,0},-90deg)
             };
-            tween(arrow[Transform3d].position, to: b, over: 120ms);
+            arrow.add(Tween<Transform3d.position>, {to: b, over: 120ms});
         },
         Venom => {
             mut lag = 0ms;
@@ -31,14 +27,14 @@ fn trace(start: Vec2, end: Vec2, kind: Kind) {
                 let drop = spawn Sphere {
                     RoundPiece Flash: {lag + 190ms} NoShadowCast position: a scale: 0.15 color: tint Bloom: {tint,1}
                 };
-                tween(drop[Transform3d].position, to: b, delay: lag, over: 180ms, ease: EaseIn);
+                drop.add(Tween<Transform3d.position>, {to: b, over: 180ms, ease: Ease.In, delay: lag});
                 lag += 35ms;
             }
         },
         Frost => {
             beam(a,b,tint);
             let ice = spawn Cube { RoundPiece Flash position: b rotation: {45deg,0,45deg} scale: 0.04 color: tint };
-            tween(ice[Transform3d].scale, to: Vec3 {0.72,0.72,0.72}, over: 95ms, ping_pong: true);
+            ice.add(Tween<Transform3d.scale>, {to: Vec3 {0.72,0.72,0.72}, over: 95ms, back: true});
         },
         Thunder => {
             let one = lerp(a,b,0.33) + Vec3 {0.16,0.2,0};
@@ -51,7 +47,7 @@ fn trace(start: Vec2, end: Vec2, kind: Kind) {
             let ring = spawn Torus {
                 RoundPiece Flash NoShadowCast position: from_xz(end,0.12) scale: {0.18,0.5,0.18} color: tint Bloom: {tint,2}
             };
-            tween(ring[Transform3d].scale, to: Vec3 {2.9,0.025,2.9}, over: 190ms, ease: EaseOut);
+            ring.add(Tween<Transform3d.scale>, {to: Vec3 {2.9,0.025,2.9}, over: 190ms, ease: Ease.Out});
         }
     }
 }

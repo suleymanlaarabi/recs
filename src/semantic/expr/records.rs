@@ -103,6 +103,15 @@ impl Checker<'_, '_> {
                 values.push((FieldId(index), value));
                 continue;
             }
+            // The same value fills both fields, computed once.
+            if let Some(&from) = self.mirrors.get(&index)
+                && self.plain_buffer_element(self.hir.fields[index as usize].ty)
+                && let Some(&(_, value)) = values.iter().find(|&&(id, _)| id == FieldId(from))
+                && !matches!(self.get(value).operation, Operation::Default(_))
+            {
+                values.push((FieldId(index), value));
+                continue;
+            }
             if let Some(&from) = self.mirrors.get(&index)
                 && let Some(given) = self.given(owner, from, named, fields)
             {

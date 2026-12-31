@@ -146,8 +146,6 @@ impl Checker<'_, '_> {
         let ast = self.ast;
         self.hir.warnings.clone_from(&ast.warnings);
         if let Some(engine) = self.hir.engine.as_mut() {
-            engine.curves.clone_from(&ast.curves);
-            engine.tweens.clone_from(&ast.tweens);
             engine.shapes = ast.meshes.clone();
             engine.surfaces = ast
                 .surfaces
@@ -192,15 +190,7 @@ impl Checker<'_, '_> {
             self.hir.declarations[id.index()].name = Some(name.span);
             let builtin = ast.spelling(self.source, name.symbol).unwrap();
             if self.source.text().get(name.span.range()) != Some(builtin) {
-                let track = ast.tweens.iter().find(|tween| tween.tick == id);
-                let name = track.map_or(builtin.into(), |tween| {
-                    let path = tween
-                        .path
-                        .iter()
-                        .filter_map(|&s| ast.spelling(self.source, s));
-                    format!("animate {}", path.collect::<Vec<_>>().join("."))
-                });
-                self.hir.library_names.insert(id.index(), name.into());
+                self.hir.library_names.insert(id.index(), builtin.into());
             }
             if self.ast.engine.is_some()
                 && id.index() < self.ast.engine_start

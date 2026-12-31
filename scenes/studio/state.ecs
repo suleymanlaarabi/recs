@@ -1,4 +1,5 @@
 use engine;
+use std;
 use orbit;
 use "./cords.ecs";
 
@@ -80,16 +81,16 @@ fn show(to: Page) {
     if page == to { return; }
     page = to;
     let near = to == Page.Top || to == Page.Bottom;
-    tween(window.camera[Orbit].target, to: Vec3 {0, if to == Page.Top { 1.08 } else if to == Page.Bottom { 0.88 } else { 0.63 }, 0}, over: 350ms, ease: EaseInOut);
-    tween(window.camera[Orbit].distance, to: if near { 1.7 } else { 3.4 }, over: 350ms, ease: EaseInOut);
+    window.camera.add(Tween<Orbit.target>, {to: Vec3 {0, if to == Page.Top { 1.08 } else if to == Page.Bottom { 0.88 } else { 0.63 }, 0}, over: 350ms, ease: Ease.InOut});
+    window.camera.add(Tween<Orbit.distance>, {to: if near { 1.7 } else { 3.4 }, over: 350ms, ease: Ease.InOut});
 }
 fn turn_to(view: u32) {
     if let &o = window.camera[Orbit] {
         // The short way round.
         let to = view as f32 * 90deg;
         let turns = floor((o.yaw - to) / 360deg + 0.5);
-        tween(window.camera[Orbit].yaw, to: to + turns * 360deg, over: 400ms, ease: EaseInOut);
-        tween(window.camera[Orbit].pitch, to: 0.05, over: 400ms, ease: EaseInOut);
+        window.camera.add(Tween<Orbit.yaw>, {to: to + turns * 360deg, over: 400ms, ease: Ease.InOut});
+        window.camera.add(Tween<Orbit.pitch>, {to: 0.05, over: 400ms, ease: Ease.InOut});
     }
 }
 

@@ -2,7 +2,7 @@
 
 mod imports;
 mod program;
-pub use imports::{ImportResolver, decode_import_path};
+pub use imports::{ImportResolver, STD, decode_import_path, embedded};
 pub use program::Program;
 
 use std::fmt::{self, Write};

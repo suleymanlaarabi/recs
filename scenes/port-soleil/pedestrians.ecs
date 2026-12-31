@@ -184,13 +184,13 @@ system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
         let pose = if act == Visit.Walk { previous } else { act };
         let weight: f32 = if act == Visit.Walk { 0 } else { 1 };
         match pose {
-            Wave => { tween(id[Gesture].wave, to: weight, over: 340ms, ease: EaseInOut); }
-            Sit => { tween(id[Gesture].sit, to: weight, over: 520ms, ease: EaseInOut); }
-            Pick | Pay | Unload | Browse => { tween(id[Gesture].reach, to: 0.86*weight, over: 420ms, ease: EaseInOut); }
+            Wave => { id.add(Tween<Gesture.wave>, {to: weight, over: 340ms, ease: Ease.InOut}); }
+            Sit => { id.add(Tween<Gesture.sit>, {to: weight, over: 520ms, ease: Ease.InOut}); }
+            Pick | Pay | Unload | Browse => { id.add(Tween<Gesture.reach>, {to: 0.86*weight, over: 420ms, ease: Ease.InOut}); }
             _ => {}
         }
         if act == Visit.Pay || (act == Visit.Browse && c.route != WalkRoute.Shop) {
-            if let sales = path[Sales] { play(sales.staff[WALK_LEGS[c.route][w.leg].point.counter], Serve); }
+            if let sales = path[Sales] { serve(sales.staff[WALK_LEGS[c.route][w.leg].point.counter]); }
         }
     }
     for w: Walker, &mut link: Ahead, c: Circuit of ChildOf {

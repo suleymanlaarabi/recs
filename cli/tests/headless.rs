@@ -89,6 +89,43 @@ fn scripted_input_reaches_gameplay_and_ui_and_state_is_printed() {
     assert!(text.ends_with("activated = 1\n"), "{text}");
 }
 
+const MOTION: &str = r#"
+use std;
+struct Hue(h: f32 = 0)
+struct Lamp(power: f32 = 0, n: i32 = 0, hue: Hue = Hue {}, size: f32 = 0)
+fn lerp(a: Hue, b: Hue, t: f32) -> Hue { return Hue {a.h + (b.h - a.h) * t}; }
+track Pop -> f32 { 0ms: 1, 40ms: 3, 80ms: 1 }
+mut calls = 0;
+fn next() -> f32 { calls += 1; return 8; }
+lamp { Lamp }
+system Go in Startup {
+    lamp.add(Tween<Lamp.power>, {to: next(), over: 40ms, ease: Ease.In, delay: 20ms});
+    lamp.add(Tween<Lamp.n>, {to: 10, over: 20ms, repeat: 2, back: true});
+    lamp.add(Tween<Lamp.hue>, {to: {8}, over: 80ms});
+    lamp.add(Play<Lamp.size, Pop>);
+}
+system Turn every 40ms { if time.elapsed < 50ms { lamp.add(Tween<Lamp.hue>, {to: {0}, over: 40ms}); } }
+on Settled<Lamp.n>(e) { print("back "); }
+on Settled<Lamp.hue>(e) { print("hue "); }
+system Show after Animation {
+    if let l = lamp[Lamp] { println("{l.power} {l.n} {l.hue.h} {l.size} {calls}"); }
+}
+"#;
+
+#[test]
+fn a_motion_of_std_moves_any_field_and_the_newest_wins() {
+    let fixture = fixture("motion");
+    fs::write(fixture.0.join("game.ecs"), MOTION).unwrap();
+    let result = run(&fixture, &["--ticks", "10", "--tick-period", "10ms"]);
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{errors}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "0 0 0 1 1\n0 5 1 1.5 1\n0.5 10 2 2 1\n2 5 2 2.5 1\n4.5 0 1.5 3 1\n\
+         8 5 1 2.5 1\n8 10 0.5 2 1\n8 5 0 1.5 1\nhue 8 0 0 1 1\nback 8 0 0 1 1\n"
+    );
+}
+
 #[test]
 fn invalid_requests_are_explained() {
     let fixture = fixture("requests");

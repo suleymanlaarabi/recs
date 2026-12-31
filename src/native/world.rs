@@ -1,16 +1,18 @@
 //! Closed-world storage and binding plans. Only used columns reach emission.
 mod initial;
+mod sources;
 mod usage;
 pub(super) use initial::Initial;
+pub(super) use sources::Sources;
 pub(super) use usage::{Availability, ColumnUse, Handles, WorldUse};
 
 use super::layout::{Error, Layouts};
 use crate::ir::{
-    BindingKind, Constant, ConstantId, DeclarationKind, Flow, Hir, LocalId, Match, Operation,
-    Origin, Place, QueryId, StaticKey, Type, ValueId,
+    BindingKind, Constant, ConstantId, DeclarationKind, Hir, LocalId, Match, Operation, Origin,
+    Place, QueryId, StaticKey, Type, ValueId,
 };
-use crate::syntax::ast::{DeclId, Filter, Unary};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::syntax::ast::{DeclId, Filter};
+use std::collections::BTreeMap;
 
 pub(super) const STATIC_HANDLE_BASE: u64 = 1u64 << 32;
 pub(super) const SLOT_CAPACITY: u32 = u32::MAX;
@@ -360,80 +362,6 @@ pub(super) fn entity_source(
                 }
             }
             _ => return EntitySource::Dynamic,
-        }
-    }
-}
-
-/// The tables that first held the entities a handle can name, or `None` when
-/// they are unknown. Follows a mutable global through all its assignments.
-pub(super) fn handle_tables(
-    hir: &Hir,
-    world: &World,
-    bindings: &[Option<ValueId>],
-    value: ValueId,
-) -> Option<BTreeSet<usize>> {
-    let mut tables = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match entity_source(hir, bindings, value) {
-            EntitySource::Static(entity) => {
-                tables.insert(world.locations[entity.index()]?.table);
-            }
-            EntitySource::Row(local) => {
-                let Origin::Query(query, _) = hir.locals[local.index()].origin else {
-                    return None;
-                };
-                tables.extend(world.matches(hir, query));
-            }
-            EntitySource::Spawn(_) => return None,
-            EntitySource::Dynamic => {
-                let global = mutable_global(hir, bindings, value)?;
-                if !seen.insert(global.index()) {
-                    continue;
-                }
-                let names = |value: ValueId| matches!(hir.values[value.index()].operation, Operation::Global(id) if id == global);
-                if hir.values.iter().any(|value| {
-                    matches!(value.operation, Operation::Unary(Unary::BorrowMut, target) if names(target))
-                }) {
-                    return None;
-                }
-                let initial = hir.declarations[global.index()].initial_value?;
-                let Constant::Entity(entity) = hir.constants[initial.index()] else {
-                    return None;
-                };
-                tables.insert(world.locations[entity.index()]?.table);
-                pending.extend(hir.flows.iter().filter_map(|flow| match flow.kind {
-                    Flow::Assign { target, value, .. } if names(target) => Some(value),
-                    _ => None,
-                }));
-            }
-        }
-    }
-    Some(tables)
-}
-
-/// The mutable global that an immutable alias was read from.
-fn mutable_global(hir: &Hir, bindings: &[Option<ValueId>], mut id: ValueId) -> Option<DeclId> {
-    loop {
-        match hir.values[id.index()].operation {
-            Operation::Global(decl) => {
-                return matches!(
-                    hir.declaration_info[decl.index()].kind,
-                    DeclarationKind::Global { mutable: true }
-                )
-                .then_some(decl);
-            }
-            Operation::Local(local)
-                if matches!(hir.locals[local.index()].origin, Origin::Owned)
-                    && matches!(
-                        hir.locals[local.index()].place,
-                        Place::Addressable { mutable: false, .. }
-                    ) =>
-            {
-                id = bindings[local.index()]?;
-            }
-            _ => return None,
         }
     }
 }

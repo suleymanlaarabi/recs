@@ -1,4 +1,5 @@
 //! A program and its imported files, linked as one source.
+use super::imports::{canonical, embedded};
 use super::{
     Diagnostic, FileId, ImportResolver, MAX_SOURCE_BYTES, Source, SourceFile, Span,
     render_diagnostics,
@@ -175,7 +176,7 @@ impl Program {
         let mut files = Vec::new();
         let mut seen: HashSet<_> = paths
             .iter()
-            .filter_map(|path| path.canonicalize().ok())
+            .filter_map(|path| canonical(path).ok())
             .collect();
         // A dependency names its files, and those they import by path.
         let mut owners: HashMap<PathBuf, std::rc::Rc<str>> = HashMap::new();
@@ -200,8 +201,7 @@ impl Program {
                     continue;
                 }
                 let resolved = resolver.resolve(&path, import, &part).and_then(|target| {
-                    let key = target
-                        .canonicalize()
+                    let key = canonical(&target)
                         .map_err(|error| format!("cannot resolve {}: {error}", target.display()))?;
                     Ok((target, key))
                 });
@@ -215,7 +215,7 @@ impl Program {
                             owners.insert(key, import.target(&part).into());
                         } else if new
                             && let Some(owner) =
-                                path.canonicalize().ok().and_then(|path| owners.get(&path))
+                                canonical(&path).ok().and_then(|path| owners.get(&path))
                         {
                             owners.insert(key, owner.clone());
                         }
@@ -247,8 +247,7 @@ impl Program {
             }
         }
         for (file, path) in files.iter_mut().zip(&paths) {
-            file.library = path
-                .canonicalize()
+            file.library = canonical(path)
                 .ok()
                 .and_then(|path| owners.get(&path).cloned());
         }
@@ -316,6 +315,9 @@ fn entry_of(path: &Path, resolver: &ImportResolver) -> Option<PathBuf> {
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
+    if let Some(text) = embedded(path) {
+        return Ok(text.into());
+    }
     let name = path.to_string_lossy();
     let bytes = read_source(path).map_err(|error| {
         if error.kind() == io::ErrorKind::FileTooLarge {

@@ -1,4 +1,5 @@
-//! Resolves `use`: relative files and the dependencies of `recs.toml`.
+//! Resolves `use`: relative files, the standard library and the dependencies of
+//! `recs.toml`.
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -6,6 +7,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::syntax::Import;
+
+/// The files of `use std;`, inside the compiler.
+/// The first one imports the others.
+pub const STD: [(&str, &str); 2] = [
+    ("<std>/std.ecs", include_str!("../../std/std.ecs")),
+    ("<std>/motion.ecs", include_str!("../../std/motion.ecs")),
+];
+
+/// The text of a file that the compiler holds.
+pub fn embedded(path: &Path) -> Option<&'static str> {
+    STD.iter()
+        .find(|(name, _)| Path::new(name) == path)
+        .map(|&(_, text)| text)
+}
+
+/// The file that a path leads to, the same for every way to write it.
+pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    match embedded(path) {
+        Some(_) => Ok(path.to_owned()),
+        None => path.canonicalize(),
+    }
+}
 
 /// Resolves imports for one entry point. File-only programs never load a manifest.
 pub struct ImportResolver {
@@ -56,7 +79,11 @@ impl ImportResolver {
             if !relative_ecs(path) {
                 return Err("expected a relative path to an .ecs file".into());
             }
+            let path = path.strip_prefix(".").unwrap_or(path);
             return Ok(importer.with_file_name(path));
+        }
+        if target == "std" {
+            return Ok(STD[0].0.into());
         }
         let manifest = self.manifest()?.ok_or_else(|| {
             format!("dependency `{target}` requires a recs.toml with a [dependencies] entry")
@@ -95,7 +122,7 @@ impl Manifest {
                         .map(Path::new)
                         .filter(|path| relative_ecs(path));
                     if !identifier(name)
-                        || matches!(name.as_str(), "engine" | "ui" | "persist")
+                        || matches!(name.as_str(), "engine" | "ui" | "persist" | "std")
                         || target.is_none()
                     {
                         return Err(format!(

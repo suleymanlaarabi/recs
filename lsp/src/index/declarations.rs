@@ -259,9 +259,7 @@ impl<'a, 's> Walk<'a, 's> {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.in_fn = true;
-                if self.ix.def(id).kind != DefKind::Animation {
-                    self.function_params(id, params, sp(self.ast.block(body).span));
-                }
+                self.function_params(id, params, sp(self.ast.block(body).span));
                 if let Some(result) = result {
                     self.type_ref(result, false);
                 }

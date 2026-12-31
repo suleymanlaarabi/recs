@@ -30,7 +30,7 @@ struct Texts<'a> {
 }
 
 /// The libraries of the compiler, which are not in `[dependencies]`.
-const BUILT_IN: [&str; 3] = ["engine", "ui", "persist"];
+const BUILT_IN: [&str; 4] = ["engine", "ui", "persist", "std"];
 
 impl Texts<'_> {
     fn text(&self, module: &str) -> Option<&str> {
@@ -752,13 +752,15 @@ fn library_names(world: &World) -> BTreeMap<String, String> {
         .linked()
         .map(|(name, word)| (name.to_owned(), word.to_owned()))
         .collect();
-    for (library, path) in dependencies(&world.root) {
+    let std = ("std".to_owned(), recs::source::STD[0].0.into());
+    for (library, path) in std::iter::once(std).chain(dependencies(&world.root)) {
         let Ok(program) = Program::load(&path) else {
             continue;
         };
         for (file, _) in program.files() {
-            let items = std::fs::read_to_string(file)
-                .ok()
+            let items = recs::source::embedded(file)
+                .map(str::to_owned)
+                .or_else(|| std::fs::read_to_string(file).ok())
                 .and_then(|text| scan(&text).ok())
                 .unwrap_or_default();
             for item in items

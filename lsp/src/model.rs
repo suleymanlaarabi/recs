@@ -42,7 +42,6 @@ pub enum DefKind {
     Mut,
     Entity,
     Prefab,
-    Animation,
     Function,
     Query,
     State,
@@ -67,7 +66,6 @@ impl DefKind {
             DefKind::Mut => "global",
             DefKind::Entity => "entity",
             DefKind::Prefab => "prefab",
-            DefKind::Animation => "animation",
             DefKind::Function => "function",
             DefKind::Query => "query",
             DefKind::State => "state",
@@ -465,7 +463,6 @@ pub struct Completion {
 pub struct Index {
     pub persist: bool,
     pub persistent: HashMap<DefId, String>,
-    pub clips: HashMap<DefId, String>,
     /// Size and triangles of each mesh.
     pub meshes: HashMap<DefId, String>,
     /// Components declared by `surface`, which the parts of a mesh take too.

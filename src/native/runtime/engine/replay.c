@@ -165,12 +165,6 @@ static void eng_replay_styles(const eng_stream *stream)
 {
     for (const char *at = stream->data, *end = at + stream->count; at < end;) {
         switch (*(const uint8_t *)at) {
-        case ENG_OP_TWEEN: {
-            const eng_tween_op *op = (const void *)at;
-            eng_style_tween(op->id, op->from, op->to, op->progress);
-            at += eng_align(sizeof(*op));
-            break;
-        }
         case ENG_OP_COLOR: {
             const eng_color_op *op = (const void *)at;
             eng_style_color(op->id, op->color);

@@ -7,7 +7,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **File imports**: `use "./subdirectory/module.ecs";` resolves a relative `.ecs` path from the importing file. Parent paths (`../`) and string escapes are supported. The path must be a literal without interpolation.
 - **Dependency imports**: `use name;` resolves a name in `[dependencies]` in the closest `recs.toml` above the entry file. Entries are non-reserved identifier keys and relative `.ecs` paths, for example `physique = "scenes/libs/physique/physique.ecs"`. Paths are relative to the manifest. The entry's manifest applies to the whole linked program and is loaded when a dependency name or the persistence module is used.
 - **Linking**: File and dependency imports come before the first declaration. The entry is linked first, followed by imports in breadth-first, left-to-right order. Canonical files link once into a flat global namespace. Unresolved imports produce `E208` in the importing file.
-- **Built-ins**: `engine`, `ui` and `persist` are reserved (`use engine;` max once/file; `use ui;` implies `engine` + [ui.ecs](../src/syntax/ui.ecs)).
+- **Built-ins**: `engine`, `ui`, `persist` and [`std`](#standard-library-use-std) are reserved (`use engine;` max once/file; `use ui;` implies `engine` + [ui.ecs](../src/syntax/ui.ecs)).
 - **Lexical**: Identifiers `[A-Za-z_][A-Za-z0-9_]*`; comments `//` and non-nested `/* ... */`. Decimals start with a digit; `.` requires following digit; exponents `e|E[+-]?digits`. Int suffixes attach to whole numerals; float/duration suffixes (`ns`, `us`, `ms`, `s`, exact ns) attach to whole or decimal numerals.
 - **Strings**: Double-quoted UTF-8; escapes `\\ \" \n \r \t \{ \}`. Interpolation `"{expr}"` formats `bool`, numbers, `duration`, `string`, `enum` (variant name) in locale-independent canonical decimal; Runtime interpolation also formats an `entity` as its unsigned decimal handle, including its generation; other types rejected.
 - **Syntax**: Simple statements end with `;`; control blocks do not. Trailing commas allowed in lists; world entries are adjacent without commas. Bare `{` starts block header body -> parenthesize record literals in headers: `if v == (Position {0, 0}) { ... }`. Globals are file-wide and unique per scope; inner blocks may shadow outer locals.
@@ -16,7 +16,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Names of libraries**: a library is a file imported with `use kit;` and the files it imports. A declaration of the game goes before that of a library with the same name, and the library keeps its own. `kit.Health` always names the one of the library. A name that two libraries declare needs this form (`E301`). Two declarations of one name inside the game, or inside a library, stay an error.
 - **Generic declarations**: `struct Tween<F>(to: F.Type, over: duration)` is written again for each list of arguments that the program gives, as in `Tween<Transform3d.position>`. `struct`, `tag`, `relation`, `event`, `query`, `prefab`, `fn`, `system` and `mut` take their parameters after their name, a handler after `on`: `on<K> Full<K>(e) { ... }`. The result is the code written by hand for these arguments: nothing is left to choose at run time, and a declaration that nothing uses costs nothing.
   - An argument is a type (`Stat<Speed>`, `Pair<u32, f32>`), another instance (`Box<Stat<Speed>>`) or a **field** of a component (`Tween<Transform3d.position>`). The arguments are always written, never guessed (`E205`).
-  - Where `F` stands for a field, `F.Type` is its type, `v: F` a query term, `id[F]` the field of an entity. The field holds one value, not an array or a buffer (`E306`).
+  - `F.Type` is the type of the field that `F` stands for, or `F` itself when it is a type. Where `F` stands for a field, `v: F` a query term, `id[F]` the field of an entity. The field holds one value, not an array or a buffer (`E306`).
   - Nobody names the arguments of a system or a handler. It exists for each list with which the program uses a `struct`, `tag`, `relation` or `event` that it names with all its parameters: `system Tweens<F> for (&mut v: F, &mut t: Tween<F>)` exists for each `Tween` in use. One that names none is an error (`E205`).
   - An instance has its own name wherever a name is expected: `after Tweens<Transform3d.position>`, `on Tweened<Lamp.power>(e)`.
 
@@ -29,7 +29,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `f32`, `f64` | IEEE 754 round-to-nearest-even; NaN/Inf preserved. Repeated `+=`, `-=` or `*=` into a scalar float local can be regrouped at `-O3`, so its rounding can differ between optimization levels and compiler versions; no other implicit reassociation. Untyped decimal -> `f64`. |
 | `f32x4`, `f32x8` | 16B / 32B aligned SIMD `f32`. Construct via splat `f32x8(0)` or 4/8 lanes. Supports unary `-`, lane-wise `+ - * /` (and compound), `== !=`, checked `v[i]`, and lane-wise `min/max/clamp/abs/sqrt/floor/fract/fma/select`. |
 | `string` | Owned UTF-8; compared by content. |
-| `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. `1s * x` and `4s / x` take any number `x`: the result is a duration (negative or too large stops the program). |
+| `duration` | Unsigned 64-bit ns; checked arithmetic; `.seconds() -> f64`. `1s * x` and `4s / x` take any number `x`: the result is a duration (negative or too large stops the program). `spent / over` between two durations is their ratio, an `f64`. |
 | `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; a slot retires permanently after 1,048,575 generations. A world holds at most 268,435,455 entity slots, as many rows per archetype, and 65,533 archetypes; beyond that it traps with `N107`. |
 | `enum E { A, B }` | 1–256 variants, 1 byte. `E.A`, `== !=`, `as` int (0-based, runtime range check). Valid zero-check index for `[T; E]`. |
 | `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). `a[i]` bounds-checked unless statically proven; `a[name]` is array index unless base is `entity`. |
@@ -43,7 +43,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Conversions**: No implicit numeric conversions, with one exception: the index of a loop (`for i in a..b`, `for i, v in items`, the ordinal of a query, an array comprehension), alone where a float is expected or beside a float operand, converts as with `as`: `i * 0.5`, `360deg * i / 8`, `Vec2 {i, 0}`. `i / 8` stays an integer division. `x as T` range-checks; float->int truncates toward zero and rejects NaN/Inf.
 - **Completing a record**: `Look {..base, hem: 3}` takes the fields it does not name from `base`, a variable, a constant or one of their fields, and reads only those. `..` comes first and the other fields are named. It copies each field as an initializer written by hand would: `..copy(base)` when `base` is a borrow whose fields own text.
 - **Tracks (`track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`)**: a value that follows time. `Lift(t)` takes seconds as an `f32`, or a `duration` such as `time.elapsed`, which stays exact for long runs.
-  - Keys are duration literals that increase, values are constants. The type is `f32`, `Vec2`, `Vec3`, `Quat` (shortest way) or `Color`. The curve after `ease` leads to its key; it is one of the easings of `tween`, linear by default.
+  - Keys are duration literals that increase, values are constants. The type is any plain value with a `lerp(a, b, t: f32)`: `f32`, `Vec2`, `Vec3`, `Quat` (shortest way), `Color`, or a type of the program. `Lift()` is the length of the track: its cycle, or the time of its last key. The curve after `ease` leads to its key; it is one of `Linear` (default), `In`, `Out`, `InOut` (quadratic), `Smooth` (the curve of `smoothstep`), `Elastic`, `Bounce`, `Step`.
   - Before the first key the value is the first one, after the last key the last one. With `cycle`, time wraps, also below zero, and no key is after the cycle (`E205`).
   - It is an ordinary function without state: it can run in any system, for any number of entities and times.
 - **Precedence** (high->low, left-assoc, left-to-right eval for args/operands; `&&`/`||` short-circuit):
@@ -174,7 +174,7 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
   - A face that names a missing point, `colors`, `normals` or `uvs` of another length, a coordinate that is not finite or reaches 2^62, a bone before its parent, a joint or move that names a missing bone or point, a negative weight, more than 65,535 bones or sliders, and a `MeshPose` with another number of bones than its shape stop the program with `R030`.
 - **Prefabs & Trees**:
   - Single acyclic inheritance; instance overrides inherited entries; `self` refers to instance root (usable in descendants & nested prefabs).
-  - Record init is positional OR named (never mixed); omitted fields use defaults or error; a default can name an earlier field, `from: f32 = to`, and takes what the record gives to it; each component or `(Rel, tgt)` listed at most once per decl.
+  - Record init is positional OR named (never mixed); omitted fields use defaults or error; a default can name an earlier field, `from: f32 = to`, and takes what the record gives to it, computed once; each component or `(Rel, tgt)` listed at most once per decl.
   - Params: named args in `(...)`; static args must be const; dynamic args bound once in param order. `const` params require compile-time args in both static and dynamic instances (usable in scene `for`/`if`).
   - `expose [optional] Comp[.field] [as alias]`: patches field or replaces component. `optional` materializes `Comp` only when assigned (missing required fields or overlapping assigns = error).
   - `expose child.property [as alias]`: a property or component of a named descendant (`label : Text {}`), declared once outside scene loops. The value written on an instance, `bind` included, replaces the one of the child.
@@ -333,7 +333,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
 - **Math (`inline const`)**:
   - `Vec2(x, y)`, `Vec3(x, y, z)` (default 0): `+ -`, unary `-`, `*k`, `/k`, `dot`, `length`, `normalize` (0 -> NaN), `distance`; `Vec3` adds `cross`; plane helpers `from_xz(p, y)`, `to_xz(v)`, `heading(d)` (`atan2(d.x, d.y)`, yaw +Z->d), `rotation_y(a)`.
   - `Quat(x, y, z, w)` (default identity): `axis_angle(axis, rad)`, `q * r` (`r` then `q`), `q * v`, `conj(q)`, `look_along(fwd, up)` (-Z along fwd), `look_at(eye, tgt, up)` (identity if degenerate), `rotation_euler(pitch, yaw, roll)` (roll -> pitch -> yaw).
-  - `sin_cos(a)` -> `SinCos(s,c)` (`f32`) / `SinCos64` (`f64`); `lerp(a, b, t)` (`f32/f64/Vec2/Vec3`); `smoothstep(a, b, x)` (`t*t*(3-2*t)`, `t = clamp((x-a)/(b-a), 0, 1)`); `time_fraction(period: f64) -> f32`; `wrap_angle(a: f32) -> f32` (`[-π, π)`).
+  - `sin_cos(a)` -> `SinCos(s,c)` (`f32`) / `SinCos64` (`f64`); `lerp(a, b, t)` (`f32/f64/i32/u32/duration/Vec2/Vec3/Quat/Color`, with `use ui;` also `UiPaint` and `UiLength`); `smoothstep(a, b, x)` (`t*t*(3-2*t)`, `t = clamp((x-a)/(b-a), 0, 1)`); `time_fraction(period: f64) -> f32`; `wrap_angle(a: f32) -> f32` (`[-π, π)`).
 - **Scene & Primitives**:
   - Right-handed, +Y up, cameras/lights look down `-Z`. `Transform3d(position: Vec3, rotation: Quat, scale: Vec3 = {1,1,1})`: local-to-parent TRS without shear (component scale, `parent_q * local_q`, scale->rotate->translate offset; transformless node passes parent pose; detach keeps local).
   - Shorthands: `deg` suffix -> `f32` radians; `#RRGGBB` -> `Color(r,g,b)` (opaque sRGB bytes, default 255); scalar `scale`; 3-tuple `rotation` (`rotation_euler`); `look_at` (+Y up).
@@ -385,12 +385,20 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - SDL3 opens a stereo float 48 kHz stream on the first request. The callback mixes blocks of up to 256 frames while the host maintains ECS poses. Device failures are logged once and the program continues. Audio-only executables link SDL3 independently of graphics. An executable without either playback path omits the audio runtime and clip data. Buses, streaming, effects, and adaptive music are outside this API.
   - See [one-shot playback](../examples/audio/play-sound.ecs) and [a moving source](../examples/audio/spatial-sound.ecs).
 
-- **Field Animation** (`use engine;` or `use ui;`):
-  - Clips: `animation Name { wait D; parallel { ... } sequence { ... } tween Comp.f to V over D [ease E] [using fn] [repeat N [ping_pong]]; keyframes Comp.f { 0ms: V0, 80ms: V1 [ease E] } }` (duration literals; increasing key times; disjoint path intervals; no path+descendant mix).
-  - Calls: `play(e, Clip)`, `tween(e[Comp].f, to: V, over: D, [delay: D,] [ease: E,] [repeat: N,] [ping_pong: bool,] [using: fn])` (`delay=0`, `over=0` sets at first sample, `repeat>=1`, ping-pong adds equal return leg).
-  - Easing: `Linear` (default), `EaseIn`/`EaseOut`/`EaseInOut` (quadratic), `Smooth` (the curve of `smoothstep`), `Elastic`, `Bounce`, `Step`, `cubic(a, b)` (scalar Bézier `0,a,b,1`).
-  - Interpolation: scalars/vectors componentwise (int/duration round-half-away-from-zero & saturate); unit `Quat` shortest arc; `Color`/`UiPaint` linear-light RGB + linear alpha; `UiLength` matching units (unit change at end); others switch at end unless `const fn mix(a: T, b: T, t: f32) -> T` (1 interpolator per path).
-  - Runtime: evals dest on request, captures start on first sample; new request replaces active/queued overlapping paths (ancestors/descendants); siblings independent. Samples once/frame post-`Update` & pre-UI/render; normal change tracking; computed snapshots read-only; remove comp/despawn cancels (migration keeping comp preserves); compiled out if unused.
+- **Field animation**: `Tween` and `Play` of the [standard library](#standard-library-use-std).
+
+### Standard library (`use std;`)
+
+The files of [`std/`](../std/std.ecs) are RECS code inside the compiler. They follow the rules of a library: the names of the game go first, and `std.Tween` always reaches the one of the library. What a program does not use costs nothing. `std` imports `engine`.
+
+- **`Tween<F>(to, over, ease = Ease.Linear, delay = 0ns, repeat = 1, back = false)`** moves the field `F` of its entity from its value to `to`, then leaves: `id.add(Tween<Transform3d.position>, {to: {4, 0, 0}, over: 300ms, ease: Ease.Out});`. `F` can be a whole component, `Tween<Color>`.
+  - The start is read after `delay`. `over: 0ns` sets the value at the next `Animation`. `repeat: 0` never ends. With `back`, each time also returns to the start, in the same duration.
+  - `F` has any type with a `lerp(a, b, t: f32)`, also one that the program declares.
+- **`Play<F, K>(delay = 0ns, repeat = 1)`** gives the field `F` the values of the track `K`, then leaves: `id.add(Play<Transform3d.scale, Pulse>);`.
+- **`Settled<F>(target)`** is sent when a motion of `F` ends by itself.
+- `Ease` is `Linear`, `In`, `Out`, `InOut` (quadratic), `Smooth`, `Elastic`, `Bounce` or `Step`.
+- A motion is a component: `remove` stops it where it is, a query finds it, and it leaves with its entity. Adding it again starts again. When a motion begins, the older ones of the same `F` leave. A field and a part of it (`Transform3d.position` and `Transform3d.position.x`) do not know each other, and two motions of one field that begin in the same tick both run.
+- Fields move in the phase `Animation`, after `Update` and before the interface and the picture.
 
 ## 10. Retained Window UI (`use ui;`)
 

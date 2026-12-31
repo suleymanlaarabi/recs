@@ -24,7 +24,7 @@ system OpenShops in Animate after PlaceVisitors {
         if open == d.open { continue; }
         d.open = open;
         // The two leaves and the centre seal share one reversible track.
-        tween(id[Signal].value, to: if open { 1 } else { 0 }, over: if open { 360ms } else { 480ms });
+        id.add(Tween<Signal.value>, {to: if open { 1 } else { 0 }, over: if open { 360ms } else { 480ms }});
     }
 }
 

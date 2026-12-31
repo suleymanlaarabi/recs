@@ -276,9 +276,6 @@ pub(super) fn row_effects(
             e.is_host_work(work)
                 || e.bindings.iter().any(|b| b.writer == work)
                 || (e.functions.contains_key(&work) && e.rotation(work).is_none())
-                || e.tweens
-                    .iter()
-                    .any(|t| (t.start.index()..t.start.index() + 5).contains(&id))
         })
         || !m.loans.parameters[id].is_empty()
         || f.temps.clone().any(|t| m.layouts.get(m.temps[t]).owned)

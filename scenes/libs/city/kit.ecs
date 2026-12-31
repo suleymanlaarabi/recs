@@ -1,4 +1,5 @@
 use engine;
+use std;
 const DRIVE_PERIOD = 40ms;
 // The drawn poses of the city. The engine interpolates between two steps.
 private const MOTION_PERIOD = 8ms;
@@ -111,7 +112,7 @@ private system LightLits every DRIVE_PERIOD {
         let lit = s.value >= m.start && s.value < m.end;
         if lit == m.active { continue; }
         m.active = lit;
-        tween(id[Bloom].intensity, to: if lit { m.glow } else { 0 }, over: 90ms, ease: EaseOut);
-        tween(id[Color], to: if lit { m.bright } else { m.dim }, over: 90ms, ease: EaseOut);
+        id.add(Tween<Bloom.intensity>, {to: if lit { m.glow } else { 0 }, over: 90ms, ease: Ease.Out});
+        id.add(Tween<Color>, {to: if lit { m.bright } else { m.dim }, over: 90ms, ease: Ease.Out});
     }
 }

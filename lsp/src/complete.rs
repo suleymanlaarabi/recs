@@ -4,7 +4,6 @@
 //! role recorded for the placeholder says what may appear there. Tokens before
 //! the cursor provide context when the parser cannot recover a declaration.
 
-pub(crate) mod animation;
 mod imports;
 
 use std::collections::HashMap;
@@ -61,12 +60,7 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
     let Some(completion) = &ix.completion else {
         return Vec::new();
     };
-    let animation = ix
-        .engine_import
-        .and_then(|_| animation::context(text, &tokens, completion.span.start));
-    let edit_end = if animation.is_some()
-        || matches!(completion.role, Role::Import | Role::EntityChildren(_))
-    {
+    let edit_end = if matches!(completion.role, Role::Import | Role::EntityChildren(_)) {
         let index = tokens.partition_point(|token| token.end <= offset && token.kind != K::Eof);
         tokens
             .get(index)
@@ -84,10 +78,6 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
         snippets: request.snippets,
         after: text[edit_end as usize..].trim_start_matches([' ', '\t']),
     };
-    if animation.is_some_and(|words| c.animation(&words)) {
-        // The animation collector owns bracket insertion and replacement.
-        return c.finish(request, &tokens, edit_end, false);
-    }
     if ix.persist
         && let Some(prefix) = text[..completion.span.start as usize]
             .trim_end()
@@ -634,7 +624,6 @@ impl Collector<'_> {
                     .collect();
                 Some(format!("({})", fields.join(", ")))
             }
-            DefKind::Animation => self.ix.clips.get(&def).map(|s| format!(" · {s}")),
             DefKind::Function => {
                 let params: Vec<_> = d
                     .params
@@ -692,9 +681,7 @@ impl Collector<'_> {
     }
 
     fn keyword(&mut self, word: &str, snippet: &str, score: i32) {
-        let doc = docs::keyword(word)
-            .or_else(|| docs::animation(word))
-            .map(str::to_owned);
+        let doc = docs::keyword(word).map(str::to_owned);
         let snippets = self.snippets;
         let item = self.add(word, CompletionItemKind::KEYWORD, score);
         item.doc = doc;
@@ -970,9 +957,6 @@ impl Collector<'_> {
         };
         if let Some(import) = import {
             self.add("use", CompletionItemKind::KEYWORD, 922).insert = Some(import.into());
-        }
-        if self.ix.engine_import.is_some() {
-            self.keyword("animation", "animation ${1:Name} {\n\t$0\n}", 982);
         }
         self.keyword("system", "system ${1:Name} {\n\t$0\n}", 990);
         self.keyword("struct", "struct ${1:Name}(${2:value}: ${3:f32})", 985);
@@ -1763,26 +1747,6 @@ impl Collector<'_> {
     }
 
     fn statement_keywords(&mut self) {
-        if self.ix.engine_import.is_some() {
-            for (name, body) in [
-                (
-                    "tween",
-                    "tween(${1:entity}[${2:Transform3d}].${3:position.y}, to: ${4:1}, over: ${5:250ms}, ease: ${6:EaseOut})",
-                ),
-                ("play", "play(${1:entity}, ${2:Clip})"),
-            ] {
-                let suffix = if self.followed_by(';') { "" } else { ";" };
-                self.keyword(
-                    name,
-                    &if self.followed_by('(') {
-                        name.into()
-                    } else {
-                        format!("{body}{suffix}")
-                    },
-                    720,
-                );
-            }
-        }
         let in_fn = self.completion.in_function;
         let in_loop = self.completion.in_loop;
         let braces = !self.followed_by('{');
@@ -2021,7 +1985,7 @@ fn item_kind(kind: DefKind) -> CompletionItemKind {
         DefKind::Mut | DefKind::Derive => CompletionItemKind::VARIABLE,
         DefKind::Entity => CompletionItemKind::CONSTANT,
         DefKind::Prefab => CompletionItemKind::CLASS,
-        DefKind::Animation | DefKind::Function => CompletionItemKind::FUNCTION,
+        DefKind::Function => CompletionItemKind::FUNCTION,
         DefKind::Query => CompletionItemKind::REFERENCE,
         DefKind::State | DefKind::Enum => CompletionItemKind::ENUM,
         DefKind::Variant => CompletionItemKind::ENUM_MEMBER,

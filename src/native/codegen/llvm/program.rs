@@ -177,7 +177,6 @@ impl Gen<'_> {
         if self.module.host.uses_subscriptions() {
             self.derived_reads();
         }
-        self.tween_storage();
         self.dynamic_storage();
         self.change_runtime();
         self.world_storage();
@@ -494,10 +493,7 @@ impl Gen<'_> {
     }
 
     fn function_body(&mut self, index: usize, function: &Function) {
-        if self.persist_function(index, function)
-            || self.tween_function(index, function)
-            || self.engine_function(index, function)
-        {
+        if self.persist_function(index, function) || self.engine_function(index, function) {
             return;
         }
         if self.hooks().count == Some(index) {

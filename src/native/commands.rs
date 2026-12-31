@@ -150,6 +150,7 @@ impl Plan {
         layouts: &layout::Layouts,
         sites: &[Site],
         bindings: &[Option<ValueId>],
+        sources: &world::Sources,
     ) -> Result<Self, layout::Error> {
         if sites.is_empty() {
             return Ok(Self::default());
@@ -253,7 +254,7 @@ impl Plan {
                     let Flow::Despawn(entity, _) = hir.flows[flow.index()].kind else {
                         unreachable!("structural flow")
                     };
-                    let tables = plan.reached(hir, world, bindings, &mut queries, entity);
+                    let tables = plan.reached(hir, world, bindings, sources, &mut queries, entity);
                     plan.unsettle(&tables);
                     (Action::Despawn, Vec::new())
                 }
@@ -285,7 +286,8 @@ impl Plan {
                             continue;
                         }
                     };
-                    let mut tables = plan.reached(hir, world, bindings, &mut queries, entity);
+                    let mut tables =
+                        plan.reached(hir, world, bindings, sources, &mut queries, entity);
                     if !add {
                         // Elsewhere the component was added first, by a
                         // command that reaches the original table.
@@ -367,15 +369,26 @@ impl Plan {
         hir: &crate::ir::Hir,
         world: &world::World,
         bindings: &[Option<ValueId>],
+        sources: &world::Sources,
         queries: &mut HashMap<crate::ir::QueryId, Vec<usize>>,
         entity: ValueId,
     ) -> Vec<usize> {
         self.receiver_tables(hir, world, bindings, queries, entity)
             .or_else(|| {
-                world::handle_tables(hir, world, bindings, entity)
+                sources
+                    .tables(hir, world, bindings, |spawn| self.spawned(spawn), entity)
                     .map(|tables| tables.into_iter().collect())
             })
             .unwrap_or_else(|| (0..world.tables.len()).collect())
+    }
+
+    /// The table where a spawn puts its entity.
+    pub fn spawned(&self, spawn: ValueId) -> Option<usize> {
+        let id = self.sites.get(&Site::Value(spawn))?;
+        match self.commands[id.0].action {
+            Action::Spawn { table, .. } => Some(table),
+            _ => None,
+        }
     }
 
     fn unsettle(&mut self, tables: &[usize]) {
@@ -397,13 +410,7 @@ impl Plan {
     ) -> Option<Vec<usize>> {
         Some(match world::entity_source(hir, bindings, entity) {
             world::EntitySource::Static(entity) => vec![world.location(entity).table],
-            world::EntitySource::Spawn(value) => {
-                let id = self.sites[&Site::Value(value)];
-                let Action::Spawn { table, .. } = self.commands[id.0].action else {
-                    unreachable!()
-                };
-                vec![table]
-            }
+            world::EntitySource::Spawn(value) => vec![self.spawned(value)?],
             world::EntitySource::Row(local) => {
                 let crate::ir::Origin::Query(query, _) = hir.locals[local.index()].origin else {
                     unreachable!()

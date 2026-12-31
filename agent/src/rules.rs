@@ -378,7 +378,6 @@ pub fn idle(world: &World) -> Vec<Violation> {
                 | Kind::Query
                 | Kind::Derive
                 | Kind::Track
-                | Kind::Animation
                 | Kind::Surface => {
                     if others.is_empty() && !tested(name) && !name.starts_with("operator ") {
                         add(format!("nothing uses `{name}`"));

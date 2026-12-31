@@ -20,7 +20,7 @@ on Hit(e) as Damage in Battle after Attack {
             }
             h.value -= min(h.value, amount);
             if h.value == 0 { emit EnemyKilled(e.target); }
-            else { play(e.target, HitFlash); }
+            else { e.target.add(Play<Bloom.intensity, HitFlash>); }
         }
     }
 }
@@ -29,7 +29,7 @@ on EnemyKilled(e) as Reward in Battle after Damage {
     despawn e.target;
 }
 on EnemyEscaped(e) as Breach in Movement after Advance {
-    play(screen.hud.header.counters.life, BreachFlash);
+    screen.hud.header.counters.life.add(Play<UiForeground.color, BreachFlash>);
     lives -= min(lives, 1u32);
     despawn e.target;
 }

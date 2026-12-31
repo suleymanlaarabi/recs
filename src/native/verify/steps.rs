@@ -625,11 +625,19 @@ impl Verifier<'_, '_> {
         let fields = self.module.fields.get(range).ok_or("record operands")?;
         require(fields.len() == expected.len(), "record field count")?;
         let mut seen = vec![false; fields.len()];
-        for &(field, temp) in fields {
+        for (position, &(field, temp)) in fields.iter().enumerate() {
             let member = field_type(self.module, ty, field)?;
+            // Two fields can share one value that owns nothing.
+            let shared = fields[..position].iter().any(|&(_, other)| other == temp)
+                && !self.module.layouts.get(member).owned;
+            let given = if shared {
+                self.module.ty(temp)
+            } else {
+                self.take(temp)?
+            };
             require(
                 !std::mem::replace(&mut seen[field.index() - expected.start as usize], true)
-                    && self.take(temp)? == member,
+                    && given == member,
                 "duplicate field or field operand type",
             )?;
         }

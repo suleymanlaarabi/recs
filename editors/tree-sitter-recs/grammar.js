@@ -343,7 +343,7 @@ module.exports = grammar({
     track_key: ($) =>
       seq(field('time', $.number), ':', field('value', $._expression), optional(seq('ease', field('ease', $.track_ease)))),
 
-    track_ease: ($) => seq($.identifier, optional(seq('(', $.number, ',', $.number, ')'))),
+    track_ease: ($) => $.identifier,
 
     // `machine Trip { Home, Waiting(till: entity) }`: a variant has its own fields.
     machine_declaration: ($) =>

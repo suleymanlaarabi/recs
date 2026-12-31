@@ -261,7 +261,10 @@ fn __engine_keep_alive() {}
 fn __engine_close_requested(window: entity) -> bool { return false; }
 
 // Bound component fields settle between the game and what it shows.
-phase __engine_bindings after Update
+// Where fields move by themselves: after the systems of the game, before the
+// interface and the picture read them.
+phase Animation after Update
+phase __engine_bindings after Animation
 phase __engine_frame after __engine_bindings
 query __engine_water_rows(id: entity, transform: Transform3d, water: Water, layers: ?RenderLayers)
 query __engine_particles_rows(id: entity, transform: Transform3d, particles: ParticleEmitter, layers: ?RenderLayers)
@@ -730,6 +733,9 @@ const fn __color_lerp(a: Color, b: Color, t: f32) -> Color {
     return Color {__coded(lerp(__linear(a.r), __linear(b.r), t)), __coded(lerp(__linear(a.g), __linear(b.g), t)), __coded(lerp(__linear(a.b), __linear(b.b), t))};
 }
 inline const fn lerp(a: Color, b: Color, t: f32) -> Color { return __color_lerp(a, b, t); }
+inline const fn lerp(a: i32, b: i32, t: f32) -> i32 { return round(a as f64 + (b as f64 - a as f64) * t as f64) as i32; }
+inline const fn lerp(a: u32, b: u32, t: f32) -> u32 { return round(a as f64 + (b as f64 - a as f64) * t as f64) as u32; }
+inline const fn lerp(a: duration, b: duration, t: f32) -> duration { return a * (1 - t) + b * t; }
 inline const fn distance(a: Vec3, b: Vec3) -> f32 { return length(b - a); }
 inline const fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { return a + (b - a) * t; }
 

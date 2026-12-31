@@ -2,6 +2,7 @@ words: interaction, Interactable, Interact, focus, door, lever, use, open, carry
 # Acting on objects: "press E"
 
 ```ecs
+use std;
 use ui;
 use interaction;
 struct Door(open: bool = false)
@@ -20,7 +21,7 @@ on Interact(e) as TurnDoor {
     if e.target == gate.panel {
         if let &mut d = gate[Door] {
             d.open = !d.open;
-            tween(gate.panel[Transform3d].position.x, to: if d.open { 1.3 } else { 0 }, over: 300ms);
+            gate.panel.add(Tween<Transform3d.position.x>, {to: if d.open { 1.3 } else { 0 }, over: 300ms});
         }
     }
 }

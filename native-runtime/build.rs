@@ -110,9 +110,8 @@ fn main() {
 
 /// The units every program can use, whatever its engine.
 fn core(runtime: &Path, out: &Path, platform: &Platform) {
-    let units: [(&str, &str, &[String]); 13] = [
+    let units: [(&str, &str, &[String]); 12] = [
         ("core/core.c", "core.o", &[]),
-        ("core/tween_unit.c", "tween.o", &[]),
         ("core/transition_unit.c", "edges.o", &[]),
         (
             "core/transition_unit.c",

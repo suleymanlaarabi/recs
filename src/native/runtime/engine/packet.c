@@ -42,7 +42,7 @@ static eng_packet *eng_recording = &eng_packets[0];
 
 enum {
     ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
-    ENG_OP_TWEEN, ENG_OP_COLOR, ENG_OP_BLOOM, ENG_OP_PAINT,
+    ENG_OP_COLOR, ENG_OP_BLOOM, ENG_OP_PAINT,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
     ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_VOLUME, ENG_OP_SHELTER, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC, ENG_OP_BEND, ENG_OP_OUTLINE,
     ENG_OP_PAGES,
@@ -60,7 +60,6 @@ typedef struct {
     eng_vec position, velocity, acceleration;
     float spread, life, size, end, opacity;
 } eng_burst_op;
-typedef struct { uint8_t op; eng_color from, to; uint64_t id; double progress; } eng_tween_op;
 typedef struct { uint8_t op; eng_color color; uint64_t id; } eng_color_op;
 typedef struct { uint8_t op; eng_bloom bloom; uint64_t id; } eng_bloom_op;
 // A row of the table of materials follows it.
@@ -181,14 +180,6 @@ ENG_API void eng_burst(uint64_t now, eng_vec p, uint32_t count, eng_vec v, float
                        eng_color color, float size, float end, float opacity, uint64_t layers)
 {
     ENG_RECORD(ENG_TREE, eng_burst_op, ENG_OP_BURST, color, count, now, layers, p, v, a, spread, life, size, end, opacity);
-}
-
-// False when nothing will draw, so the program keeps its own component exact.
-ENG_API bool eng_tween_color(uint64_t id, eng_color from, eng_color to, double progress)
-{
-    if (eng_virtual || !eng_window_count) return false;
-    ENG_RECORD(ENG_STYLES, eng_tween_op, ENG_OP_TWEEN, from, to, id, progress);
-    return true;
 }
 
 ENG_API void eng_restyle_color(uint64_t id, eng_color color)

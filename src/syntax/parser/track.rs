@@ -1,7 +1,14 @@
 //! `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }` declares
-//! `Lift(t)`, a plain function of time in seconds, and `Lift(duration)`.
+//! `Lift(t)`, a plain function of time in seconds, `Lift(duration)`, and its
+//! length `Lift()`.
 use super::super::engine;
 use super::*;
+
+/// The words after `ease`. The first one needs no function.
+const EASES: [&str; 8] = [
+    "Linear", "In", "Out", "InOut", "Elastic", "Bounce", "Smooth", "Step",
+];
+const STEP: usize = 7;
 
 const CURVES: [&str; 9] = [
     "__in",
@@ -9,7 +16,7 @@ const CURVES: [&str; 9] = [
     "__both",
     "__elastic",
     "__bounce",
-    "__cubic",
+    "__smooth",
     "__turn",
     "__long_turn",
     "__long",
@@ -20,7 +27,7 @@ struct Key {
     value: Name,
     /// What the program wrote: equal text is an equal value.
     text: Span,
-    curve: u32,
+    curve: usize,
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -41,15 +48,11 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         self.require(Kind::Arrow, "write -> and the type of the value")?;
         let ty = self.type_ref(false)?;
-        let kind = &self.source[ty.name.span.range()];
-        if ty.buffer
-            || !self.ast.args(ty.dims).is_empty()
-            || !matches!(kind, "f32" | "Vec2" | "Vec3" | "Quat" | "Color")
-        {
+        if ty.buffer || !self.ast.args(ty.dims).is_empty() {
             self.diagnostics.push(Diagnostic::new(
                 "E205",
                 ty.span,
-                "a track gives an f32, a Vec2, a Vec3, a Quat or a Color",
+                "a track gives one value, not a list or an array",
             ));
             return Err(Failed);
         }
@@ -141,6 +144,27 @@ impl<T: TokenStream> Parser<'_, T> {
         let body = self.bind_block(name.span, vec![Stmt::Return(Some(value))]);
         let duration = self.known_name("duration", name.span);
         let second = self.track_function(name, long, duration, ty, body);
+        // `Lift()` is the length: the cycle, or the time of the last key.
+        let length = cycle.map_or(keys[keys.len() - 1].at, |(_, cycle)| cycle);
+        let length = Number::GeneratedDuration(length);
+        let length = self.node(name.span, Expr::Number(length));
+        let body = self.bind_block(name.span, vec![Stmt::Return(Some(length))]);
+        let kind = Decl::Function {
+            name,
+            constant: false,
+            inline: true,
+            operator: None,
+            params: Default::default(),
+            result: Some(TypeRef {
+                span: name.span,
+                name: duration,
+                mode: PassMode::Value,
+                dims: Default::default(),
+                buffer: false,
+            }),
+            body,
+        };
+        self.hide(name.span, kind);
         // The one in seconds comes first: a bare number means seconds.
         self.ast.declarations.push(Node {
             span: name.span,
@@ -149,6 +173,44 @@ impl<T: TokenStream> Parser<'_, T> {
         let id = DeclId::from_index(self.ast.declarations.len());
         self.ast.hidden.insert(id);
         Ok(second)
+    }
+
+    pub(super) fn keyword(&mut self, word: &'static str) -> Parsed<()> {
+        if !self.word(word) {
+            return self.expected(word);
+        }
+        self.bump();
+        Ok(())
+    }
+
+    fn ease(&mut self) -> Parsed<usize> {
+        match EASES.iter().position(|word| self.word(word)) {
+            Some(curve) => {
+                self.bump();
+                Ok(curve)
+            }
+            None => {
+                self.expected("expected Linear, In, Out, InOut, Smooth, Elastic, Bounce or Step")
+            }
+        }
+    }
+
+    /// A duration literal and its nanoseconds.
+    fn clip_duration(&mut self) -> Parsed<(ExprId, u64)> {
+        if let Kind::Number(
+            n @ (Number::Seconds
+            | Number::Milliseconds
+            | Number::Microseconds
+            | Number::Nanoseconds),
+        ) = self.current.kind
+        {
+            let token = self.bump();
+            let text = &self.source[token.span(self.file).range()];
+            if let Some(value) = crate::syntax::duration_literal(text, n) {
+                return Ok((self.expression_node(token.start, Expr::Number(n)), value));
+            }
+        }
+        self.expected("expected a duration literal")
     }
 
     fn track_function(
@@ -223,7 +285,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Some(before) => {
                     let from = self.node(key.text, Expr::Name(before.value));
                     let same = self.source[before.text.range()] == self.source[key.text.range()];
-                    if same || key.curve == 6 {
+                    if same || key.curve == STEP {
                         from
                     } else {
                         let left = self.node(span, Expr::Name(at));
@@ -235,16 +297,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         let x = self.node(span, Expr::Binary { op, left, right });
                         let x = match key.curve {
                             0 => x,
-                            curve @ 1..=5 => {
-                                self.track_call(span, CURVES[curve as usize - 1], &[x])
-                            }
-                            curve => {
-                                let mut args = vec![x];
-                                for value in self.ast.curves[curve as usize - 7] {
-                                    args.push(self.track_number(span, value));
-                                }
-                                self.track_call(span, "__cubic", &args)
-                            }
+                            curve => self.track_call(span, CURVES[curve - 1], &[x]),
                         };
                         let to = self.node(key.text, Expr::Name(key.value));
                         let lerp = self.known_name("lerp", span);

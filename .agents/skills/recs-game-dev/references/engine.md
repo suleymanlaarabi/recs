@@ -40,13 +40,16 @@ snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 veloc
 ```
 - Full example: `scenes/night-train/weather.ecs`, snowy slopes: `surface Mountain` in `terrain.ecs`.
 
-**Field animation**
+**Field animation (`use std;`)**
 
 ```ecs
-// Direct tween (replaces overlapping tracks on the same field):
-// tween(e[Transform3d].scale.y, to: 1.2, over: 160ms, delay: 20ms, ease: EaseOut, repeat: 2, ping_pong: true);
+id.add(Tween<Transform3d.scale.y>, {to: 1.2, over: 160ms, ease: Ease.Out, delay: 20ms, repeat: 2, back: true});
+track Pulse -> Vec3 { 0ms: {1, 1, 1}, 80ms: {1.3, 0.8, 1.3}, 260ms: {1, 1, 1} ease Out }
+id.add(Play<Transform3d.scale, Pulse>);
+on Settled<Transform3d.scale>(e) { despawn e.target; }
 ```
-- Curves: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `Smooth`, `Bounce`, `Elastic`, `Step`, `cubic(a, b)`. Custom interpolation: `using: mix` with `const fn mix(a: T, b: T, t: f32) -> T`. Keep `opacity`/`duty` in `0..1`. Sampling runs after `Update` before rendering.
+- Both are components: `remove` stops them, a query finds them, adding again starts again. The newest motion of a field replaces the others. `repeat: 0` never ends.
+- Curves: `Linear`, `In`, `Out`, `InOut`, `Smooth`, `Elastic`, `Bounce`, `Step`. Your own type moves once `fn lerp(a: T, b: T, t: f32) -> T` exists. The fields move in the phase `Animation`, after `Update` and before rendering.
 
 **Rigid-body physics (`use physique;` from `scenes/libs/physique`)**
 - Includes `engine`, fixed 8 ms `Physics` phase, `SyncPhysics`, warm-started sequential impulses (12 passes), sleeping, and box/sphere/capsule/cylinder collision.

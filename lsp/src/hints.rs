@@ -108,14 +108,11 @@ pub struct Signature {
 
 pub fn signature_help(ix: &Index, text: &str, offset: u32) -> Option<Signature> {
     // The innermost call whose delimiters surround the cursor.
-    let Some(call) = ix
+    let call = ix
         .calls
         .iter()
         .filter(|c| c.span.start < offset && offset < c.span.end.max(c.span.start + 1))
-        .min_by_key(|c| c.span.len())
-    else {
-        return crate::complete::animation::signature(ix, text, offset);
-    };
+        .min_by_key(|c| c.span.len())?;
     let (prefix, params, suffix, doc): (String, Vec<String>, String, Option<String>) =
         match &call.callee {
             Callee::Function { def, signature } => {

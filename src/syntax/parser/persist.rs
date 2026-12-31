@@ -211,7 +211,7 @@ impl<T: TokenStream> Parser<'_, T> {
             return;
         };
         let text = crate::syntax::engine::SOURCE;
-        let end = text.len() - crate::syntax::engine::TWEEN.len();
+        let end = text.len();
         let start = end - crate::syntax::engine::PERSIST.len();
         let source =
             Source::new(crate::syntax::engine::file(self.file), "<persist>", text).unwrap();

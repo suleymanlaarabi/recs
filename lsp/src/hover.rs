@@ -153,9 +153,6 @@ fn def_markdown(ix: &Index, text: &str, def: DefId) -> String {
     let d = ix.def(def);
     let mut out = code(&signature(ix, text, def));
     let mut facts: Vec<String> = Vec::new();
-    if let Some(summary) = ix.clips.get(&def) {
-        facts.push(format!("{summary}\n\n`play(entity, {});`", d.name));
-    }
     if let Some(summary) = ix.meshes.get(&def) {
         facts.push(format!("**Mesh**: {summary}"));
     }
@@ -325,7 +322,7 @@ fn token_hover(text: &str, offset: u32) -> Option<Hover> {
             format!("{}\n\n`Color` · RGB `({r}, {g}, {b})`", code(word))
         }
         K::Number(number) => number_markdown(word, number),
-        K::Name => format!("{}\n\n{}", code(word), docs::animation(word)?),
+        K::Name => format!("{}\n\n{}", code(word), docs::curve(word)?),
         K::Text | K::Quote | K::Eof | K::Invalid => return None,
         _ => format!("{}\n\n{}", code(word), docs::keyword(word)?),
     };

@@ -1,0 +1,95 @@
+// Fields that move by themselves
+use engine;
+
+// How a motion spends its time.
+enum Ease { Linear, In, Out, InOut, Smooth, Elastic, Bounce, Step }
+
+// Move the field `F` of this entity from its value to `to`, then leave. Add it
+// again to change the goal: the field goes on from where it is. The motion waits
+// for `delay`, runs `repeat` times, or forever with 0, and with `back` each time
+// also returns to the start. Any type with a `lerp(a, b, t: f32)` can move.
+struct Tween<F>(to: F.Type, over: duration, ease: Ease = Ease.Linear, delay: duration = 0ns,
+    repeat: u32 = 1, back: bool = false, from: F.Type = to, spent: duration = 0ns, moving: bool = false)
+
+// Give the field `F` of this entity the values of the track `K`, then leave. Add
+// it again to start again. It repeats as a `Tween` does.
+struct Play<F, K>(delay: duration = 0ns, repeat: u32 = 1, spent: duration = 0ns, moving: bool = false)
+
+// The last value is in the field `F` of `target`, and its motion is over.
+event Settled<F>(target: entity)
+
+// A motion begins: the older ones of the same field leave.
+private event Taken<F>(target: entity)
+
+system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>) {
+    if !t.moving {
+        if t.delay > time.delta { t.delay -= time.delta; return; }
+        t.moving = true;
+        t.from = v;
+        emit Taken<F>(id);
+    } else {
+        t.spent += time.delta;
+    }
+    if t.spent < t.over {
+        v = lerp(t.from, t.to, eased(t.ease, (t.spent / t.over) as f32));
+        return;
+    }
+    let legs = t.repeat as u64 * (if t.back { 2 } else { 1 });
+    let leg = if t.over > 0ns { (t.spent / t.over) as u64 } else { legs };
+    if t.over == 0ns || t.repeat > 0 && leg >= legs {
+        v = if t.back { t.from } else { t.to };
+        id.remove(Tween<F>);
+        emit Settled<F>(id);
+        return;
+    }
+    let x = (t.spent % t.over / t.over) as f32;
+    v = lerp(t.from, t.to, eased(t.ease, if t.back && leg % 2 == 1 { 1 - x } else { x }));
+}
+on<F> Taken<F>(e) { if let t = e.target[Tween<F>] && t.spent > 0ns { e.target.remove(Tween<F>); } }
+
+system Plays<F, K> in Animation for (id: entity, &mut v: F, &mut p: Play<F, K>) {
+    if !p.moving {
+        if p.delay > time.delta { p.delay -= time.delta; return; }
+        p.moving = true;
+        emit Taken<F>(id);
+    } else {
+        p.spent += time.delta;
+    }
+    let length = K();
+    if p.repeat != 1 && p.spent >= length && length > 0ns {
+        if p.repeat == 0 || p.spent / length < p.repeat as f64 { v = K(p.spent % length); return; }
+    }
+    v = K(p.spent);
+    if p.spent >= length { id.remove(Play<F, K>); emit Settled<F>(id); }
+}
+on<F, K> Taken<F>(e) { if let p = e.target[Play<F, K>] && p.spent > 0ns { e.target.remove(Play<F, K>); } }
+
+// The part of the way done after the part `x` of the time.
+inline const fn eased(ease: Ease, x: f32) -> f32 {
+    return match ease {
+        Linear => x,
+        In => x * x,
+        Out => x * (2 - x),
+        InOut => if x < 0.5 { 2 * x * x } else { 1 - 2 * (1 - x) * (1 - x) },
+        Smooth => x * x * (3 - 2 * x),
+        Elastic => elastic(x),
+        Bounce => bounce(x),
+        Step => if x < 1 { 0 } else { 1 },
+    };
+}
+private inline const fn elastic(x: f32) -> f32 {
+    // 2 to the power -10x: a short series of its 16th root, squared four times.
+    let u = x * -0.43321699;
+    mut fade = 1 + u * (1 + u * (0.5 + u * (0.16666667 + u * (0.041666668 + u * 0.008333334))));
+    fade *= fade;
+    fade *= fade;
+    fade *= fade;
+    fade *= fade;
+    return 1 - fade * cos(1200deg * x);
+}
+private inline const fn bounce(x: f32) -> f32 {
+    let hop: f32 = if x < 0.36363637 { 0 } else if x < 0.72727275 { 0.54545456 } else if x < 0.90909094 { 0.8181818 } else { 0.95454544 };
+    let floor: f32 = if x < 0.36363637 { 0 } else if x < 0.72727275 { 0.75 } else if x < 0.90909094 { 0.9375 } else { 0.984375 };
+    let from = x - hop;
+    return 7.5625 * from * from + floor;
+}

@@ -31,7 +31,6 @@ impl Gen<'_> {
             || m.add && m.stored && self.observes_row_writes(key)
             || module.engine.is_some_and(|engine| {
                 engine.bindings.iter().any(|b| b.component == m.component)
-                    || !m.add && engine.tweens.iter().any(|t| t.component == m.component)
                     || module.uses_spatial_audio()
                         && [
                             engine.id(Known::Transform3d),

@@ -20,7 +20,6 @@ pub use scene::{
 mod stmt;
 mod surface;
 mod track;
-mod tween;
 
 use crate::hash::HashMap;
 
@@ -216,7 +215,6 @@ struct Parser<'a, T> {
     splits: HashMap<Span, Vec<u32>>,
     new_splits: Vec<(Span, u32)>,
     synthetic: Option<Span>,
-    tracks: Vec<tween::Target>,
     readers: Vec<optional::Reader>,
     places: place::Places,
     /// The functions of `track.ecs`, once a track needs them.
@@ -263,7 +261,6 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             splits: HashMap::default(),
             new_splits: Vec::new(),
             synthetic: None,
-            tracks: Vec::new(),
             readers: Vec::new(),
             places: Default::default(),
             curves: Vec::new(),
@@ -445,7 +442,6 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         self.scenes.roots.extend(parser.scenes.roots);
         self.scenes.reactive.extend(parser.scenes.reactive);
         self.expand_surfaces(anchor);
-        self.expand_tweens(anchor);
     }
 
     fn at(&self, kind: Kind) -> bool {

@@ -836,19 +836,10 @@ impl Gen<'_> {
         let f = self.func(name, ret, params, attr::EXTERN);
 
         let memory = match name {
-            "atan2"
-            | "atan2f"
-            | "hypotf"
-            | "fmod"
-            | "fmodf"
-            | "recs_seconds"
-            | "recs_sample_alpha"
-            | "recs_sample_signed"
-            | "recs_sample_unsigned" => 0,
+            "atan2" | "atan2f" | "hypotf" | "fmod" | "fmodf" | "recs_seconds" => 0,
             // LLVM 23 has six memory locations, with two ModRef bits each.
             "memcmp"
             | "recs_dense_index"
-            | "recs_sample_tint"
             | "recs_has_row_notice"
             | "recs_reads_overlap"
             | "recs_read_sources"

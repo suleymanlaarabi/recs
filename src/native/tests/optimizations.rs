@@ -575,18 +575,29 @@ screen : Window { camera : Camera3d { position: {0, 0, 8} } }
 struct Moving(rate: f32 = 0)
 root : Spatial { Moving: {} child : Cube { position: {1, 0, 0} } }
 far : Cube { position: {100, 0, 0} Moving: {} }
+tag Still()
+tag Kicked()
+struct Held(list: [entity; 2] = [far; 2])
+event Kick(target: entity)
+holder { Held }
+still : Cube { Still position: {0, 0, 0} }
+fn kick(e: entity) { e.add(Kicked); }
+system Hold in Startup { for id: entity, Still { if let &mut h = holder[Held] { h.list[1] = id; } } }
+on Kick(e) { kick(e.target); }
+system Kicks for (&mut t: Transform3d, Kicked) { t.position.x = 10000; }
 prefab Late() : Cube { position: {1000, 0, 0} }
 mut tick = 0;
 system Move {
     tick += 1;
     if tick == 2 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 10; } }
     if tick == 3 { EXTRA }
+    if tick == 4 { if let h = holder[Held] { emit Kick(h.list[1]); } }
     if tick == 5 { if let &m, &mut t = far[Moving, Transform3d] { t.position.x = 200; } }
 }
 "#;
     for (extra, expected) in [
-        ("", "101\n111\n111\n111\n211\n"),
-        ("spawn Late() {};", "101\n111\n1111\n1111\n1211\n"),
+        ("", "101\n111\n111\n111\n10211\n"),
+        ("spawn Late() {};", "101\n111\n1111\n1111\n11211\n"),
     ] {
         let output = engine_probe(
             &input.replace("EXTRA", extra),

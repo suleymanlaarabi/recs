@@ -39,8 +39,8 @@ system SwitchLamps after DriveCycles {
         let on = sig.value >= m.start && sig.value < m.end;
         if on == m.active { continue; }                    // trigger tween only on edge change
         m.active = on;
-        tween(id[Bloom].intensity, to: if on { m.glow } else { 0 }, over: 90ms, ease: EaseOut);
-        tween(id[Color], to: if on { m.bright } else { m.dim }, over: 90ms, ease: EaseOut);
+        id.add(Tween<Bloom.intensity>, {to: if on { m.glow } else { 0 }, over: 90ms, ease: Ease.Out});
+        id.add(Tween<Color>, {to: if on { m.bright } else { m.dim }, over: 90ms, ease: Ease.Out});
     }
 }
 ```

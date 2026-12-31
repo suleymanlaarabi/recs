@@ -395,9 +395,6 @@ impl<const N: usize> Default for Slots<N> {
 
 #[derive(Default)]
 pub(crate) struct Engine {
-    pub tween_targets: std::collections::HashMap<DeclId, Vec<DeclId>>,
-    pub curves: Vec<[f64; 3]>,
-    pub tweens: Vec<crate::syntax::ast::Tween>,
     pub surfaces: Vec<Surface>,
     /// Some surface reads the time.
     pub animated: bool,

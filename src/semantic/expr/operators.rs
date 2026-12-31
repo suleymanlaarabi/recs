@@ -107,17 +107,26 @@ impl Checker<'_, '_> {
             {
                 let count = self.owned(right, None, false);
                 let ty = self.get(count).ty;
-                if !matches!(ty, Type::Float { .. } | Type::Int { .. }) {
-                    lowered = Some(count);
-                } else {
-                    value = self.scaled_duration(span, op, value, count);
+                let result = match ty {
+                    Type::Float { .. } | Type::Int { .. } => {
+                        Some(self.scaled_duration(span, op, value, count))
+                    }
+                    Type::Duration if op == Binary::Divide => {
+                        Some(self.duration_ratio(span, value, count))
+                    }
+                    _ => None,
+                };
+                if let Some(result) = result {
+                    value = result;
                     if self.binary_stack.len() > mark
                         && let Some(expected) = self.binary_stack.last().unwrap().3
                     {
-                        self.require(span, Type::Duration, expected);
+                        let ty = self.get(value).ty;
+                        self.require(span, ty, expected);
                     }
                     continue;
                 }
+                lowered = Some(count);
             }
             let right = if let Some(right) = lowered {
                 let value = self.get(right);
@@ -218,6 +227,15 @@ impl Checker<'_, '_> {
             Operation::Binary(op, left, right),
         );
         cast(self, result, Type::Duration)
+    }
+
+    /// `spent / over`: how many times one fits in the other.
+    fn duration_ratio(&mut self, span: Span, left: ValueId, right: ValueId) -> ValueId {
+        let float = Type::Float { bits: 64 };
+        let [left, right] = [left, right]
+            .map(|value| self.value(span, float, Place::Owned, Operation::Cast(value)));
+        let operation = Operation::Binary(Binary::Divide, left, right);
+        self.value(span, float, Place::Owned, operation)
     }
 
     /// Return the operand type shared by every overload `select` accepts.

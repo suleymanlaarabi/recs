@@ -29,7 +29,7 @@ pub(super) enum Event {
 enum Visit {
     Expression(ValueId),
     Operands(Range<u32>),
-    Fields(Range<u32>),
+    Fields(u32, Range<u32>),
     Entries(Range<u32>),
     Emit(Event),
 }
@@ -146,13 +146,18 @@ impl Sequence {
                         self.key(entry.key);
                     }
                 }
-                Visit::Fields(mut fields) => {
+                Visit::Fields(first, mut fields) => {
                     if let Some(index) = fields.next() {
                         if !fields.is_empty() {
-                            self.pending.push(Visit::Fields(fields));
+                            self.pending.push(Visit::Fields(first, fields));
                         }
-                        self.pending
-                            .push(Visit::Expression(hir.record_fields[index as usize].1));
+                        // Two fields can share one value, computed once.
+                        let (before, rest) =
+                            hir.record_fields[first as usize..].split_at((index - first) as usize);
+                        let value = rest[0].1;
+                        if before.iter().all(|&(_, other)| other != value) {
+                            self.pending.push(Visit::Expression(value));
+                        }
                     }
                 }
                 Visit::Expression(id) => self.expression(hir, id),
@@ -288,7 +293,9 @@ impl Sequence {
                 self.key(*key);
                 self.pending.push(Child(*entity));
             }
-            Operation::Record(fields) => self.pending.push(Visit::Fields(fields.clone())),
+            Operation::Record(fields) => self
+                .pending
+                .push(Visit::Fields(fields.start, fields.clone())),
             _ => {}
         }
     }

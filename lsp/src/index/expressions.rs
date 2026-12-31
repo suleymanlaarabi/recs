@@ -457,51 +457,6 @@ impl<'a, 's> Walk<'a, 's> {
         ctx: Ctx,
     ) {
         let args = self.ast.args(args).to_vec();
-        if let Some((path, mix)) = self.ast.editor_tracks.get(&callee) {
-            // Generated calls erase the target and repeat it for every key.
-            let mut ty = self.ix.type_name(self.name_text(path[0]));
-            let mut owner = self.ix.lookup(self.name_text(path[0]));
-            for (i, &part) in path.iter().enumerate() {
-                if i > 0 {
-                    owner = self
-                        .ix
-                        .record(ty)
-                        .and_then(|d| self.ix.member(d, self.name_text(part)));
-                    ty = owner.map_or(Type::Error, |d| self.ix.def(d).ty);
-                }
-                let access = if i + 1 == path.len() {
-                    Access::Write
-                } else {
-                    Access::Read
-                };
-                self.push(
-                    sp(part.span),
-                    owner.map_or(Target::Unresolved, Target::Def),
-                    access,
-                    if i == 0 {
-                        Want::Component
-                    } else {
-                        Want::Member
-                    },
-                );
-            }
-            if let Some(mix) = mix {
-                self.resolve_value(*mix, Want::Function);
-            }
-            if self
-                .def
-                .is_none_or(|d| self.ix.def(d).kind != DefKind::Animation)
-            {
-                self.expr(args[0], Ctx::value(Type::Entity));
-            }
-            self.expr(args[1], Ctx::value(ty));
-            for &arg in &args[2..4] {
-                if self.ast.expression(arg).span != span {
-                    self.expr(arg, Ctx::value(Type::Duration));
-                }
-            }
-            return;
-        }
         let callee_node = *self.ast.expression(callee);
         let mut expects: Vec<Type> = Vec::new();
         let mut command = false;

@@ -863,21 +863,6 @@ impl InstanceSet {
     }
 }
 
-#[derive(Clone, Debug)]
-#[cfg_attr(
-    not(feature = "native"),
-    allow(dead_code, reason = "shared frontend data used by native lowering")
-)]
-pub(crate) struct Tween {
-    pub start: DeclId,
-    pub tick: DeclId,
-    pub span: Span,
-    pub component: DeclId,
-    pub path: Vec<Symbol>,
-    pub kind: &'static str,
-    pub custom: bool,
-}
-
 #[derive(Default)]
 pub struct Ast<'source> {
     pub(crate) persist_import: Option<Span>,
@@ -892,14 +877,7 @@ pub struct Ast<'source> {
     pub(crate) persist_api: Vec<(String, DeclId)>,
     /// The program calls `save.mark()`.
     pub(crate) persist_steps: bool,
-    /// Source targets keyed by the synthetic callee, retained only for editor parses.
-    pub editor_tracks: std::collections::HashMap<ExprId, (Vec<Name>, Option<Name>)>,
-    /// Compiled timeline length in nanoseconds and distinct destination count.
-    pub editor_clips: std::collections::HashMap<DeclId, (u64, usize)>,
     pub(crate) subscriptions: std::collections::HashSet<Symbol>,
-    pub(crate) animations: Vec<DeclId>,
-    pub(crate) tweens: Vec<Tween>,
-    pub(crate) curves: Vec<[f64; 3]>,
     pub(crate) surfaces: Vec<Surface>,
     pub machines: Vec<Machine>,
     /// Where diagnostics about the functions of machines and timers point.

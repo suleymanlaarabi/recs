@@ -1,5 +1,6 @@
 // Camera and answers to the actions of the player
 use engine;
+use std;
 
 // On the camera of the window. With `show`, the half size of a field, it stays
 // still and the field fills the picture. Without it, it keeps `offset` from the
@@ -61,9 +62,9 @@ private system Fade for (id: entity, f: Fading, t: Transform3d) {
     f.left -= time.dt;
 }
 
-animation PopAnimation { keyframes Transform3d.scale { 0ms: {1, 1, 1}, 70ms: {1.35, 0.75, 1.35}, 160ms: {0.9, 1.15, 0.9}, 260ms: {1, 1, 1} ease EaseOut } }
+track Popping -> Vec3 { 0ms: {1, 1, 1}, 70ms: {1.35, 0.75, 1.35}, 160ms: {0.9, 1.15, 0.9}, 260ms: {1, 1, 1} ease Out }
 // Squash an entity whose scale is 1: a hit, a jump, a pickup.
-fn pop(id: entity) { play(id, PopAnimation); }
+fn pop(id: entity) { id.add(Play<Transform3d.scale, Popping>); }
 
 // "+10" that rises from a place.
 private struct Rising(left: f32 = 0.9)

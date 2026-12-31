@@ -86,8 +86,8 @@ system PlacePrompt for (a: UiWorldAnchor, Prompt) after FocusInteraction {
 // The object answers: no message, no gauge.
 on Interact(e) {
     if let o = e.target[Oven] {
-        tween(e.target[Color], to: #ff6a20, over: 300ms);
-        tween(e.target[Transform3d].scale, to: {1.1, 0.9, 1.1}, over: 120ms);
+        e.target.add(Tween<Color>, {to: #ff6a20, over: 300ms});
+        e.target.add(Tween<Transform3d.scale>, {to: {1.1, 0.9, 1.1}, over: 120ms});
     }
 }
 ```
