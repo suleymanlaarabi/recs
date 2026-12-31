@@ -155,7 +155,7 @@ impl Gen<'_> {
             }
             self.copy(out, payload.unwrap());
         }
-        if m.add && m.tracked && (moving || m.has_payload) {
+        if m.add && self.has_change_rows(table, key) && (moving || m.has_payload) {
             let versions = self.addr(self.g(&format!("recs_versions_{table}_{key}")));
             self.call("recs_mark_change", &[versions, row, site]);
         }
@@ -195,15 +195,16 @@ impl Gen<'_> {
             let key = match action {
                 VersionMove::Erase(c) | VersionMove::Transfer(c) => c.index(),
             };
+            if !self.has_change_rows(source, key) {
+                continue;
+            }
             let input = self.addr(self.g(&format!("recs_versions_{source}_{key}")));
             match action {
-                VersionMove::Erase(_) => {
-                    self.erase_changes(key, &[input, from, last]);
-                }
-                VersionMove::Transfer(_) => {
+                VersionMove::Transfer(_) if self.has_change_rows(*target, key) => {
                     let output = self.addr(self.g(&format!("recs_versions_{target}_{key}")));
                     self.transfer_changes(key, &[output, to, input, from, last, site]);
                 }
+                _ => self.erase_changes(key, &[input, from, last]),
             }
         }
         let transfer = |g: &mut Self, fill: bool| {
@@ -276,7 +277,14 @@ impl Gen<'_> {
             }
             if m.tracked {
                 let versions = g.load(g.arrow(entry, "versions"));
-                g.call("recs_mark_change", &[versions, row, site]);
+                let mark = |g: &mut Self| {
+                    g.call("recs_mark_change", &[versions, row, site]);
+                };
+                if g.skips_marks() {
+                    g.if_(g.ne(versions, g.null(versions.t)), mark);
+                } else {
+                    mark(g);
+                }
             }
         };
         self.if_else(

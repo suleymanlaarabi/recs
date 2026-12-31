@@ -242,6 +242,10 @@ impl Gen<'_> {
                 let base = g.arrow(entry, "base");
                 let stride = if addresses {
                     let stride = g.load(g.arrow(key, "tracked_stride"));
+                    // Only a table with marks has addresses to find.
+                    let versions = g.load(g.arrow(entry, "versions"));
+                    let marked = g.ne(versions, g.null(versions.t));
+                    let stride = g.select(marked, stride, g.size(0));
                     let tracked = g.ne(stride, g.size(0));
                     let present = g.ne(g.load(base), g.null(PVOID));
                     let remove = g.band(tracked, present);
@@ -472,10 +476,18 @@ impl Gen<'_> {
                                 let output = g.select(add, inserted, shifted);
                                 let out = g.entry_at(target, output);
                                 let out = g.load(g.arrow(out, "versions"));
-                                g.call(
-                                    "recs_transfer_change_row",
-                                    &[out, to, versions, from, last, site],
-                                );
+                                let transfer = |g: &mut Self| {
+                                    let args = [out, to, versions, from, last, site];
+                                    g.call("recs_transfer_change_row", &args);
+                                };
+                                if g.skips_marks() {
+                                    let marked = g.ne(out, g.null(out.t));
+                                    g.if_else(marked, transfer, |g| {
+                                        g.call("recs_erase_change_row", &[versions, from, last]);
+                                    });
+                                } else {
+                                    transfer(g);
+                                }
                             },
                         );
                     });
@@ -1137,12 +1149,15 @@ impl Gen<'_> {
         for (table, _) in matches {
             self.case(&s, table as i128);
             let row = self.slot_row(slot);
-            if let Some(history) = history
-                && self.has_change_rows(table, component.index())
-            {
+            if let Some(history) = history {
                 let key = component.index();
-                let versions = self.g(&format!("recs_versions_{table}_{key}"));
-                let versions = self.addr(versions);
+                let versions = if self.has_change_rows(table, key) {
+                    self.addr(self.g(&format!("recs_versions_{table}_{key}")))
+                } else {
+                    let versions = self.named("recs_changed_column");
+                    let versions = self.ptr(versions);
+                    self.null(versions)
+                };
                 self.bind_version_outputs(versions, row, history);
             }
             let place = self.found_column(table, component, row);

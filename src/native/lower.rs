@@ -9,8 +9,8 @@ use super::{
     world::{self, EntitySource},
 };
 use crate::ir::{
-    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, Known, LocalId, Operation, Origin, Site,
-    Type, ValueId,
+    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, Known, LocalId, Match, Operation,
+    Origin, QueryId, Site, Type, ValueId,
 };
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, Filter, PassMode, Unary};
@@ -72,6 +72,11 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     Ok(module)
 }
 
+/// The components that the engine adds to and removes from windows.
+fn window_keys(engine: &crate::ir::Engine) -> [Option<DeclId>; 3] {
+    [Known::Window, Known::WindowInput, Known::WindowSize].map(|key| engine.id(key))
+}
+
 // A dynamic table may inherit an already published version or lose a
 // pending write on deletion. Preserve both the history and cancellation.
 pub(super) fn change_modes(
@@ -110,11 +115,7 @@ pub(super) fn change_modes(
             Site::Value(value) if Some(ecs.hir.values[value.index()].span) == engine.anchor)
         })
     {
-        let keys = [
-            engine.id(Known::Window),
-            engine.id(Known::WindowInput),
-            engine.id(Known::WindowSize),
-        ];
+        let keys = window_keys(engine);
         let signature = |table: &world::Table| {
             table
                 .signature
@@ -141,11 +142,14 @@ pub(super) fn change_modes(
         } else {
             Some(written_tables(ecs, module, component))
         };
+        let observed = observed_tables(ecs, module, component);
         for (table, storage) in module.world.tables.iter().enumerate() {
             if !storage.contains(component) {
                 continue;
             }
-            let mode = if mutable[table] {
+            let mode = if !observed[table] {
+                ChangeMode::Initial
+            } else if mutable[table] {
                 ChangeMode::Rows
             } else if writers.as_ref().is_some_and(|tables| !tables[table]) {
                 ChangeMode::Initial
@@ -156,6 +160,48 @@ pub(super) fn change_modes(
         }
     }
     modes
+}
+
+/// The tables whose changes of a component can reach a `changed` query. A row
+/// takes its marks along when it moves, so a table counts when the components
+/// that the program adds and removes can lead one of its rows to such a query,
+/// also through tables that appear at run time.
+fn observed_tables(ecs: &ecs::Module<'_>, module: &Module<'_>, component: DeclId) -> Vec<bool> {
+    use super::commands::Action;
+    let hir = ecs.hir;
+    // The engine maintains these components itself.
+    let mut removed: HashSet<_> = hir.engine.iter().flat_map(window_keys).flatten().collect();
+    let mut added = removed.clone();
+    for command in &module.commands.commands {
+        if let Action::Mutate { component, add } = command.action {
+            if add { &mut added } else { &mut removed }.insert(component);
+        }
+    }
+    let queries: HashSet<_> = module
+        .scans
+        .iter()
+        .zip(&module.host.scans)
+        .filter(|(_, plan)| plan.changed.contains(&component.index()))
+        .map(|(scan, _)| scan.query)
+        .collect();
+    let reaches = |table: &world::Table, query: QueryId| {
+        hir.queries[query.index()].terms.clone().all(|term| {
+            let term = hir.terms[term as usize];
+            match term.selector {
+                Match::Component(id) if !world::projection(hir, id) => match term.filter {
+                    Filter::Optional => true,
+                    Filter::Excluded => !table.contains(id) || removed.contains(&id),
+                    // A component that comes back is marked again.
+                    _ => table.contains(id) || added.contains(&id),
+                },
+                _ => true,
+            }
+        })
+    };
+    let tables = module.world.tables.iter();
+    tables
+        .map(|table| queries.iter().any(|&query| reaches(table, query)))
+        .collect()
 }
 
 fn written_tables(ecs: &ecs::Module<'_>, module: &Module<'_>, component: DeclId) -> Vec<bool> {

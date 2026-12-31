@@ -1,6 +1,7 @@
 //! Scans over tables that can appear at run time.
 use super::super::Gen;
 use super::super::cg::*;
+use super::super::world::changes::Marked;
 use crate::native::codegen::bindings::scan_column;
 use crate::native::world::{Availability, Handles};
 use crate::syntax::ast::{DeclId, Filter};
@@ -170,6 +171,10 @@ impl Gen<'_> {
             self.open_scan_changes(id, item, count);
         }
         for &key in &changes.version_columns {
+            let marked = self.scan_marked(id, key);
+            if marked == Marked::None {
+                continue;
+            }
             // An optional column can be absent from the table.
             let entry = self.load(self.member(item, &format!("c{key}")));
             let present = self.ne(entry, self.null(entry.t));
@@ -177,8 +182,15 @@ impl Gen<'_> {
             self.store(pending, self.null(pending.t));
             self.if_(present, |g| {
                 let column = versions(g, key);
-                let rows = g.load(g.arrow(column, "pending"));
-                g.store(pending, rows);
+                let bind = |g: &mut Self| {
+                    let rows = g.load(g.arrow(column, "pending"));
+                    g.store(pending, rows);
+                };
+                if marked == Marked::All {
+                    bind(g);
+                } else {
+                    g.if_(g.ne(column, g.null(column.t)), bind);
+                }
             });
         }
         self.bind_pair_sources(id);
@@ -208,12 +220,23 @@ impl Gen<'_> {
     /// Prepare the tracked columns that a scan of `count` rows writes.
     pub(in super::super) fn open_scan_changes(&mut self, id: usize, item: L, count: V) {
         for &key in &self.module.host.scans[id].version_columns {
+            let marked = self.scan_marked(id, key);
+            if marked == Marked::None {
+                continue;
+            }
             let entry = self.load(self.member(item, &format!("c{key}")));
             let present = self.ne(entry, self.null(entry.t));
             self.if_(present, |g| {
                 let column = g.load(g.arrow(entry, "versions"));
-                let site = g.cstr("change tracking");
-                g.call("recs_open_changes", &[column, count, site]);
+                let open = |g: &mut Self| {
+                    let site = g.cstr("change tracking");
+                    g.call("recs_open_changes", &[column, count, site]);
+                };
+                if marked == Marked::All {
+                    open(g);
+                } else {
+                    g.if_(g.ne(column, g.null(column.t)), open);
+                }
             });
         }
     }

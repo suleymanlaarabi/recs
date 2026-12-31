@@ -224,7 +224,7 @@ impl Gen<'_> {
             .signature
             .iter()
             .copied()
-            .filter(|key| module.host.versioned.contains(&key.index()))
+            .filter(|key| self.has_change_rows(source, key.index()))
             .collect();
         let row_at = |g: &mut Self, part: u64, i: V| {
             let start = g.mul(stride, g.size(part));
@@ -244,7 +244,7 @@ impl Gen<'_> {
         };
         for key in versions {
             let index = key.index();
-            let erased = !m.add && key == m.component;
+            let erased = !m.add && key == m.component || !self.has_change_rows(target, index);
             let input = self.addr(self.g(&format!("recs_versions_{source}_{index}")));
             self.range(U32, self.u32(0), n, |g, i| {
                 let from = row_at(g, 1, i);
@@ -311,7 +311,8 @@ impl Gen<'_> {
             g.publish_row(source, hole, entity);
         });
 
-        if m.add && (m.stored || m.tracked) {
+        let marked = self.has_change_rows(target, m.component.index());
+        if m.add && (m.stored || marked) {
             let key = m.component.index();
             self.range(U32, self.u32(0), n, |g, i| {
                 let row = g.add(to, i);
@@ -321,7 +322,7 @@ impl Gen<'_> {
                     let out = g.seed_column(target, m.component, row);
                     g.copy(out, value);
                 }
-                if m.tracked {
+                if marked {
                     let versions = g.addr(g.g(&format!("recs_versions_{target}_{key}")));
                     g.call("recs_mark_change", &[versions, row, site]);
                 }

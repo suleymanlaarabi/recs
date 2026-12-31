@@ -575,6 +575,7 @@ impl Module<'_> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ChangeMode {
+    /// No row is marked: nothing changes one, or no `changed` query can see it.
     Initial,
     Rows,
 }

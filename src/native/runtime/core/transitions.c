@@ -110,7 +110,10 @@ static recs_table *recs_transition_target(
     _Static_assert(_Alignof(recs_entry) >= _Alignof(uint32_t), "column index alignment");
     size_t indices = stored;
 #ifdef RECS_MIGRATING_CHANGES
-    const uint32_t tracked = add ? source->tracked + key->tracked : source->tracked - key->tracked;
+    // The source can be a compiled table that keeps no marks.
+    uint32_t tracked = 0;
+    for (uint32_t i = 0; i < width; ++i)
+        tracked += recs_edited_key(source, key, index, add, i)->tracked;
     indices += tracked;
 #endif
     const size_t header = sizeof(recs_table_storage) + indices * sizeof(uint32_t);

@@ -12,6 +12,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Columns with more readers move their marks in a loop.
 const UNROLLED_READERS: u64 = 4;
 
+/// Which of the tables reached by a write keep marks.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in super::super) enum Marked {
+    None,
+    /// The table met at run time tells: its marks are null when it has none.
+    Some,
+    All,
+}
+
 /// The versioned components and relations filtered by each query, and the
 /// windows that read each of them.
 #[derive(Default)]
@@ -640,6 +649,46 @@ impl Gen<'_> {
         self.module.changes.get(&(table, resource)) == Some(&ChangeMode::Rows)
     }
 
+    fn marked(&self, tables: impl Iterator<Item = usize>, resource: usize) -> Marked {
+        let component = DeclId::from_index(resource);
+        // A table that appears at run time keeps marks.
+        let (mut some, mut all) = (self.module.commands.creates_tables(), true);
+        for table in tables.filter(|&table| self.module.world.tables[table].contains(component)) {
+            let rows = self.has_change_rows(table, resource);
+            some |= rows;
+            all &= rows;
+        }
+        match (some, all) {
+            (false, _) => Marked::None,
+            (true, false) => Marked::Some,
+            (true, true) => Marked::All,
+        }
+    }
+
+    /// Whether a compiled table has a tracked component without marks.
+    pub(in super::super) fn skips_marks(&self) -> bool {
+        let modes = self.module.changes.values();
+        modes.into_iter().any(|&mode| mode == ChangeMode::Initial)
+    }
+
+    /// The marks kept by the tables of a scan.
+    pub(in super::super) fn scan_marked(&self, scan: usize, resource: usize) -> Marked {
+        self.marked(self.module.scans[scan].tables.iter().copied(), resource)
+    }
+
+    /// Run `mark` when the table of the current row keeps marks. `marks` is a
+    /// pointer that is null in the others.
+    fn if_marked(&mut self, marked: Marked, marks: &str, mark: impl FnOnce(&mut Self)) {
+        match marked {
+            Marked::None => {}
+            Marked::Some => {
+                let marks = self.get(marks);
+                self.if_(self.ne(marks, self.null(marks.t)), mark);
+            }
+            Marked::All => mark(self),
+        }
+    }
+
     pub(in super::super) fn change_columns(
         &self,
         table: usize,
@@ -678,14 +727,22 @@ impl Gen<'_> {
             .get(&(place, resource))
         {
             Some(VersionWrite::Scan(scan)) => {
-                let cell = self.scan_change_cell(*scan, resource);
-                self.store(cell, self.u8(1));
+                let marked = self.scan_marked(*scan, resource);
+                let marks = format!("q{scan}_write_version_{resource}");
+                self.if_marked(marked, &marks, |g| {
+                    let cell = g.scan_change_cell(*scan, resource);
+                    g.store(cell, g.u8(1));
+                });
             }
             Some(VersionWrite::Point(local)) => {
                 let local = local.index();
-                let versions = self.get(&format!("l{local}_versions"));
-                let row = self.get(&format!("l{local}_row"));
-                self.call("recs_mark_change", &[versions, row, site]);
+                let marked = self.marked(0..self.module.world.tables.len(), resource);
+                let marks = format!("l{local}_versions");
+                self.if_marked(marked, &marks, |g| {
+                    let versions = g.get(&marks);
+                    let row = g.get(&format!("l{local}_row"));
+                    g.call("recs_mark_change", &[versions, row, site]);
+                });
             }
             None => {
                 let pointer = self.addr(address);
@@ -702,18 +759,22 @@ impl Gen<'_> {
         self.index(pending, row).tagged(Tag::Marks)
     }
 
-    /// Record a store through a scanned row without a branch, when nothing
-    /// else observes it. The loop can then be vectorized.
+    /// Record a store through a scanned row without a branch on the row, when
+    /// nothing else observes it. The loop can then be vectorized.
     pub(in super::super) fn mark_scan_store(&mut self, place: usize, changed: V) -> bool {
         let Some(cells) = self.module.host.scan_marks(place) else {
             return false;
         };
         for (scan, resource) in cells {
-            let cell = self.scan_change_cell(scan, resource);
-            let marked = self.load(cell);
-            let changed = self.cast(changed, U8);
-            let marked = self.bor(marked, changed);
-            self.assign(cell, marked);
+            let marked = self.scan_marked(scan, resource);
+            let marks = format!("q{scan}_write_version_{resource}");
+            self.if_marked(marked, &marks, |g| {
+                let cell = g.scan_change_cell(scan, resource);
+                let marked = g.load(cell);
+                let changed = g.cast(changed, U8);
+                let marked = g.bor(marked, changed);
+                g.assign(cell, marked);
+            });
         }
         true
     }
