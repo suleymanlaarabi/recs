@@ -9,6 +9,7 @@ layout(push_constant,std430) uniform Camera {
     // Orthographic: one over the depth range.
     vec4 lens;
     uint count, orthographic, occlusion, first;
+    float fineness; // see eng_fineness
 };
 layout(binding=2,std430) readonly buffer Pyramid { float levels[]; };
 
@@ -40,14 +41,17 @@ float visible_scale(vec3 position, float r) {
     }
     float z = center.w;
     if (z+r<lens.x || z-r>lens.y) return 0;
+    // Distance to the planes of the four sides, also right for a sphere around
+    // the plane of the eye, which has no outline to compare with the screen.
+    vec2 side = 2*extent.zw/extent.xy;
+    if (any(greaterThan(abs(center.xy)-z,r*sqrt(1+side*side)))) return 0;
     float nearest = max(z-r,lens.x);
-    if (z>r) {
+    if (occlusion != 0 && z>r) {
         vec2 delta = center.xy*vec2(0.5,-0.5)*extent.xy/z;
         // Conservative bounds account for variation of the perspective divisor.
         vec2 radius = (extent.zw+abs(delta))*r/nearest + 1;
-        if (any(greaterThan(abs(delta),extent.xy*0.5+radius))) return 0;
         vec2 pixel = delta+extent.xy*0.5;
-        if (occlusion != 0 && hidden(pixel-radius,pixel+radius,nearest)) return 0;
+        if (hidden(pixel-radius,pixel+radius,nearest)) return 0;
     }
     return extent.w/nearest;
 }
@@ -104,6 +108,7 @@ const uint DRAW_WORDS = 8;
 
 // Match eng_level: the draw of this size among those of its batch.
 uint mesh_level(uint levels, float pixels) {
+    pixels *= fineness;
     uint level = uint(pixels<=104)+uint(pixels<=26)+uint(pixels<=6.56)+uint(pixels<=3.73);
     return levels>>(1+3*level)&7;
 }

@@ -100,7 +100,6 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 // Plain colors and shadows change slowly. On a dense display, one color covers
 // two by two pixels inside a triangle. Edges and depth keep every pixel. The
 // materials of the program carry finer detail and keep every pixel too.
-static bool eng_dense;
 static bool eng_takes_rate(unsigned pipeline)
 {
     if (pipeline >= ENG_BOXES) pipeline -= ENG_BOXES;

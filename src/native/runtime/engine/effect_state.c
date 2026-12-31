@@ -53,6 +53,7 @@ typedef struct {
 typedef struct {
     float matrix[16], extent[4], lens[4];
     uint32_t count, orthographic, occlusion, first;
+    float fineness;
 } eng_sight;
 static void eng_release_indirect(eng_indirect *d);
 static void eng_draw_indirect(const eng_indirect *d, unsigned pipeline, eng_part part);

@@ -212,9 +212,20 @@ Tried and rejected:
 - Drawing the scene at half the size with four samples placed on the real pixels: the opaque pass does not change and spreading the samples costs 0.8 ms.
 - Leaving the contact pass before reading the depth of lit pixels: same image, 0.1 ms slower.
 - Sorting the occluders and dropping those out of sight or small: same image, within noise on the GPU, 0.1 ms more on the CPU.
+- Selecting rows from the depth of the previous frame, without drawing the occluders: their 0.5 ms go away, but the opaque pass loses the depth it started from and takes 0.2 to 1.2 ms more. No gain overall, before even adding the second selection that a correct image needs.
+- Half the samples of the contact shadows, the most that spreading them over two frames could save: 0.02 ms, within noise. Reading the depth and smoothing remain.
 - Drawing at 70 % of the size: the mean falls to 2.7 ms but the 99th percentile stays at 4.7 ms. Peaks of 1 to 2 ms fall on any pass.
 
 Of the 1.45 ms of the opaque pass, geometry takes about 0.3 ms and lighting about 0.3 ms.
+
+### Round shapes
+
+Counted with pipeline statistics and occlusion queries: overdraw is not the main cost of the opaque pass. Starting from its complete depth saves 0.31 ms, the most a perfect order could give. Spheres and cylinders take 0.62 ms for about 14 % of the pixels: many of their triangles cover less than two pixels.
+
+- `visible_scale` tests the planes of the four sides. A sphere around the plane of the eye used to skip the test of the screen and to get the finest level. Same image, 617,000 to 415,000 triangles.
+- On dense screens a silhouette may move by one pixel instead of half of one (`eng_fineness`). Shadows keep their levels. 265,000 triangles remain, 0.06 % of the pixels change visibly.
+
+Both together, walking and turning, five interleaved runs, medians: GPU 4.16 to 3.86 ms, opaque pass 1.53 to 1.29 ms, 235 to 252 fps, 99th percentile 6.4 to 6.0 ms.
 
 ## Surfaces and contact shadows
 

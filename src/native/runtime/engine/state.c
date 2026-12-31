@@ -161,6 +161,8 @@ static size_t eng_light_count, eng_view_count;
 // Work the renderer owes to poses that moved, with the bits of `eng_dirty`.
 static unsigned eng_due;
 static eng_target *eng_screens, *eng_targets;
+// The view being drawn has at least one and a half pixels per logical one.
+static bool eng_dense;
 static size_t eng_screen_count, eng_screen_capacity, eng_target_count, eng_target_capacity;
 // `eng_virtual` runs draw nothing. `eng_offscreen` ones have native windows on
 // SDL's offscreen driver, for scripted input or a screenshot.

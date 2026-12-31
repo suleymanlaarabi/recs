@@ -305,7 +305,7 @@ static void eng_dispatch_visibility(eng_indirect *d, eng_sight sight, const gpu_
 
 static eng_sight eng_shadow_sight(const eng_frustum *frustum, const float *matrix, float focal, uint32_t size)
 {
-    eng_sight sight = {0};
+    eng_sight sight = {.fineness = eng_fineness(true)};
     memcpy(sight.matrix, matrix, sizeof(sight.matrix));
     if (frustum->half_width > 0) {
         sight.orthographic = 1;
@@ -421,7 +421,8 @@ static eng_sight eng_camera_sight(const eng_static_view *f, const eng_view *view
     const float near = view->lens.near, far = view->lens.far;
     eng_sight sight = {
         .extent = {f->width, f->height, f->width*view->focal_x*0.5f, f->height*view->focal_y*0.5f},
-        .lens = {near, far, near/(far-near)*far, near/(far-near)}
+        .lens = {near, far, near/(far-near)*far, near/(far-near)},
+        .fineness = eng_fineness(false)
     };
     memcpy(sight.matrix, view->uniforms.matrix, sizeof(sight.matrix));
     return sight;

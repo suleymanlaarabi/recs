@@ -4,6 +4,13 @@
 // pixel of the curve at each level: 0.5 / (1 - cos(pi / segments)).
 static const float eng_level_limits[ENG_LODS] = {INFINITY, 104.0f, 26.0f, 6.56f, 3.73f};
 
+// Dense screens accept one pixel, less than one logical pixel. Shadows stay
+// within half a texel: a texel covers several pixels.
+static inline float eng_fineness(bool shadow)
+{
+    return eng_dense && !shadow ? 0.5f : 1;
+}
+
 // Levels that share their triangles share the finest number.
 static inline unsigned eng_level(uint16_t mesh, float pixels)
 {
@@ -462,12 +469,12 @@ static void eng_draw_cells(eng_visibility *out, const eng_set *set, uint64_t lay
             const float pixels = group->radius * focal / eng_slice_start(slice);
             if (pixels < 0.5f)
                 break;
-            const unsigned level = eng_level(group->mesh, pixels), first = slice;
+            const unsigned level = eng_level(group->mesh, pixels * eng_fineness(shadow)), first = slice;
             do {
                 remaining_slices &= remaining_slices - 1;
                 slice = remaining_slices ? __builtin_ctzll(remaining_slices) : ENG_DEPTHS;
             } while (remaining_slices && group->radius * focal / eng_slice_start(slice) >= 0.5f
-                   && eng_level(group->mesh, group->radius * focal / eng_slice_start(slice)) == level);
+                   && eng_level(group->mesh, group->radius * focal / eng_slice_start(slice) * eng_fineness(shadow)) == level);
             for (uint32_t row = starts[first]; row < starts[slice];) {
                 const uint32_t remaining = starts[slice] - row;
                 const uint32_t limit = UINT32_MAX / group->count;
@@ -547,7 +554,7 @@ static void eng_cull_blocks(uint32_t first, uint32_t last, void *context)
                 || (cull.shadow && !eng_batches[batch].casts))
                 continue;
             const unsigned bin = cull.bins == 1 ? 0 : (unsigned)fminf(31, 32 * (depth / (depth + 32)));
-            eng_marks[i] = (uint16_t)((batch * ENG_LODS + eng_level(eng_batches[batch].mesh, pixels)) * cull.bins + bin);
+            eng_marks[i] = (uint16_t)((batch * ENG_LODS + eng_level(eng_batches[batch].mesh, pixels * eng_fineness(cull.shadow))) * cull.bins + bin);
             if (cull.keys && !cull.reuse) cull.keys[i] = eng_marks[i];
             kept[n++] = (uint32_t)i;
         }
