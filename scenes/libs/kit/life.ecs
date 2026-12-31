@@ -6,7 +6,7 @@ struct Health(value: f32 = 3, most: f32 = value)
 struct Regen(rate: f32 = 1)
 // Time after a wound before the next one counts.
 struct Grace(time: duration = 500ms, ends: duration = 0ns)
-// Nothing hurts it. For a time: `id.add(Invulnerable) for 3s;`.
+// Nothing hurts it. For a time: `id.add(Invulnerable); id.add(Expires<Invulnerable>, {3s});`.
 tag Invulnerable()
 
 event Harm(target: entity, amount: f32)

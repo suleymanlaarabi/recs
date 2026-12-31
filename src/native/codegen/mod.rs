@@ -8,7 +8,7 @@ mod llvm;
 mod machine;
 #[cfg(test)]
 pub(super) use llvm::{
-    Build, TestHooks, build_program, engine_probe, inspect_source, run_build, run_source,
+    Build, TestHooks, build_program, engine_probe, inspect_source, run_build, run_source, with_std,
 };
 mod runner;
 

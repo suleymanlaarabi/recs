@@ -1,33 +1,15 @@
 //! `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }` declares
 //! `Lift(t)`, a plain function of time in seconds, `Lift(duration)`, and its
-//! length `Lift()`.
-use super::super::engine;
+//! length `Lift()`. Their curves are those of `Ease`, in `std`.
 use super::*;
-
-/// The words after `ease`. The first one needs no function.
-const EASES: [&str; 8] = [
-    "Linear", "In", "Out", "InOut", "Elastic", "Bounce", "Smooth", "Step",
-];
-const STEP: usize = 7;
-
-const CURVES: [&str; 9] = [
-    "__in",
-    "__out",
-    "__both",
-    "__elastic",
-    "__bounce",
-    "__smooth",
-    "__turn",
-    "__long_turn",
-    "__long",
-];
 
 struct Key {
     at: u64,
     value: Name,
     /// What the program wrote: equal text is an equal value.
     text: Span,
-    curve: usize,
+    /// The variant of `Ease` after `ease`.
+    curve: Option<Name>,
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -81,9 +63,9 @@ impl<T: TokenStream> Parser<'_, T> {
             let text = self.span_from(start);
             let curve = if self.word("ease") {
                 self.bump();
-                self.ease()?
+                Some(self.name()?)
             } else {
-                0
+                None
             };
             // A constant: computed once, and refused when it is not one.
             let value_name = self.fresh(text);
@@ -123,7 +105,13 @@ impl<T: TokenStream> Parser<'_, T> {
             let number = self.known_name("f32", name.span);
             return Ok(self.track_function(name, time, number, ty, body));
         }
-        self.track_curves(name.span);
+        if self.standard("eased").is_none() {
+            self.diagnostics.push(
+                Diagnostic::new("E302", name.span, "a track needs the standard library")
+                    .help("write `use std;` at the start of the file"),
+            );
+            return Err(Failed);
+        }
         let body = self.track_body(name.span, time, &keys, cycle.map(|(_, cycle)| cycle));
         let number = self.known_name("f32", name.span);
         let first = self.track_function(name, time, number, ty, body);
@@ -133,9 +121,9 @@ impl<T: TokenStream> Parser<'_, T> {
             Some((_, cycle)) => {
                 let cycle = Number::GeneratedDuration(cycle);
                 args.push(self.node(name.span, Expr::Number(cycle)));
-                "__long_turn"
+                "track_long_turn"
             }
-            None => "__long",
+            None => "track_seconds",
         };
         let seconds = self.track_call(name.span, wrap, &args);
         let callee = self.node(name.span, Expr::Name(name));
@@ -181,18 +169,6 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         self.bump();
         Ok(())
-    }
-
-    fn ease(&mut self) -> Parsed<usize> {
-        match EASES.iter().position(|word| self.word(word)) {
-            Some(curve) => {
-                self.bump();
-                Ok(curve)
-            }
-            None => {
-                self.expected("expected Linear, In, Out, InOut, Smooth, Elastic, Bounce or Step")
-            }
-        }
     }
 
     /// A duration literal and its nanoseconds.
@@ -244,14 +220,18 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// A public name of `std`, when the program uses it.
+    fn standard(&self, name: &'static str) -> Option<Symbol> {
+        self.names.public.get(&("std", name)).copied()
+    }
+
     fn track_number(&mut self, span: Span, value: f64) -> ExprId {
         let bits = (value as f32).to_bits();
         self.node(span, Expr::Number(Number::GeneratedF32(bits)))
     }
 
-    fn track_call(&mut self, span: Span, curve: &str, args: &[ExprId]) -> ExprId {
-        let index = CURVES.iter().position(|name| *name == curve).unwrap();
-        let symbol = self.curves[index];
+    fn track_call(&mut self, span: Span, function: &'static str, args: &[ExprId]) -> ExprId {
+        let symbol = self.standard(function).expect("declared by std");
         let callee = self.node(span, Expr::Name(Name { symbol, span }));
         let args = self.ast.args.store(args.iter().copied());
         self.node(span, Expr::Call { callee, args })
@@ -264,7 +244,7 @@ impl<T: TokenStream> Parser<'_, T> {
             Some(cycle) => {
                 let time = self.node(span, Expr::Name(time));
                 let cycle = self.track_number(span, seconds(cycle));
-                let value = self.track_call(span, "__turn", &[time, cycle]);
+                let value = self.track_call(span, "track_turn", &[time, cycle]);
                 let name = self.fresh(span);
                 statements.push(Stmt::Bind {
                     mutable: false,
@@ -285,7 +265,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Some(before) => {
                     let from = self.node(key.text, Expr::Name(before.value));
                     let same = self.source[before.text.range()] == self.source[key.text.range()];
-                    if same || key.curve == STEP {
+                    if same || key.curve.is_some_and(|curve| self.is(curve, "Step")) {
                         from
                     } else {
                         let left = self.node(span, Expr::Name(at));
@@ -296,8 +276,15 @@ impl<T: TokenStream> Parser<'_, T> {
                         let op = Binary::Multiply;
                         let x = self.node(span, Expr::Binary { op, left, right });
                         let x = match key.curve {
-                            0 => x,
-                            curve => self.track_call(span, CURVES[curve - 1], &[x]),
+                            None => x,
+                            Some(curve) => {
+                                let symbol = self.standard("Ease").expect("declared by std");
+                                let base = Expr::Name(Name { symbol, ..curve });
+                                let base = self.node(curve.span, base);
+                                let ease = Expr::Member { base, field: curve };
+                                let ease = self.node(curve.span, ease);
+                                self.track_call(span, "eased", &[ease, x])
+                            }
                         };
                         let to = self.node(key.text, Expr::Name(key.value));
                         let lerp = self.known_name("lerp", span);
@@ -322,31 +309,5 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         statements.push(Stmt::Return(Some(value)));
         self.bind_block(span, statements)
-    }
-
-    /// Declare the curves, at the first track.
-    fn track_curves(&mut self, span: Span) {
-        if !self.curves.is_empty() {
-            return;
-        }
-        self.curves = CURVES.iter().map(|_| self.fresh(span).symbol).collect();
-        self.ast.template_anchor.get_or_insert(span);
-        let base =
-            engine::UI.len() + engine::SURFACE.len() + engine::MACHINE.len() + engine::ORDER.len();
-        let source = Source::new(engine::file(self.file), "<track>", engine::SOURCE).unwrap();
-        let mut p = Parser::new(
-            &source,
-            Lexer::range(&source, base, base + engine::TRACK.len()),
-        );
-        std::mem::swap(&mut self.ast, &mut p.ast);
-        std::mem::swap(&mut self.symbols, &mut p.symbols);
-        p.synthetic = Some(span);
-        p.symbols
-            .extend(CURVES.into_iter().zip(self.curves.iter().copied()));
-        p.declarations();
-        assert!(p.diagnostics.is_empty(), "invalid track template");
-        self.ast = p.ast;
-        self.symbols = p.symbols;
-        self.symbols.retain(|text, _| !CURVES.contains(text));
     }
 }

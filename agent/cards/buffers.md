@@ -21,6 +21,6 @@ system Toggle {
 ```
 
 - An index is `u32` and under `.count`, or the program stops. A constant array has no `.count`: keep its length in a `const`.
-- `push(v)`, `insert(i, v)`, `remove(i)`, `swap_remove(i)`, `clear()`, `sort_by(-score)`, `push_min(v, cost)`, `pop_min(cost)`.
+- `push(v)`, `insert(i, v)`, `remove(i)`, `swap_remove(i)`, `clear()`, `append(&other)`. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, and a heap whose smallest is `heap[0]`: `push_min<Item.cost>(&mut heap, v)`, `let v = pop_min<Item.cost>(&mut heap);`.
 - An enum indexes an array: `const PRICE: [u32; Kind] = [10, 25];` then `PRICE[kind]`.
 - Things are entities, not rows: a bag is `(In, bag)`, a tile of a board is a `Tile` of `kit`. A list holds plain values that one module works on. Never a `Buffer<entity>`, never a `Buffer` passed to a function.

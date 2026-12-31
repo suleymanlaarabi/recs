@@ -1,4 +1,5 @@
 use engine;
+use std;
 
 // Ground that can be crossed in a straight line: a rectangle on the XZ plane
 // of its entity, aligned with the world axes. `layer` separates kinds of
@@ -162,7 +163,7 @@ private fn navPlan(layers: u32, height: f32, from: Vec2, goal: Vec2, keep: f32) 
                 navCells[i].at = from;
                 navCells[i].first = goal;
                 navCells[i].via = i;
-                navOpen.push_min(Open {distance(from, goal), i}, cost);
+                push_min<Open.cost>(&mut navOpen, Open {distance(from, goal), i});
             }
         }
         i += 1;
@@ -170,8 +171,7 @@ private fn navPlan(layers: u32, height: f32, from: Vec2, goal: Vec2, keep: f32) 
     if !reached { return Leg {goal, nowhere, height}; }
     if navOpen.count == 0 { return join; }
     while navOpen.count > 0 {
-        let k = navOpen[0].cell;
-        navOpen.pop_min(cost);
+        let k = pop_min<Open.cost>(&mut navOpen).cell;
         if navCells[k].done { continue; }
         navCells[k].done = true;
         let c = navCells[k];
@@ -203,7 +203,7 @@ private fn navPlan(layers: u32, height: f32, from: Vec2, goal: Vec2, keep: f32) 
             navCells[gap.cell].at = p;
             navCells[gap.cell].first = if c.via == k && c.cost == 0 { p } else { c.first };
             navCells[gap.cell].via = c.via;
-            navOpen.push_min(Open {cost + distance(p, goal), gap.cell}, cost);
+            push_min<Open.cost>(&mut navOpen, Open {cost + distance(p, goal), gap.cell});
         }
     }
     return Leg {from, nowhere, height};

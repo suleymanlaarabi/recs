@@ -81,7 +81,7 @@ module.exports = grammar({
 
   supertypes: ($) => [$._declaration, $._statement],
   conflicts: ($) => [[$.field_path], [$.field_path, $._type], [$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
-    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path], [$.place_expression, $._atom]],
+    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path], [$.place_expression, $._atom]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -276,6 +276,7 @@ module.exports = grammar({
         optional('const'),
         'fn',
         field('name', $.identifier),
+        optional($.type_argument),
         field('parameters', $.parameter_list),
         optional(seq('->', field('result', $._type))),
         field('body', $.block),
@@ -486,10 +487,7 @@ module.exports = grammar({
         ';',
       ),
 
-    expression_statement: ($) => seq($._expression, optional($.lease), ';'),
-
-    // `id.add(Slowed, {0.5}) for 2s when Game.Playing;`
-    lease: ($) => seq('for', field('duration', $._header_expression), optional($.condition)),
+    expression_statement: ($) => seq($._expression, ';'),
 
     if_statement: ($) =>
       seq(

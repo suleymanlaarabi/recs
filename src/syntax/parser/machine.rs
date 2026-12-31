@@ -12,8 +12,6 @@ enum Section {
     Machine,
     Living,
     After,
-    Component,
-    Duration,
     Clock,
     Paused,
     Tree,
@@ -26,11 +24,9 @@ impl Section {
             0 => 0,
             1 => TEMPLATE.find("// Only for a machine").unwrap(),
             2 => TEMPLATE.find("// Repeated for each `after`. All").unwrap(),
-            3 => TEMPLATE.find("// Repeated for each component").unwrap(),
-            4 => TEMPLATE.find("// Repeated for each such clock: ").unwrap(),
-            5 => TEMPLATE.find("// Repeated for each `after` and").unwrap(),
-            6 => TEMPLATE.find("// The other form").unwrap(),
-            7 => TEMPLATE.find("// Ends the children").unwrap(),
+            3 => TEMPLATE.find("// Its clock.").unwrap(),
+            4 => TEMPLATE.find("// The other form").unwrap(),
+            5 => TEMPLATE.find("// Ends the children").unwrap(),
             _ => TEMPLATE.len(),
         };
         base + at(self as usize)..base + at(self as usize + 1)
@@ -54,15 +50,6 @@ struct Hook {
     span: Span,
 }
 
-/// `entity.add(Component, value) for delay`.
-struct Lease {
-    component: Name,
-    condition: Option<ExprId>,
-    lend: Name,
-    /// The condition as it is written: the same one shares its clock.
-    text: String,
-}
-
 /// A part of a component written where a component is expected: a variant of a
 /// machine or a field. `hidden` names the whole component.
 #[derive(Clone, Copy)]
@@ -83,11 +70,6 @@ pub(super) struct Machines {
     /// Values such as `Trip.Waiting {till}`, completed once machines are known.
     values: Vec<(ExprId, Name, Name, Option<List<ValueField>>)>,
     hooks: Vec<Hook>,
-    leases: Vec<Lease>,
-    /// The functions that read the time left of a component.
-    left: Vec<(Name, Name)>,
-    /// The statements that add a component for a time.
-    lent: std::collections::HashSet<StmtId>,
     /// The variants that the program names, to check them.
     uses: Vec<(Name, Name)>,
     tagged: Vec<Tagged>,
@@ -99,22 +81,6 @@ pub(super) struct Machines {
 }
 
 impl<T: TokenStream> Parser<'_, T> {
-    /// The function of `id.left(Slowed)`, the time before a component ends.
-    pub(super) fn left_reader(&mut self, component: Name) -> Name {
-        let known = (self.machines.left.iter())
-            .find(|(name, _)| name.symbol == component.symbol)
-            .map(|(_, function)| *function);
-        let function = known.unwrap_or_else(|| {
-            let function = self.fresh(component.span);
-            self.machines.left.push((component, function));
-            function
-        });
-        Name {
-            span: component.span,
-            ..function
-        }
-    }
-
     /// Another name with the same spelling, that no program can write.
     fn twin(&mut self, name: Name) -> Name {
         let symbol = Symbol::from_index(self.ast.symbols.len());
@@ -410,61 +376,6 @@ impl<T: TokenStream> Parser<'_, T> {
         };
         (self.is(field, "add") || self.is(field, "remove"))
             .then_some((base, field, component, args))
-    }
-
-    /// `entity.add(Component, value) for delay [when condition]`, at `for`.
-    pub(super) fn lease(&mut self, start: u32, added: ExprId) -> Parsed<Stmt> {
-        let Some((base, add, component, args)) = self.structural(added) else {
-            return self.expected("only entity.add(Component, value) takes a duration");
-        };
-        if !self.is(add, "add") {
-            return self.expected("only entity.add(Component, value) takes a duration");
-        }
-        self.bump();
-        let mut text = String::new();
-        let delay = self.header_expr(false)?;
-        let condition = if self.eat(Kind::When) {
-            let from = self.current.start;
-            let condition = self.header_expr(false)?;
-            text = self.source[from as usize..self.previous_end as usize].to_owned();
-            Some(condition)
-        } else {
-            None
-        };
-        let known = (self.machines.leases.iter())
-            .find(|lease| lease.component.symbol == component.symbol && lease.text == text)
-            .map(|lease| lease.lend);
-        let lend = known.unwrap_or_else(|| {
-            let lend = self.fresh(component.span);
-            self.machines.leases.push(Lease {
-                component,
-                condition,
-                lend,
-                text,
-            });
-            lend
-        });
-        let span = self.span_from(start);
-        let id = self.fresh(span);
-        let first = self.ast.statements.len();
-        let call = self.method(span, id, add, args);
-        let entity = self.node(span, Expr::Name(id));
-        let lend = self.call(span, lend, vec![entity, delay]);
-        let block = self.bind_block(
-            span,
-            vec![
-                Stmt::Bind {
-                    mutable: false,
-                    name: id,
-                    ty: None,
-                    value: base,
-                },
-                Stmt::Expr(call),
-                Stmt::Expr(lend),
-            ],
-        );
-        self.machines.lent.insert(StmtId::from_index(first + 1));
-        Ok(Stmt::Block(block))
     }
 
     /// Note a variant where a component is expected. Returns the machine.
@@ -782,20 +693,14 @@ impl<T: TokenStream> Parser<'_, T> {
     /// Complete the machines, once every declaration is known.
     pub(super) fn expand_machines(&mut self) {
         let machines = std::mem::take(&mut self.machines);
-        if self.ast.machines.is_empty()
-            && machines.uses.is_empty()
-            && machines.leases.is_empty()
-            && machines.left.is_empty()
-        {
+        if self.ast.machines.is_empty() && machines.uses.is_empty() {
             return;
         }
         if !self.check_variants(&machines.uses) && !self.partial {
             return;
         }
         // An empty span: no name of the program stands there.
-        let anchor = (self.ast.machines.first().map(|machine| machine.name.span))
-            .or(machines.leases.first().map(|lease| lease.component.span))
-            .or(machines.left.first().map(|(component, _)| component.span));
+        let anchor = self.ast.machines.first().map(|machine| machine.name.span);
         self.ast.template_anchor = anchor.map(|span| Span {
             end: span.start,
             ..span
@@ -857,7 +762,6 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         self.release_entities(&releases);
-        self.leases(machines.leases, &machines.lent, &machines.left);
     }
 
     fn check_variants(&mut self, uses: &[(Name, Name)]) -> bool {
@@ -1474,114 +1378,5 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             })
             .collect()
-    }
-
-    /// The components added for a time.
-    fn leases(
-        &mut self,
-        leases: Vec<Lease>,
-        lent: &std::collections::HashSet<StmtId>,
-        left: &[(Name, Name)],
-    ) {
-        for (component, _) in left {
-            if !leases
-                .iter()
-                .any(|lease| lease.component.symbol == component.symbol)
-            {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "E303",
-                        component.span,
-                        "nothing adds this component for a time",
-                    )
-                    .help("write `id.add(Slowed, {0.5}) for 2s;`"),
-                );
-            }
-        }
-        // The functions of a component follow each other: the last one answers.
-        let mut last: HashMap<Symbol, usize> = HashMap::default();
-        for (index, lease) in leases.iter().enumerate() {
-            last.insert(lease.component.symbol, index);
-        }
-        let mut readers: HashMap<Symbol, Symbol> = HashMap::default();
-        let mut ends: Vec<(Symbol, Vec<(&'static str, Symbol)>)> = Vec::new();
-        for (ring, lease) in leases.into_iter().enumerate() {
-            let span = lease.component.span;
-            let known = ends
-                .iter()
-                .find(|(name, _)| *name == lease.component.symbol);
-            let mut symbols = match known {
-                Some((_, symbols)) => symbols.clone(),
-                None => {
-                    let mut symbols = self.templated(&["__End", "__keep", "__left"], span);
-                    readers.insert(lease.component.symbol, symbols.pop().unwrap().1);
-                    symbols.push(("__left", readers[&lease.component.symbol]));
-                    symbols.push(("__Component", lease.component.symbol));
-                    self.machine_template(Section::Component, &symbols);
-                    symbols.retain(|(key, _)| *key != "__left");
-                    ends.push((lease.component.symbol, symbols.clone()));
-                    symbols
-                }
-            };
-            let own = self.templated(
-                &[
-                    "__RING", "__Lease", "__end", "__leases", "__settle", "__expire",
-                ],
-                span,
-            );
-            let number = own[0].1;
-            symbols.extend(own);
-            symbols.push(("__lend", lease.lend.symbol));
-            let name = lease.component.symbol;
-            let reader = match left.iter().find(|(component, _)| component.symbol == name) {
-                Some((_, function)) if last[&name] == ring => function.symbol,
-                _ => self.fresh(span).symbol,
-            };
-            symbols.push(("__other", readers.insert(name, reader).unwrap()));
-            symbols.push(("__left", reader));
-            self.clock(span, &mut symbols, lease.condition);
-            let first = self.machine_template(Section::Duration, &symbols);
-            let value = self.node(span, Expr::Number(Number::Generated(ring as u32)));
-            self.set_global(first, number, value);
-        }
-        if ends.is_empty() {
-            return;
-        }
-        // `add` without a duration and `remove` forget the end.
-        for index in 0..self.ast.statements.len() {
-            let Node { span, kind } = self.ast.statements[index];
-            let Stmt::Expr(call) = kind else { continue };
-            if span.file != self.file || lent.contains(&StmtId::from_index(index)) {
-                continue;
-            }
-            let Some((base, method, component, args)) = self.structural(call) else {
-                continue;
-            };
-            let Some((_, symbols)) = ends.iter().find(|(name, _)| *name == component.symbol) else {
-                continue;
-            };
-            let keep = Name {
-                symbol: symbols[1].1,
-                span,
-            };
-            let id = self.fresh(span);
-            let entity = self.node(span, Expr::Name(id));
-            let again = self.method(span, id, method, args);
-            let keep = self.call(span, keep, vec![entity]);
-            let block = self.bind_block(
-                span,
-                vec![
-                    Stmt::Bind {
-                        mutable: false,
-                        name: id,
-                        ty: None,
-                        value: base,
-                    },
-                    Stmt::Expr(again),
-                    Stmt::Expr(keep),
-                ],
-            );
-            self.ast.statements[index].kind = Stmt::Block(block);
-        }
     }
 }

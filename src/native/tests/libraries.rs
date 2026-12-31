@@ -4,27 +4,28 @@ use super::*;
 #[test]
 fn a_buffer_sorts_and_holds_a_heap() {
     let text = r#"
+use std;
 struct Who(rank: u32, at: u32)
 struct Item(cost: f32, who: Who)
 mut list: Buffer<Item> = [];
 mut nums: Buffer<i32> = [];
-fn order(l: &mut Buffer<Item>) { l.sort_by(who.rank); }
+fn order(l: &mut Buffer<Item>) { sort<Item.who.rank>(&mut l); }
 fn show(l: &Buffer<Item>) { for v in l { print("{v.cost}/{v.who.rank}/{v.who.at} "); } println(""); }
 system Run in Startup {
     for i in 0..9 { list.push(Item {(hash(i as u32) % 7) as f32, {hash(i as u32) % 5, i as u32}}); }
     show(&list);
-    list.sort_by(cost); show(&list);
-    list.sort_by(-cost); show(&list);
+    sort<Item.cost>(&mut list); show(&list);
+    sort_down<Item.cost>(&mut list); show(&list);
     order(&mut list); show(&list);
-    nums.sort_by(); nums.pop_min(); println(nums.count);
+    sort<i32>(&mut nums); println(nums.count);
     for i in 0..12 { nums.push((hash(i as u32) % 20) as i32 - 10); }
-    nums.sort_by(); for v in nums { print("{v} "); } println("");
+    sort<i32>(&mut nums); for v in nums { print("{v} "); } println("");
     list.clear();
-    for i in 0..9 { list.push_min(Item {(hash(i as u32) % 7) as f32, {0, i as u32}}, cost); }
-    while list.count > 0 { let top = list[0].cost; list.pop_min(cost); print("{top} "); }
+    for i in 0..9 { push_min<Item.cost>(&mut list, Item {(hash(i as u32) % 7) as f32, {0, i as u32}}); }
+    while list.count > 0 { print("{pop_min<Item.cost>(&mut list).cost} "); }
     mut big: Buffer<u32> = [];
     for i in 0..3000 { big.push(hash(i as u32) % 900); }
-    big.sort_by();
+    sort<u32>(&mut big);
     mut wrong = 0;
     for i in 1..3000 { if big[i] < big[i - 1] { wrong += 1; } }
     println("{wrong} {big.count}");
@@ -34,18 +35,6 @@ system Run in Startup {
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
     }
-    let list = "struct P(a: i32) mut b: Buffer<P> = []; system R";
-    refused(
-        &format!("{list} {{ b.sort_by(a + 1); }}"),
-        "E205",
-        "field of the elements",
-    );
-    refused(
-        &format!("{list} {{ b.push_min(); }}"),
-        "E205",
-        "number of arguments",
-    );
-    refused(&format!("{list} {{ b.sort_by(z); }}"), "E308", "");
 }
 
 #[test]
@@ -94,6 +83,7 @@ system Watch when changed gap { println("gap {gap}"); }
 fn a_track_is_a_function_of_time() {
     let text = r#"
 use engine;
+use std;
 track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2, 16.2s: 0 ease Smooth }
 track Path -> Vec2 { 0s: Vec2 {0, 0}, 2s: Vec2 {4, 2}, 3s: Vec2 {4, 0} ease Out, 4s: Vec2 {} ease Step }
 track Way -> Quat { 0s: rotation_y(0deg), 1s: rotation_y(90deg) }
@@ -115,23 +105,29 @@ system Run in Startup {
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(String::from_utf8(success(output)).unwrap(), expected);
     }
+    refused("track A -> f32 { 1s: 1 }", "E302", "standard library");
     refused(
-        "use engine; track A -> f32 { 2s: 0, 1s: 1 }",
+        "use engine; use std; track A -> f32 { 1s: 1, 2s: 0 ease Soft }",
+        "E308",
+        "variant of Ease",
+    );
+    refused(
+        "use engine; use std; track A -> f32 { 2s: 0, 1s: 1 }",
         "E205",
         "must increase",
     );
     refused(
-        "use engine; track A(cycle: 1s) -> f32 { 2s: 0 }",
+        "use engine; use std; track A(cycle: 1s) -> f32 { 2s: 0 }",
         "E205",
         "end of the cycle",
     );
     refused(
-        "use engine; track A -> bool { 2s: true, 3s: false }",
+        "use engine; use std; track A -> bool { 2s: true, 3s: false }",
         "E309",
         "no function lerp takes bool",
     );
     refused(
-        "use engine; mut v = 1.0f32; track A -> f32 { 2s: v }",
+        "use engine; use std; mut v = 1.0f32; track A -> f32 { 2s: v }",
         "E3",
         "",
     );

@@ -15,7 +15,7 @@ Start with the [architecture](docs/architecture.md): it follows a program throug
 | `cli/` | CLI (`recs check`, `recs build`, `recs run`) and its end-to-end tests. Embeds the runtime archives |
 | `native-runtime/`, `native-llvm/` | Build of the embedded C runtime, parallel LLVM backend that merges it with the program |
 | `lsp/`, `editors/` | Language server, Tree-sitter grammar and Zed extension |
-| `std/` | Standard library in RECS, embedded in the compiler: `use std;` |
+| `std/` | Standard library in RECS, embedded in the compiler: motion, order of buffers, components with an end. `use std;` |
 | `scenes/libs/` | Shared libraries. [`kit`](scenes/libs/kit/README.md) has the bricks of motion, contact, life, routes and boards |
 | `examples/`, `scenes/port-soleil/` | Small programs and the demo scene |
 | `agent/` | Forge, the desktop app that builds RECS games with an AI agent. [Specification](docs/agent.md) |

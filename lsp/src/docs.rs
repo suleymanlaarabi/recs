@@ -74,7 +74,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "Declares a state machine: `state Game { Menu, Playing }`.\n\nOne variant is active; the first is initial. Read `Game.Playing` as a `bool`, change it with `transition Game.Playing;`."
         }
         "track" => {
-            "Declares a value that follows time: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`.\n\n`Lift(t)` takes seconds as an `f32`, or a `duration`. The value holds before the first key and after the last one."
+            "Declares a value that follows time: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`.\n\nIt needs `use std;`. `Lift(t)` takes seconds as an `f32`, or a `duration`. The value holds before the first key and after the last one."
         }
         "private" => {
             "Keeps a declaration in its file: `private fn step() { ... }`. Another file cannot name it, and can use the same name for something else."

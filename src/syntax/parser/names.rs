@@ -71,7 +71,7 @@ struct FieldType {
 pub(super) struct Names<'a> {
     libraries: Vec<&'a str>,
     /// The public names of each library.
-    public: HashMap<(&'a str, &'a str), Symbol>,
+    pub(super) public: HashMap<(&'a str, &'a str), Symbol>,
     /// The names that two libraries declare.
     twice: HashMap<&'a str, [&'a str; 2]>,
     /// What a word stands for at a place, when it is not its own symbol.
@@ -724,13 +724,21 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         if self.is_argument(component.symbol)
             && self.field_path(component.symbol).is_none()
             && self.ahead(at + 3) == Kind::Name
-            && &source[self.lookahead[at + 1].span(self.file).range()] == "Type"
+            && matches!(
+                &source[self.lookahead[at + 1].span(self.file).range()],
+                "Type" | "Owner"
+            )
         {
             return Some((component.symbol, at + 2));
         }
         // A field of what a parameter stands for goes on from there.
         let mut fields = Vec::new();
         if let Some((owner, start)) = self.field_path(component.symbol) {
+            if self.ahead(at + 3) == Kind::Name
+                && &source[self.lookahead[at + 1].span(self.file).range()] == "Owner"
+            {
+                return Some((owner.symbol, at + 2));
+            }
             component = owner;
             fields = start;
         }

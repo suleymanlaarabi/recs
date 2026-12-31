@@ -9,7 +9,7 @@
 - Searches: `if let id, &t = first Lamps where cond by key { ... }`, `any for l: Lamp where cond`, `count for l: Lamp where cond`.
 - `if` and `match` are expressions: `let x: f32 = if a { 1 } else { 2 };`, `match kind { A => 1, B | C => 2 }`. Loops: `for i in 0..n`, `for v in list`, `while`.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
-- A component for a time, any `duration`: `id.add(Busy) for 2s;`. The filter `!Busy` finds those that are ready.
+- A component for a time, any `duration`: `id.add(Busy); id.add(Expires<Busy>, {2s});`, or `Busy Expires<Busy>: {2s}` where the entity is written. The filter `!Busy` finds those that are ready.
 - `spawn Name(args) { extra entries };` returns the entity. `despawn id;` leaves the children: `despawn_tree(id);` removes them.
 - `time.dt` is the `f32` step of the system, `time.elapsed` a `duration`, `d.seconds()` an `f64`.
 - `scope Round;`, `mut left: u32 = 3 in Round;`, the tag `Round` on what is spawned: `restart Round;` resets all of it.

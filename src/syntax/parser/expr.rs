@@ -416,10 +416,19 @@ impl<T: TokenStream> Parser<'_, T> {
             let kind = match self.current.kind {
                 Kind::Dot if self.next.kind != Kind::Dot => {
                     self.bump();
-                    Expr::Member {
-                        base,
-                        field: self.name()?,
+                    let field = self.name()?;
+                    // `v.F`: the field that `F` stands for, or `v` when `F` is a type.
+                    if self.synthetic.is_none()
+                        && self
+                            .bound_symbol(&self.source[field.span.range()])
+                            .is_some()
+                    {
+                        if let Some((_, fields)) = self.field_path(field.symbol) {
+                            base = self.path_value(Some(base), &fields);
+                        }
+                        continue;
                     }
+                    Expr::Member { base, field }
                 }
                 Kind::LParen if matches!(self.ast.expression(base).kind, Expr::Record { .. }) => {
                     return Ok(base);

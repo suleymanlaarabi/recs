@@ -24,6 +24,7 @@ mod tests;
 #[cfg(test)]
 pub(in crate::native) use tests::{
     Build, build_program, engine_probe, inspect_source, run_build, run_with_limit as run_source,
+    with_std,
 };
 mod values;
 mod world;

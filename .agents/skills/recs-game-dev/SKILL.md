@@ -37,7 +37,7 @@ Before any code, write one line per need: which entity, component or relation, a
 | "Belongs to", "targets", "stands on", "comes after", "touches" | A relation, `exclusive` when there is one: `(On, tile)`. Its pairs leave with either entity | A handle in a field, checked by hand for a dead entity |
 | Everything linked to one entity | `for id: entity, (On, = tile)` visits only its pairs | A scan with `if x.owner != id { continue; }` |
 | Data of the linked entity | `t: Transform3d of Heads` in the loop header | `e[X]` lookups in the body |
-| It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Slowed, {0.5}) for 2s;` | A flag and a countdown |
+| It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Expires<Slowed>, {2s});` beside it | A flag and a countdown |
 | One stage among several | `machine` | An enum with fields that mean something in one stage |
 | Every so often | `every 500ms`, or a `phase` | A clock counted by hand |
 | The same behavior for several components or fields | A generic: `struct Tween<F>(to: F.Type, over: duration)` and `system Tweens<F> for (&mut v: F, &mut t: Tween<F>)`, used as `Tween<Transform3d.position>` | One copy for each |
@@ -87,9 +87,9 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 - Optional access: `if let q = e[Till] && q.open { ... }`, `let q = e[Till] else { return; };`, `e.has(Tag)`, `e[Till].lane ?? 0`.
 - `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
 - `machine Trip { Home, Waiting(till: entity), Eating(table: entity) }`: `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
-- `id.add(Slowed, {0.5}) for 2200ms when Game.Playing;`, then `id.left(Slowed)` is the time left.
-- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. `list.sort_by(-score)`, `open.push_min(Step {cost, cell}, cost)`, `open.pop_min(cost)`.
-- A motion that repeats: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
+- `use std;`: `id.add(Slowed, {0.5}); id.add(Expires<Slowed>, {2200ms});` removes `Slowed` at its end, then `on Expired<Slowed>(e)`. `id[Expires<Slowed>].left ?? 0ns` is the time left. The tag `Paused` stops the ends and the motions of an entity.
+- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, `push_min<Step.cost>(&mut open, Step {cost, cell})`, `let step = pop_min<Step.cost>(&mut open);`.
+- A motion that repeats, with `use std;`: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
 - One function for several settings: pass `place Design.gap` to a parameter `s: place f32`, use `s.value`. No enum with a getter and a setter.
 - In a library, write `private` before everything that other files must not use.
 - UI: `shown: bind cond` hides a node and frees its place.

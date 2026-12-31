@@ -21,7 +21,7 @@ event Settled<F>(target: entity)
 // A motion begins: the older ones of the same field leave.
 private event Taken<F>(target: entity)
 
-system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>) {
+system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>, !Paused) {
     if !t.moving {
         if t.delay > time.delta { t.delay -= time.delta; return; }
         t.moving = true;
@@ -47,7 +47,7 @@ system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>) {
 }
 on<F> Taken<F>(e) { if let t = e.target[Tween<F>] && t.spent > 0ns { e.target.remove(Tween<F>); } }
 
-system Plays<F, K> in Animation for (id: entity, &mut v: F, &mut p: Play<F, K>) {
+system Plays<F, K> in Animation for (id: entity, &mut v: F, &mut p: Play<F, K>, !Paused) {
     if !p.moving {
         if p.delay > time.delta { p.delay -= time.delta; return; }
         p.moving = true;
@@ -93,3 +93,8 @@ private inline const fn bounce(x: f32) -> f32 {
     let from = x - hop;
     return 7.5625 * from * from + floor;
 }
+
+// What a `track` calls: the place in a cycle, and a time in seconds.
+inline fn track_turn(t: f32, cycle: f32) -> f32 { return t - floor(t / cycle) * cycle; }
+inline fn track_long_turn(t: duration, cycle: duration) -> f32 { return (t % cycle).seconds() as f32; }
+inline fn track_seconds(t: duration) -> f32 { return t.seconds() as f32; }

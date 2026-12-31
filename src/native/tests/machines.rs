@@ -119,62 +119,37 @@ system Run {
 #[test]
 fn a_component_ends_by_itself() {
     let text = r#"
-state Game { Play, Pause }
+use std;
 struct Slowed(factor: f32)
 tag Stunned()
 a {}
-b {}
+b { Expires<Stunned>: {20ms} Stunned }
 mut n = 0;
 system Run {
     n += 1;
     if n == 1 {
-        a.add(Slowed, {0.5}) for 30ms;
-        b.add(Slowed, {0.5}) for 30ms when Game.Play;
-        b.add(Stunned) for 1s;
-        transition Game.Pause;
+        a.add(Slowed, {0.5}); a.add(Expires<Slowed>, {30ms});
+        b.add(Slowed, {0.5}); b.add(Expires<Slowed>, {30ms});
+        b.add(Paused);
     }
-    if n == 3 { a.add(Slowed, {0.25}) for 30ms; b.remove(Stunned); transition Game.Play; }
-    print("{a[Slowed].factor ?? 0.0} {b.has(Slowed)} {b.has(Stunned)} {a.left(Slowed)} {b.left(Slowed)}, ");
-    if n == 5 { b.add(Slowed, {1.0}); }
-    if n == 9 { println(""); stop; }
+    if n == 3 { a.add(Slowed, {0.25}); a.add(Expires<Slowed>, {30ms}); b.remove(Paused); }
+    if n == 5 { a.remove(Slowed); }
+    print("{a[Slowed].factor ?? 0.0} {b.has(Slowed)} {b.has(Stunned)} {a[Expires<Slowed>].left ?? 0ns} {b[Expires<Slowed>].left ?? 0ns}, ");
+    if n == 8 { println(""); stop; }
 }
+on Expired<Slowed>(e) after Run { print("{e.target == b} "); }
 "#;
     let states = [
-        "0 false false 0ns 0ns",
+        "0 false true 0ns 0ns",
         "0.5 true true 20000000ns 30000000ns",
         "0.5 true true 10000000ns 30000000ns",
         "0.25 true false 20000000ns 20000000ns",
         "0.25 true false 10000000ns 10000000ns",
-        "0.25 true false 0ns 0ns",
-        "0 true false 0ns 0ns",
-        "0 true false 0ns 0ns",
-        "0 true false 0ns 0ns",
+        "0 false false 0ns 0ns",
+        "true 0 false false 0ns 0ns",
+        "0 false false 0ns 0ns",
     ];
     runs(text, 20, &format!("{}, \n", states.join(", ")));
-    // Each entity has its own time, given in any order.
-    let text = r#"
-struct Gun(mark: u32)
-tag Reload()
-mut n = 0;
-system Run {
-    n += 1;
-    if n == 1 {
-        let waits: [duration; 6] = [30ms, 10ms, 50ms, 20ms, 60ms, 40ms];
-        for i in 0..6 {
-            let wait = waits[i];
-            let id = spawn { Gun: {1u32 << i} };
-            id.add(Reload) for wait;
-        }
-    }
-}
-system Look after Run {
-    mut left: u32 = 0;
-    for g: Gun, Reload { left += g.mark; }
-    print("{left} ");
-    if n == 8 { println(""); stop; }
-}
-"#;
-    runs(text, 20, "63 63 61 53 52 20 16 0 \n");
 }
 
 #[test]
@@ -211,7 +186,6 @@ fn machines_refuse_what_they_cannot_keep() {
         "E346",
         "Eating",
     );
-    refused(&show("println(a.left(Desk));"), "E303", "for 2s");
     refused(
         "use persist;\nmachine M { A }\nsave Slot { persist M; }",
         "E209",

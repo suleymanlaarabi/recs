@@ -123,12 +123,23 @@ impl Program {
     }
 }
 
+/// The files of a text that uses `std`.
+pub(in crate::native) fn with_std(text: &str) -> Option<crate::source::Program> {
+    let path = std::path::Path::new("fixture.ecs");
+    (text.contains("use std;"))
+        .then(|| crate::source::Program::generated(path, text.to_owned()).unwrap())
+}
+
 pub(in crate::native) fn build_program(build: &Build<'_>, opt: Optimization) -> Program {
     use crate::native::{CompileError, with_program};
     use crate::source::FileId;
     use std::process::Command;
 
-    let source = Source::new(FileId(0), "fixture.ecs", build.text).unwrap();
+    let linked = with_std(build.text);
+    let source = linked.as_ref().map_or_else(
+        || Source::new(FileId(0), "fixture.ecs", build.text).unwrap(),
+        |program| program.source(FileId(0)),
+    );
     TEST_HOOKS.set(build.hooks);
     let stage = Stage::new(&std::env::temp_dir()).unwrap();
     if build.fixture.is_empty() {

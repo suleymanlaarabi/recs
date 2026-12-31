@@ -228,11 +228,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 Stmt::Despawn(self.expr()?)
             }
             _ => {
-                let start = self.current.start;
                 let target = self.expr()?;
-                if self.at(Kind::For) {
-                    return self.lease(start, target);
-                }
                 let op = match self.current.kind {
                     Kind::Equal => Assign::Set,
                     Kind::PlusEq => Assign::Add,
@@ -245,10 +241,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     Kind::CaretEq => Assign::BitXor,
                     Kind::ShlEq => Assign::Shl,
                     Kind::ShrEq => Assign::Shr,
-                    _ => {
-                        let ordering = self.ordering(target)?;
-                        return Ok(ordering.unwrap_or(Stmt::Expr(target)));
-                    }
+                    _ => return Ok(Stmt::Expr(target)),
                 };
                 self.bump();
                 Stmt::Assign {

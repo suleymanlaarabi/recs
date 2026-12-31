@@ -103,11 +103,6 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// Give `call` its function when it is `base.has(Component)`.
     pub(super) fn presence_call(&mut self, start: u32, call: ExprId) -> ExprId {
-        if let Some((base, component, None)) = self.method_parts(call, "left") {
-            let function = self.left_reader(component);
-            (self.ast.optional).push((component.span, component, Vec::new()));
-            return self.reader_call(start, function, vec![base]);
-        }
         if let Some((base, relation, target)) = self.pair_presence(call) {
             let function = self.reader(relation, None, None, true);
             return self.reader_call(start, function, vec![base, target]);

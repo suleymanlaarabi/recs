@@ -10,9 +10,11 @@ use crate::syntax::Import;
 
 /// The files of `use std;`, inside the compiler.
 /// The first one imports the others.
-pub const STD: [(&str, &str); 2] = [
+pub const STD: [(&str, &str); 4] = [
     ("<std>/std.ecs", include_str!("../../std/std.ecs")),
     ("<std>/motion.ecs", include_str!("../../std/motion.ecs")),
+    ("<std>/order.ecs", include_str!("../../std/order.ecs")),
+    ("<std>/time.ecs", include_str!("../../std/time.ecs")),
 ];
 
 /// The text of a file that the compiler holds.

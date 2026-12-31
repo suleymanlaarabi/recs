@@ -2,7 +2,10 @@ use super::search::agrees;
 use super::*;
 
 pub(super) fn refused(text: &str, code: &str, help: &str) {
-    let source = source(text);
+    let linked = crate::native::codegen::with_std(text);
+    let source = linked
+        .as_ref()
+        .map_or_else(|| source(text), |program| program.source(FileId(0)));
     let Err(errors) = crate::lower(&source) else {
         panic!("accepted: {text}");
     };

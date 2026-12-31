@@ -1,0 +1,98 @@
+// Buffers in the order of one field of their elements. `F` is that field,
+// `sort<Item.cost>(&mut list)`, or the element itself, `sort<u32>(&mut list)`.
+
+// Sort from the smallest `F`. Equal elements keep their order.
+fn sort<F>(list: &mut Buffer<F.Owner>) { arrange<F>(&mut list, false); }
+// Sort from the largest `F`. Equal elements keep their order.
+fn sort_down<F>(list: &mut Buffer<F.Owner>) { arrange<F>(&mut list, true); }
+
+// Add an element to a heap: `heap[0]` always has the smallest `F`.
+fn push_min<F>(heap: &mut Buffer<F.Owner>, item: F.Owner) {
+    mut at = heap.count;
+    heap.push(item);
+    while at > 0 {
+        let up = (at - 1) / 2;
+        if !(item.F < heap[up].F) { break; }
+        heap[at] = heap[up];
+        at = up;
+    }
+    heap[at] = item;
+}
+// Take the element with the smallest `F` out of a heap that is not empty.
+fn pop_min<F>(heap: &mut Buffer<F.Owner>) -> F.Owner {
+    let top = heap[0];
+    let last = heap.count - 1;
+    let item = heap[last];
+    heap.truncate(last);
+    if last == 0 { return top; }
+    mut at: u32 = 0;
+    while at * 2 + 1 < last {
+        let left = at * 2 + 1;
+        let right = min(left + 1, last - 1);
+        let down = if heap[right].F < heap[left].F { right } else { left };
+        if !(heap[down].F < item.F) { break; }
+        heap[at] = heap[down];
+        at = down;
+    }
+    heap[at] = item;
+    return top;
+}
+
+// Only the keys move while they are compared, then each element moves once.
+private struct Ranked<F>(key: F.Type, at: u32)
+private inline fn ahead<F>(a: F.Type, b: F.Type, down: bool) -> bool { return if down { b < a } else { a < b }; }
+private const RUN: u32 = 8;
+private fn arrange<F>(list: &mut Buffer<F.Owner>, down: bool) {
+    let count = list.count;
+    mut next: u32 = 1;
+    while next < count && !ahead<F>(list[next].F, list[next - 1].F, down) { next += 1; }
+    if next >= count { return; }
+    mut ranks: Buffer<Ranked<F>> = [];
+    ranks.reserve(count);
+    for i, v in list { ranks.push(Ranked<F> {v.F, i}); }
+    // Short runs by insertion, then merges back and forth.
+    for i in 0..count {
+        let rank = ranks[i];
+        mut at = i;
+        while at % RUN > 0 && ahead<F>(rank.key, ranks[at - 1].key, down) {
+            ranks[at] = ranks[at - 1];
+            at -= 1;
+        }
+        ranks[at] = rank;
+    }
+    mut other: Buffer<Ranked<F>> = [];
+    if count > RUN { other.append(&ranks); }
+    mut run = RUN;
+    mut turned = false;
+    while run < count {
+        if turned { merge<F>(&other, &mut ranks, run, down); } else { merge<F>(&ranks, &mut other, run, down); }
+        turned = !turned;
+        run = if run > count / 2 { count } else { run * 2 };
+    }
+    mut old: Buffer<F.Owner> = [];
+    old.append(&list);
+    if turned { for i, r in other { list[i] = old[r.at]; } } else { for i, r in ranks { list[i] = old[r.at]; } }
+}
+private fn merge<F>(from: &Buffer<Ranked<F>>, to: &mut Buffer<Ranked<F>>, run: u32, down: bool) {
+    let count = from.count;
+    mut start: u32 = 0;
+    while start < count {
+        let middle = start + min(run, count - start);
+        let end = middle + min(run, count - middle);
+        mut a = start;
+        mut b = middle;
+        mut at = start;
+        while a < middle && b < end {
+            let left = from[a];
+            let right = from[b];
+            let second = ahead<F>(right.key, left.key, down);
+            to[at] = from[if second { b } else { a }];
+            a += if second { 0 } else { 1 };
+            b += if second { 1 } else { 0 };
+            at += 1;
+        }
+        while a < middle { to[at] = from[a]; a += 1; at += 1; }
+        while b < end { to[at] = from[b]; b += 1; at += 1; }
+        start = end;
+    }
+}

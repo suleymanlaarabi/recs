@@ -183,6 +183,18 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// `base.a.b`, or `a.b` without a base.
+    pub(super) fn path_value(&mut self, base: Option<ExprId>, path: &[Name]) -> ExprId {
+        let (mut value, rest) = match base {
+            Some(base) => (base, path),
+            None => (self.node(path[0].span, Expr::Name(path[0])), &path[1..]),
+        };
+        for &field in rest {
+            value = self.node(field.span, Expr::Member { base: value, field });
+        }
+        value
+    }
+
     fn place_functions(&mut self, ty: PlaceType, paths: &[&(u32, Vec<Name>, Name, Name)]) {
         let span = ty.name.span;
         let Some(first) = paths.first() else {

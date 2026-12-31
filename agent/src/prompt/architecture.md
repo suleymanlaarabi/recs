@@ -5,7 +5,7 @@
 - `hud` modules read the game and emit events. `main` holds the window, cameras, lights, phases and the assembly, and no module uses its names, except a phase. Shared states live in `game`.
 - What exists is an entity, even a tile, a slot or an order. A fixed object of many parts is a `mesh`. A behavior is one small component and one system for all.
 - "Belongs to, targets, stands on, comes after" is a relation: `(On, tile)`, read with `for id: entity, (On, = tile)`. No global list of entities, no `Buffer` passed to a function, no loop over all pairs.
-- A state that ends is a component that leaves, `id.add(Slowed, {0.5}) for 2s;`, or a `machine`. Every so often is `every 500ms`. What happened is an event. No flag or clock by hand.
+- A state that ends is a component that leaves, `id.add(Slowed, {0.5}); id.add(Expires<Slowed>, {2s});`, or a `machine`. Every so often is `every 500ms`. What happened is an event. No flag or clock by hand.
 - A system that reads what another one writes in the same phase says `after` or `before`. A handler has a name: `on Opened(o) as RingBell { ... }`. 
 - `use` and `private` are managed for you: never write them. Write `score`, never `game.score`.
 - The user tunes every `const` without you. One that changes how the game feels has a comment just above it: its name for the user, two to five words in the language of the request, nothing else. In the `struct` of a table and the `enum` of its rows, one name per line with the same kind of comment after it. Full words, `Swift` and never `R`. A number that others give is computed, never written.

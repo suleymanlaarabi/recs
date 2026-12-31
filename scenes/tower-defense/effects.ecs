@@ -1,4 +1,4 @@
-// The clocks of the effects stop with the battle. Refreshing poison preserves
+// An effect leaves with its `Expires`, and `Paused` stops both. Refreshing poison preserves
 // its damage cadence: one tick is 100 ms, and it ends after its last bite.
 struct Poisoned(ticks: u32 = 5, damage: u32 = 6)
 struct Slowed(factor: f32 = 0.5)
@@ -14,9 +14,17 @@ system TickPoison in Battle when Game.Playing after SpawnWave {
     }
 }
 on ApplyPoison(e) as Poison in Battle after Attack {
-    e.target.add(Poisoned, {ticks: e.target[Poisoned].ticks ?? 5}) for 3050ms when Game.Playing;
+    e.target.add(Poisoned, {ticks: e.target[Poisoned].ticks ?? 5});
+    e.target.add(Expires<Poisoned>, {3050ms});
 }
-on ApplySlow(e) as Chill in Battle after Attack { e.target.add(Slowed, {}) for 2200ms when Game.Playing; }
+on ApplySlow(e) as Chill in Battle after Attack {
+    e.target.add(Slowed, {});
+    e.target.add(Expires<Slowed>, {2200ms});
+}
 on ApplyStun(e) as Stun in Battle after Attack {
-    if !e.target.has(StunImmune) { e.target.add(Stunned) for 800ms when Game.Playing; }
+    if e.target.has(StunImmune) { return; }
+    e.target.add(Stunned);
+    e.target.add(Expires<Stunned>, {800ms});
 }
+on enter Game.Paused { for id: entity, Species { id.add(Paused); } }
+on enter Game.Playing { for id: entity, Paused { id.remove(Paused); } }

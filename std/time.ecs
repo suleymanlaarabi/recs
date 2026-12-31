@@ -1,0 +1,22 @@
+// Components with an end, and entities whose time stops
+
+// `C` leaves this entity when `left` has passed, and this one with it:
+// `id.add(Slowed, {0.5}); id.add(Expires<Slowed>, {2s});`. Add it again to give
+// another end, remove it to keep `C`. Without `C` it leaves alone.
+struct Expires<C>(left: duration)
+
+// `C` left `target` because its time had passed.
+event Expired<C>(target: entity)
+
+// The motions and the ends of this entity wait until the tag leaves.
+tag Paused()
+
+// Ends come before the work of the tick.
+phase Ends before Update
+system Expiry<C> in Ends for (id: entity, &mut e: Expires<C>, C, !Paused) {
+    if e.left > time.delta { e.left -= time.delta; return; }
+    id.remove(C);
+    id.remove(Expires<C>);
+    emit Expired<C>(id);
+}
+system Forgotten<C> in Ends for (id: entity, Expires<C>, !C) { id.remove(Expires<C>); }

@@ -21,9 +21,9 @@ fn inspect(id: entity) -> Inspection {
         if let &a = id[Armor] { info.armor = "Armor   {a.reduction}"; }
         if let &r = id[Regeneration] { info.regen = "Regeneration   +{r.amount}/s"; }
         if let immune = id[StunImmune] { info.immune = "StunImmune"; }
-        info.poison = effect("Poisoned", id.left(Poisoned));
-        info.slow = effect("Slowed", id.left(Slowed));
-        info.stun = effect("Stunned", id.left(Stunned));
+        info.poison = effect("Poisoned", id[Expires<Poisoned>].left ?? 0ns);
+        info.slow = effect("Slowed", id[Expires<Slowed>].left ?? 0ns);
+        info.stun = effect("Stunned", id[Expires<Stunned>].left ?? 0ns);
     }
     return info;
 }

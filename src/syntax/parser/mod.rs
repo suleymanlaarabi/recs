@@ -6,7 +6,6 @@ mod guide;
 mod machine;
 mod names;
 mod optional;
-mod order;
 mod persist;
 mod place;
 mod private;
@@ -218,7 +217,6 @@ struct Parser<'a, T> {
     readers: Vec<optional::Reader>,
     places: place::Places,
     /// The functions of `track.ecs`, once a track needs them.
-    curves: Vec<Symbol>,
     /// The private names of each file, by their text.
     privates: HashMap<&'a str, Vec<private::Private>>,
     names: names::Names<'a>,
@@ -263,7 +261,6 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             synthetic: None,
             readers: Vec::new(),
             places: Default::default(),
-            curves: Vec::new(),
             privates: HashMap::default(),
             names: Default::default(),
             watches_row: false,

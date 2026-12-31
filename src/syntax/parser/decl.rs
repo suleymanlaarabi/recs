@@ -398,11 +398,14 @@ impl<T: TokenStream> Parser<'_, T> {
             });
         }
         // `F.Type`: the type of the field that `F` stands for, or `F` itself.
+        // `F.Owner`: the struct with this field, or `F` itself.
         let name = if self.at(Kind::Dot) && self.is_argument(name.symbol) {
             self.bump();
-            self.keyword("Type")?;
+            let owner = self.word("Owner");
+            self.keyword(if owner { "Owner" } else { "Type" })?;
             let span = self.span_from(start);
             match self.field_path(name.symbol) {
+                Some((component, _)) if owner => Name { span, ..component },
                 Some((component, fields)) => self.field_type_name(component, fields, span),
                 None => name,
             }

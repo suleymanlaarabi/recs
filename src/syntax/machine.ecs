@@ -98,62 +98,7 @@ system __ring {
     }
     __forget();
 }
-// Repeated for each component added `for` a time: its end, on the entity.
-struct __End(at: duration, ring: u32)
-fn __keep(id: entity) { id.remove(__End); }
-fn __left(id: entity) -> duration { return 0ns; }
-// Repeated for each such clock: a component has one per condition. The entity
-// that ends first is at the root of a binary heap, so each one has its own time.
-const __RING: u32 = 0;
-struct __Lease(id: entity, at: duration)
-fn __left(id: entity) -> duration {
-    if let end = id[__End] { if end.ring == __RING { return max(0ns, end.at - __clock()); } }
-    return __other(id);
-}
-fn __end(id: entity, at: duration) {
-    if let end = id[__End] { if end.at == at && end.ring == __RING { id.remove(__Component); id.remove(__End); } }
-}
-mut __leases: Buffer<__Lease> = [];
-fn __lend(id: entity, delay: duration) {
-    let at = __clock() + delay;
-    mut place = __leases.count;
-    __leases.push(__Lease {id, at});
-    while place > 0 {
-        let up = (place - 1) / 2;
-        if __leases[up].at <= at { break; }
-        __leases[place] = copy(__leases[up]);
-        place = up;
-    }
-    __leases[place] = __Lease {id, at};
-    id.add(__End, __End {at, __RING});
-}
-// Takes the root out: the last one goes down from there.
-fn __settle() {
-    let count = __leases.count - 1;
-    let moved = copy(__leases[count]);
-    __leases.truncate(count);
-    if count == 0 { return; }
-    mut place: u32 = 0;
-    while place * 2 + 1 < count {
-        mut down = place * 2 + 1;
-        if down + 1 < count && __leases[down + 1].at < __leases[down].at { down += 1; }
-        if moved.at <= __leases[down].at { break; }
-        __leases[place] = copy(__leases[down]);
-        place = down;
-    }
-    __leases[place] = moved;
-}
-system __expire {
-    __advance();
-    while __leases.count > 0 {
-        let next = copy(__leases[0]);
-        if next.at > __clock() { break; }
-        __settle();
-        __end(next.id, next.at);
-    }
-}
-// Repeated for each `after` and each such clock. With a condition, time
-// passes only while it holds.
+// Its clock. With a condition, time passes only while it holds.
 fn __clock() -> duration { return time.elapsed; }
 fn __advance() {}
 // The other form of the clock.

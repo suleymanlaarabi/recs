@@ -365,16 +365,22 @@ impl Gen<'_> {
             names.push("recs_observe_rows".into());
             types.push(BOOL);
         }
-        let mut exclusive = Vec::new();
+        let mut apart = Vec::new();
         for local in function.parameters.clone() {
-            // Derived reads may reborrow a source through its global address.
-            if self.module.storage[local as usize] == Storage::Exclusive
-                && self.module.host.derives.is_empty()
-                && self.module.projections.is_empty()
-            {
-                exclusive.push(types.len());
-            }
             let ty = self.module.local_types[local as usize];
+            let alone = match self.module.storage[local as usize] {
+                // Derived reads may reborrow a source through its global address.
+                Storage::Exclusive => {
+                    self.module.host.derives.is_empty() && self.module.projections.is_empty()
+                }
+                // Nothing writes it during the call: its length and its address
+                // are read once, whatever the function writes elsewhere.
+                Storage::Shared => matches!(ty, Type::Buffer(_)),
+                Storage::Value => false,
+            };
+            if alone {
+                apart.push(types.len());
+            }
             names.push(format!("l{local}"));
             types.push(self.declaration(ty, self.module.storage[local as usize]));
             if self.module.host.projection_parameters.contains(&local) {
@@ -406,9 +412,9 @@ impl Gen<'_> {
             0
         };
         let f = self.func(&name, result, &types, flags);
-        // Borrow checking reserves exclusive arguments for the entire call.
+        // Borrow checking reserves the arguments for the entire call.
         // Internal parameters each occupy one slot, following any sret pointer.
-        for parameter in exclusive {
+        for parameter in apart {
             self.param_attr(f, parameter + usize::from(self.indirect(result)), "noalias");
         }
         (name, names)
