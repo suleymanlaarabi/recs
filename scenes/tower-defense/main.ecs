@@ -9,7 +9,7 @@ use "./waves.ecs";
 use "./visuals.ecs";
 use "./hud.ecs";
 
-state Game { Building, Playing, Paused, Victory, Defeat }
+resource enum Game { Building, Playing, Paused, Victory, Defeat }
 phase Battle every 100ms after Update
 phase Movement every 16ms after Battle
 tag RoundPiece()
@@ -41,7 +41,7 @@ system Controls {
         } else if Game.Playing { transition Game.Paused; }
         else if Game.Paused { transition Game.Playing; }
         else {
-            for id: entity, RoundPiece { despawn id; }
+            for id: entity, RoundPiece { id.despawn(); }
             gold = 180;
             lives = 10;
             wave = 0;

@@ -1,0 +1,178 @@
+//! `resource Match(score: u32 = 0, lives: u32 = 3)` is what exists once: each
+//! field is a variable, read and written as `Match.score`. `Match.reset()`
+//! gives every field its first value again.
+use super::*;
+
+struct Member {
+    group: Name,
+    field: Name,
+    /// The variable that holds it.
+    global: Name,
+    first: ExprId,
+}
+
+#[derive(Default)]
+pub(super) struct Resources {
+    groups: Vec<Name>,
+    members: Vec<Member>,
+}
+
+impl<T: TokenStream> Parser<'_, T> {
+    /// `resource` before a name or `enum`.
+    pub(super) fn resource_word(&self) -> bool {
+        self.word("resource") && matches!(self.next.kind, Kind::Name | Kind::Enum)
+    }
+
+    /// `resource Match(score: u32 = 0)`
+    pub(super) fn resource(&mut self) -> Parsed<()> {
+        self.bump();
+        let group = self.name()?;
+        if let Some(first) = (self.resources.groups.iter()).find(|g| g.symbol == group.symbol) {
+            let first = first.span;
+            self.diagnostics.push(
+                Diagnostic::new("E202", group.span, "this resource already exists")
+                    .note(first, "first declared here"),
+            );
+        }
+        self.resources.groups.push(group);
+        let fields = self.fields(decl::FieldContext::Fields)?;
+        for field in self.ast.fields(fields).to_vec() {
+            let first = match field.default {
+                Some(value) => value,
+                None if field.ty.buffer => self.node(field.name.span, Expr::Array(List::default())),
+                None => {
+                    self.diagnostics.push(
+                        Diagnostic::new("E205", field.name.span, "this field needs a first value")
+                            .help("a resource exists from the start: write score: u32 = 0"),
+                    );
+                    continue;
+                }
+            };
+            // Two resources can have a field of the same name.
+            let symbol = Symbol::from_index(self.ast.symbols.len());
+            self.ast.symbols.push(field.name.span);
+            let global = Name {
+                symbol,
+                ..field.name
+            };
+            if (self.resources.members.iter()).any(|member| {
+                member.group.symbol == group.symbol && member.field.symbol == field.name.symbol
+            }) {
+                self.diagnostics.push(Diagnostic::new(
+                    "E202",
+                    field.name.span,
+                    "this field already exists",
+                ));
+            }
+            self.resources.members.push(Member {
+                group,
+                field: field.name,
+                global,
+                first,
+            });
+            let id = DeclId::from_index(self.ast.declarations.len());
+            let text = |name: Name| self.source.get(name.span.range()).unwrap_or("");
+            let path = format!("{}.{}", text(group), text(field.name));
+            self.ast.resources.push((id, path));
+            self.ast.declarations.push(Node {
+                span: field.name.span,
+                kind: Decl::Global {
+                    mutable: true,
+                    name: global,
+                    ty: Some(field.ty),
+                    value: first,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// The variable of `Match.score`.
+    pub(super) fn resource_field(&self, group: Name, field: Name) -> Option<Name> {
+        (self.resources.members.iter())
+            .find(|m| m.group.symbol == group.symbol && m.field.symbol == field.symbol)
+            .map(|member| member.global)
+    }
+
+    /// Give each `Match.score` its variable and each `Match.reset()` its function.
+    pub(super) fn expand_resources(&mut self) {
+        if self.resources.groups.is_empty() {
+            return;
+        }
+        let mut resets: Vec<(Name, Name)> = Vec::new();
+        for index in 0..self.ast.expressions.len() {
+            let Node { span, kind } = self.ast.expressions[index];
+            let Expr::Member { base, field } = kind else {
+                continue;
+            };
+            let Expr::Name(group) = self.ast.expression(base).kind else {
+                continue;
+            };
+            if let Some(global) = self.resource_field(group, field) {
+                self.ast.expressions[index].kind = Expr::Name(Name {
+                    span: field.span,
+                    ..global
+                });
+            } else if (self.resources.groups.iter()).any(|g| g.symbol == group.symbol) {
+                if !self.is(field, "reset") {
+                    self.diagnostics.push(Diagnostic::new(
+                        "E308",
+                        field.span,
+                        "this resource has no such field",
+                    ));
+                    continue;
+                }
+                let known = resets.iter().find(|(g, _)| g.symbol == group.symbol);
+                let function = match known {
+                    Some(&(_, function)) => function,
+                    None => {
+                        let function = self.fresh(group.span);
+                        resets.push((group, function));
+                        function
+                    }
+                };
+                self.ast.expressions[index].kind = Expr::Name(Name { span, ..function });
+            }
+        }
+        for (group, function) in resets {
+            let mut statements = Vec::new();
+            for index in 0..self.resources.members.len() {
+                let Member {
+                    group: owner,
+                    global,
+                    first,
+                    ..
+                } = self.resources.members[index];
+                if owner.symbol != group.symbol {
+                    continue;
+                }
+                let span = global.span;
+                let empty = matches!(self.ast.expression(first).kind, Expr::Array(items)
+                    if self.ast.args(items).is_empty());
+                statements.push(if empty {
+                    let clear = self.known_name("clear", span);
+                    Stmt::Expr(self.method(span, global, clear, List::default()))
+                } else {
+                    Stmt::Assign {
+                        target: self.node(span, Expr::Name(global)),
+                        op: Assign::Set,
+                        value: first,
+                    }
+                });
+            }
+            let body = self.bind_block(group.span, statements);
+            self.hide(
+                group.span,
+                Decl::Function {
+                    name: function,
+                    constant: false,
+                    inline: false,
+                    operator: None,
+                    params: List::default(),
+                    result: None,
+                    body,
+                },
+            );
+        }
+    }
+}

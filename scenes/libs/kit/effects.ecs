@@ -27,18 +27,18 @@ system KitPulse for (id: entity, &mut e: Every) {
     while spent >= e.wait {
         spent -= e.wait;
         e.wait = e.gap;
-        for (Affects, as target) from id { emit Pulse(id, target); }
+        for (Affects, as target) from id { emit Pulse {id, target}; }
     }
     e.wait -= spent;
 }
 system KitLasts for (id: entity, &mut l: Lasts) after KitPulse {
     // One tick at 0, so that the last pulse can still read the effect.
-    if l.left == 0ns { despawn id; } else { l.left -= min(time.delta, l.left); }
+    if l.left == 0ns { id.despawn(); } else { l.left -= min(time.delta, l.left); }
 }
-system KitOrphans for (id: entity, Acting, !(Affects, _)) { despawn id; }
+system KitOrphans for (id: entity, Acting, !(Affects, _)) { id.despawn(); }
 on Pulse(p) as KitPulsed {
-    if let h = p.effect[Harms] { emit Harm(p.target, h.amount); }
-    if let h = p.effect[Heals] { emit Heal(p.target, h.amount); }
+    if let h = p.effect[Harms] { emit Harm {p.target, h.amount}; }
+    if let h = p.effect[Heals] { emit Heal {p.target, h.amount}; }
 }
 
 private tag Stacked<K>()
@@ -63,7 +63,7 @@ system KitStacks<K> {
                 let its = kit_left(other);
                 if its > left || its == left && passed { better += 1; }
             }
-            if better >= s.most { despawn id; }
+            if better >= s.most { id.despawn(); }
         }
     }
     if kit_crowded<K>.count > 0 { kit_crowded<K>.clear(); }

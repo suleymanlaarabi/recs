@@ -12,7 +12,7 @@ fn selected_health() -> u32 {
     return 0;
 }
 
-derive Title = "Health: {selected_health()}";
+bind Title = "Health: {selected_health()}";
 
 system Select in Startup {
     selected = second;

@@ -1,7 +1,7 @@
 struct Item(name: string, count: u32)
 struct Text(value: string = "")
 
-derive ItemView for (item: Item) {
+bind ItemView for (item: Item) {
     label = "{item.name} ×{item.count}";
     empty = item.count == 0u32;
 }

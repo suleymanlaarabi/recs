@@ -7,5 +7,5 @@ system Seed in Startup {
         i += 1u32;
     }
 }
-system Emit { for id: entity, h: H { emit Hit(id, 1u32); } }
+system Emit { for id: entity, h: H { emit Hit {id, 1u32}; } }
 on Hit(e) { if let h = e.target[H] { h.v += e.dmg; } }

@@ -6,9 +6,9 @@ A HUD reads the game and never changes it: its controls emit events. This page i
 ```ecs
 use ui;
 mut warmth: f32 = 80;
-state Match { Playing, Over }
+resource enum Match { Playing, Over }
 mut seconds: u32 = 90;
-derive clock = "{seconds / 60}:{seconds % 60}";
+bind clock = "{seconds / 60}:{seconds % 60}";
 prefab Hud : Root {
     background: #00000000 padding: 20 hit: Children justify: SpaceBetween
     Row { justify: SpaceBetween
@@ -20,7 +20,7 @@ prefab Hud : Root {
 screen : Window { cam : Camera3d { position: {0, 2, 8} } hud : Hud {} }
 ```
 
-- A `derive` cannot read `time`: a system counts the seconds.
+- A `bind` cannot read `time`: a system counts the seconds.
 - `shown: bind cond` hides an element and frees its place.
 - Icons: `Clock Flame Package Hand Check X MapPin Zap Sun Moon CirclePause CirclePlay RotateCcw UserRound Lightbulb Crosshair ArrowUp`.
 - Layout: `Row Column Root` with `gap padding justify align width height position: Absolute top right bottom left`. A `Text` with a `width` wraps.

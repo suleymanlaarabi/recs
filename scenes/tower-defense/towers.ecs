@@ -42,16 +42,16 @@ system Attack in Battle when Game.Playing after AcquireTarget {
             let gun = GUNS[t.kind];
             t.cooldown = gun.interval;
             id.add(Play<Transform3d.scale.y, Recoil>);
-            emit Hit(victim, gun.damage, false);
+            emit Hit {victim, gun.damage, false};
             trace(t.pos, path.pos, t.kind);
             match t.kind {
-                Venom => { emit ApplyPoison(victim); },
-                Frost => { emit ApplySlow(victim); },
-                Thunder => { emit ApplyStun(victim); },
+                Venom => { emit ApplyPoison {victim}; },
+                Frost => { emit ApplySlow {victim}; },
+                Thunder => { emit ApplyStun {victim}; },
                 Cannon => {
                     for other, &near in Foes {
                         if other != victim && distance(path.pos, near.pos) <= 1.45 {
-                            emit Hit(other, gun.damage, false);
+                            emit Hit {other, gun.damage, false};
                         }
                     }
                 },

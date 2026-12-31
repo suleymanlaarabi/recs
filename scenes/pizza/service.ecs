@@ -25,8 +25,8 @@ fn hired(id: entity) -> bool { return id[Asset].owned ?? false; }
 // The register the player works for, and its ticket.
 mut job: entity = nobody;
 mut ticket = Till {0};
-derive holding = job != nobody && match ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false };
-derive byHand = nearby.number == 0 && ticket.step == Task.Dough && ticket.recipe != Recipe.Royal;
+bind holding = job != nobody && match ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false };
+bind byHand = nearby.number == 0 && ticket.step == Task.Dough && ticket.recipe != Recipe.Royal;
 system FollowTicket after FindShop before FocusInteraction {
     let step = job[Till].step ?? Task.Wait;
     if step == Task.Wait || step == Task.Order {
@@ -66,7 +66,7 @@ on Interact(e) as Work {
         } else if e.target == job && q.step == Task.Order {
             q.step = Task.Dough;
             q.started = time.elapsed;
-        } else if e.target == job || e.target == q.table { emit Served(job,nobody); }
+        } else if e.target == job || e.target == q.table { emit Served {job,nobody}; }
     }
 }
 
@@ -85,7 +85,7 @@ on Served(e) {
         if manual {
             b.chain = if wait < 24s { min(5,b.chain+1) } else { 0 };
             if b.chain > 0 { tip += (6+b.chain*3) as i64; }
-            emit Built(place+Vec3 {0,1,0});
+            emit Built {place+Vec3 {0,1,0}};
         }
         let qualified = match b.number {
             0 => manual, 1 => q.recipe == Recipe.Pesto, 2 => dining, 3 => !manual, _ => q.recipe == Recipe.Truffle
@@ -94,7 +94,7 @@ on Served(e) {
             b.progress += 1;
             if b.progress == TARGET[b.number] {
                 Progress.awards[b.number] = true;
-                emit Built(place+Vec3 {0,1.6,0});
+                emit Built {place+Vec3 {0,1.6,0}};
             }
         }
         if Progress.awards[0] && manual { tip += 12; }
@@ -113,7 +113,7 @@ on Served(e) {
             }
             let rank = levelOf(m);
             m.xp += learned;
-            if levelOf(m) > rank { emit Built(place+Vec3 {0,1.9,0}); }
+            if levelOf(m) > rank { emit Built {place+Vec3 {0,1.9,0}}; }
         }
         receipt = (base+tip)*Progress.multiplier;
         if Progress.awards[4] { receipt += receipt/4; }

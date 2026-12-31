@@ -42,12 +42,12 @@ inline const fn trained(m: Member, s: Skill) -> i32 { return match s { Pace => m
 
 const TRAIN_KEYS: [u16; 4] = [Key.Digit1,Key.Digit2,Key.Digit3,0];
 event Train(who: entity, skill: Skill)
-on Interact(e) as TrainFocus { if let s = e.target[Server] { emit Train(e.target,e.action as Skill); } }
+on Interact(e) as TrainFocus { if let s = e.target[Server] { emit Train {e.target,e.action as Skill}; } }
 on Train(e) {
     if let &mut m, a = e.who[Member,Asset] {
         if a.owned && points(m) > 0 && trained(m,e.skill) < limit(e.skill) {
             match e.skill { Pace => { m.pace += 1; }, Hands => { m.hands += 1; }, Load => { m.load += 1; } }
-            emit Built(world_pose(e.who).position+Vec3 {0,1.6,0});
+            emit Built {world_pose(e.who).position+Vec3 {0,1.6,0}};
         }
     }
 }

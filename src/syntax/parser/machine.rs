@@ -1,6 +1,6 @@
 //! `machine`: a component in one of several variants, each with its own fields.
 //! The parser writes it as a struct, the enum of its variants and the
-//! functions of `machine.ecs`, which serve the transitions and the timers.
+//! functions of `machine.ecs`, which serve the transitions.
 use super::*;
 use crate::syntax::engine;
 
@@ -11,9 +11,6 @@ const TEMPLATE: &str = engine::MACHINE;
 enum Section {
     Machine,
     Living,
-    After,
-    Clock,
-    Paused,
     Tree,
 }
 
@@ -22,11 +19,8 @@ impl Section {
         let base = engine::UI.len() + engine::SURFACE.len();
         let at = |section: usize| match section {
             0 => 0,
-            1 => TEMPLATE.find("// Only for a machine").unwrap(),
-            2 => TEMPLATE.find("// Repeated for each `after`. All").unwrap(),
-            3 => TEMPLATE.find("// Its clock.").unwrap(),
-            4 => TEMPLATE.find("// The other form").unwrap(),
-            5 => TEMPLATE.find("// Ends the children").unwrap(),
+            1 => TEMPLATE.find("// Only for an enum").unwrap(),
+            2 => TEMPLATE.find("// Ends the children").unwrap(),
             _ => TEMPLATE.len(),
         };
         base + at(self as usize)..base + at(self as usize + 1)
@@ -37,7 +31,6 @@ impl Section {
 enum When {
     Enter,
     Exit,
-    After { delay: ExprId, schedule: Schedule },
 }
 
 struct Hook {
@@ -98,8 +91,37 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    /// `machine Name { Variant, Variant(field: Type), ... }`
-    pub(super) fn machine_declaration(&mut self) -> Parsed<Decl> {
+    /// `enum Name { Variant, Variant(field: Type), ... }`
+    pub(super) fn enum_declaration(&mut self) -> Parsed<Decl> {
+        let (name, variants) = self.enum_parts()?;
+        // Without fields it is a plain value, until an entity has it.
+        if variants.iter().all(|(_, payload)| payload.is_none()) {
+            let variants = self.ast.variants.store(variants.iter().map(|v| v.0));
+            return Ok(Decl::Enum { name, variants });
+        }
+        Ok(self.variant_component(name, variants))
+    }
+
+    /// `resource enum Game { Playing, Over }`, from `enum`.
+    pub(super) fn resource_enum(&mut self) -> Parsed<Decl> {
+        let (name, variants) = self.enum_parts()?;
+        if let Some((variant, _)) = variants.iter().find(|(_, payload)| payload.is_some()) {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E304",
+                    variant.span,
+                    "a variant of a resource has no fields",
+                )
+                .help(
+                    "keep these values in a resource of their own: resource Match(score: u32 = 0)",
+                ),
+            );
+        }
+        let variants = self.ast.variants.store(variants.iter().map(|v| v.0));
+        Ok(Decl::State { name, variants })
+    }
+
+    fn enum_parts(&mut self) -> Parsed<(Name, Vec<(Name, Option<Name>)>)> {
         self.bump();
         let name = self.name()?;
         self.require(Kind::LBrace, "expected { before the variants")?;
@@ -135,8 +157,13 @@ impl<T: TokenStream> Parser<'_, T> {
         }
         self.require(Kind::RBrace, "expected , or } after the variant")?;
         if variants.is_empty() {
-            return self.expected("a machine needs a variant");
+            return self.expected("an enum needs a variant");
         }
+        Ok((name, variants))
+    }
+
+    /// The component that holds one of the variants, and what they are made of.
+    fn variant_component(&mut self, name: Name, variants: Vec<(Name, Option<Name>)>) -> Decl {
         let span = name.span;
         let state = self.twin(name);
         let list = self.ast.variants.store(variants.iter().map(|v| v.0));
@@ -196,10 +223,154 @@ impl<T: TokenStream> Parser<'_, T> {
             state,
             variants,
         });
-        Ok(Decl::Struct {
+        Decl::Struct {
             name,
             fields: self.ast.fields.store(fields),
-        })
+        }
+    }
+
+    /// `on enter Slowed(id)` waits for the entities of a query without a name.
+    pub(super) fn expand_hooks(&mut self) {
+        if self.partial {
+            return;
+        }
+        let queries: std::collections::HashSet<_> = (self.ast.declarations.iter())
+            .filter_map(|node| match node.kind {
+                Decl::Query { name, .. } => Some(name.symbol),
+                _ => None,
+            })
+            .collect();
+        let mut made: Vec<(Symbol, Name)> = Vec::new();
+        for index in 0..self.ast.declarations.len() {
+            let Decl::MembershipEvent { query, entering } = self.ast.declarations[index].kind
+            else {
+                continue;
+            };
+            if queries.contains(&query.symbol) {
+                continue;
+            }
+            let known = made.iter().find(|(name, _)| *name == query.symbol);
+            let name = match known {
+                Some(&(_, name)) => name,
+                None => {
+                    let name = self.fresh(query.span);
+                    let terms = self.ast.terms.store([QueryTerm {
+                        span: query.span,
+                        binding: None,
+                        borrow: None,
+                        filter: Filter::Required,
+                        selector: Selector::Name(query),
+                    }]);
+                    let end = self.ast.declarations.len() as u32 + 1;
+                    let locals = RangeDecls { start: end, end };
+                    self.hide(
+                        query.span,
+                        Decl::Query {
+                            name,
+                            terms,
+                            locals,
+                        },
+                    );
+                    made.push((query.symbol, name));
+                    name
+                }
+            };
+            self.ast.declarations[index].kind = Decl::MembershipEvent {
+                query: name,
+                entering,
+            };
+        }
+        for node in &mut self.ast.declarations {
+            if let Decl::Handler {
+                trigger: Trigger::Membership { query, .. },
+                ..
+            } = &mut node.kind
+                && let Some(&(_, name)) = made.iter().find(|(name, _)| *name == query.symbol)
+            {
+                *query = name;
+            }
+        }
+    }
+
+    /// An `enum` without fields becomes a component when an entity has it. Its
+    /// name is then the component for an entity, and the value everywhere else.
+    fn enum_components(&mut self) {
+        let plain: HashMap<Symbol, usize> = (self.ast.declarations.iter().enumerate())
+            .filter_map(|(index, node)| match node.kind {
+                Decl::Enum { name, .. } => Some((name.symbol, index)),
+                _ => None,
+            })
+            .collect();
+        let mut used = std::collections::BTreeSet::new();
+        let mut note = |name: Name| {
+            if let Some(&index) = plain.get(&name.symbol) {
+                used.insert(index);
+            }
+        };
+        for entry in self.ast.entries.iter_mut() {
+            if let WorldKey::Component(name) = entry.key {
+                note(name);
+            }
+        }
+        for term in self.ast.terms.iter_mut() {
+            match term.selector {
+                Selector::Name(name)
+                | Selector::Lookup {
+                    component: name, ..
+                } => note(name),
+                _ => {}
+            }
+        }
+        for group in self.ast.groups.iter_mut() {
+            note(group.component);
+        }
+        for (machine, _) in &self.machines.uses {
+            note(*machine);
+        }
+        for (_, component, _) in &self.ast.optional {
+            note(*component);
+        }
+        for (_, component, _) in &self.ast.selections {
+            note(*component);
+        }
+        for index in 0..self.ast.expressions.len() {
+            if let Expr::Access {
+                key: WorldKey::Component(name),
+                ..
+            } = self.ast.expressions[index].kind
+            {
+                note(name);
+            } else if let Some((_, _, name, _)) = self.structural(ExprId::from_index(index)) {
+                note(name);
+            }
+        }
+        for index in used {
+            let Decl::Enum { name, variants } = self.ast.declarations[index].kind else {
+                unreachable!("only enums are noted")
+            };
+            let variants = (self.ast.variants(variants).iter())
+                .map(|&variant| (variant, None))
+                .collect();
+            // The value keeps its place, under the name that the component makes.
+            let last = self.ast.declarations.len();
+            let component = self.variant_component(name, variants);
+            self.ast.declarations.swap(index, last);
+            let span = self.ast.declarations[last].span;
+            self.ast.declarations.truncate(last);
+            self.ast.declarations.push(Node {
+                span,
+                kind: component,
+            });
+            let state = self.ast.machines.last().expect("just made").state;
+            self.ast.enum_values.push((name.symbol, state.symbol));
+        }
+    }
+
+    /// The enum that a type names, also when it is a component too.
+    pub(super) fn enum_symbol(&self, name: Name) -> Symbol {
+        (self.ast.enum_values.iter())
+            .find(|(component, _)| *component == name.symbol)
+            .map_or(name.symbol, |&(_, value)| value)
     }
 
     /// `(id, payload)` after the variant of a hook, then its body.
@@ -232,28 +403,6 @@ impl<T: TokenStream> Parser<'_, T> {
             id,
             payload,
             when: if entering { When::Enter } else { When::Exit },
-            body,
-            span: self.span_from(start),
-        });
-        Ok(())
-    }
-
-    /// `after delay in Machine.Variant(id, payload) { ... }`
-    pub(super) fn machine_timer(&mut self) -> Parsed<()> {
-        let start = self.bump().start;
-        let delay = self.header_expr(false)?;
-        self.require(Kind::In, "write after 2s in Machine.Variant(id) { ... }")?;
-        let (machine, variant) = self.state_variant()?;
-        let (id, payload) = self.hook_names()?;
-        let schedule = self.schedule(decl::ScheduleContext::Event)?;
-        let body = self.block()?;
-        self.machines.uses.push((machine, variant));
-        self.machines.hooks.push(Hook {
-            machine,
-            variant,
-            id,
-            payload,
-            when: When::After { delay, schedule },
             body,
             span: self.span_from(start),
         });
@@ -692,6 +841,7 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// Complete the machines, once every declaration is known.
     pub(super) fn expand_machines(&mut self) {
+        self.enum_components();
         let machines = std::mem::take(&mut self.machines);
         if self.ast.machines.is_empty() && machines.uses.is_empty() {
             return;
@@ -709,8 +859,12 @@ impl<T: TokenStream> Parser<'_, T> {
         for (_, component, _) in &self.ast.selections {
             if self.machine(component.symbol).is_some() {
                 self.diagnostics.push(
-                    Diagnostic::new("E209", component.span, "a machine cannot be saved")
-                        .help("save what it did in a struct and choose the variant after the load"),
+                    Diagnostic::new(
+                        "E209",
+                        component.span,
+                        "an enum of an entity cannot be saved",
+                    )
+                    .help("save what it did in a struct and choose the variant after the load"),
                 );
             }
         }
@@ -768,13 +922,13 @@ impl<T: TokenStream> Parser<'_, T> {
         let mut known = true;
         for &(machine, variant) in uses {
             let fault = match self.machine(machine.symbol) {
-                None => Diagnostic::new("E303", machine.span, "this is not a machine")
-                    .help("declare it: machine Trip { Home, Waiting(till: entity) }"),
+                None => Diagnostic::new("E303", machine.span, "this is not an enum")
+                    .help("declare it: enum Trip { Home, Waiting(till: entity) }"),
                 Some(index)
                     if (self.ast.machines[index].variants.iter())
                         .all(|(name, _)| name.symbol != variant.symbol) =>
                 {
-                    Diagnostic::new("E308", variant.span, "unknown variant of this machine")
+                    Diagnostic::new("E308", variant.span, "unknown variant of this enum")
                         .note(self.ast.machines[index].name.span, "declared here")
                 }
                 _ => continue,
@@ -847,13 +1001,37 @@ impl<T: TokenStream> Parser<'_, T> {
             Expr::Name(name) => name,
             _ => match self.named_variant(value) {
                 Some((name, variant)) if name.symbol == machine.symbol => variant,
-                _ => return,
+                _ => return self.plain_value(machine, value),
             },
         };
         if (self.ast.machines[index].variants.iter()).any(|(name, _)| name.symbol == variant.symbol)
         {
             values.push((value, machine, variant, None));
+        } else {
+            self.plain_value(machine, value);
         }
+    }
+
+    /// Any value of an enum without fields can start its component.
+    fn plain_value(&mut self, machine: Name, value: ExprId) {
+        if self.enum_symbol(machine) == machine.symbol {
+            return;
+        }
+        let Node { span, kind } = *self.ast.expression(value);
+        if matches!(kind, Expr::Zero | Expr::Record { .. }) {
+            return;
+        }
+        let value_of = self.known_name("__state", span);
+        let inner = ExprId::from_index(self.ast.expressions.len());
+        self.ast.expressions.push(Node { span, kind });
+        let fields = self.ast.values.store([ValueField {
+            name: Some(value_of),
+            value: inner,
+        }]);
+        self.ast.expressions[value.index()].kind = Expr::Record {
+            ty: Some(machine),
+            fields,
+        };
     }
 
     fn complete_value(
@@ -933,7 +1111,9 @@ impl<T: TokenStream> Parser<'_, T> {
                     };
                     self.ast.expressions[index].kind = Expr::Binary { op, left, right };
                 }
-                Expr::Index { index: key, .. } if tags.contains(&key) => {
+                Expr::Index { index: key, .. }
+                    if tags.contains(&key) && !self.plain_variant(key) =>
+                {
                     let span = self.ast.expression(key).span;
                     self.diagnostics.push(
                         Diagnostic::new("E306", span, "an entity can be in another variant")
@@ -943,6 +1123,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 _ => {}
             }
         }
+    }
+
+    /// A variant of an enum whose name is also a plain value.
+    fn plain_variant(&self, id: ExprId) -> bool {
+        self.named_variant(id).is_some_and(|(state, _)| {
+            (self.ast.enum_values.iter()).any(|(_, value)| *value == state.symbol)
+        })
     }
 
     /// `entity.add(Machine, value)` starts the machine, or changes it.
@@ -1040,17 +1227,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .expect("a function of the template")
     }
 
-    fn set_global(&mut self, first: usize, symbol: Symbol, new: ExprId) {
-        for node in &mut self.ast.declarations[first..] {
-            if let Decl::Global { name, value, .. } = &mut node.kind
-                && name.symbol == symbol
-            {
-                *value = new;
-            }
-        }
-    }
-
-    /// The functions of one machine, its hooks and its timers. Returns the
+    /// The functions of one machine, and its hooks. Returns the
     /// function that releases an entity.
     fn machine_functions(
         &mut self,
@@ -1087,7 +1264,14 @@ impl<T: TokenStream> Parser<'_, T> {
             symbols.push(("__put", put.symbol));
         }
         symbols.push(("__go", go.symbol));
-        symbols.push(("__Machine", name.symbol));
+        // A type that names an enum without fields is its value: the template
+        // needs the component.
+        let mut whole = name.symbol;
+        if self.enum_symbol(name) != whole {
+            whole = self.fresh(span).symbol;
+            self.ast.type_aliases.push((whole, name.symbol));
+        }
+        symbols.push(("__Machine", whole));
         let of = |symbols: &[(&'static str, Symbol)], key| {
             symbols.iter().find(|(name, _)| *name == key).unwrap().1
         };
@@ -1100,19 +1284,15 @@ impl<T: TokenStream> Parser<'_, T> {
         for hook in hooks {
             let function = self.hook_function(index, hook);
             match hook.when {
-                When::Enter => enter.push((hook, function, false)),
-                When::Exit => exit.push((hook, function, false)),
-                When::After { delay, schedule } => {
-                    let arm = self.timer(hook, function, index, delay, schedule);
-                    enter.push((hook, arm, true));
-                }
+                When::Enter => enter.push((hook, function)),
+                When::Exit => exit.push((hook, function)),
             }
         }
         for (key, calls) in [("__enter", enter), ("__exit", exit)] {
             let (params, body) = self.template_function(first, of(&symbols, key));
             let mut statements = Vec::new();
-            for (hook, function, timer) in calls {
-                statements.push(self.hook_call(&params, index, hook, function, timer));
+            for (hook, function) in calls {
+                statements.push(self.hook_call(&params, index, hook, function));
             }
             let block = self.bind_block(span, statements);
             self.ast.blocks[body.index()].kind = self.ast.block(block).kind;
@@ -1176,23 +1356,13 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     /// `if now.__state == Machine.Variant { hook(id, &now.Variant); }`
-    fn hook_call(
-        &mut self,
-        params: &[Name],
-        index: usize,
-        hook: &Hook,
-        function: Name,
-        timer: bool,
-    ) -> Stmt {
+    fn hook_call(&mut self, params: &[Name], index: usize, hook: &Hook, function: Name) -> Stmt {
         let span = hook.span;
         let state = self.ast.machines[index].state;
         let value = self.node(span, Expr::Name(params[1]));
         let condition = self.state_test(value, state, hook.variant);
         let mut args = vec![self.node(span, Expr::Name(params[0]))];
-        if timer {
-            let field = self.known_name("__serial", span);
-            args.push(self.machine_field(value, Some(field)));
-        } else if hook.payload.is_some() && self.payload_type(index, hook.variant).is_some() {
+        if hook.payload.is_some() && self.payload_type(index, hook.variant).is_some() {
             let arg = self.machine_field(value, Some(hook.variant));
             args.push(self.node(
                 span,
@@ -1209,71 +1379,6 @@ impl<T: TokenStream> Parser<'_, T> {
             body,
             alternative: None,
         }
-    }
-
-    /// The clock of a ring: `symbols` receives its names.
-    fn clock(
-        &mut self,
-        span: Span,
-        symbols: &mut Vec<(&'static str, Symbol)>,
-        condition: Option<ExprId>,
-    ) {
-        let own = self.templated(
-            &["__clock", "__advance", "__ticks", "__last", "__runs"],
-            span,
-        );
-        symbols.extend(&own);
-        let section = if condition.is_some() {
-            Section::Paused
-        } else {
-            Section::Clock
-        };
-        let first = self.machine_template(section, symbols);
-        if let Some(condition) = condition {
-            let (_, body) = self.template_function(first, own[4].1);
-            let block = self.bind_block(span, vec![Stmt::Return(Some(condition))]);
-            self.ast.blocks[body.index()].kind = self.ast.block(block).kind;
-        }
-    }
-
-    /// The ring of an `after`. Returns the function that arms it.
-    fn timer(
-        &mut self,
-        hook: &Hook,
-        function: Name,
-        index: usize,
-        delay: ExprId,
-        schedule: Schedule,
-    ) -> Name {
-        let span = hook.span;
-        let mut symbols = self.templated(
-            &[
-                "__Due", "__due", "__first", "__arm", "__forget", "__fire", "__ring", "__DELAY",
-            ],
-            span,
-        );
-        symbols.push(("__Machine", hook.machine.symbol));
-        let (arm, fire, ring, length) = (symbols[3].1, symbols[5].1, symbols[6].1, symbols[7].1);
-        self.clock(span, &mut symbols, schedule.condition);
-        let first = self.machine_template(Section::After, &symbols);
-        self.set_global(first, length, delay);
-        let (params, body) = self.template_function(first, fire);
-        let call = self.hook_call(&params, index, hook, function, false);
-        let block = self.bind_block(span, vec![call]);
-        self.ast.blocks[body.index()].kind = self.ast.block(block).kind;
-        for node in &mut self.ast.declarations[first..] {
-            if let Decl::System {
-                name, schedule: at, ..
-            } = &mut node.kind
-                && name.symbol == ring
-            {
-                *at = Schedule {
-                    condition: None,
-                    ..schedule
-                };
-            }
-        }
-        Name { symbol: arm, span }
     }
 
     /// `despawn` and `remove` first run the exit hooks of the entity.

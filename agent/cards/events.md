@@ -14,12 +14,12 @@ on Knock(k) as Weaken {
     if let &mut lock = k.target[Lock] {
         if lock.strength > 0 {
             lock.strength -= min(lock.strength, k.force);
-            if lock.strength == 0 { emit Opened(k.target); }
+            if lock.strength == 0 { emit Opened {k.target}; }
         }
     }
 }
-on Opened(o) as Count { opened += 1; despawn o.target; }
-system Strike { if key_pressed(Key.Space) { emit Knock(box, 1); } }
+on Opened(o) as Count { opened += 1; o.target.despawn(); }
+system Strike { if key_pressed(Key.Space) { emit Knock {box, 1}; } }
 ```
 
 - An event without fields: `on Lost as Mourn { ... }`.

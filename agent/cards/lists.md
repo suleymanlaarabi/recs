@@ -16,7 +16,7 @@ screen : Window {
                 Row { gap: 8 align: Center
                     Text { value: bind h.name grow: 1 color: #ffffff }
                     Text { value: bind "{h.level}" color: #ffffff }
-                    Button { label: "Up" density: Compact on Activate { if let r = self[UiRowSource] { emit Raise(r.source); } } }
+                    Button { label: "Up" density: Compact on Activate { if let r = self[UiRowSource] { emit Raise {r.source}; } } }
                 }
             }
         }

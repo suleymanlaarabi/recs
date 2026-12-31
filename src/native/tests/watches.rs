@@ -8,8 +8,8 @@ struct Cord(size: f32)
 mut items: Buffer<i32> = [];
 mut cords: Buffer<Cord> = [];
 mut other: Buffer<i32> = [];
-derive n = cords.count;
-derive total = sum();
+bind n = cords.count;
+bind total = sum();
 fn sum() -> i32 { mut t = 0; for v in items { t += v; } return t; }
 fn grow(b: &mut Buffer<i32>) { b.push(5); }
 mut tick = 0;
@@ -45,7 +45,7 @@ mut cords: Buffer<f32> = [];
 mut pick = 0u32;
 mut n = 0;
 struct Lamp(lit: bool = false, value: f32 = 0)
-derive Shown for (l: Lamp) { long = cords.count > 1; at = if pick < cords.count { cords[pick] } else { -l.value }; }
+bind Shown for (l: Lamp) { long = cords.count > 1; at = if pick < cords.count { cords[pick] } else { -l.value }; }
 lamp { Lamp: {value: 4} }
 system Step {
     n += 1;
@@ -77,7 +77,7 @@ fn a_watched_buffer_keeps_the_rules_of_a_reaction() {
         "own sources",
     );
     refused(
-        "mut list: Buffer<i32> = [];\nderive all = list;",
+        "mut list: Buffer<i32> = [];\nbind all = list;",
         "E306",
         "buffer",
     );

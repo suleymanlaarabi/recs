@@ -493,60 +493,6 @@ impl Checker<'_, '_> {
 
     /// `place += value` on a struct calls its `+` operator. The place is a
     /// path without effects, so reading it again observes the same value.
-    /// `s.value = x` where `s` is a `place T` calls the function that writes it.
-    fn assign_place(
-        &mut self,
-        span: Span,
-        target: ExprId,
-        op: Assign,
-        value: ExprId,
-        after: FlowId,
-    ) -> Option<Flow> {
-        let Expr::Member { base, field } = self.ast.expression(target).kind else {
-            return None;
-        };
-        if self.ast.places.is_empty() || self.spelling(field) != "value" {
-            return None;
-        }
-        let place = self.expression(base, None);
-        let ty = self.place_functions(self.get(place).ty)?;
-        let (get, set) = (self.find(ty.get)?, self.find(ty.set)?);
-        let element = self.result(get);
-        let value = if matches!(op, Assign::Set) {
-            self.owned(value, Some(element), true)
-        } else {
-            if !self.pure_place(base) {
-                self.error(
-                    "E344",
-                    span,
-                    "a compound update needs a place in a plain variable or field",
-                );
-            }
-            let current = self.expression(target, None);
-            let binary = update_operator(op);
-            if matches!(element, Type::Record(_)) {
-                self.binary_operator(span, binary, current, value, None)
-            } else {
-                if !(if op.is_bitwise() {
-                    element.is_integer()
-                } else {
-                    element.is_numeric()
-                }) {
-                    self.error("E305", span, "this type has no such compound assignment");
-                }
-                let value = self.owned(value, Some(element), true);
-                self.value(
-                    span,
-                    element,
-                    Place::Owned,
-                    Operation::Binary(binary, current, value),
-                )
-            }
-        };
-        let call = self.call_operator(span, set, &[place, value]);
-        Some(Flow::Evaluate(call, after))
-    }
-
     fn record_update(
         &mut self,
         span: Span,
@@ -1011,7 +957,7 @@ impl Checker<'_, '_> {
                 Flow::Jump(self.leaving(span, exit, scopes))
             }
             Stmt::Return(expr) => self.return_statement(span, expr),
-            Stmt::Emit { event, args } => self.emit_statement(span, event, args, after),
+            Stmt::Emit { event, fields } => self.emit_statement(span, event, fields, after),
             Stmt::Transition { state, variant } => {
                 if self.parallel_depth > 0 {
                     self.error(
@@ -1211,9 +1157,6 @@ impl Checker<'_, '_> {
         value: ExprId,
         after: FlowId,
     ) -> Flow {
-        if let Some(flow) = self.assign_place(span, place, op, value, after) {
-            return flow;
-        }
         let target = self.expression(place, None);
         self.writable(target);
         let ty = self.get(target).ty;
@@ -1483,7 +1426,7 @@ impl Checker<'_, '_> {
         &mut self,
         span: Span,
         event: Name,
-        args: List<ExprId>,
+        fields: List<ValueField>,
         after: FlowId,
     ) -> Flow {
         if self.parallel_depth > 0 {
@@ -1492,14 +1435,13 @@ impl Checker<'_, '_> {
         if let Some(id) =
             self.expect_decl(event, "an event", |kind| matches!(kind, Decl::Event { .. }))
         {
-            let args = self.ast.args(args);
-            let fields = self.hir.declarations[id.index()].fields.clone();
-            self.arity(event.span, args.len(), fields.len());
-            let mut values = Vec::with_capacity(args.len());
-            for (&arg, field) in args.iter().zip(fields) {
-                values.push(self.owned(arg, Some(self.hir.fields[field as usize].ty), true));
-            }
-            Flow::Emit(id, self.operands(values), after)
+            let mut values = self.record_values(event.span, id, self.ast.values(fields));
+            values.sort_by_key(|(field, _)| field.0);
+            Flow::Emit(
+                id,
+                self.operands(values.into_iter().map(|(_, value)| value)),
+                after,
+            )
         } else {
             Flow::Jump(after)
         }

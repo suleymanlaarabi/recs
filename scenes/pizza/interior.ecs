@@ -242,8 +242,8 @@ inline const fn layered(layer: Task, step: Task, recipe: Recipe) -> bool {
         _ => (step == Task.Bake || step == Task.Serve) && salami(recipe)
     };
 }
-derive boxed = ticket.step == Task.Serve && ticket.table == nobody;
-derive plated = ticket.step == Task.Serve && ticket.table != nobody;
+bind boxed = ticket.step == Task.Serve && ticket.table == nobody;
+bind plated = ticket.step == Task.Serve && ticket.table != nobody;
 prefab KitchenHands : Spatial {
     Visible: {bind holding}
     position: {0,-0.35,-0.72}

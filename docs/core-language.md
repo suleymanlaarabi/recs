@@ -2,29 +2,29 @@
 
 Goal: the compiler keeps what only it can do, and the rest is RECS code in `std`. A concept replaces several special syntaxes, everything is resolved at compile time, and an old form is deleted in the step that replaces it.
 
-## Target
+## Concepts
 
 | Concept | Replaces |
 | --- | --- |
-| Generics over a type, a field or a variant | `tween`, `sort_by`, `push_min`, `pop_min`, `add ... for`, `place`, and their templates copied by the parser |
-| One `enum`, with fields in its variants | `state`, `machine` |
-| `resource`: a component with one holder, stored statically | `mut` globals, groups, `scope` |
-| One query form, each term with its source: `hp: Health of foe` | `of Rel`, `of B of A`, `from e`, `= x`, `e[A, B]`, `first`, `any` |
-| One reaction: `on Event`, `on added`, `on removed`, `on changed` | `on enter`, `on exit`, `on leave`, `when changed` |
-| One followed value: `bind` | `derive`, `derive ... for` |
-| `{}` for every construction, commands as methods | `emit E(...)`, prefab arguments, `expose`, `despawn id`, `tag X()`, `surface` |
+| Generics over a type or a field, and `std` | `tween`, `keyframes`, `play`, `sort_by`, `push_min`, `pop_min`, `add ... for`, and their templates copied by the parser |
+| One `enum`: a value, a component whose variants can have fields, or with `resource` the state of the game | `state`, `machine`, `after ... in` |
+| `resource Match(score: u32 = 0)`, and `Match.reset()` | `scope`, `mut ... in Scope`, `restart` |
+| `on enter` and `on exit`, for a variant, a component, a tag or a query | `on leave`, queries declared only for a hook |
+| Nothing: a setting is named where it is used, or is an entity | `place` |
+| `bind`, for the program, a component or a property | `derive` |
+| `{}` for the values of an event, methods for the commands of an entity | `emit E(...)`, `despawn id`, `despawn_tree(id)` |
 
 The kernel keeps storage, queries, relations, events, systems, phases, cadences, order, borrows, `parallel for`, prefabs and `mesh`. The C runtime keeps rendering, text, audio and files.
 
-## Steps
+## Kept on purpose
 
-1. **Generics** (types and fields done), then `std` and the end of the templates.
-2. `enum` with fields, `resource`.
-3. One query form.
-4. One reaction and one followed value. This is the risky step: it changes when things run.
-5. Construction, prefabs, `surface`.
+Each of these was on the list to go. Removing it gave longer programs and no concept less.
 
-Each step updates the scenes, the RFC, the language server, the grammar and the cards of Forge.
+- `mut` variables: one value of one module needs no group. They have the cost and the storage of the fields of a `resource`.
+- `X of Rel`, `(Rel, = e)`, `from e`, `first`, `any` and `count` in a query: each asks a different question, and each has its own access path. One spelling with a source per term would hide which one runs.
+- `when changed` on a system: a reaction is a system with a condition, so it keeps its phase and its order. `on changed` would be a second way to write it.
+- `tag X()`: every declaration of data has its parentheses, `struct`, `event`, `relation` and `tag`.
+- Parameters of a prefab, `expose` and `surface`: they run or are checked where a record cannot be.
 
 ## State
 
@@ -63,5 +63,17 @@ Each step updates the scenes, the RFC, the language server, the grammar and the 
   | Heap, all pushed then popped | 10,000 | 738 | 732 |
 
   An entity that waits now costs about 0.4 ns per tick, where the old heap cost nothing.
-- **Next**: step 2. `place` and `after ... in` leave with it: a place names a global, which becomes a field of a `resource`, and `after` waits in a variant, which becomes an argument of a generic declaration (`Expires` in a variant).
+- **Done**: `enum` with fields and `resource`: `src/syntax/parser/machine.rs`, `src/syntax/parser/resource.rs`. An `enum` without fields becomes a component when an entity has it, and stays the value in a type. `on enter Slowed(id)` makes its query. Test: `enums_resources_and_hooks_agree`.
+- **Done**: `emit E {...}` is a record, with names and default values. `id.despawn()` and `id.despawn_tree()`, which `use engine;` is enough for.
+- **Measured**: old form then new one, in instructions per tick at `-O3`. The count does not depend on what else the machine runs, but it is not a time.
+
+  | Case | Entities | Old | New |
+  | --- | --- | --- | --- |
+  | Stages that end by themselves, `after ... in` then `t.age >= 320ms` | 1,000 | 10,062 | 16,479 |
+  | Stages that end by themselves, `after ... in` then `t.age >= 320ms` | 10,000 | 99,918 | 164,331 |
+  | One event per entity, `emit E(...)` then `emit E {...}` | 10,000 | 390,114 | 390,114 |
+  | `mut` variables then fields of a `resource` | 10,000 | 100,011 | 100,011 |
+  | A tag that comes and goes, hooks of a query then of the tag | 10,000 | 1,881,868 | 1,881,868 |
+
+  600 ticks of Port Soleil: 6.031 billion instructions before and after. A stage that waits is now tested at each tick, about 6 instructions more per entity.
 - **Known limits**: arguments of a generic function are not inferred. A profile names an instance `Tweens<F>`, without its argument. Variants are not arguments yet.

@@ -183,15 +183,15 @@ fn is_global_context(ix: &Index, reference: &Ref) -> bool {
     })
 }
 
-/// `name: type` fields inferred from the arguments of `emit Name(...)`.
+/// `name: type` fields inferred from the values of `emit Name {...}` or `name(...)`.
 fn event_fields(ix: &Index, text: &str, reference: &Ref) -> String {
     let Some(rest) = text.get(reference.span.end as usize..) else {
         return String::new();
     };
-    if !rest.trim_start().starts_with('(') {
+    if !rest.trim_start().starts_with(['(', '{']) {
         return String::new();
     }
-    let open = reference.span.end + rest.find('(').unwrap() as u32;
+    let open = reference.span.end + rest.find(['(', '{']).unwrap() as u32;
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = open + 1;
@@ -200,7 +200,7 @@ fn event_fields(ix: &Index, text: &str, reference: &Ref) -> String {
         let at = open + i as u32;
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 1 && ch == ')' => {
+            ')' | ']' | '}' if depth == 1 => {
                 push_field(ix, text, Span::new(start, at), &mut fields, &mut index);
                 break;
             }

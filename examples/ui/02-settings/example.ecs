@@ -4,7 +4,7 @@ mut light = false;
 mut player_name = "Avery";
 mut volume: f32 = 65;
 mut applied_volume: f32 = 65;
-derive appearance = if light { UiLight } else { UiDark };
+bind appearance = if light { UiLight } else { UiDark };
 
 app : Window {
     size: {760, 560}

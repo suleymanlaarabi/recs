@@ -1,6 +1,6 @@
 // Residents own the city: they come out of their house, stroll, eat at their
 // local shop and go back in. A register calls the closest free one.
-machine Trip {
+enum Trip {
     Home(rest: duration), Stroll, Pause(rest: duration), Return,
     // From the call to the last bite, a guest holds a ticket of one register.
     Waiting(till: entity, ticket: i32), Ordering(till: entity, ticket: i32),

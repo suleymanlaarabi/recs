@@ -7,10 +7,9 @@ mod machine;
 mod names;
 mod optional;
 mod persist;
-mod place;
 mod private;
+mod resource;
 mod scene;
-mod scope;
 
 pub use guide::guide;
 pub use scene::{
@@ -18,6 +17,7 @@ pub use scene::{
 };
 mod stmt;
 mod surface;
+mod time;
 mod track;
 
 use crate::hash::HashMap;
@@ -34,6 +34,7 @@ pub fn parse<'a>(source: &Source<'a>) -> Result<Ast<'a>, Vec<Diagnostic>> {
     parser.expand_field_types();
     parser.expand_rounding();
     parser.expand_optional();
+    parser.expand_hooks();
     parser.expand_machines();
     parser.expand_scenes();
     finish(parser)
@@ -61,6 +62,7 @@ pub(crate) fn parse_selected<'a>(
         parser.expand_field_types();
         parser.expand_rounding();
         parser.expand_optional();
+        parser.expand_hooks();
         parser.expand_machines();
         parser.expand_scenes();
         if parser.ast.expanded_ranges.is_empty() && parser.new_splits.is_empty() {
@@ -92,6 +94,7 @@ pub fn parse_partial<'a>(source: &Source<'a>) -> (Ast<'a>, Vec<Diagnostic>) {
     parser.expand_field_types();
     parser.expand_rounding();
     parser.expand_optional();
+    parser.expand_hooks();
     parser.expand_machines();
     let original_scenes = parser.expand_scenes();
     parser.ast.editor_scenes = Some(Box::new((source_count, original_scenes)));
@@ -162,8 +165,8 @@ fn run_files<'a>(source: &Source<'a>, partial: bool) -> Parser<'a, Lexer<'a>> {
         parser.declarations();
     }
     parser.end_instances();
-    parser.expand_scopes();
-    parser.expand_places();
+    parser.expand_time_scale();
+    parser.expand_resources();
     parser.expand_persist();
     parser
 }
@@ -178,8 +181,6 @@ impl TokenStream for Lexer<'_> {
         Lexer::next(self, diagnostics)
     }
 }
-
-pub(crate) use place::PlaceType;
 
 type Parsed<T> = Result<T, Failed>;
 
@@ -215,7 +216,6 @@ struct Parser<'a, T> {
     new_splits: Vec<(Span, u32)>,
     synthetic: Option<Span>,
     readers: Vec<optional::Reader>,
-    places: place::Places,
     /// The functions of `track.ecs`, once a track needs them.
     /// The private names of each file, by their text.
     privates: HashMap<&'a str, Vec<private::Private>>,
@@ -223,7 +223,7 @@ struct Parser<'a, T> {
     /// The condition being read belongs to a system that runs per row.
     watches_row: bool,
     machines: machine::Machines,
-    lifetimes: scope::Lifetimes,
+    resources: resource::Resources,
     scenes: scene::Scenes,
     /// Meshes already built from this source, kept when it is parsed again.
     built: Vec<std::rc::Rc<crate::geometry::Custom>>,
@@ -260,12 +260,11 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             new_splits: Vec::new(),
             synthetic: None,
             readers: Vec::new(),
-            places: Default::default(),
             privates: HashMap::default(),
             names: Default::default(),
             watches_row: false,
             machines: Default::default(),
-            lifetimes: Default::default(),
+            resources: Default::default(),
             scenes: scene::Scenes::default(),
             built: Vec::new(),
         }
@@ -313,8 +312,8 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                     Ok(group) => self.scenes.groups.push(group),
                     Err(_) => self.recover_declaration(),
                 }
-            } else if self.at(Kind::After) {
-                if self.machine_timer().is_err() {
+            } else if self.resource_word() && self.next.kind == Kind::Name {
+                if self.resource().is_err() {
                     self.recover_declaration();
                 }
             } else if self.at(Kind::On)
@@ -392,6 +391,13 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             self.ast.engine.get_or_insert(span);
         }
         Ok(())
+    }
+
+    /// Add a declaration that the program did not write.
+    pub(super) fn hide(&mut self, span: Span, kind: Decl) {
+        let id = DeclId::from_index(self.ast.declarations.len());
+        self.ast.hidden.insert(id);
+        self.ast.declarations.push(Node { span, kind });
     }
 
     fn append_engine(&mut self) {
@@ -604,10 +610,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 matches!(self.next.kind, Kind::LBrace | Kind::Colon)
                     || (self.word("mesh")
                         || self.word("surface")
-                        || self.word("machine")
-                        || self.word("track")
-                        || self.word("scope"))
+                        || self.word("bind")
+                        || self.word("track"))
                         && self.next.kind == Kind::Name
+                    || self.resource_word()
             }
             kind => declaration_keyword(kind),
         }
@@ -748,10 +754,9 @@ fn declaration_keyword(kind: Kind) -> bool {
             | Kind::Fn
             | Kind::Inline
             | Kind::Query
-            | Kind::State
+            | Kind::Enum
             | Kind::Phase
             | Kind::System
             | Kind::On
-            | Kind::Derive
     )
 }

@@ -11,7 +11,7 @@ event Impact(a: entity, b: entity, speed: f32)    // pair event (supports compon
 event Hit(target: entity, amount: u32)            // `target: entity` enables per-entity handlers
 relation DrivenBy() exclusive                     // exclusive = one target; `acyclic` forbids cycles
 relation Carries(count: u32 = 1)                  // pair with data
-state Game { Title, Playing, Paused, Over }       // starts in first variant
+resource enum Game { Title, Playing, Paused, Over }       // starts in first variant
 const SPECS: [f32; Mode] = [0, 4, 7];             // enum-indexed array (no bounds check)
 const RING: [Vec3; 8] = [for i in 0..8 { Vec3 {sin(i as f32 * 45deg), 0, cos(i as f32 * 45deg)} }];
 ```
@@ -37,14 +37,14 @@ query Dirty(id: entity, pos: changed Transform3d) // changed since this consumer
 ```
 
 - Loop: `for id, &mut pos, &vel, hp in Movers { ... }` or indexed `for i, id in Movers`. Local query: `for id: entity, &mut v: Velocity, Player { ... }`.
-- `X of Rel` works in loops only (not `system ... for (...)` or `derive ... for`).
+- `X of Rel` works in loops only (not `system ... for (...)` or `bind ... for`).
 - `Q.count` (`u32`) and `Q.nth(i)` require a named query with no `changed`, pair, or `of` terms.
-- **Dense query locals & membership hooks:** `query Bodies(id: entity, b: RigidBody) { local vel: Vec3 = Vec3 {}; }` attaches contiguous columns (32B aligned for `f32x8`) retained across migrations. Access via `Bodies.vel[row]`, `Bodies.index(id)` (`u32::MAX` if absent), or loop bindings `for id, b, row: index, v: vel in Bodies`. Subscribe to structural entry/exit deltas with `on enter Bodies(id) as Reg ...` / `on leave Bodies(id) as Unreg ...` (note: removals swap-remove the dense row before `on leave`; use `hash(id)` for O(1) external slot-maps).
+- **Dense query locals & membership hooks:** `query Bodies(id: entity, b: RigidBody) { local vel: Vec3 = Vec3 {}; }` attaches contiguous columns (32B aligned for `f32x8`) retained across migrations. Access via `Bodies.vel[row]`, `Bodies.index(id)` (`u32::MAX` if absent), or loop bindings `for id, b, row: index, v: vel in Bodies`. Subscribe to structural entry/exit deltas with `on enter Bodies(id) as Reg ...` / `on exit Bodies(id) as Unreg ...` (note: removals swap-remove the dense row before `on leave`; use `hash(id)` for O(1) external slot-maps).
 - **Growable buffers:** `mut buf: Buffer<T> = [];` for plain data (up to 32B aligned for `f32x8`). Methods: `.count`, `.capacity`, `.reserve(n)`, `.push(v)`, `.clear()`, `.truncate(n)`, `.append(&other)`, `.insert(i, v)`, `.remove(i)`, `.swap_remove(i)`, `let end = buf.checked_end(n);` (hoists bounds checks for loops `< end`). Distinct multi-element borrows work in calls: `solve(&mut buf[i], &mut buf[j])` (traps `N105` if `i == j`). A local buffer allocates at each run: a hot path keeps a global and calls `.clear()`.
 - Point access fails silently on dead/missing: `if let &mut p, &v = e[Transform3d, Velocity] { ... }`, `if let d = src[(Aim, dst)] { d.weight = 2; }`.
 - `changed` has one cursor per consumer (first pass sees all rows; equal writes are not changes). Traversal order is unspecified.
 - **Publication:** value writes are immediate; `spawn`, `add`, `remove`, `despawn`, `transition`, and `emit` apply at the end of the current system or event batch. `spawn` returns the handle immediately (not readable until published). Stale handles never alias new entities.
-- `despawn id;` detaches children. With `use ui;`, call `despawn_tree(id);` to despawn an entity and its descendants.
+- `id.despawn();` detaches children. Call `id.despawn_tree();` to despawn an entity and its descendants.
 
 ## Schedule, states, derives & events
 
@@ -57,18 +57,18 @@ system Setup in Startup { ... }                   // also `in Shutdown`
 - `time.delta`: frame duration; `time.step`: cadence period (periodic only); `time.elapsed`: simulation clock; `time.since(Target)`: time since periodic system or periodic phase `Target` last stepped (e.g. `time.since(Physics)` for 240 fps interpolation). Catch-up runs up to 8 steps/frame.
 - Computed durations: `1s * x`, `4s / rate` with any number.
 - `time.scale = 0;` pauses everything that follows the time (cadences, `time.dt`, delays, libraries), `0.5` slows it down. Input, interface and `when changed` still run.
-- `scope Round;`, `mut score: u32 = 0 in Round;`, the tag `Round` on spawned entities, then `restart Round;` resets the values and despawns the trees.
+- `resource Match(score: u32 = 0, lives: u32 = 3)` is what exists once: `Match.score += 1;`, and `Match.reset();` gives every field its first value.
 - `for need: (Needs, as kind) from recipe { ... }`: only the pairs of one source. `any` and `count` take it too.
 - `recs guide <file> [library]` prints what the imported libraries offer. Read it, not their code.
 - Input edges (`key_pressed`) repeat on every catch-up step: latch one-shot input in `Update` and consume it in the fixed step.
 - `when` accepts any bool expr: `Game.Playing && !paused`, `Foes.count > 0u32`, `changed score`, `changed (a, b)`, `changed v.field`. Reactions cannot write their own sources.
 - States: `transition Game.Over;` publishes at wave end. Hooks: `on enter Game.Playing as Build after Other { ... }` / `on exit ...`. Initial-state entry hooks run at startup. Hooks must clean up explicitly; conflicting transitions in one wave halt the program.
-- No built-in per-entity state machine: use an `enum` field + `since: duration`.
+- The stage of an entity is an `enum` it has as a component: `transition id -> Trip.Home;`, `trip.age`, `on enter Trip.Home(id)`.
 
 **Derives** (pure, lazy, notify only on value change; cannot mutate, emit, or read `changed`):
 ```ecs
-derive alive = hp_of(player) > 0;
-derive Bar for (h: Health) { frac = h.value as f32 / h.max as f32; low = h.value < 20; }
+bind alive = hp_of(player) > 0;
+bind Bar for (h: Health) { frac = h.value as f32 / h.max as f32; low = h.value < 20; }
 system Flash for (id: entity, b: Bar, c: Color) when changed b.low {
     c = if b.low { #ff0000 } else { #ffffff };
 }

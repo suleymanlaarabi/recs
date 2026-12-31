@@ -45,7 +45,7 @@ fn a_bound_field_follows_its_ancestors_globals_and_own_components() {
             if tick == 1 { spawn House { Door: {open: true} }; spawn Leaf { (ChildOf, first) }; }
             if tick == 3 { power = 3; }
             if tick == 6 { if let d = first[Door] { d.open = true; } }
-            if tick == 9 { despawn first; }
+            if tick == 9 { first.despawn(); }
             mut lit: i32 = 0;
             mut total: i32 = 0;
             mut shown: i32 = 0;

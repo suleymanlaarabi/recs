@@ -15,7 +15,7 @@ fn count() -> i8 {
     for e: entity, Live, !Hidden { result += 1; }
     return result;
 }
-derive Total = count();
+bind Total = count();
 query Visible(e: entity, Live, !Hidden)
 system Show {
     if ticks == 0 { println(Visible.nth(0) == seed); }
@@ -23,7 +23,7 @@ system Show {
 }
 system Change after Show {
     if ticks == 0 { spawn Row {}; excluded.remove(Hidden); }
-    if ticks == 1 { despawn seed; }
+    if ticks == 1 { seed.despawn(); }
     if ticks == 2 { initial = 126i8; }
     ticks += 1;
 }
@@ -152,7 +152,7 @@ system Show {
 fn state_dispatch_keeps_the_transition_boundary_between_slots() {
     let source = source(
         r#"
-state Mode { First, Second, Third }
+resource enum Mode { First, Second, Third }
 system A when Mode.First { print("A"); }
 system B when Mode.Second after A { print("B"); }
 system C when Mode.Third after B { print("C"); }
@@ -262,7 +262,7 @@ fn a_derive_can_be_the_last_function_beside_a_buffer() {
     let text = r#"
 mut night: u32 = 1;
 mut rows: Buffer<u32> = [];
-derive Goal = night * 10;
+bind Goal = night * 10;
 system Go { rows.push(1); if rows.count > 0u32 { println("{rows[0] + Goal}"); } }
 "#;
     for output in run_llvm(text, &["--ticks", "1"]) {
@@ -300,7 +300,7 @@ first { Data: {5} }
 query Rows(id: entity, d: Data) { local score: u32 = 1; }
 mut tick: u32 = 0;
 system Test {
-    if tick == 0 { despawn first; }
+    if tick == 0 { first.despawn(); }
     if tick == 1 { spawn { Data: {8} }; }
     if tick == 2 {
         let row = Rows.index(first);
@@ -345,9 +345,9 @@ system Inspect before Reset {
 system Reset {
     if frame == 0u32 {
         for child: entity, (ChildOf, as target) {
-            if target == parent { despawn child; }
+            if target == parent { child.despawn(); }
         }
-        despawn parent;
+        parent.despawn();
         parent = spawn Batch {};
     }
     frame += 1u32;
@@ -430,7 +430,7 @@ system Edit {
 system Move after Edit {
     for e: entity, id: Id, !Hot { if (id.n + tick) % 7u32 == 0u32 { e.add(Hot); } }
     for e: entity, id: Id, Hot { if (id.n + tick) % 4u32 == 0u32 { e.remove(Hot); } }
-    for e: entity, id: Id { if id.n % 41u32 == tick { despawn e; } }
+    for e: entity, id: Id { if id.n % 41u32 == tick { e.despawn(); } }
     if tick % 2u32 == 0u32 { spawn { Id: {n: 200u32 + tick} Heat: {v: 0u32} Load: {v: 0u32} }; }
 }
 system Always after Move {
@@ -591,7 +591,7 @@ system Move {
     tick += 1;
     if tick == 2 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 10; } }
     if tick == 3 { EXTRA }
-    if tick == 4 { if let h = holder[Held] { emit Kick(h.list[1]); } }
+    if tick == 4 { if let h = holder[Held] { emit Kick {h.list[1]}; } }
     if tick == 5 { if let &m, &mut t = far[Moving, Transform3d] { t.position.x = 200; } }
 }
 "#;

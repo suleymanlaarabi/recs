@@ -39,7 +39,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "scope_declaration"
+          "name": "resource_declaration"
         },
         {
           "type": "SYMBOL",
@@ -87,19 +87,11 @@
         },
         {
           "type": "SYMBOL",
-          "name": "machine_declaration"
-        },
-        {
-          "type": "SYMBOL",
           "name": "track_declaration"
         },
         {
           "type": "SYMBOL",
           "name": "private_declaration"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "timer_declaration"
         },
         {
           "type": "SYMBOL",
@@ -429,76 +421,8 @@
         {
           "type": "SYMBOL",
           "name": "buffer_type"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "place_type"
         }
       ]
-    },
-    "place_type": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "place"
-        },
-        {
-          "type": "FIELD",
-          "name": "type",
-          "content": {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "primitive_type"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "_type_name"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "place_expression": {
-      "type": "PREC_RIGHT",
-      "value": 0,
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "place"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "identifier"
-          },
-          {
-            "type": "REPEAT",
-            "content": {
-              "type": "SEQ",
-              "members": [
-                {
-                  "type": "STRING",
-                  "value": "."
-                },
-                {
-                  "type": "ALIAS",
-                  "content": {
-                    "type": "SYMBOL",
-                    "name": "identifier"
-                  },
-                  "named": true,
-                  "value": "field_identifier"
-                }
-              ]
-            }
-          }
-        ]
-      }
     },
     "buffer_type": {
       "type": "SEQ",
@@ -1157,42 +1081,17 @@
           }
         },
         {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SEQ",
-              "members": [
-                {
-                  "type": "STRING",
-                  "value": "in"
-                },
-                {
-                  "type": "FIELD",
-                  "name": "scope",
-                  "content": {
-                    "type": "SYMBOL",
-                    "name": "_type_name"
-                  }
-                }
-              ]
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
           "type": "STRING",
           "value": ";"
         }
       ]
     },
-    "scope_declaration": {
+    "resource_declaration": {
       "type": "SEQ",
       "members": [
         {
           "type": "STRING",
-          "value": "scope"
+          "value": "resource"
         },
         {
           "type": "FIELD",
@@ -1203,29 +1102,12 @@
           }
         },
         {
-          "type": "STRING",
-          "value": ";"
-        }
-      ]
-    },
-    "restart_statement": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "restart"
-        },
-        {
           "type": "FIELD",
-          "name": "scope",
+          "name": "fields",
           "content": {
             "type": "SYMBOL",
-            "name": "_type_name"
+            "name": "field_list"
           }
-        },
-        {
-          "type": "STRING",
-          "value": ";"
         }
       ]
     },
@@ -1265,7 +1147,11 @@
                     },
                     {
                       "type": "STRING",
-                      "value": "scope"
+                      "value": "resource"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "bind"
                     }
                   ]
                 },
@@ -2947,7 +2833,11 @@
       "members": [
         {
           "type": "STRING",
-          "value": "state"
+          "value": "resource"
+        },
+        {
+          "type": "STRING",
+          "value": "enum"
         },
         {
           "type": "FIELD",
@@ -3073,7 +2963,7 @@
               },
               {
                 "type": "SYMBOL",
-                "name": "machine_declaration"
+                "name": "resource_declaration"
               },
               {
                 "type": "SYMBOL",
@@ -3278,12 +3168,12 @@
       "type": "SYMBOL",
       "name": "identifier"
     },
-    "machine_declaration": {
+    "enum_declaration": {
       "type": "SEQ",
       "members": [
         {
           "type": "STRING",
-          "value": "machine"
+          "value": "enum"
         },
         {
           "type": "FIELD",
@@ -3302,7 +3192,7 @@
           "members": [
             {
               "type": "SYMBOL",
-              "name": "machine_variant"
+              "name": "enum_variant"
             },
             {
               "type": "REPEAT",
@@ -3315,7 +3205,7 @@
                   },
                   {
                     "type": "SYMBOL",
-                    "name": "machine_variant"
+                    "name": "enum_variant"
                   }
                 ]
               }
@@ -3340,7 +3230,7 @@
         }
       ]
     },
-    "machine_variant": {
+    "enum_variant": {
       "type": "SEQ",
       "members": [
         {
@@ -3371,78 +3261,6 @@
               "type": "BLANK"
             }
           ]
-        }
-      ]
-    },
-    "enum_declaration": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "enum"
-        },
-        {
-          "type": "FIELD",
-          "name": "name",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_type_name"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "{"
-        },
-        {
-          "type": "SEQ",
-          "members": [
-            {
-              "type": "ALIAS",
-              "content": {
-                "type": "SYMBOL",
-                "name": "identifier"
-              },
-              "named": true,
-              "value": "enum_variant"
-            },
-            {
-              "type": "REPEAT",
-              "content": {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": ","
-                  },
-                  {
-                    "type": "ALIAS",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "identifier"
-                    },
-                    "named": true,
-                    "value": "enum_variant"
-                  }
-                ]
-              }
-            },
-            {
-              "type": "CHOICE",
-              "members": [
-                {
-                  "type": "STRING",
-                  "value": ","
-                },
-                {
-                  "type": "BLANK"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "STRING",
-          "value": "}"
         }
       ]
     },
@@ -3867,7 +3685,7 @@
                       },
                       {
                         "type": "STRING",
-                        "value": "leave"
+                        "value": "exit"
                       }
                     ]
                   }
@@ -4072,84 +3890,12 @@
         }
       ]
     },
-    "timer_declaration": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "after"
-        },
-        {
-          "type": "FIELD",
-          "name": "delay",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_header_expression"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "in"
-        },
-        {
-          "type": "FIELD",
-          "name": "state",
-          "content": {
-            "type": "SYMBOL",
-            "name": "state_path"
-          }
-        },
-        {
-          "type": "SYMBOL",
-          "name": "hook_names"
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "phase_clause"
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "condition"
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
-          "type": "REPEAT",
-          "content": {
-            "type": "SYMBOL",
-            "name": "order"
-          }
-        },
-        {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "block"
-          }
-        }
-      ]
-    },
     "derive_declaration": {
       "type": "SEQ",
       "members": [
         {
           "type": "STRING",
-          "value": "derive"
+          "value": "bind"
         },
         {
           "type": "FIELD",
@@ -4182,7 +3928,7 @@
       "members": [
         {
           "type": "STRING",
-          "value": "derive"
+          "value": "bind"
         },
         {
           "type": "FIELD",
@@ -4333,14 +4079,6 @@
         {
           "type": "SYMBOL",
           "name": "transition_statement"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "despawn_statement"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "restart_statement"
         },
         {
           "type": "SYMBOL",
@@ -5785,12 +5523,20 @@
           }
         },
         {
-          "type": "FIELD",
-          "name": "arguments",
-          "content": {
-            "type": "SYMBOL",
-            "name": "arguments"
-          }
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "fields",
+              "content": {
+                "type": "SYMBOL",
+                "name": "record"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -5858,23 +5604,6 @@
               ]
             }
           ]
-        },
-        {
-          "type": "STRING",
-          "value": ";"
-        }
-      ]
-    },
-    "despawn_statement": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "despawn"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_expression"
         },
         {
           "type": "STRING",
@@ -7073,7 +6802,7 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
-            "value": "restart"
+            "value": "resource"
           },
           "named": true,
           "value": "identifier"
@@ -7102,19 +6831,11 @@
               {
                 "type": "STRING",
                 "value": "count"
-              },
-              {
-                "type": "STRING",
-                "value": "place"
               }
             ]
           },
           "named": true,
           "value": "identifier"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "place_expression"
         },
         {
           "type": "SYMBOL",
@@ -8145,10 +7866,6 @@
     [
       "state_path",
       "field_path"
-    ],
-    [
-      "place_expression",
-      "_atom"
     ]
   ],
   "precedences": [],

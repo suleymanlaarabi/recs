@@ -63,7 +63,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .ast
             .declarations
             .iter()
-            .any(|d| matches!(d.kind,Decl::Enum{name,..} if name.symbol==ty.name.symbol))
+            .any(|d| matches!(d.kind,Decl::Enum{name,..} if name.symbol==self.enum_symbol(ty.name)))
         {
             "Select"
         } else {
@@ -423,7 +423,9 @@ impl<T: TokenStream> Parser<'_, T> {
             );
         };
         let variants = self.ast.declarations.iter().find_map(|d| match d.kind {
-            Decl::Enum { name, variants } if name.symbol == ty.name.symbol => Some(variants),
+            Decl::Enum { name, variants } if name.symbol == self.enum_symbol(ty.name) => {
+                Some(variants)
+            }
             _ => None,
         });
         let shown = match kind {

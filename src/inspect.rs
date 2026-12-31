@@ -50,7 +50,12 @@ pub fn print_state(program: &mut Program, names: &str) -> Result<(), String> {
         else {
             continue;
         };
-        printer.declarations.insert(printer.text(name), node.kind);
+        if ast.grouped_global(name.symbol).is_none() {
+            printer.declarations.insert(printer.text(name), node.kind);
+        }
+    }
+    for (id, path) in ast.grouped() {
+        printer.declarations.insert(path, ast.declaration(id).kind);
     }
     let mut body = String::new();
     for name in names.split(',').map(str::trim) {

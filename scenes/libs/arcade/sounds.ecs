@@ -5,20 +5,20 @@ enum Sfx { Coin, Pickup, Power, Shoot, Hit, Hurt, Explosion, Jump, Bounce, Place
 
 fn sfx(kind: Sfx) {
     match kind {
-        Coin => emit PlaySound("sounds/coin.wav"),
-        Pickup => emit PlaySound("sounds/pickup.wav"),
-        Power => emit PlaySound("sounds/power.wav"),
-        Shoot => emit PlaySound("sounds/shoot.wav"),
-        Hit => emit PlaySound("sounds/hit.wav"),
-        Hurt => emit PlaySound("sounds/hurt.wav"),
-        Explosion => emit PlaySound("sounds/explosion.wav"),
-        Jump => emit PlaySound("sounds/jump.wav"),
-        Bounce => emit PlaySound("sounds/bounce.wav"),
-        Place => emit PlaySound("sounds/place.wav"),
-        Click => emit PlaySound("sounds/click.wav"),
-        Alarm => emit PlaySound("sounds/alarm.wav"),
-        Win => emit PlaySound("sounds/win.wav"),
-        Lose => emit PlaySound("sounds/lose.wav"),
+        Coin => emit PlaySound {"sounds/coin.wav"},
+        Pickup => emit PlaySound {"sounds/pickup.wav"},
+        Power => emit PlaySound {"sounds/power.wav"},
+        Shoot => emit PlaySound {"sounds/shoot.wav"},
+        Hit => emit PlaySound {"sounds/hit.wav"},
+        Hurt => emit PlaySound {"sounds/hurt.wav"},
+        Explosion => emit PlaySound {"sounds/explosion.wav"},
+        Jump => emit PlaySound {"sounds/jump.wav"},
+        Bounce => emit PlaySound {"sounds/bounce.wav"},
+        Place => emit PlaySound {"sounds/place.wav"},
+        Click => emit PlaySound {"sounds/click.wav"},
+        Alarm => emit PlaySound {"sounds/alarm.wav"},
+        Win => emit PlaySound {"sounds/win.wav"},
+        Lose => emit PlaySound {"sounds/lose.wav"},
     }
 }
 // A child of the camera with `AudioListener`, so that it sounds the same everywhere.

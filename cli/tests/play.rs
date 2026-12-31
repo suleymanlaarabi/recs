@@ -155,7 +155,7 @@ fn surfaces_and_errors_are_data() {
     );
 
     // The game goes before a library, which keeps its own. Generic declarations,
-    // a scope, the time scale and the pairs of one source.
+    // a resource, the time scale and the pairs of one source.
     fs::create_dir(folder.0.join("libs")).unwrap();
     fs::write(
         folder.0.join("libs/place.ecs"),
@@ -172,10 +172,10 @@ fn surfaces_and_errors_are_data() {
         "use place;
 tag Room()
 tag Heat()
-scope Run;
+tag Run()
+resource Match(score: u32 = 5)
 relation Needs(count: u32 = 1)
 mut ticks: u32 = 0;
-mut score: u32 = 5 in Run;
 mut beats: u32 = 0;
 hall { Room place.Room: {4} Sum<Heat> }
 nail {}
@@ -185,16 +185,16 @@ lamp { (Needs, wood): {9} }
 system Beat every 100ms { beats += 1; }
 system Play after Beat {
     ticks += 1;
-    if ticks == 1 { spawn { Run }; score = 9; }
+    if ticks == 1 { spawn { Run }; Match.score = 9; }
     if ticks == 10 { time.scale = 0; }
-    if ticks == 20 { restart Run; time.scale = 1; }
+    if ticks == 20 { Match.reset(); for id: entity, Run { id.despawn(); } time.scale = 1; }
 }
 system End in Shutdown {
     mut need: u32 = 0;
     for n: (Needs, as kind) from desk { need += n.count; }
     mut size: f32 = 0;
     for r: place.Room { size += twice(&r); }
-    println(\"{score} {count for Run} {beats} {need} {size} {hall[Sum<Heat>].now ?? 0} {desk[(Needs, nail)].count ?? 0u32} {lamp.has((Needs, nail))}\");
+    println(\"{Match.score} {count for Run} {beats} {need} {size} {hall[Sum<Heat>].now ?? 0} {desk[(Needs, nail)].count ?? 0u32} {lamp.has((Needs, nail))}\");
 }
 ",
     )

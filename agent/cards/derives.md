@@ -1,12 +1,12 @@
 words: derive, bind, changed, label, text, computed, visible
-# Computed values: `derive`, `bind`, `changed`
+# Computed values: `bind`, `bind`, `changed`
 
 ```ecs
 use ui;
 struct Lamp(lit: bool = false)
 mut stars: u32 = 0;
-derive bright = stars >= 10;
-derive label = "Stars {stars}";
+bind bright = stars >= 10;
+bind label = "Stars {stars}";
 screen : Window { cam : Camera3d { position: {0, 2, 6} } hud : Root { background: #00000000 Text { value: bind label } } }
 post : Spatial {
     Lamp

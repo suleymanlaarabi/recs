@@ -2,12 +2,13 @@
 
 ## P1. States, owned cleanup (`despawn_tree`) & cancelable quit
 ```ecs
-state Game { Ready, Playing, Over }
-scope Round;
-mut score: u32 = 0 in Round;                 // `restart Round;` gives 0 back
+resource enum Game { Ready, Playing, Over }
+tag Round()
+resource Match(score: u32 = 0)
 prefab Level : Spatial { Round /* board, actors ... */ }
 on enter Game.Ready {
-    restart Round;                           // also removes the entities with `Round`, and their children
+    Match.reset();
+    for id: entity, Round { id.despawn_tree(); }   // with their children
     spawn Level {};
 }
 system Launch when Game.Ready { if key_pressed(Key.Space) { transition Game.Playing; } }
@@ -39,7 +40,7 @@ system SyncPose in Sim for (b: Body, t: Transform3d) when changed b after Integr
 
 ## P3. Thinking slowly, moving every frame
 
-Motion, cooldowns, life and damage are bricks of `kit`: `scenes/libs/kit/README.md`, with a compiled example in `agent/cards/kit.md`. For a foe with a `machine` and a target, see `agent/cards/enemies.md`. The ground under the pointer: `view_ray(window, camera, at)`.
+Motion, cooldowns, life and damage are bricks of `kit`: `scenes/libs/kit/README.md`, with a compiled example in `agent/cards/kit.md`. For a foe with an `enum` of stages and a target, see `agent/cards/enemies.md`. The ground under the pointer: `view_ray(window, camera, at)`.
 
 ## P4. Rigid-body collisions & sensors with `use physique;`
 ```ecs
@@ -58,7 +59,7 @@ on CollisionStarted(hit, bomb: Charge, other: RigidBody) as Ignite in Physics af
                     let r = length(d);
                     if r < 4.5 { part.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5 - r) * 4 / max(0.6, r)); }
                 }
-                despawn_tree(bomb);
+                bomb.despawn_tree();
             }
         }
     }

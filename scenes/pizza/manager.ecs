@@ -39,7 +39,7 @@ system Manage every 1s after Serve {
         for id: entity, m: Member, a: Asset, (ChildOf,= home) where a.owned && points(m) > 0 {
             let skill = if m.load < limit(Skill.Load) && m.load*2 <= min(m.pace,m.hands) { Skill.Load }
                         else { if m.hands < m.pace { Skill.Hands } else { if m.pace < limit(Skill.Pace) { Skill.Pace } else { Skill.Load } } };
-            emit Train(id,skill);
+            emit Train {id,skill};
         }
         // Then the cheapest upgrade that can be installed now.
         b.wanted = 0;
@@ -51,7 +51,7 @@ system Manage every 1s after Serve {
         if b.wanted == 0 { Progress.cash += b.budget; b.budget = 0; }
         else if b.budget >= b.wanted && !(shopping && home == shop) {
             b.budget -= b.wanted;
-            emit Install(b.plan);
+            emit Install {b.plan};
         }
     }
 }

@@ -294,13 +294,4 @@ impl<'a, 's> Walk<'a, 's> {
         }
         types
     }
-
-    pub(super) fn field_types(&self, def: DefId) -> Vec<Type> {
-        self.ix
-            .def(def)
-            .members
-            .iter()
-            .map(|&m| self.ix.def(m).ty)
-            .collect()
-    }
 }

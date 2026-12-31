@@ -12,11 +12,11 @@ fn stop_finishes_the_current_stage_from_every_origin() {
         let stop = |site| if origin == site { "stop; stop;" } else { "" };
         let text = format!(
             r#"
-state Mode {{ Initial }}
+resource enum Mode {{ Initial }}
 event Ping()
 on enter Mode.Initial {{ println("hook"); {} }}
 system Start in Startup {{ println("start"); {} }}
-system Frame {{ println("frame"); emit Ping(); {} }}
+system Frame {{ println("frame"); emit Ping; {} }}
 on Ping(p) as Handle after Frame {{ println("event"); {} }}
 phase Draw after Update
 system Present in Draw {{ println("draw"); }}
@@ -45,7 +45,7 @@ system Last in Shutdown after End {{ println("last"); }}
 fn transition_waves_count_the_budget_and_reject_conflicts() {
     let mut text = String::from(
         r#"
-state Mode { A, B, C }
+resource enum Mode { A, B, C }
 tag Row()
 mut enabled = true;
 on enter Mode.A { transition Mode.A; transition Mode.B; }
@@ -101,7 +101,7 @@ system Visit for (Row) when changed enabled { println("row"); }
     // Ordered exit hooks may request conflicting targets in one wave.
     check_run(
         r#"
-state Mode { A, B, C, D }
+resource enum Mode { A, B, C, D }
 mut active = true;
 system Start in Startup { transition Mode.B; }
 on exit Mode.A as First { if active { transition Mode.C; } println("first"); }
@@ -173,10 +173,10 @@ other { Health: {20} }
 event Impact(target: entity, amount: i32)
 system Attack in Startup {
     for source: entity, hit: (Hit, as to) {
-        if source != to { emit Impact(to, hit.amount); }
+        if source != to { emit Impact {to, hit.amount}; }
     }
 }
-system Next in Startup after Attack { emit Impact(victim, 1); }
+system Next in Startup after Attack { emit Impact {victim, 1}; }
 on Impact(i) {
     if let h = i.target[Health] {
         h.value -= i.amount;
@@ -201,9 +201,9 @@ fn first() -> i32 {
     return n;
 }
 event Read(index: i32)
-system Send in Startup { emit Read(1); emit Read(2); }
-system Next in Startup after Send { emit Read(3); }
-system Last in Startup after Next { emit Read(4); }
+system Send in Startup { emit Read {1}; emit Read {2}; }
+system Next in Startup after Send { emit Read {3}; }
+system Last in Startup after Next { emit Read {4}; }
 on Read(r) {
     println("{r.index}/{first()}");
     if r.index == 1 { if let d = row[Data] { d.n = 9; } }
@@ -220,9 +220,9 @@ on Read(r) {
 phase Slow every 3ns after Update
 event Message(label: string)
 mut tick = 0;
-system Send { tick += 1; emit Message("tick {tick}"); }
+system Send { tick += 1; emit Message {"tick {tick}"}; }
 on Message(m) as Read in Slow { println("{m.label} at {tick}"); }
-system End in Shutdown { emit Message("end {tick}"); println("end"); }
+system End in Shutdown { emit Message {"end {tick}"}; println("end"); }
 "#,
             4,
             1,
@@ -237,9 +237,9 @@ mut frame = 0;
 fn accept() -> bool { println("accept {frame}"); return true; }
 system Produce {
     frame += 1;
-    if frame == 2 { emit Start(7); }
+    if frame == 2 { emit Start {7}; }
 }
-on Start(s) as First when accept() after Produce { emit Next(s.value + 1); }
+on Start(s) as First when accept() after Produce { emit Next {s.value + 1}; }
 on Next(n) as Second after First { println("{frame}/{n.value}"); }
 system Finish after Second { println("done {frame}"); }
 "#,
@@ -262,7 +262,7 @@ fn frame_order_and_reactions_match_the_oracle() {
 event Step(at: duration)
 system Ten every 10ms { println("ten {time.elapsed}"); }
 system Accelerate every 16ms before Integrate { println("acc {time.elapsed}"); }
-system Integrate every 16ms { println("int {time.elapsed}"); emit Step(time.elapsed); }
+system Integrate every 16ms { println("int {time.elapsed}"); emit Step {time.elapsed}; }
 system UI after Integrate { println("ui"); }
 on Step(s) as Capture after UI { println("step {s.at}"); }
 phase Render after Update
@@ -275,11 +275,11 @@ system Draw in Render { println("draw"); }
         (
             "derived_readers_and_ui_keep_their_order_across_pause",
             r#"
-state Mode { Menu, Playing, Paused }
+resource enum Mode { Menu, Playing, Paused }
 mut tick = 0;
 mut raw = 0;
 mut draws = 0;
-derive Score = raw * 2;
+bind Score = raw * 2;
 event Frame(value: i32)
 system Before { println("before {Score}"); }
 system Produce after Before {
@@ -287,7 +287,7 @@ system Produce after Before {
     raw += 1; raw += 2;
     if tick == 1 || tick == 4 { transition Mode.Playing; }
     if tick == 2 { transition Mode.Paused; }
-    emit Frame(tick);
+    emit Frame {tick};
 }
 system UI when Mode.Playing && changed Score after Produce {
     draws += 1; println("ui {Score}");
@@ -304,7 +304,7 @@ system Render after Active { println("draw {draws}/{Score}"); }
             r#"
 mut tick = 0;
 mut x = 1.0;
-derive Quotient = x / x;
+bind Quotient = x / x;
 system Edit {
     tick += 1;
     if tick == 2 || tick == 3 { x = 0.0; }
@@ -321,7 +321,7 @@ system Observe when changed Quotient after Edit { println(tick); }
             r#"
 struct Item(value: i32 = 1)
 struct Text(calls: i32 = 0)
-derive View for (i: Item) { bucket = i.value / 2; }
+bind View for (i: Item) { bucket = i.value / 2; }
 prefab Row { Item Text }
 first : Row {}
 second : Row {}
@@ -329,7 +329,7 @@ mut current = first;
 mut tick = 0;
 system Edit {
     tick += 1;
-    if tick == 2 { despawn current; }
+    if tick == 2 { current.despawn(); }
     if tick == 3 { current = spawn Row {}; }
     if tick == 4 { second.remove(Item); }
     if tick == 5 { second.add(Item); }

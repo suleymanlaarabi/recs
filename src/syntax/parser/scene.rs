@@ -116,6 +116,7 @@ fn named(items: &[Item], name: Name) -> bool {
 impl<T: TokenStream> Parser<'_, T> {
     pub(super) fn needs_hierarchy(&self) -> bool {
         self.symbols.contains_key("ChildOf")
+            || self.symbols.contains_key("despawn_tree")
             || self.symbols.contains_key("Visible")
             || self.symbols.contains_key("Billboard")
             // The renderer keeps the poses it interpolates between two steps.

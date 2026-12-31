@@ -1,8 +1,8 @@
-// Repeated for each `machine`. A request waits in a queue. The pump is a state
+// Repeated for each enum that entities have. A request waits in a queue. The pump is a state
 // that changes at each publication with a request: its hook serves the queue.
 // __state is the variant, __since the time of entry, __serial counts entries.
 struct __Request(id: entity, to: __Machine, at: duration, last: bool)
-state __Pump { __Even, __Odd }
+resource enum __Pump { __Even, __Odd }
 mut __requests: Buffer<__Request> = [];
 mut __served: u32 = 0;
 mut __waiting: bool = false;
@@ -67,50 +67,9 @@ fn __release(id: entity) {
     } else { return; }
     __ask(id, old, time.elapsed, true);
 }
-// Only for a machine with an entry hook, a timer or an `age`.
+// Only for an enum with an entry hook or an `age`.
 query __Living(__Machine)
 on enter __Living(id) { __begin(id, time.elapsed); }
-// Repeated for each `after`. All entries have the same delay, so they come due
-// in the order they were made: only the first one is looked at.
-const __DELAY: duration = 1s;
-struct __Due(id: entity, serial: u32, at: duration)
-mut __due: Buffer<__Due> = [];
-mut __first: u32 = 0;
-fn __arm(id: entity, serial: u32) { __due.push(__Due {id, serial, __clock() + __DELAY}); }
-fn __forget() {
-    if __first == __due.count { __due.clear(); __first = 0; }
-    else if __first >= 256 && __first * 2 >= __due.count {
-        for i in __first..__due.count { __due[i - __first] = copy(__due[i]); }
-        __due.truncate(__due.count - __first);
-        __first = 0;
-    }
-}
-fn __fire(id: entity, now: &__Machine) {}
-system __ring {
-    __advance();
-    while __first < __due.count {
-        let next = copy(__due[__first]);
-        if next.at > __clock() { break; }
-        __first += 1;
-        mut now = __Machine {};
-        if let m = next.id[__Machine] { now = copy(m); } else { continue; }
-        if now.__serial == next.serial { __fire(next.id, &now); }
-    }
-    __forget();
-}
-// Its clock. With a condition, time passes only while it holds.
-fn __clock() -> duration { return time.elapsed; }
-fn __advance() {}
-// The other form of the clock.
-mut __ticks: duration = 0ns;
-mut __last: duration = 0ns;
-fn __runs() -> bool { return true; }
-fn __clock() -> duration { return __ticks; }
-fn __advance() {
-    let now = time.elapsed;
-    if __runs() { __ticks += now - __last; }
-    __last = now;
-}
 // Ends the children of an entity with it.
 fn __release_tree(root: entity) -> unit {
     for child: entity, (ChildOf, = root) { __release_tree(child); }

@@ -155,7 +155,7 @@ pub fn edit(code: &str) -> Step {
 }
 
 pub const RED_DONE: &str = "// How much a coin gives\nstruct Worth(points: u32 = 1)\nprefab RedCoin(at: Vec3) : CoinPiece(at: at) { Worth: {3} scale: 1.4 }\n\
-    on Collected(e) as Score {\n    score += e.coin[Worth].points ?? 1;\n    despawn_tree(e.coin);\n    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }\n}";
+    on Collected(e) as Score {\n    score += e.coin[Worth].points ?? 1;\n    e.coin.despawn_tree();\n    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }\n}";
 
 fn operation(op: &str, module: Value, address: Value, code: &str) -> Value {
     json!({"op": op, "module": module, "code": code, "address": address, "old": null, "new": null})

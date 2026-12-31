@@ -26,7 +26,7 @@ treasure {
 }
 
 mut status = "Choose a profile and create or load a slot.";
-derive appearance = if Preferences.light { UiLight } else { UiDark };
+bind appearance = if Preferences.light { UiLight } else { UiDark };
 
 app : Window {
     title: "RECS • Treasure chest"

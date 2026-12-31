@@ -10,7 +10,7 @@ screen : Window { size: {1280, 720}
     camera : Camera3d { Rig: {show: {6, 4}} }
     hud : HudLayer {
         HudTop { Gauge(icon: IconName.Flame) { value: bind (oven[Heat].part ?? 0) max: 1 } }
-        HudBottom { Card(icon: IconName.Zap) { title: "Vent" key: "E" ready: bind 1 - (oven[Heat].part ?? 0) on Activate { emit Vent(); } Tooltip { value: "Cools it at once" } } }
+        HudBottom { Card(icon: IconName.Zap) { title: "Vent" key: "E" ready: bind 1 - (oven[Heat].part ?? 0) on Activate { emit Vent; } Tooltip { value: "Cools it at once" } } }
         Pin(up: 1.4) { (Over, oven) Dial { max: 1 value: bind (oven[Heat].part ?? 0) color: #ff8a4c background: #00000080 Icon { name: IconName.Flame width: 18 height: 18 color: #ffffff } } }
         News {}
     }

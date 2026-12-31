@@ -14,7 +14,7 @@ fn runs(text: &str, ticks: u64, expected: &str) {
 
 const TRIP: &str = r#"
 struct Desk(taken: bool = false)
-machine Trip {
+enum Trip {
     Home,
     Waiting(desk: entity, ticket: i32),
     Eating(desk: entity),
@@ -34,8 +34,8 @@ fn log(id: entity, what: string) { println("{n} {if id == a { "a" } else { "b" }
 on enter Trip.Eating(id, e) { log(id, "sits"); if let &mut d = e.desk[Desk] { d.taken = true; } }
 on exit Trip.Eating(id, e) { log(id, "leaves"); if let &mut d = e.desk[Desk] { d.taken = false; } }
 on enter Trip.Home(id) { log(id, "home"); }
-after 30ms in Trip.Home(id) { transition id -> Trip.Waiting {desk, 1}; }
-after 40ms in Trip.Eating(id, e) { if e.desk == desk { transition id -> Trip.Home; } }
+system Leave for (id: entity, trip: Trip) where trip == Trip.Home && trip.age >= 30ms { transition id -> Trip.Waiting {desk, 1}; }
+system Rise for (id: entity, trip: Trip) where trip == Trip.Eating && trip.age >= 40ms { transition id -> Trip.Home; }
 system Serve for (id: entity, trip: Trip) {
     match trip {
         Waiting(w) => { if trip.age >= 20ms { transition id -> Trip.Eating {w.desk}; } }
@@ -46,7 +46,7 @@ system Count after Serve {
     n += 1;
     let eating = count for t: Trip where t == Trip.Eating;
     println("{n} {eating} {desk[Desk].taken ?? false} {b[Trip.Waiting].ticket ?? -1} {a.has(Trip.Home)}");
-    if n == 8 { despawn a; }
+    if n == 8 { a.despawn(); }
     if n == 12 { stop; }
 }
 "#
@@ -55,7 +55,7 @@ system Count after Serve {
     runs(
         &text,
         20,
-        "1 0 false 7 true\n1 a home\n2 0 false 7 true\n2 b sits\n3 1 true -1 true\n4 1 true -1 true\n5 1 true -1 false\n5 a sits\n6 2 true -1 false\n7 2 true -1 false\n7 b leaves\n7 b home\n8 1 false -1 false\n8 a leaves\n9 0 false -1 false\n10 0 false -1 false\n11 0 false 1 false\n11 b sits\n12 1 true -1 false\n",
+        "1 0 false 7 true\n1 a home\n2 0 false 7 true\n2 b sits\n3 1 true -1 true\n4 1 true -1 false\n5 1 true -1 false\n5 a sits\n6 2 true -1 false\n6 b leaves\n6 b home\n7 1 false -1 false\n8 1 false -1 false\n8 a leaves\n9 0 false -1 false\n10 0 false 1 false\n11 0 false 1 false\n11 b sits\n12 1 true -1 false\n",
     );
 }
 
@@ -97,7 +97,6 @@ mut late = desk;
 mut n = 0;
 on enter Trip.Home(id) { println("home {n}"); }
 on exit Trip.Home(id) { println("out {n}"); }
-after 25ms in Trip.Home(id) { println("due {n}"); }
 system Run {
     n += 1;
     if n == 1 { late = spawn { Trip: Home }; }
@@ -112,7 +111,7 @@ system Run {
     runs(
         &text,
         20,
-        "home 1\nout 3\nhome 3\ndue 6\nout 7\nhome 7\nout 7\nhome 8\nout 9\n",
+        "home 1\nout 3\nhome 3\nout 7\nhome 7\nout 7\nhome 8\nout 9\n",
     );
 }
 
@@ -160,11 +159,7 @@ fn machines_refuse_what_they_cannot_keep() {
         "E308",
         "unknown variant",
     );
-    refused(
-        &show("transition a -> Desk.Home;"),
-        "E303",
-        "machine Trip {",
-    );
+    refused(&show("transition a -> Desk.Home;"), "E303", "enum Trip {");
     refused(
         &show("transition a -> Trip.Waiting {desk};"),
         "E313",
@@ -187,14 +182,50 @@ fn machines_refuse_what_they_cannot_keep() {
         "Eating",
     );
     refused(
-        "use persist;\nmachine M { A }\nsave Slot { persist M; }",
+        "use persist;\nenum M { A }\nsave Slot { persist M; }",
         "E209",
         "after the load",
     );
-    refused("machine M { A(list: Buffer<i32>) }", "E304", "buffer");
+    refused("enum M { A(list: Buffer<i32>) }", "E304", "buffer");
     refused(
         &format!("{TRIP}query Q(w: Trip.Waiting)\n"),
         "E207",
         "where trip == Trip.Home",
+    );
+}
+
+/// An enum without fields is a value and a component, a resource goes back to
+/// its first values, and a hook waits for a plain component.
+#[test]
+fn enums_resources_and_hooks_agree() {
+    runs(
+        r#"
+enum Mood { Calm, Angry }
+struct Info(mood: Mood = Mood.Angry)
+resource Match(score: u32 = 2, list: Buffer<u32>, last: Mood = Mood.Calm)
+resource Other(score: f32 = 1)
+tag Hot()
+a { Mood Info }
+b { Mood: Angry Hot }
+fn next(m: Mood) -> Mood { return match m { Calm => Mood.Angry, Angry => Mood.Calm }; }
+on enter Mood.Angry(id) { println("angry {id == a}"); }
+on enter Hot(id) { println("hot {id == b}"); }
+on exit Hot(id) { println("cold {id == b}"); }
+mut n = 0;
+system Run {
+    n += 1;
+    if n > 1 { return; }
+    Match.score += 3; Match.list.push(4); Match.last = Mood.Angry; Other.score = 9;
+    println("{Match.score} {Match.list.count} {Match.last == Mood.Angry}");
+    Match.reset();
+    println("{Match.score} {Match.list.count} {Match.last == Mood.Angry} {Other.score}");
+    for m: Mood { print("{m == Mood.Calm} {next(m) == Mood.Angry} "); }
+    if let i = a[Info] { a.add(Mood, i.mood); }
+    println("{count for m: Mood where m == Mood.Angry}");
+    b.remove(Hot);
+}
+"#,
+        3,
+        "hot true\n5 1 true\n2 0 false 9\ntrue true false false 1\nangry true\nangry false\ncold true\n",
     );
 }

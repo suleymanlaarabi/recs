@@ -61,7 +61,7 @@ pub fn numbers(world: &World) -> String {
     let mut out = String::new();
     for (_, module) in world.own() {
         for decl in &world.decls[module.items.clone()] {
-            if matches!(decl.item.kind, Kind::Const | Kind::Global) {
+            if matches!(decl.item.kind, Kind::Const | Kind::Global | Kind::Resource) {
                 let code = squeeze(&module.text[decl.item.span.clone()]);
                 out += &format!(
                     "{}: {}\n",
@@ -73,6 +73,9 @@ pub fn numbers(world: &World) -> String {
     }
     cut(&out, 6_000).into()
 }
+
+/// The types of the variables that a film can follow.
+const READABLE: [&str; 7] = ["u32", "i32", "f32", "f64", "u64", "i64", "bool"];
 
 /// What can be read at any moment: plain variables, states, and how many
 /// entities each query holds.
@@ -88,8 +91,20 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
                 Kind::Global => {
                     let head = code.split('=').next().unwrap_or("");
                     let kind = head.split_once(':').map_or("", |(_, kind)| kind.trim());
-                    if ["u32", "i32", "f32", "f64", "u64", "i64", "bool"].contains(&kind) {
+                    if READABLE.contains(&kind) {
                         plain.push(item.name.clone());
+                    }
+                }
+                Kind::Resource => {
+                    let inside = code.split_once('(').map_or("", |(_, rest)| rest);
+                    for field in inside.split(',') {
+                        let Some((name, rest)) = field.split_once(':') else {
+                            continue;
+                        };
+                        let kind = rest.split(['=', ')']).next().unwrap_or("").trim();
+                        if READABLE.contains(&kind) {
+                            plain.push(format!("{}.{}", item.name, name.trim()));
+                        }
                     }
                 }
                 Kind::State => {

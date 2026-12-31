@@ -38,48 +38,6 @@ system Run in Startup {
 }
 
 #[test]
-fn a_place_reads_and_writes_the_variable_it_names() {
-    let text = r#"
-struct Bottom(waist: f32 = 3, lit: bool = true)
-mut bottom: Bottom = Bottom {};
-mut gap: f32 = 2;
-mut front: f32 = 1;
-struct Grip(up: place f32, across: place f32 = place none)
-const GRIPS: [Grip; 2] = [Grip {place bottom.waist}, Grip {place gap, place front}];
-fn total() -> f32 { return front + gap + bottom.waist; }
-fn solve(s: place f32) { let from = s.value; s.value = from + 1; s.value *= 2; println("{from} {s.value} {total()}"); }
-system Run in Startup {
-    for i in 0..2 { let g = GRIPS[i]; solve(g.up); if g.across != place none { solve(g.across); } }
-    let b = place bottom.lit;
-    b.value = !b.value;
-    println("{bottom.lit} {b == place bottom.lit}");
-}
-system Watch when changed gap { println("gap {gap}"); }
-"#;
-    let expected = "3 8 11\n2 6 15\n1 4 18\nfalse true\ngap 6\n";
-    check_run(text, 3, 16_000_000, expected, None);
-    let empty = "mut a: f32 = 1; fn f(s: place f32) { println(s.value); } system R { f(place a); f(place none); }";
-    for output in run_llvm(empty, &["--ticks", "1"]) {
-        assert!(String::from_utf8_lossy(&output.stderr).contains("N111"));
-    }
-    refused(
-        "const K: f32 = 1; system R { let p = place K; }",
-        "E306",
-        "mut global",
-    );
-    refused(
-        "mut l: Buffer<f32> = []; system R { let p = place l; }",
-        "E306",
-        "one value",
-    );
-    refused(
-        "mut a: i32 = 1; mut b: f32 = 1; fn f(s: place f32) {} system R { f(place a); f(place b); }",
-        "E305",
-        "place f32",
-    );
-}
-
-#[test]
 fn a_track_is_a_function_of_time() {
     let text = r#"
 use engine;
@@ -143,7 +101,7 @@ system Tweens<F> for (id: entity, &mut v: F, &mut t: Tween<F>) {
     if t.spent == 0ns { t.from = v; }
     t.spent = min(t.spent + time.delta, t.over);
     v = lerp(t.from, t.to, (t.spent.seconds() / t.over.seconds()) as f32);
-    if t.spent == t.over { id.remove(Tween<F>); emit Tweened<F>(id); }
+    if t.spent == t.over { id.remove(Tween<F>); emit Tweened<F> {id}; }
 }
 struct Pair<A, B>(a: A, b: B)
 fn second<A, B>(p: &Pair<A, B>) -> B { return p.b; }

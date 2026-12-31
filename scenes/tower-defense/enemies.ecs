@@ -33,7 +33,7 @@ system Advance in Movement when Game.Playing {
         if let s = slow { speed *= s.factor; }
         path.progress += speed * time.dt;
         if path.progress >= END as f32 {
-            emit EnemyEscaped(id);
+            emit EnemyEscaped {id};
         } else {
             let i = path.progress as u32;
             path.pos = lerp(ROAD[i], ROAD[i + 1], path.progress - i as f32);

@@ -249,9 +249,7 @@ impl<T: TokenStream> Parser<'_, T> {
             let search = self.search(kind)?;
             return Ok(self.expression_node(start, search));
         }
-        let placed = self.place_word();
         let kind = match self.current.kind {
-            Kind::Name if placed => self.place_value(start)?,
             Kind::Name => {
                 let name = self.name()?;
                 if context.record && self.at(Kind::LBrace) {
@@ -393,6 +391,18 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => return self.expected("expected an expression"),
         };
         Ok(self.expression_node(start, kind))
+    }
+
+    /// `base.a.b`, or `a.b` without a base.
+    pub(super) fn path_value(&mut self, base: Option<ExprId>, path: &[Name]) -> ExprId {
+        let (mut value, rest) = match base {
+            Some(base) => (base, path),
+            None => (self.node(path[0].span, Expr::Name(path[0])), &path[1..]),
+        };
+        for &field in rest {
+            value = self.node(field.span, Expr::Member { base: value, field });
+        }
+        value
     }
 
     pub(super) fn group_source(&mut self) -> Parsed<ExprId> {

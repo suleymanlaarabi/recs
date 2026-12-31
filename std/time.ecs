@@ -17,6 +17,6 @@ system Expiry<C> in Ends for (id: entity, &mut e: Expires<C>, C, !Paused) {
     if e.left > time.delta { e.left -= time.delta; return; }
     id.remove(C);
     id.remove(Expires<C>);
-    emit Expired<C>(id);
+    emit Expired<C> {id};
 }
 system Forgotten<C> in Ends for (id: entity, Expires<C>, !C) { id.remove(Expires<C>); }

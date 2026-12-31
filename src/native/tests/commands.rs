@@ -28,11 +28,11 @@ system Queue in Startup {
     saved.remove(Absent);
     for e: entity, d: Data {
         total += d.value;
-        despawn e;
+        e.despawn();
         if e == first { continue; }
         break;
     }
-    despawn first;
+    first.despawn();
     for d: Data { total += d.value; }
 }
 system Observe in Startup after Queue {
@@ -41,7 +41,7 @@ system Observe in Startup after Queue {
     for t: Text, Active { trace = "{trace}:{t.value}"; }
     replacement = spawn Seed {};
     if replacement == first || replacement == second { trace = "{trace}alias"; }
-    despawn saved;
+    saved.despawn();
 }
 system Verify in Startup after Observe {
     for e: entity, d: Data, t: ?Text {
@@ -122,15 +122,15 @@ mut trace: i32 = 0;
 fn fault_target() -> entity { trace = trace * 10 + 1; return high; }
 fn payload() -> Text { trace = trace * 10 + 2; return Text {"owned{trace}"}; }
 system Release in Startup {
-    despawn high;
-    despawn high;
+    high.despawn();
+    high.despawn();
 }
 system Reuse in Startup after Release {
     lastGeneration = spawn Seed {};
 }
 system Retire in Startup after Reuse {
-    despawn lastGeneration;
-    despawn lastGeneration;
+    lastGeneration.despawn();
+    lastGeneration.despawn();
 }
 system Fault in Startup after Retire {
     live = spawn Seed { Text: {"first{trace}"} };
@@ -232,7 +232,7 @@ struct Data(value: i32 = 7)
 tag Published()
 prefab Seed { Data }
 placeholder {}
-state Mode { First, Last }
+resource enum Mode { First, Last }
 mut previous: entity = placeholder;
 mut latest: entity = placeholder;
 mut answer: i32 = 0;
@@ -242,7 +242,7 @@ on enter Mode.First as Initial { previous = make(); }
 on enter Mode.First as CheckInitial after Initial {
     for e: entity, d: Data, Published { if e == previous { answer += d.value; } }
 }
-on exit Mode.First { despawn previous; }
+on exit Mode.First { previous.despawn(); }
 on enter Mode.Last {
     if let d = previous[Data] { answer += 100; }
     else { answer += 1; }
@@ -366,15 +366,15 @@ system Migrate in Startup after Prepare {
     for e, d, t in Named {
         if let text = t { total += 1; }
         total += d.value;
-        if d.value % 7 == 0 { despawn e; }
+        if d.value % 7 == 0 { e.despawn(); }
         else {
             e.remove(A);
             e.remove(A);
             e.add(A);
         }
     }
-    despawn known;
-    despawn known;
+    known.despawn();
+    known.despawn();
 }
 
 system Recycle in Startup after Migrate {

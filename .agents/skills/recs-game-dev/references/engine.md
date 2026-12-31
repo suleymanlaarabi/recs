@@ -25,10 +25,10 @@
 - **Math (`inline const`):** `Vec2 Vec3 Quat` with `+ - * /`, `dot cross length normalize distance lerp smoothstep`, `q * v`, `q * r`, `conj axis_angle(axis, rad) rotation_y rotation_euler(p, y, r) look_at(eye, target, up) look_along(fwd, up) heading(Vec2) from_xz(v2, y) to_xz(v3) sin_cos(a).s/.c wrap_angle time_fraction(period_s)`.
 - **Input:** `key_down`/`key_pressed`/`key_released` take `(Key.X)` (primary window, auto-handoff on close) or `(w, Key.X)`. `mouse_down`/`mouse_pressed`/`mouse_released` take `(w, MouseButton.Left|Middle|Right)`. For the 3D scene behind a UI use `scene_down/pressed/released` and `scene_wheel(w)`: controls keep what they take. Press and release can both be true in one tick; focus loss releases held keys/buttons.
 - `Key` constants: `A`–`Z`, `Digit0`–`Digit9`, `F1`–`F12`, `Enter Escape Backspace Tab Space`, `Up Down Left Right`, `Home End PageUp PageDown Insert Delete CapsLock`, punctuation (`Comma Period Slash Minus Equals`...), `Numpad0`–`Numpad9`, `NumpadPlus`..., `LeftShift RightShift LeftCtrl RightCtrl LeftAlt RightAlt LeftSuper RightSuper`.
-- **Reactive window components:** `window_input(w)` (`focused x y dx dy`) and `window_size(w)` (`width height pixel_width pixel_height`); `WindowInput` and `WindowSize` can also be read by `derive`/`changed`.
+- **Reactive window components:** `window_input(w)` (`focused x y dx dy`) and `window_size(w)` (`width height pixel_width pixel_height`); `WindowInput` and `WindowSize` can also be read by `bind`/`changed`.
 - `world_pose(id)` composes parents. `project_to_view(window,cam,p)` returns logical `.position`, `.depth`, `.status` (Visible/Outside/Behind/Unavailable). `use picking;` for raycasts.
-- Audio embeds literal PCM16 WAV paths relative to their module. `emit PlaySound("click.wav");` for UI. Put `AudioListener` on the camera and `SpatialSound: {clip: "surf.wav", loop: true, gain_db: -6}` on a Spatial. See `examples/audio/`.
-- Burst once with `emit SpawnParticleBurst(ParticleBurst {position: p, count: 16, velocity: {0,2,0}, spread: 1, acceleration: {0,-5,0}, lifetime: 0.4, color: #ffa440});` in world units and seconds.
+- Audio embeds literal PCM16 WAV paths relative to their module. `emit PlaySound {"click.wav"};` for UI. Put `AudioListener` on the camera and `SpatialSound: {clip: "surf.wav", loop: true, gain_db: -6}` on a Spatial. See `examples/audio/`.
+- Burst once with `emit SpawnParticleBurst {ParticleBurst {position: p, count: 16, velocity: {0,2,0}, spread: 1, acceleration: {0,-5,0}, lifetime: 0.4, color: #ffa440}};` in world units and seconds.
 
 **Weather**
 
@@ -46,7 +46,7 @@ snow : ParticleVolume { scale: {70, 40, 70} follow_view: true count: 26000 veloc
 id.add(Tween<Transform3d.scale.y>, {to: 1.2, over: 160ms, ease: Ease.Out, delay: 20ms, repeat: 2, back: true});
 track Pulse -> Vec3 { 0ms: {1, 1, 1}, 80ms: {1.3, 0.8, 1.3}, 260ms: {1, 1, 1} ease Out }
 id.add(Play<Transform3d.scale, Pulse>);
-on Settled<Transform3d.scale>(e) { despawn e.target; }
+on Settled<Transform3d.scale>(e) { e.target.despawn(); }
 ```
 - Both are components: `remove` stops them, a query finds them, adding again starts again. The newest motion of a field replaces the others. `repeat: 0` never ends.
 - Curves: `Linear`, `In`, `Out`, `InOut`, `Smooth`, `Elastic`, `Bounce`, `Step`. Your own type moves once `fn lerp(a: T, b: T, t: f32) -> T` exists. The fields move in the phase `Animation`, after `Update` and before rendering.

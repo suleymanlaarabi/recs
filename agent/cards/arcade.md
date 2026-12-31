@@ -3,7 +3,7 @@ words: arcade, model, look, sound, music, shake, feedback, camera, panel
 
 ```ecs
 use arcade;
-state Game { Title, Playing, Over }
+resource enum Game { Title, Playing, Over }
 enum Way { Left, Right }
 event Begin()
 event Choose(way: Way)
@@ -15,11 +15,11 @@ screen : Window { title: "Game" size: {1280, 720} clear: #2b2438
         HudTop { HudStat(icon: IconName.Clock) { value: bind "{steps}" } }
         News {}
         HudBottom {
-            Card(icon: IconName.ArrowUp) { title: "Left" key: "1" selected: bind way == Way.Left on Activate { emit Choose(Way.Left); } }
-            Card(icon: IconName.ArrowUp) { title: "Right" key: "2" selected: bind way == Way.Right on Activate { emit Choose(Way.Right); } }
+            Card(icon: IconName.ArrowUp) { title: "Left" key: "1" selected: bind way == Way.Left on Activate { emit Choose {Way.Left}; } }
+            Card(icon: IconName.ArrowUp) { title: "Right" key: "2" selected: bind way == Way.Right on Activate { emit Choose {Way.Right}; } }
         }
     }
-    start : Screen { title: "Title" detail: "One line" shown: bind Game.Title Button { label: "Begin" variant: Primary on Activate { emit Begin(); } } }
+    start : Screen { title: "Title" detail: "One line" shown: bind Game.Title Button { label: "Begin" variant: Primary on Activate { emit Begin; } } }
     end : Screen { title: "The end" shown: bind Game.Over Fact { label: "Steps" value: bind "{steps}" } }
 }
 system Dress in Startup { skin = Skin {panel: #f3e9d8f5, ink: #2b2438, soft: #7a6b80, accent: #d9573f, veil: #2b2438cc, radius: 3}; }

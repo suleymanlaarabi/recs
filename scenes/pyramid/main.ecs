@@ -108,7 +108,7 @@ prefab Ball(at: Vec3, speed: Vec3) : PhysicsBall(at: at, radius: BALL_RADIUS, ve
 }
 
 fn rebuild() {
-    for id: entity, RoundPiece { despawn_tree(id); }
+    for id: entity, RoundPiece { id.despawn_tree(); }
     spawn Pyramid {};
     shoot_cooldown = 0;
 }

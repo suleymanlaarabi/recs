@@ -32,9 +32,9 @@ fn __kept_tree(root: entity) -> unit {
     for child: entity, (ChildOf, as parent) {
         if parent == root { __kept_tree(child); }
     }
-    despawn root;
+    root.despawn();
 }
-fn __kept_alone(root: entity) { despawn root; }
+fn __kept_alone(root: entity) { root.despawn(); }
 // Repeated for each prefab whose spawned instances are saved. The generator
 // repeats __Component for each saved component of the prefab.
 tag __Kept()

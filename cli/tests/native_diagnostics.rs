@@ -53,8 +53,8 @@ fn show(n: u32) { println("{n}"); }
 system Scan {
     for number: Number { show(number.value); break; }
     for Missing { println("unexpected"); }
-    emit Burst(1);
-    emit Burst(2);
+    emit Burst {1};
+    emit Burst {2};
 }
 on Burst(e) as First after Scan { println("first {e.value}"); }
 on Burst(e) as Second after First { println("second {e.value}"); }
@@ -136,11 +136,11 @@ mut stays: u32 = 0;
 system Drive in Physics before StepPhysics {
     step += 1;
     if step == 2 { if let b = probe[RigidBody] { b.position.x = 10.1; } }
-    if step == 5 { despawn sensor; }
+    if step == 5 { sensor.despawn(); }
     if step == 90 { if let b = ball[RigidBody] { b.velocity.y = -5; } }
     if step == 100 { if let b = ball[RigidBody] { b.position.y = 3; } }
     if step == 110 { if let b = ball[RigidBody] { b.position.y = 0.499; } }
-    if step == 120 { despawn ball; }
+    if step == 120 { ball.despawn(); }
 }
 on CollisionStarted(hit) as AllStarts in Physics after SyncPhysics { println("all {step}"); }
 on CollisionStarted(charge: Charge, other: RigidBody) as Start in Physics after AllStarts {
@@ -250,7 +250,7 @@ system Check {
         if let t = nearBox[Transform3d] { t.position.x = 9; }
         ball.remove(RigidBody);
     }
-    if frame == 4 { despawn ball; }
+    if frame == 4 { ball.despawn(); }
 }
 "#,
     )
@@ -358,14 +358,14 @@ system Create in Startup {
 }
 system Check in Picking {
     if frame == 0 {
-        emit PointerClick(first,noPick,noPick,Vec2 {},1,Vec3 {},Vec3 {},0);
-        emit PointerEnter(first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
-        emit PointerEnter(second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+        emit PointerClick {first,noPick,noPick,Vec2 {},1,Vec3 {},Vec3 {},0};
+        emit PointerEnter {first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
+        emit PointerEnter {second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
     } else {
         if let a = first[Color] { println("{a.r}"); }
         if let b = second[Color] { println("{b.r}"); }
-        emit PointerLeave(second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
-        emit PointerLeave(first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0);
+        emit PointerLeave {second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
+        emit PointerLeave {first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
     }
     frame += 1;
 }
@@ -402,7 +402,7 @@ fn builds_are_reproducible_and_keep_no_cache() {
     };
     fs::write(
         fixture.0.join("game.ecs"),
-        "use engine;\nsystem Start in Startup { emit PlaySound(\"tone.wav\"); }\n",
+        "use engine;\nsystem Start in Startup { emit PlaySound {\"tone.wav\"}; }\n",
     )
     .unwrap();
     let build = || {

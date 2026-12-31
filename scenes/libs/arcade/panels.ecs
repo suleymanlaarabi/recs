@@ -37,7 +37,7 @@ private system DressAgain when changed skin { for &mut theme: UiTheme, Dressed {
 // One choice of the player: a tool, a building, a spell, an upgrade, a recipe. The
 // icon says it, the ring round it recharges, a `Tooltip` holds the words:
 // `Card(icon: IconName.Star) { title: "Name" price: "7" key: "2" ready: bind part
-// selected: bind chosen == Kind.B disabled: bind stock < 7 on Activate { emit Choose(Kind.B); } Tooltip { value: "What it changes" } }`
+// selected: bind chosen == Kind.B disabled: bind stock < 7 on Activate { emit Choose {Kind.B}; } Tooltip { value: "What it changes" } }`
 prefab Card(icon: IconName) : Column {
     expose mark.color as tint
     expose ring.value as ready

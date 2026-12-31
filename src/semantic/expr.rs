@@ -148,7 +148,27 @@ impl Checker<'_, '_> {
             self.expression_inner(node, expected)
         };
         self.depth -= 1;
+        // `mood` of an entity where a plain `Mood` is expected.
+        if let Some(Type::Enum(wanted)) = expected
+            && let Type::Record(owner) = self.get(result).ty
+            && self.enum_value(owner) == Some(wanted)
+        {
+            return self.variant_of(result, owner);
+        }
         result
+    }
+
+    /// The variant that a component made of an enum is in.
+    pub(super) fn variant_of(&mut self, base: ValueId, owner: DeclId) -> ValueId {
+        self.readable(base);
+        let state = FieldId(self.hir.declarations[owner.index()].fields.start);
+        let ty = self.hir.fields[state.0 as usize].ty;
+        let place = Place::Addressable {
+            mutable: false,
+            alias: false,
+        };
+        let span = self.get(base).span;
+        self.value(span, ty, place, Operation::Field(base, state))
     }
 
     /// Lower a `match` expression to a chain of selections. Each test reads
@@ -326,7 +346,15 @@ impl Checker<'_, '_> {
             }
             Expr::Access { base, key } => return self.access_value(span, base, key),
             Expr::Record { ty, fields } => {
-                let ty = ty.map(|name| self.type_name(name)).or(expected);
+                // A component made of an enum has the name of its value.
+                let component = ty
+                    .and_then(|name| self.find(name))
+                    .filter(|&id| self.enum_value(id).is_some());
+                let ty = match (component, ty) {
+                    (Some(id), _) => Some(Type::Record(id)),
+                    (None, Some(name)) => Some(self.type_name(name)),
+                    (None, None) => expected,
+                };
                 let Some(Type::Record(owner)) = ty else {
                     self.error("E305", span, "record initializer needs a record type");
                     return self.bad(span);

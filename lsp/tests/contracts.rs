@@ -13,7 +13,7 @@ struct Position(x: f32, y: f32)
 struct Velocity(x: f32, y: f32)
 tag Enemy()
 event Hit(target: entity, damage: u32)
-state Game { Menu, Playing }
+resource enum Game { Menu, Playing }
 prefab Monster { Health: {50} Enemy }
 player { Health: {100u32} }
 query Movable(pos: Position, vel: Velocity, !Enemy)
@@ -181,7 +181,7 @@ fn completion_follows_role_expected_type_and_incomplete_code() {
         ("prefab after `entity :`", "player2 : §\n", &["Monster"]),
         (
             "u32 argument",
-            "system A {\n    emit Hit(player, §\n}\n",
+            "system A {\n    emit Hit {player, §\n}\n",
             &["score"],
         ),
         ("keyword at eof", "s§", &["system"]),

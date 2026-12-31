@@ -32,9 +32,9 @@ fn no_selection() {
     if let item = selected[Item] { return false; }
     return true;
 }
-derive name_text = selected_name();
-derive stock_text = selected_count();
-derive empty = no_selection();
+bind name_text = selected_name();
+bind stock_text = selected_count();
+bind empty = no_selection();
 
 app : Window {
     size: {1220, 800}
@@ -154,7 +154,7 @@ app : Window {
                                         label: "Delete" variant: Danger disabled: bind empty
                                         grow: 1 basis: 0
                                         on Activate {
-                                            if let item = selected[Item] { despawn selected; }
+                                            if let item = selected[Item] { selected.despawn(); }
                                             selected = none;
                                         }
                                     }

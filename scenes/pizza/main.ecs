@@ -57,8 +57,8 @@ mut paidAt: duration = 0ns;
 mut shop: entity = nobody;
 mut nearby = Branch {0};
 mut offset = Vec2 {0,12};
-derive venue = (VENUES)[nearby.number];
-derive inside = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
+bind venue = (VENUES)[nearby.number];
+bind inside = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
 sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 105 }
 
 system Walk for (Walker, look: FirstPerson) after LookAround {
@@ -90,12 +90,12 @@ on Interact(e) as BuyLot {
         if Progress.cash >= venue.cost {
             Progress.cash -= venue.cost;
             if let &mut b = shop[Branch] { b.purchased = true; }
-            emit Built(world_pose(e.target).position);
+            emit Built {world_pose(e.target).position};
         }
     }
 }
 on Built(e) {
-    emit SpawnParticleBurst(ParticleBurst {position: e.point, count: 28, velocity: {0, 4, 0}, spread: 1.6, acceleration: {0,-9,0}, lifetime: 0.75, color: #ffd13b});
+    emit SpawnParticleBurst {ParticleBurst {position: e.point, count: 28, velocity: {0, 4, 0}, spread: 1.6, acceleration: {0,-9,0}, lifetime: 0.75, color: #ffd13b}};
 }
 on Franchise {
     Progress.awards = [false,false,false,false,false];

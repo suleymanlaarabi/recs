@@ -10,7 +10,7 @@ system Seed in Startup {
 }
 system Age { for id: entity, l: Life {
     if l.n == 0u32 {
-        despawn id;
+        id.despawn();
         spawn { P: {1.0, 2.0, 3.0} V: {1.0, 1.0, 1.0} Life: {n: 9u32} };
     } else { l.n -= 1u32; }
 } }

@@ -1098,7 +1098,7 @@ fn tidy(draft: &Draft) -> Result<(), String> {
             item.kind,
             Kind::Struct
                 | Kind::Tag
-                | Kind::Scope
+                | Kind::Resource
                 | Kind::Relation
                 | Kind::Event
                 | Kind::Const

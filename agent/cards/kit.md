@@ -23,9 +23,9 @@ system Cast every 500ms {
         }
     }
 }
-on Caught(c) as Prick { emit Harm(c.target, 1); }
-on Killed(k) as Fall { despawn_tree(k.target); }
-on RouteEnded(r) as Leave { despawn_tree(r.walker); }
+on Caught(c) as Prick { emit Harm {c.target, 1}; }
+on Killed(k) as Fall { k.target.despawn_tree(); }
+on RouteEnded(r) as Leave { r.walker.despawn_tree(); }
 ```
 
 - `Walk` needs one of `Goal`, `(Chases, prey)`, `(Follows, leader)` or, on a route, `(Heads, mark)`.

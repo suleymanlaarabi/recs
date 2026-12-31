@@ -34,7 +34,7 @@ system KitPart {
     for a: entity, &t: Transform3d, &c: Touch, &u: Transform3d of Touching, &d: Touch of Touching, (Touching, as b) {
         let off = t.position - u.position;
         let reach = c.radius + d.radius;
-        if dot(off, off) > reach * reach { a.remove((Touching, b)); if hash(a) < hash(b) { emit Parted(a, b); } }
+        if dot(off, off) > reach * reach { a.remove((Touching, b)); if hash(a) < hash(b) { emit Parted {a, b}; } }
     }
 }
 system KitMeet after KitPart {
@@ -64,7 +64,7 @@ system KitMeet after KitPart {
                 if let known = a.id[(Touching, b.id)] { continue; }
                 a.id.add((Touching, b.id));
                 b.id.add((Touching, a.id));
-                emit Touched(a.id, b.id);
+                emit Touched {a.id, b.id};
             }
             kit_slots.push(KitSlot {i, kit_heads[bucket], KitCell {x, y, z}});
             kit_heads[bucket] = kit_slots.count - 1;

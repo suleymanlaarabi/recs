@@ -569,7 +569,9 @@ impl Checker<'_, '_> {
             Stmt::Range { start, end, .. } | Stmt::ParallelFor { start, end, .. } => {
                 vec![start, end]
             }
-            Stmt::Emit { args, .. } => self.ast.args(args).to_vec(),
+            Stmt::Emit { fields, .. } => (self.ast.values(fields).iter())
+                .map(|field| field.value)
+                .collect(),
             _ => Vec::new(),
         };
         roots.reverse();
@@ -638,7 +640,7 @@ impl Checker<'_, '_> {
         } else {
             (
                 "a search cannot run here",
-                "name it before with let, in a statement of its own. A derive calls a fn that returns it",
+                "name it before with let, in a statement of its own. A bind calls a fn that returns it",
             )
         };
         self.diagnostics

@@ -10,7 +10,7 @@ fn route_ui(record: &UiDispatch) -> UiResponse {
         if !enter_released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
             if let &field = record.target[FieldRef] {
                 if field.kind == FieldId.Editor {
-                    emit DeskAction(field.desk,FieldId.Submit,0);
+                    emit DeskAction {field.desk,FieldId.Submit,0};
                     return UiResponse {true,true};
                 }
             }

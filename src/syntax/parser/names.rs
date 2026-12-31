@@ -34,12 +34,11 @@ impl Item {
                 | Kind::Mut
                 | Kind::Fn
                 | Kind::Inline
-                | Kind::Derive
                 | Kind::System
                 | Kind::Phase
                 | Kind::On,
             ) => true,
-            Some(Kind::Name) => &text[self.word.clone()] == "track",
+            Some(Kind::Name) => matches!(&text[self.word.clone()], "bind" | "track"),
             _ => false,
         }
     }
@@ -141,11 +140,11 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         let entity = kind(at) == Kind::Name && matches!(kind(at + 1), Kind::LBrace | Kind::Colon);
         let contextual = matches!(
             word(at),
-            "machine"
+            "bind"
+                | "resource"
                 | "mesh"
                 | "surface"
                 | "track"
-                | "scope"
                 | "save"
                 | "settings"
                 | "profile"
@@ -172,15 +171,20 @@ pub(super) fn items(source: &Source<'_>, range: Range<usize>) -> Vec<Item> {
         // `;` ends these, a group ends the others.
         let line = !entity
             && (kind(start) == Kind::Mut
-                || matches!(word(start), "scope" | "use")
+                || word(start) == "use"
                 || kind(start) == Kind::Const
                     && !matches!(kind(start + 1), Kind::Fn | Kind::Operator)
-                || kind(start) == Kind::Derive && kind(at + 1) == Kind::Equal);
+                || word(start) == "bind" && kind(at + 1) == Kind::Equal);
         let fields = !entity
             && matches!(
                 kind(start),
                 Kind::Struct | Kind::Tag | Kind::Event | Kind::Relation | Kind::Query
             );
+        // `resource Match(...)` and `resource enum Game { ... }`.
+        let fields = fields || word(start) == "resource" && kind(at) == Kind::Name;
+        if word(start) == "resource" && kind(at) == Kind::Enum {
+            at += 1;
+        }
         let mut name = at;
         if kind(start) == Kind::On && !entity {
             // The name of a handler comes after `as`.
@@ -830,7 +834,7 @@ impl<'a, T: TokenStream> Parser<'a, T> {
                         .copied()
                         .unwrap_or(ty.name.symbol);
                     found.insert(alias.symbol, symbol);
-                    self.ast.place_aliases.push((alias.symbol, symbol));
+                    self.ast.type_aliases.push((alias.symbol, symbol));
                 }
                 _ => {
                     let field = fields[fields.len() - 1].span;

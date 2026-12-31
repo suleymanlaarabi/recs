@@ -4,27 +4,25 @@
 use super::*;
 
 /// The words before the name of a declaration, and whether it names a value.
-const WORDS: [(&str, bool); 20] = [
+const WORDS: [(&str, bool); 18] = [
     ("inline", true),
     ("const", true),
     ("fn", true),
     ("mut", true),
-    ("derive", true),
+    ("bind", true),
     ("system", true),
     ("track", true),
     ("phase", true),
     ("struct", false),
     ("tag", false),
     ("enum", false),
-    ("machine", false),
     ("relation", false),
     ("event", false),
     ("query", false),
-    ("state", false),
+    ("resource", false),
     ("prefab", false),
     ("mesh", false),
     ("surface", false),
-    ("scope", false),
 ];
 
 pub(super) struct Private {

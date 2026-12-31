@@ -73,7 +73,7 @@ impl DefKind {
             DefKind::Phase => "phase",
             DefKind::System => "system",
             DefKind::Handler => "handler",
-            DefKind::Derive => "derive",
+            DefKind::Derive => "bind",
             DefKind::Projection => "projection",
             DefKind::Field => "field",
             DefKind::Variant => "variant",
@@ -462,13 +462,17 @@ pub struct Completion {
 #[derive(Default, Debug)]
 pub struct Index {
     pub persist: bool,
-    pub persistent: HashMap<DefId, String>,
+    pub grouped: HashMap<DefId, String>,
+    /// Those of them that are fields of a `resource`.
+    pub resources: std::collections::HashSet<DefId>,
     /// Size and triangles of each mesh.
     pub meshes: HashMap<DefId, String>,
     /// Components declared by `surface`, which the parts of a mesh take too.
     pub surfaces: std::collections::HashSet<DefId>,
     /// The enum that holds the variants of each machine.
     pub machines: HashMap<DefId, DefId>,
+    /// The enums without fields that entities have: the component and its value.
+    pub enum_values: HashMap<DefId, DefId>,
     pub snapshots: std::collections::HashSet<DefId>,
     pub const_functions: std::collections::HashSet<DefId>,
     pub defs: Vec<Def>,
@@ -625,7 +629,8 @@ impl Index {
     }
 
     pub fn type_name(&self, name: &str) -> Type {
-        primitive(name).unwrap_or_else(|| match self.lookup(name) {
+        let named = (self.lookup(name)).map(|def| *self.enum_values.get(&def).unwrap_or(&def));
+        primitive(name).unwrap_or_else(|| match named {
             Some(def)
                 if matches!(
                     self.def(def).kind,

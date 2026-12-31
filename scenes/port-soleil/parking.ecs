@@ -6,7 +6,7 @@ use "./pedestrian_motion.ecs";
 const DRIVE_IN: f32 = 16-4.85;
 const DRIVE_OUT: f32 = 16+4.85;
 // A visitor can start inside the driveway, `skip` seconds after its entry.
-machine Parking { Road, Enter(skip: f32 = 0), Shop, Ready, Reverse, Yield, Merge }
+enum Parking { Road, Enter(skip: f32 = 0), Shop, Ready, Reverse, Yield, Merge }
 struct ParkingLot(road: entity = road_end, busy: entity = road_end, cars: [entity;2] = [road_end;2])
 struct ParkingTrip(shop: entity, bay: u32)
 struct Visitor(bay: u32)

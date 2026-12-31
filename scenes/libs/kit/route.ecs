@@ -20,7 +20,7 @@ system KitTravel {
         let way = goal.position - t.position;
         let far = length(way);
         let step = w.speed * time.dt;
-        if far > step { t.position += way * (step / far); } else { t.position = goal.position; emit Passed(id, mark); }
+        if far > step { t.position += way * (step / far); } else { t.position = goal.position; emit Passed {id, mark}; }
         t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
     }
 }
@@ -29,7 +29,7 @@ system KitCount for (m: Walked, w: Walk, (Heads, _)) { m.metres += w.speed * tim
 on Passed(p) as KitTurn {
     if let next = first for next: entity, (After, = p.mark), !Closed by hash(next) ^ hash(p.walker) {
         p.walker.add((Heads, next));
-    } else { p.walker.remove((Heads, p.mark)); emit RouteEnded(p.walker, p.mark); }
+    } else { p.walker.remove((Heads, p.mark)); emit RouteEnded {p.walker, p.mark}; }
 }
 
 // Draws the way that comes to a stop: `Paved: {1.4, #d7bd85}` on each stop.

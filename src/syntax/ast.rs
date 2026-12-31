@@ -587,7 +587,7 @@ pub enum Stmt {
     Continue,
     Emit {
         event: Name,
-        args: List<ExprId>,
+        fields: List<ValueField>,
     },
     Transition {
         state: Name,
@@ -874,6 +874,8 @@ pub struct Ast<'source> {
     /// The generated tables that hold them.
     pub(crate) kept_tables: std::collections::HashSet<DeclId>,
     pub(crate) persist: Vec<PersistField>,
+    /// The fields of the resources, with their path: `Match.score`.
+    pub(crate) resources: Vec<(DeclId, String)>,
     pub(crate) persist_api: Vec<(String, DeclId)>,
     /// The program calls `save.mark()`.
     pub(crate) persist_steps: bool,
@@ -886,11 +888,12 @@ pub struct Ast<'source> {
     pub(crate) time_scale: Option<Symbol>,
     /// The names that only their file can use.
     pub privates: std::collections::HashSet<Symbol>,
-    /// The types `place T`, and the names their values use for them.
-    pub(crate) places: Vec<super::parser::PlaceType>,
-    pub place_aliases: Vec<(Symbol, Symbol)>,
+    /// Names that stand for a type.
+    pub type_aliases: Vec<(Symbol, Symbol)>,
     /// Declarations with the span of what asked for them, which an editor skips.
     pub hidden: std::collections::HashSet<DeclId>,
+    /// The enums without fields that entities have: the component and the value.
+    pub enum_values: Vec<(Symbol, Symbol)>,
     /// Each variant that the program names, after its machine.
     pub machine_uses: Vec<(Name, Name)>,
     /// The field that holds the variant of a machine, when there is one.
@@ -995,19 +998,22 @@ impl Ast<'_> {
         self.persist_import
     }
 
-    pub fn persistent_fields(&self) -> impl Iterator<Item = (DeclId, &str)> {
-        self.persist
-            .iter()
-            .map(|field| (field.id, field.key.as_str()))
+    /// The variables that are fields of a resource or of a saved group, with
+    /// their path: `Match.score`.
+    pub fn grouped(&self) -> impl Iterator<Item = (DeclId, &str)> {
+        let saved = (self.persist.iter()).map(|field| (field.id, field.key.as_str()));
+        saved.chain(self.resources.iter().map(|(id, path)| (*id, path.as_str())))
     }
 
-    pub fn persistent_global(&self, symbol: Symbol) -> Option<DeclId> {
-        self.persist
-            .iter()
-            .find_map(|field| match self.declaration(field.id).kind {
-                Decl::Global { name, .. } if name.symbol == symbol => Some(field.id),
-                _ => None,
-            })
+    /// Whether a variable is a field of a `resource`.
+    pub fn resource_fields(&self) -> impl Iterator<Item = DeclId> {
+        self.resources.iter().map(|(id, _)| *id)
+    }
+
+    pub fn grouped_global(&self, symbol: Symbol) -> Option<DeclId> {
+        self.grouped().map(|(id, _)| id).find(|&id| {
+            matches!(self.declaration(id).kind, Decl::Global { name, .. } if name.symbol == symbol)
+        })
     }
 
     /// The source range used to anchor the built-in engine declarations.

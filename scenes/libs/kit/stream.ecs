@@ -11,11 +11,11 @@ tag Held()
 // `index` counts from 0. The stream still has its components.
 event Arrival(stream: entity, index: u32)
 system KitStream for (id: entity, s: Stream, !Held) {
-    if s.left == 0 { despawn id; return; }
+    if s.left == 0 { id.despawn(); return; }
     mut spent = time.delta;
     while s.left > 0 && spent >= s.wait {
         spent -= s.wait;
-        emit Arrival(id, s.sent);
+        emit Arrival {id, s.sent};
         s.left -= 1;
         s.sent += 1;
         s.wait = s.gap;

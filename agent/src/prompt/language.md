@@ -1,6 +1,6 @@
 # Language
 
-- Declarations: `struct Lamp(oil: u32 = 3)`, `tag Lit()`, `enum Kind { A, B }`, `event Opened(target: entity)`, `relation Follows() exclusive`, `state Game { Playing, Over }`, `const SPEED: f32 = 4;`, `mut steps: u32 = 0;`, `derive low = steps < 3;`, `query Lamps(id: entity, l: Lamp, Lit, !Broken)`, `fn f(x: f32) -> f32 { return x; }`, `prefab Name(at: Vec3) : Cube { ... }`, `mesh`, `machine`, `surface`, `phase Sim every 16ms after Update`.
+- Declarations: `struct Lamp(oil: u32 = 3)`, `tag Lit()`, `enum Trip { Home, Away(day: u32) }`, `event Opened(target: entity)`, `relation Follows() exclusive`, `resource enum Game { Playing, Over }`, `const SPEED: f32 = 4;`, `mut steps = 0u32;`, `bind low = steps < 3;`, `query Lamps(id: entity, l: Lamp, Lit, !Broken)`, `fn f(x: f32) -> f32 { return x; }`, `prefab Name(at: Vec3) : Cube { ... }`, `mesh`, `surface`, `phase Sim every 16ms after Update`.
 - `let` is constant, `mut` is variable. There is no `let mut`.
 - Literals are `i32` and `f64`, and nothing converts implicitly: `mut t: f32 = 0;`, `x as f32`, `Lamps.count > 0u32`. `16ms`, `2s`, `30deg`, `#ff8040`.
 - An entity: `name : Base(args) { Tag Comp: {1, 2} (Rel, other) prop: value child : Cube { ... } }`. No commas between entries, commas inside records.
@@ -10,9 +10,9 @@
 - `if` and `match` are expressions: `let x: f32 = if a { 1 } else { 2 };`, `match kind { A => 1, B | C => 2 }`. Loops: `for i in 0..n`, `for v in list`, `while`.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
 - A component for a time, any `duration`: `id.add(Busy); id.add(Expires<Busy>, {2s});`, or `Busy Expires<Busy>: {2s}` where the entity is written. The filter `!Busy` finds those that are ready.
-- `spawn Name(args) { extra entries };` returns the entity. `despawn id;` leaves the children: `despawn_tree(id);` removes them.
+- `spawn Name(args) { extra entries };` returns the entity. `id.despawn();`, or `id.despawn_tree();` with the children
 - `time.dt` is the `f32` step of the system, `time.elapsed` a `duration`, `d.seconds()` an `f64`.
-- `scope Round;`, `mut left: u32 = 3 in Round;`, the tag `Round` on what is spawned: `restart Round;` resets all of it.
+- `resource Match(left: u32 = 3)`: `Match.left -= 1;`, `Match.reset();`.
 - `time.scale = 0;` pauses the simulation and the libraries, `0.5` slows it. Input and interface still run.
 - Pairs of one entity: `for n: (Needs, as kind) from recipe { ... }`, `id[(Holds, coal)].count ?? 0u32`.
 - `struct Tank(most: f32 = 5, left: f32 = most)`: `Tank: {8}` fills both. Durations: `1s * x`, `4s / rate`.

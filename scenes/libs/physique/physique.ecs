@@ -115,7 +115,7 @@ mut bodyCount: u32 = 0;
 mut phyRemoved: Buffer<entity> = [];
 private mut phyAdded: Buffer<entity> = [];
 
-on leave Bodies(id) as PhysicsDeparture in Physics before PhysicsArrival {
+on exit Bodies(id) as PhysicsDeparture in Physics before PhysicsArrival {
     phyRemoved.push(id);
 }
 on enter Bodies(id) as PhysicsArrival in Physics before StepPhysics {
@@ -319,7 +319,7 @@ system SolvePhysics in Physics after StepPhysics {
 }
 
 private mut broken = false;
-on leave Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics {
+on exit Bodies(id) as PhysicsInterrupted in PhysicsWork before ContinuePhysics {
     if phyTracks(id) { broken = true; }
 }
 system ContinuePhysics in PhysicsWork {

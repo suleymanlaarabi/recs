@@ -25,8 +25,8 @@ on Harm(h) as KitHarm {
         g.ends = time.elapsed + g.time;
     }
     life.value = max(life.value - h.amount, 0);
-    emit Harmed(h.target, h.amount);
-    if life.value <= 0 { emit Killed(h.target); }
+    emit Harmed {h.target, h.amount};
+    if life.value <= 0 { emit Killed {h.target}; }
 }
 on Heal(h) as KitHeal { if let &mut life = h.target[Health] { if life.value > 0 { life.value = min(life.value + h.amount, life.most); } } }
 system KitRegen for (life: Health, r: Regen) { if life.value > 0 && life.value < life.most { life.value = min(life.value + r.rate * time.dt, life.most); } }

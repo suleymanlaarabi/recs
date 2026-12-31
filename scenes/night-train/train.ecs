@@ -301,15 +301,15 @@ system Steam every 50ms after MoveTrain {
     if let &t = locomotive[Transform3d] {
         let forward = t.rotation * Vec3 {0, 0, 1};
         let push = 0.35 + 0.65 * speed / CRUISE;
-        emit SpawnParticleBurst(ParticleBurst {position: t.position + t.rotation * Vec3 {0, 4.5, 5.1}, count: 3,
+        emit SpawnParticleBurst {ParticleBurst {position: t.position + t.rotation * Vec3 {0, 4.5, 5.1}, count: 3,
             velocity: forward * (speed * 0.35) + Vec3 {0.7, 3.4 * push, 0.3}, acceleration: {0, -0.35, 0}, spread: 0.45,
-            lifetime: 5.5, size: 0.7, end_size: 5.5, opacity: 0.3 * push, color: #b9c4d8});
+            lifetime: 5.5, size: 0.7, end_size: 5.5, opacity: 0.3 * push, color: #b9c4d8}};
         if speed > 1 {
             mut side: f32 = -1;
             while side < 2 {
-                emit SpawnParticleBurst(ParticleBurst {position: t.position + t.rotation * Vec3 {side * 1.4, 0.3, 5.6}, count: 3,
+                emit SpawnParticleBurst {ParticleBurst {position: t.position + t.rotation * Vec3 {side * 1.4, 0.3, 5.6}, count: 3,
                     velocity: forward * (speed * 0.5) + t.rotation * Vec3 {side * 1.8, 1.5, 0}, acceleration: {0, -1.6, 0}, spread: 0.8,
-                    lifetime: 1.5, size: 0.25, end_size: 1.6, opacity: 0.22 * speed / CRUISE, color: #dbe6f5});
+                    lifetime: 1.5, size: 0.25, end_size: 1.6, opacity: 0.22 * speed / CRUISE, color: #dbe6f5}};
                 side += 2;
             }
         }

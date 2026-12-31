@@ -38,11 +38,11 @@ Before any code, write one line per need: which entity, component or relation, a
 | Everything linked to one entity | `for id: entity, (On, = tile)` visits only its pairs | A scan with `if x.owner != id { continue; }` |
 | Data of the linked entity | `t: Transform3d of Heads` in the loop header | `e[X]` lookups in the body |
 | It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Expires<Slowed>, {2s});` beside it | A flag and a countdown |
-| One stage among several | `machine` | An enum with fields that mean something in one stage |
+| One stage among several | `enum` with fields | A struct with fields that mean something in one stage |
 | Every so often | `every 500ms`, or a `phase` | A clock counted by hand |
 | The same behavior for several components or fields | A generic: `struct Tween<F>(to: F.Type, over: duration)` and `system Tweens<F> for (&mut v: F, &mut t: Tween<F>)`, used as `Tween<Transform3d.position>` | One copy for each |
 | It happened | An event, handled by who cares | A global that others poll |
-| A value that follows from others | `derive`, `bind`, `when changed` | Computing it again each tick |
+| A value that follows from others | `bind`, `bind`, `when changed` | Computing it again each tick |
 | The nearest, the first, any | `first Q where ... by key`, `any`, `count` | A loop with `mut best` |
 | Who touches whom, who is near | `Touch` of `kit`, `physique`, `spatial` | Two nested loops over all entities |
 | One fact of the whole game: the score | A global | |
@@ -86,15 +86,14 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 - Searches: `if let id, &mut q = first Tills where q.open by distance(q.at, here) { ... }`, `any Q where ...`, `count for t: Tower, (ChildOf, = home)`.
 - Optional access: `if let q = e[Till] && q.open { ... }`, `let q = e[Till] else { return; };`, `e.has(Tag)`, `e[Till].lane ?? 0`.
 - `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
-- `machine Trip { Home, Waiting(till: entity), Eating(table: entity) }`: `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
+- `enum Trip { Home, Waiting(till: entity), Eating(table: entity) }`: `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
 - `use std;`: `id.add(Slowed, {0.5}); id.add(Expires<Slowed>, {2200ms});` removes `Slowed` at its end, then `on Expired<Slowed>(e)`. `id[Expires<Slowed>].left ?? 0ns` is the time left. The tag `Paused` stops the ends and the motions of an entity.
-- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `derive` can read it. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, `push_min<Step.cost>(&mut open, Step {cost, cell})`, `let step = pop_min<Step.cost>(&mut open);`.
+- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `bind` can read it. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, `push_min<Step.cost>(&mut open, Step {cost, cell})`, `let step = pop_min<Step.cost>(&mut open);`.
 - A motion that repeats, with `use std;`: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
-- One function for several settings: pass `place Design.gap` to a parameter `s: place f32`, use `s.value`. No enum with a getter and a setter.
 - In a library, write `private` before everything that other files must not use.
 - UI: `shown: bind cond` hides a node and frees its place.
 - Value writes are immediate. `spawn`, `despawn`, `add`, `remove`, `transition` and `emit` apply when the system ends.
-- `despawn id;` detaches children. Use `despawn_tree(id);` from `use ui;` for a subtree.
+- `id.despawn();` detaches children. Use `id.despawn_tree();` for a subtree.
 - All names share one namespace with the engine and UI (`Text`, `Color`, `Row`...).
 - Integer underflow, zero-length `normalize` and division by zero halt the program: write `x -= min(x, d)`.
 - No `tan`, no trailing `f` on floats. Angles accept `30deg`.
@@ -118,7 +117,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 | Show or hide a branch, 3D lettering, camera-facing marker | `Visible`, `Text3d`, `Billboard` |
 | Recoil, pop, flash, UI pulse | `use std;`: `e.add(Tween<C.f>, {to: ..., over: ...});`, or a `track` + `e.add(Play<C.f, Track>);` |
 | Smoke, wake, ribbon, glow | `ParticleEmitter`, `Trail`, `Bloom` (up to 16) |
-| HUD values, live lists, tables | `derive`, `bind expr`, `for id, c in Q order by c.name` in `Column`/`VirtualList`/`Table` |
+| HUD values, live lists, tables | `bind`, `bind expr`, `for id, c in Q order by c.name` in `Column`/`VirtualList`/`Table` |
 | Collision between two types | `on Event(hit, a: CompA, b: CompB)` and `Event.subscribed` |
 | Gates, pistons, linked lights | `Signal` + `DrivenBy` relation (see scenes.md) |
 

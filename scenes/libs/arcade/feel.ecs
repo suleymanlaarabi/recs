@@ -46,18 +46,18 @@ system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
 
 // Sparks in all directions.
 fn burst(at: Vec3, color: Color) {
-    emit SpawnParticleBurst(ParticleBurst {position: at, count: 18, velocity: Vec3 {0, 3, 0}, spread: 3, acceleration: Vec3 {0, -9, 0}, lifetime: 0.55, color: color, size: 0.16});
+    emit SpawnParticleBurst {ParticleBurst {position: at, count: 18, velocity: Vec3 {0, 3, 0}, spread: 3, acceleration: Vec3 {0, -9, 0}, lifetime: 0.55, color: color, size: 0.16}};
 }
 // A big explosion, with smoke and a flash.
 fn blast(at: Vec3, color: Color) {
-    emit SpawnParticleBurst(ParticleBurst {position: at, count: 40, velocity: Vec3 {0, 4, 0}, spread: 6, acceleration: Vec3 {0, -8, 0}, lifetime: 0.7, color: color, size: 0.28});
-    emit SpawnParticleBurst(ParticleBurst {position: at, count: 14, velocity: Vec3 {0, 1.5, 0}, spread: 1.6, lifetime: 1.1, color: #4a4e5a, size: 0.5, end_size: 1.2, opacity: 0.6});
+    emit SpawnParticleBurst {ParticleBurst {position: at, count: 40, velocity: Vec3 {0, 4, 0}, spread: 6, acceleration: Vec3 {0, -8, 0}, lifetime: 0.7, color: color, size: 0.28}};
+    emit SpawnParticleBurst {ParticleBurst {position: at, count: 14, velocity: Vec3 {0, 1.5, 0}, spread: 1.6, lifetime: 1.1, color: #4a4e5a, size: 0.5, end_size: 1.2, opacity: 0.6}};
     spawn Sphere { Fading: {0.22} NoShadowCast position: at scale: 1.1 color: #fff3c4 Bloom: {intensity: 3} PointLight: {color: color, range: 9, intensity: 3} };
 }
 // What lives `left` seconds and shrinks to nothing.
 struct Fading(left: f32 = 0.5)
 private system Fade for (id: entity, f: Fading, t: Transform3d) {
-    if f.left <= time.dt { despawn id; return; }
+    if f.left <= time.dt { id.despawn(); return; }
     t.scale = t.scale * ((f.left - time.dt) / f.left);
     f.left -= time.dt;
 }
@@ -76,7 +76,7 @@ private system Rise for (id: entity, r: Rising, t: Transform3d) {
     t.position.y += 1.8 * time.dt;
     t.scale = Vec3 {1, 1, 1} * clamp(r.left * 4, 0.01, 1);
     r.left -= time.dt;
-    if r.left <= 0 { despawn id; }
+    if r.left <= 0 { id.despawn(); }
 }
 
 // Motions for decor, pickups and hazards. They move a child or a free entity.

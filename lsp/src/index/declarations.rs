@@ -526,7 +526,11 @@ impl<'a, 's> Walk<'a, 's> {
         for &dim in self.ast.args(ty.dims).to_vec().iter() {
             self.expr(dim, Ctx::value(Type::Error));
             let (length, index) = match self.ast.expression(dim).kind {
-                Expr::Name(name) => match self.ix.lookup(self.name_text(name)) {
+                Expr::Name(name) => match self
+                    .ix
+                    .lookup(self.name_text(name))
+                    .map(|def| self.ix.enum_values.get(&def).copied().unwrap_or(def))
+                {
                     Some(def) if self.ix.def(def).kind == DefKind::Enum => (
                         self.ix.def(def).members.len() as u32,
                         Some(DeclId::from_index(def as usize)),

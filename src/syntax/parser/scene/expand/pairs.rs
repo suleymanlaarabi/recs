@@ -94,6 +94,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             };
             let span = event.span;
+            let declared = fields;
             let fields = self.ast.fields(fields).to_vec();
             if fields.len() < 2
                 || !fields[..2].iter().all(|f| {
@@ -109,17 +110,46 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             }
             let name = self.pair_dispatcher(event, fields, routes);
-            dispatchers.insert(event.symbol, name);
+            dispatchers.insert(event.symbol, (name, declared));
         }
         for i in 0..original {
-            if let Stmt::Emit { event, args } = self.ast.statements[i].kind
-                && let Some(&name) = dispatchers.get(&event.symbol)
+            if let Stmt::Emit { event, fields } = self.ast.statements[i].kind
+                && let Some(&(name, declared)) = dispatchers.get(&event.symbol)
             {
+                let Some(args) = self.positional(event, declared, fields) else {
+                    continue;
+                };
                 let callee = self.node(event.span, Expr::Name(name));
                 let call = self.node(self.ast.statements[i].span, Expr::Call { callee, args });
                 self.ast.statements[i].kind = Stmt::Expr(call);
             }
         }
+    }
+
+    /// The values of an event in the order of its fields.
+    fn positional(
+        &mut self,
+        event: Name,
+        declared: List<Field>,
+        given: List<ValueField>,
+    ) -> Option<List<ExprId>> {
+        let given = self.ast.values(given).to_vec();
+        let declared = self.ast.fields(declared).to_vec();
+        let mut args = Vec::with_capacity(declared.len());
+        for (index, field) in declared.iter().enumerate() {
+            let value = given.iter().enumerate().find(|(at, value)| {
+                (value.name).map_or(*at == index, |name| name.symbol == field.name.symbol)
+            });
+            args.extend(value.map(|(_, value)| value.value).or(field.default));
+        }
+        let extra = given.iter().any(|value| {
+            (value.name).is_some_and(|name| declared.iter().all(|f| f.name.symbol != name.symbol))
+        });
+        if args.len() != declared.len() || extra || given.len() > declared.len() {
+            self.issue(event.span, "these are not the fields of this event");
+            return None;
+        }
+        Some(self.ast.args.store(args))
     }
 
     // An ordinary inline call preserves argument evaluation order and gives
@@ -134,8 +164,8 @@ impl<T: TokenStream> Parser<'_, T> {
             .iter()
             .map(|p| self.node(span, Expr::Name(p.name)))
             .collect();
-        let raw = self.ast.args.store(args.clone());
-        let mut statements = vec![self.handler_stmt(span, Stmt::Emit { event, args: raw })];
+        let raw = self.unnamed(&args);
+        let mut statements = vec![self.handler_stmt(span, Stmt::Emit { event, fields: raw })];
         for route in routes {
             let count = if route.payload { fields.len() } else { 0 };
             let extra = route.handles.map(|name| Field { name, ..fields[0] });
@@ -177,6 +207,11 @@ impl<T: TokenStream> Parser<'_, T> {
         name
     }
 
+    fn unnamed(&mut self, values: &[ExprId]) -> List<ValueField> {
+        let fields = values.iter().map(|&value| ValueField { name: None, value });
+        self.ast.values.store(fields.collect::<Vec<_>>())
+    }
+
     fn pair_delivery(
         &mut self,
         span: Span,
@@ -185,12 +220,13 @@ impl<T: TokenStream> Parser<'_, T> {
         pair: [ExprId; 2],
         reversed: bool,
     ) -> StmtId {
-        let values = self.ast.args.store(payload.iter().copied().chain(pair));
+        let values: Vec<_> = payload.iter().copied().chain(pair).collect();
+        let fields = self.unnamed(&values);
         let mut stmt = self.handler_stmt(
             span,
             Stmt::Emit {
                 event: route.event,
-                args: values,
+                fields,
             },
         );
         for (base, component) in pair.into_iter().zip(route.components).rev() {

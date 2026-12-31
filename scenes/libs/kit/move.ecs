@@ -21,7 +21,7 @@ system KitGo for (id: entity, t: Transform3d, w: Walk, g: Goal) {
     let far = length(way);
     let step = w.speed * time.dt;
     if far > step { t.position += way * (step / far); } else { t.position = g.at; }
-    if far - step <= g.within { id.remove(Goal); emit Reached(id); }
+    if far - step <= g.within { id.remove(Goal); emit Reached {id}; }
     t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
 }
 
@@ -35,13 +35,13 @@ system KitChase {
         let far = length(way);
         let step = min(w.speed * time.dt, max(far - c.within, 0));
         if far > 0.0001 { t.position += way * (step / far); }
-        if far - step <= c.within + 0.001 { id.remove((Chases, target)); emit Caught(id, target); }
+        if far - step <= c.within + 0.001 { id.remove((Chases, target)); emit Caught {id, target}; }
         t.rotation = kit_face(t.rotation, way, w.turn * time.dt);
     }
 }
 // Something thrown: it leaves once it has nothing to chase.
 tag Projectile()
-system KitSpent for (id: entity, Projectile, !(Chases, _)) before KitChase { despawn id; }
+system KitSpent for (id: entity, Projectile, !(Chases, _)) before KitChase { id.despawn(); }
 
 // Stays at `gap` metres behind its target, for ever.
 relation Follows(gap: f32 = 1.5) exclusive

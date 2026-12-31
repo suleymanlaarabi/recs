@@ -321,7 +321,7 @@ system End in Shutdown { println("{time.elapsed}/{time.delta}"); }
 
 #[test]
 fn cascading_transition_budget_and_trace() {
-    let text = r#"state Mode { A, B, C }
+    let text = r#"resource enum Mode { A, B, C }
 on enter Mode.A { transition Mode.B; }
 on exit Mode.A { println("exit A"); }
 on enter Mode.B { transition Mode.C; }

@@ -53,23 +53,23 @@ system __persist_results {
     __save_result = 0;
     if result == 1 || result == 2 || result == 4 { __persist_restore(true); }
     if result == 12 { __persist_restore(false); }
-    if result == 1 { emit SaveCreated(); }
-    if result == 2 { emit SaveLoaded(); }
-    if result == 3 { emit SaveCompleted(); }
-    if result == 4 { emit SaveClosed(); }
-    if result == 5 { emit SaveFailed("UnsavedChanges"); }
-    if result == 6 { emit SaveFailed("InvalidData"); }
-    if result == 7 { emit SaveFailed("IoError"); }
-    if result == 8 { emit SaveFailed("AlreadyExists"); }
-    if result == 9 { emit SaveFailed("NotFound"); }
-    if result == 10 { emit SaveFailed("CapacityExceeded"); }
-    if result == 11 { emit SaveFailed("Busy"); }
-    if result == 12 { emit SaveRestored(); }
-    if result == 13 { emit SaveCopied(); }
+    if result == 1 { emit SaveCreated; }
+    if result == 2 { emit SaveLoaded; }
+    if result == 3 { emit SaveCompleted; }
+    if result == 4 { emit SaveClosed; }
+    if result == 5 { emit SaveFailed {"UnsavedChanges"}; }
+    if result == 6 { emit SaveFailed {"InvalidData"}; }
+    if result == 7 { emit SaveFailed {"IoError"}; }
+    if result == 8 { emit SaveFailed {"AlreadyExists"}; }
+    if result == 9 { emit SaveFailed {"NotFound"}; }
+    if result == 10 { emit SaveFailed {"CapacityExceeded"}; }
+    if result == 11 { emit SaveFailed {"Busy"}; }
+    if result == 12 { emit SaveRestored; }
+    if result == 13 { emit SaveCopied; }
     let profile_result = __profile_result;
     __profile_result = 0;
-    if profile_result == 1 { emit ProfileChanged(); }
-    if profile_result == 2 { emit ProfileFailed("Profile operation failed"); }
+    if profile_result == 1 { emit ProfileChanged; }
+    if profile_result == 2 { emit ProfileFailed {"Profile operation failed"}; }
 }
 
 mut __settings_editing: bool = false;

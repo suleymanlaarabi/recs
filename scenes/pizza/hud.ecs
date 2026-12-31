@@ -1,12 +1,12 @@
 mut now: duration = 0ns;
 system Watch every 100ms { now = time.elapsed; }
-derive baked = (max(ticket.loaded,now)-ticket.loaded).seconds() as i32;
-derive secondsLeft = max(0,24-(max(ticket.started,now)-ticket.started).seconds() as i32);
-derive waiting = match ticket.step {
+bind baked = (max(ticket.loaded,now)-ticket.loaded).seconds() as i32;
+bind secondsLeft = max(0,24-(max(ticket.started,now)-ticket.started).seconds() as i32);
+bind waiting = match ticket.step {
     Cooking => "{max(0,4-baked)} s", Ready => "{max(0,12-baked)} s",
     Serve => if ticket.seated { "" } else { "Seating" }, _ => ""
 };
-derive showTicket = job != nobody && !shopping;
+bind showTicket = job != nobody && !shopping;
 // The employee or the manager in front of the player.
 struct Met(name: string = "", boss: bool = false, plan: string = "", who: Profile = Profile {"",0,0,0,0,Gift.Charm}, m: Member = Member {})
 mut met = Met {};

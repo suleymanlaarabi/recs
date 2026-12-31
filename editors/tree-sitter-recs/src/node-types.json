@@ -36,10 +36,6 @@
         "named": true
       },
       {
-        "type": "machine_declaration",
-        "named": true
-      },
-      {
         "type": "mesh_declaration",
         "named": true
       },
@@ -76,6 +72,10 @@
         "named": true
       },
       {
+        "type": "resource_declaration",
+        "named": true
+      },
+      {
         "type": "scene_condition",
         "named": true
       },
@@ -85,10 +85,6 @@
       },
       {
         "type": "scene_repetition",
-        "named": true
-      },
-      {
-        "type": "scope_declaration",
         "named": true
       },
       {
@@ -109,10 +105,6 @@
       },
       {
         "type": "tag_declaration",
-        "named": true
-      },
-      {
-        "type": "timer_declaration",
         "named": true
       },
       {
@@ -146,10 +138,6 @@
         "named": true
       },
       {
-        "type": "despawn_statement",
-        "named": true
-      },
-      {
         "type": "emit_statement",
         "named": true
       },
@@ -175,10 +163,6 @@
       },
       {
         "type": "match_statement",
-        "named": true
-      },
-      {
-        "type": "restart_statement",
         "named": true
       },
       {
@@ -299,10 +283,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -495,14 +475,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -708,14 +680,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -827,10 +791,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -1035,14 +995,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -1318,14 +1270,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -1377,10 +1321,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -1562,14 +1502,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -1658,10 +1590,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -1853,14 +1781,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -2076,14 +1996,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -2286,14 +2198,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -2408,10 +2312,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -2507,10 +2407,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -2715,14 +2611,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -2998,14 +2886,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -3120,10 +3000,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -3159,10 +3035,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -3344,14 +3216,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -3440,10 +3304,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -3635,14 +3495,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -3848,14 +3700,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -3907,10 +3751,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -4001,10 +3841,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -4209,14 +4045,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -4422,14 +4250,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -4702,14 +4522,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -4761,10 +4573,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -4943,14 +4751,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -5162,14 +4962,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -5372,14 +5164,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -5491,10 +5275,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -5699,14 +5479,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -6006,14 +5778,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -6065,10 +5829,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -6250,14 +6010,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -6375,10 +6127,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -6538,10 +6286,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -6613,10 +6357,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -6713,10 +6453,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -6909,14 +6645,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -7129,14 +6857,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -7342,14 +7062,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -7461,10 +7173,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -7669,14 +7377,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -7952,14 +7652,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -8011,10 +7703,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -8196,14 +7884,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -8261,10 +7941,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -8355,10 +8031,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -8500,10 +8172,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -8613,10 +8281,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -8712,10 +8376,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -8911,14 +8571,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -9121,14 +8773,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -9240,10 +8884,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -9448,14 +9088,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -9741,14 +9373,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -9800,10 +9424,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -9985,14 +9605,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -10026,1380 +9638,12 @@
           }
         ]
       }
-    }
-  },
-  {
-    "type": "despawn_statement",
-    "named": true,
-    "fields": {
-      "argument": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "??",
-            "named": false
-          },
-          {
-            "type": "[",
-            "named": false
-          },
-          {
-            "type": "]",
-            "named": false
-          },
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "as",
-            "named": false
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "record_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      },
-      "default": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "??",
-            "named": false
-          },
-          {
-            "type": "[",
-            "named": false
-          },
-          {
-            "type": "]",
-            "named": false
-          },
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "as",
-            "named": false
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "record_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      },
-      "index": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          }
-        ]
-      },
-      "key": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      },
-      "left": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "??",
-            "named": false
-          },
-          {
-            "type": "[",
-            "named": false
-          },
-          {
-            "type": "]",
-            "named": false
-          },
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "as",
-            "named": false
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "record_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      },
-      "operator": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      },
-      "right": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "??",
-            "named": false
-          },
-          {
-            "type": "[",
-            "named": false
-          },
-          {
-            "type": "]",
-            "named": false
-          },
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "as",
-            "named": false
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "record_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      },
-      "type": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      },
-      "value": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "!",
-            "named": false
-          },
-          {
-            "type": "!=",
-            "named": false
-          },
-          {
-            "type": "%",
-            "named": false
-          },
-          {
-            "type": "&",
-            "named": false
-          },
-          {
-            "type": "&&",
-            "named": false
-          },
-          {
-            "type": "*",
-            "named": false
-          },
-          {
-            "type": "+",
-            "named": false
-          },
-          {
-            "type": "-",
-            "named": false
-          },
-          {
-            "type": "/",
-            "named": false
-          },
-          {
-            "type": "<",
-            "named": false
-          },
-          {
-            "type": "<=",
-            "named": false
-          },
-          {
-            "type": "==",
-            "named": false
-          },
-          {
-            "type": ">",
-            "named": false
-          },
-          {
-            "type": ">=",
-            "named": false
-          },
-          {
-            "type": "??",
-            "named": false
-          },
-          {
-            "type": "[",
-            "named": false
-          },
-          {
-            "type": "]",
-            "named": false
-          },
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "array_type",
-            "named": true
-          },
-          {
-            "type": "as",
-            "named": false
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "buffer_type",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "field_path",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "mut",
-            "named": false
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "record_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
-            "type": "||",
-            "named": false
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": false,
-      "required": false,
-      "types": [
-        {
-          "type": "array_expression",
-          "named": true
-        },
-        {
-          "type": "boolean",
-          "named": true
-        },
-        {
-          "type": "call_expression",
-          "named": true
-        },
-        {
-          "type": "color",
-          "named": true
-        },
-        {
-          "type": "field_expression",
-          "named": true
-        },
-        {
-          "type": "generic_name",
-          "named": true
-        },
-        {
-          "type": "identifier",
-          "named": true
-        },
-        {
-          "type": "if_expression",
-          "named": true
-        },
-        {
-          "type": "match_expression",
-          "named": true
-        },
-        {
-          "type": "mesh_variant",
-          "named": true
-        },
-        {
-          "type": "number",
-          "named": true
-        },
-        {
-          "type": "pair",
-          "named": true
-        },
-        {
-          "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
-          "named": true
-        },
-        {
-          "type": "record_expression",
-          "named": true
-        },
-        {
-          "type": "search_expression",
-          "named": true
-        },
-        {
-          "type": "spawn_expression",
-          "named": true
-        },
-        {
-          "type": "string",
-          "named": true
-        }
-      ]
     }
   },
   {
     "type": "emit_statement",
     "named": true,
     "fields": {
-      "arguments": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "arguments",
-            "named": true
-          }
-        ]
-      },
       "event": {
         "multiple": true,
         "required": true,
@@ -11410,6 +9654,16 @@
           },
           {
             "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "fields": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "record",
             "named": true
           }
         ]
@@ -11522,6 +9776,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "enum_variant",
+    "named": true,
+    "fields": {
+      "fields": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "field_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "state_variant",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -11753,14 +10033,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -11963,14 +10235,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -12082,10 +10346,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -12290,14 +10550,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -12573,14 +10825,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -12632,10 +10876,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -12817,14 +11057,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -12913,10 +11145,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -13108,14 +11336,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -13321,14 +11541,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -13440,10 +11652,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -13648,14 +11856,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -13941,14 +12141,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -14000,10 +12192,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -14182,14 +12370,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -14401,14 +12581,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -14611,14 +12783,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -14740,10 +12904,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -14948,14 +13108,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -15231,14 +13383,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -15290,10 +13434,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -15472,14 +13612,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -15691,14 +13823,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -15901,14 +14025,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -16020,10 +14136,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -16228,14 +14340,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -16521,14 +14625,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -16580,10 +14676,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -16762,14 +14854,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -16972,10 +15056,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -17047,10 +15127,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -17267,14 +15343,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -17477,14 +15545,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -17596,10 +15656,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -17821,14 +15877,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -18111,14 +16159,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -18152,16 +16192,6 @@
           }
         ]
       },
-      "scope": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      },
       "type": {
         "multiple": true,
         "required": false,
@@ -18180,10 +16210,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -18362,14 +16388,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -18601,14 +16619,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -18811,14 +16821,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -18930,10 +16932,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -19138,14 +17136,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -19431,14 +17421,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -19490,10 +17472,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -19675,14 +17653,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -19785,7 +17755,7 @@
             "named": false
           },
           {
-            "type": "leave",
+            "type": "exit",
             "named": false
           }
         ]
@@ -20099,14 +18069,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -20317,14 +18279,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -20436,10 +18390,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -20626,14 +18576,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -20839,14 +18781,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -20958,10 +18892,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -21166,14 +19096,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -21449,14 +19371,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -21508,10 +19422,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -21693,14 +19603,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -21835,10 +19737,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -21963,10 +19861,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -22062,10 +19956,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -22261,14 +20151,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -22471,14 +20353,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -22590,10 +20464,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -22798,14 +20668,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -23081,14 +20943,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -23140,10 +20994,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -23325,14 +21175,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -23421,10 +21263,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -23552,10 +21390,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -23771,14 +21605,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -23981,14 +21807,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -24100,10 +21918,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -24325,14 +22139,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -24615,14 +22421,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -24674,10 +22472,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -24859,14 +22653,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -25007,10 +22793,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -25106,10 +22888,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -25211,10 +22989,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -25242,58 +23016,6 @@
           "named": true
         }
       ]
-    }
-  },
-  {
-    "type": "machine_declaration",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "machine_variant",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "machine_variant",
-    "named": true,
-    "fields": {
-      "fields": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "field_list",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "state_variant",
-            "named": true
-          }
-        ]
-      }
     }
   },
   {
@@ -25415,10 +23137,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -25524,10 +23242,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -25642,10 +23356,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -25851,14 +23561,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -26061,14 +23763,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -26180,10 +23874,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -26391,14 +24081,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -26584,10 +24266,6 @@
           },
           {
             "type": "payload_pattern",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -26781,14 +24459,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -26840,10 +24510,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -27025,14 +24691,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -27198,10 +24856,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -27405,14 +25059,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -27615,14 +25261,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -27734,10 +25372,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -27942,14 +25576,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -28239,14 +25865,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -28449,14 +26067,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -28508,10 +26118,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -28693,14 +26299,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -28768,10 +26366,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -28984,14 +26578,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -29194,14 +26780,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -29313,10 +26891,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -29521,14 +27095,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -29804,14 +27370,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -29863,10 +27421,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -30048,14 +27602,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -30144,10 +27690,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -30378,14 +27920,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -30588,14 +28122,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -30707,10 +28233,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -30915,14 +28437,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -31208,14 +28722,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -31267,10 +28773,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -31452,14 +28954,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -31548,10 +29042,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -31684,45 +29174,6 @@
           "named": true
         }
       ]
-    }
-  },
-  {
-    "type": "place_expression",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "field_identifier",
-          "named": true
-        },
-        {
-          "type": "identifier",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "place_type",
-    "named": true,
-    "fields": {
-      "type": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "primitive_type",
-            "named": true
-          },
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      }
     }
   },
   {
@@ -31971,14 +29422,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -32181,14 +29624,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -32300,10 +29735,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -32508,14 +29939,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -32801,14 +30224,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -32860,10 +30275,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -33045,14 +30456,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -33122,10 +30525,6 @@
             "named": true
           },
           {
-            "type": "machine_declaration",
-            "named": true
-          },
-          {
             "type": "mesh_declaration",
             "named": true
           },
@@ -33143,6 +30542,10 @@
           },
           {
             "type": "relation_declaration",
+            "named": true
+          },
+          {
+            "type": "resource_declaration",
             "named": true
           },
           {
@@ -33382,14 +30785,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -33592,14 +30987,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -33711,10 +31098,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -33919,14 +31302,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -34212,14 +31587,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -34271,10 +31638,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -34453,14 +31816,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -34712,14 +32067,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -34922,14 +32269,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -35041,10 +32380,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -35249,14 +32584,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -35542,14 +32869,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -35601,10 +32920,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -35783,14 +33098,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -36101,14 +33408,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -36311,14 +33610,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -36430,10 +33721,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -36638,14 +33925,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -36921,14 +34200,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -36980,10 +34251,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -37165,14 +34432,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -37265,10 +34524,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -37497,14 +34752,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -37707,14 +34954,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -37826,10 +35065,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -38034,14 +35269,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -38317,14 +35544,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -38376,10 +35595,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -38561,14 +35776,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -38650,10 +35857,20 @@
     "fields": {}
   },
   {
-    "type": "restart_statement",
+    "type": "resource_declaration",
     "named": true,
     "fields": {
-      "scope": {
+      "fields": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "field_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
         "multiple": false,
         "required": true,
         "types": [
@@ -38838,14 +36055,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -39048,14 +36257,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -39167,10 +36368,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -39375,14 +36572,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -39658,14 +36847,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -39717,10 +36898,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -39902,14 +37079,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -39998,10 +37167,6 @@
         },
         {
           "type": "parenthesized_expression",
-          "named": true
-        },
-        {
-          "type": "place_expression",
           "named": true
         },
         {
@@ -40105,10 +37270,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -40331,10 +37492,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -40430,10 +37587,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -40535,10 +37688,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -40578,22 +37727,6 @@
           "named": true
         }
       ]
-    }
-  },
-  {
-    "type": "scope_declaration",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      }
     }
   },
   {
@@ -40678,10 +37811,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -41193,14 +38322,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -41403,14 +38524,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -41522,10 +38635,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -41730,14 +38839,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -42023,14 +39124,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -42233,14 +39326,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -42292,10 +39377,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -42477,14 +39558,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -42518,156 +39591,6 @@
           }
         ]
       }
-    }
-  },
-  {
-    "type": "timer_declaration",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "block",
-            "named": true
-          }
-        ]
-      },
-      "delay": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "access_expression",
-            "named": true
-          },
-          {
-            "type": "array_expression",
-            "named": true
-          },
-          {
-            "type": "binary_expression",
-            "named": true
-          },
-          {
-            "type": "boolean",
-            "named": true
-          },
-          {
-            "type": "call_expression",
-            "named": true
-          },
-          {
-            "type": "cast_expression",
-            "named": true
-          },
-          {
-            "type": "changed_expression",
-            "named": true
-          },
-          {
-            "type": "color",
-            "named": true
-          },
-          {
-            "type": "default_expression",
-            "named": true
-          },
-          {
-            "type": "field_expression",
-            "named": true
-          },
-          {
-            "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "identifier",
-            "named": true
-          },
-          {
-            "type": "if_expression",
-            "named": true
-          },
-          {
-            "type": "index_expression",
-            "named": true
-          },
-          {
-            "type": "match_expression",
-            "named": true
-          },
-          {
-            "type": "mesh_variant",
-            "named": true
-          },
-          {
-            "type": "number",
-            "named": true
-          },
-          {
-            "type": "pair",
-            "named": true
-          },
-          {
-            "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "search_expression",
-            "named": true
-          },
-          {
-            "type": "spawn_expression",
-            "named": true
-          },
-          {
-            "type": "string",
-            "named": true
-          },
-          {
-            "type": "unary_expression",
-            "named": true
-          }
-        ]
-      },
-      "state": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "state_path",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "condition",
-          "named": true
-        },
-        {
-          "type": "hook_names",
-          "named": true
-        },
-        {
-          "type": "order",
-          "named": true
-        },
-        {
-          "type": "phase_clause",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -42712,10 +39635,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -42928,14 +39847,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -43138,14 +40049,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -43267,10 +40170,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -43475,14 +40374,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -43758,14 +40649,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -43827,10 +40710,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -44009,14 +40888,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -44228,14 +41099,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -44435,14 +41298,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -44648,14 +41503,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -44777,10 +41624,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -44985,14 +41828,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -45268,14 +42103,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -45337,10 +42164,6 @@
           },
           {
             "type": "generic_name",
-            "named": true
-          },
-          {
-            "type": "place_type",
             "named": true
           },
           {
@@ -45522,14 +42345,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
-            "type": "place_type",
-            "named": true
-          },
-          {
             "type": "primitive_type",
             "named": true
           },
@@ -45674,10 +42489,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -45827,10 +42638,6 @@
             "named": true
           },
           {
-            "type": "place_expression",
-            "named": true
-          },
-          {
             "type": "search_expression",
             "named": true
           },
@@ -45942,10 +42749,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -46111,10 +42914,6 @@
           },
           {
             "type": "parenthesized_expression",
-            "named": true
-          },
-          {
-            "type": "place_expression",
             "named": true
           },
           {
@@ -46355,15 +43154,7 @@
     "named": false
   },
   {
-    "type": "derive",
-    "named": false
-  },
-  {
     "type": "description",
-    "named": false
-  },
-  {
-    "type": "despawn",
     "named": false
   },
   {
@@ -46393,10 +43184,6 @@
   {
     "type": "enum",
     "named": false
-  },
-  {
-    "type": "enum_variant",
-    "named": true
   },
   {
     "type": "escape_sequence",
@@ -46491,10 +43278,6 @@
     "named": false
   },
   {
-    "type": "leave",
-    "named": false
-  },
-  {
     "type": "let",
     "named": false
   },
@@ -46505,10 +43288,6 @@
   },
   {
     "type": "local",
-    "named": false
-  },
-  {
-    "type": "machine",
     "named": false
   },
   {
@@ -46552,10 +43331,6 @@
     "named": true
   },
   {
-    "type": "place",
-    "named": false
-  },
-  {
     "type": "prefab",
     "named": false
   },
@@ -46584,7 +43359,7 @@
     "named": false
   },
   {
-    "type": "restart",
+    "type": "resource",
     "named": false
   },
   {
@@ -46596,19 +43371,11 @@
     "named": false
   },
   {
-    "type": "scope",
-    "named": false
-  },
-  {
     "type": "settings",
     "named": false
   },
   {
     "type": "spawn",
-    "named": false
-  },
-  {
-    "type": "state",
     "named": false
   },
   {

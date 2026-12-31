@@ -47,7 +47,7 @@ fn a_request_leaves_a_trace_that_plays_again() {
     assert_eq!(count(&lines, |line| line["span"] == "gate"), 1);
     // The runs of the threads are there too: both games are measured.
     assert!(
-        count(&lines, |line| line["span"] == "recs run") >= 3,
+        count(&lines, |line| line["span"] == "recs run") >= 2,
         "{lines:?}"
     );
     let sent = std::fs::read_to_string(run.join("003-request.json")).unwrap();

@@ -40,7 +40,7 @@ system FocusInteraction after LookAround {
     if let item = target[Interactable] {
         if prompt != item.label { prompt = copy(item.label); }
         for action, key in item.keys {
-            if key != 0 && key_pressed(key) { emit Interact(target, action); }
+            if key != 0 && key_pressed(key) { emit Interact {target, action}; }
         }
     } else if prompt != "" { prompt = ""; }
 }

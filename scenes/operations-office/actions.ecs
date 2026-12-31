@@ -103,7 +103,7 @@ on DeskAction(a) as ApplyDesk after TypeDesk {
     }
 }
 on Activate(a) as ClickDesk {
-    if let &f = a.target[FieldRef] { emit DeskAction(f.desk,f.kind,f.slotNo); }
+    if let &f = a.target[FieldRef] { emit DeskAction {f.desk,f.kind,f.slotNo}; }
 }
 on EditRequested(a) as TypeDesk {
     if !enter_released {

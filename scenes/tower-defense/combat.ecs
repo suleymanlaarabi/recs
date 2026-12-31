@@ -19,17 +19,17 @@ on Hit(e) as Damage in Battle after Attack {
                 if let &a = e.target[Armor] { amount -= min(a.reduction, amount - min(amount, 1u32)); }
             }
             h.value -= min(h.value, amount);
-            if h.value == 0 { emit EnemyKilled(e.target); }
+            if h.value == 0 { emit EnemyKilled {e.target}; }
             else { e.target.add(Play<Bloom.intensity, HitFlash>); }
         }
     }
 }
 on EnemyKilled(e) as Reward in Battle after Damage {
     gold += 6;
-    despawn e.target;
+    e.target.despawn();
 }
 on EnemyEscaped(e) as Breach in Movement after Advance {
     screen.hud.header.counters.life.add(Play<UiForeground.color, BreachFlash>);
     lives -= min(lives, 1u32);
-    despawn e.target;
+    e.target.despawn();
 }

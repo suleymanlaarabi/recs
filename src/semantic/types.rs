@@ -33,6 +33,20 @@ pub(super) fn primitive(name: &str) -> Option<Type> {
 }
 
 impl Checker<'_, '_> {
+    /// The enum that a name stands for as a value, also when entities have it.
+    pub(super) fn enum_named(&self, name: Name) -> Option<DeclId> {
+        let value = (self.ast.enum_values.iter()).find(|(of, _)| *of == name.symbol);
+        let id = self.symbols[value.map_or(name.symbol, |&(_, value)| value).index()]?;
+        matches!(self.ast.declaration(id).kind, Decl::Enum { .. }).then_some(id)
+    }
+
+    /// The value that a component made of an enum without fields holds.
+    pub(super) fn enum_value(&self, component: DeclId) -> Option<DeclId> {
+        let name = decl_name(self.ast.declaration(component).kind)?.symbol;
+        let (_, value) = (self.ast.enum_values.iter()).find(|(of, _)| *of == name)?;
+        self.symbols[value.index()]
+    }
+
     pub(super) fn type_name(&mut self, name: Name) -> Type {
         if self.ast.engine.is_some()
             && let Some(ty) = asset(self.spelling(name))
@@ -42,9 +56,7 @@ impl Checker<'_, '_> {
         if let Some(ty) = primitive(self.spelling(name)) {
             return ty;
         }
-        if let Some(id) = self.find(name)
-            && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
-        {
+        if let Some(id) = self.enum_named(name) {
             return Type::Enum(id);
         }
         self.expect_decl(name, "a value type", |decl| {
@@ -164,7 +176,7 @@ impl Checker<'_, '_> {
     pub(super) fn array_dim(&mut self, dim: ExprId) -> Option<(u32, Option<DeclId>)> {
         let node = *self.ast.expression(dim);
         let length = match node.kind {
-            Expr::Name(name) => match self.find(name) {
+            Expr::Name(name) => match self.enum_named(name).or_else(|| self.find(name)) {
                 Some(id) if matches!(self.ast.declaration(id).kind, Decl::Enum { .. }) => {
                     let count = self.hir.declarations[id.index()].variants.len();
                     return Some((count as u32, Some(id)));

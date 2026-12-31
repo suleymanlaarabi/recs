@@ -3,9 +3,9 @@ use engine;
 event MenuConfirmed()
 
 system Confirm in Startup {
-    emit MenuConfirmed();
+    emit MenuConfirmed;
 }
 
 on MenuConfirmed {
-    emit PlaySound("audio/click.wav");
+    emit PlaySound {"audio/click.wav"};
 }

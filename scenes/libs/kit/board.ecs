@@ -45,9 +45,9 @@ query KitWalls(id: entity, Tile, Wall)
 query KitExits(id: entity, Tile, Exit)
 private mut kit_ways: bool = false;
 on enter KitWalls(id) as KitWallIn { kit_ways = true; }
-on leave KitWalls(id) as KitWallOut { kit_ways = true; }
+on exit KitWalls(id) as KitWallOut { kit_ways = true; }
 on enter KitExits(id) as KitExitIn { kit_ways = true; }
-on leave KitExits(id) as KitExitOut { kit_ways = true; }
+on exit KitExits(id) as KitExitOut { kit_ways = true; }
 private mut kit_open: Buffer<entity> = [];
 system KitFlood when kit_ways after KitLink {
     kit_ways = false;

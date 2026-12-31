@@ -167,8 +167,8 @@ system Init in Startup { save.create("s"); }
 system Churn {
     n += 1;
     spawn { Chest: {n, "x{n}"} };
-    for id: entity, c: Chest, !Persistent { if c.coins < n-3 { despawn id; } }
-    if n == 3 { a.add(Extra); c.add(Mood, {99}); despawn d; b.add(Chest, {500, "swapped"}); }
+    for id: entity, c: Chest, !Persistent { if c.coins < n-3 { id.despawn(); } }
+    if n == 3 { a.add(Extra); c.add(Mood, {99}); d.despawn(); b.add(Chest, {500, "swapped"}); }
     if n > 4 {
         if let &mut c = a[Chest] { c.coins += 1; }
         if let &mut c = c[Chest] { c.name = "c{n}"; }
@@ -320,7 +320,7 @@ system Play {
             if let &mut c = picked[Cord] { c.size = 9; c.bends.push(Spot {7, 7}); }
             save.mark();
         }
-        if tick == 7 { for id: entity, Pin { despawn id; } save.mark(); }
+        if tick == 7 { for id: entity, Pin { id.despawn(); } save.mark(); }
         if tick == 9 { show(); save.undo(); }
         if tick == 12 { show(); save.undo(); }
         if tick == 15 { show(); if let c = picked[Cord] { println("same {c.size}"); } save.undo(); }

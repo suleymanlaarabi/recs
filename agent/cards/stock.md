@@ -14,8 +14,8 @@ melt { (Needs, oil): {3} (Makes, glass): {1} }
 fn fit() { lens.add((Affects, lamp)); }
 system Act {
     if key_pressed(Key.H) { spawn Haze { (Affects, lamp) }; }
-    if key_pressed(Key.M) && craftable(lamp, melt) { emit Craft(lamp, melt); }
-    if key_pressed(Key.O) { emit Give(lamp, oil, 2); }
+    if key_pressed(Key.M) && craftable(lamp, melt) { emit Craft {lamp, melt}; }
+    if key_pressed(Key.O) { emit Give {lamp, oil, 2}; }
 }
 system Show for (s: Stat<Reach>) when changed s.now { println("{s.now} {held(lamp, glass)}"); }
 on Refused(r) as Lacking { println("{r.lack}"); }

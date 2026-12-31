@@ -19,7 +19,7 @@ mut stepNo: u32 = 0;
 mut closedTotal: u32 = 0;
 mut openTotal: u32 = 0;
 mut incident = false;
-derive statusLine = if incident { "INCIDENT    /    Edge latency" } else { "NETWORK    /    Normal" };
+bind statusLine = if incident { "INCIDENT    /    Edge latency" } else { "NETWORK    /    Normal" };
 
 fn colleague(i: u32) -> string {
     let key = i % 8; return match key { 0 => "Maya Chen", 1 => "Eli Grant", 2 => "Lea Costa", 3 => "Noah Park",

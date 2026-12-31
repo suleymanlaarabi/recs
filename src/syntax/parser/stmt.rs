@@ -188,9 +188,6 @@ impl<T: TokenStream> Parser<'_, T> {
     }
 
     fn simple_statement(&mut self) -> Parsed<Stmt> {
-        if self.word("restart") && self.next.kind == Kind::Name {
-            return self.restart();
-        }
         Ok(match self.current.kind {
             Kind::Break => {
                 self.bump();
@@ -216,17 +213,16 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::Emit => {
                 self.bump();
                 let event = self.name()?;
-                self.require(Kind::LParen, "write emit Event(arguments)")?;
-                Stmt::Emit {
-                    event,
-                    args: self.arguments()?,
-                }
+                let fields = if self.at(Kind::LBrace) {
+                    self.record()?
+                } else if self.at(Kind::LParen) {
+                    return self.expected("an event is a record: emit Hit {target, 3};");
+                } else {
+                    List::default()
+                };
+                Stmt::Emit { event, fields }
             }
             Kind::Transition => self.transition()?,
-            Kind::Despawn => {
-                self.bump();
-                Stmt::Despawn(self.expr()?)
-            }
             _ => {
                 let target = self.expr()?;
                 let op = match self.current.kind {
@@ -241,7 +237,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     Kind::CaretEq => Assign::BitXor,
                     Kind::ShlEq => Assign::Shl,
                     Kind::ShrEq => Assign::Shr,
-                    _ => return Ok(Stmt::Expr(target)),
+                    _ => return Ok(self.command(target)),
                 };
                 self.bump();
                 Stmt::Assign {
@@ -709,7 +705,6 @@ impl<T: TokenStream> Parser<'_, T> {
                 | Kind::Continue
                 | Kind::Emit
                 | Kind::Transition
-                | Kind::Despawn
                 | Kind::Stop => return,
                 kind if declaration_keyword(kind) => return,
                 _ => {
@@ -717,5 +712,23 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
         }
+    }
+
+    /// `id.despawn()` removes an entity, `id.despawn_tree()` its children too.
+    fn command(&mut self, call: ExprId) -> Stmt {
+        if let Expr::Call { callee, args } = self.ast.expression(call).kind
+            && self.ast.args(args).is_empty()
+            && let Expr::Member { base, field } = self.ast.expression(callee).kind
+        {
+            if self.is(field, "despawn") {
+                return Stmt::Despawn(base);
+            }
+            if self.is(field, "despawn_tree") {
+                self.ast.expressions[callee.index()].kind = Expr::Name(field);
+                let args = self.ast.args.store([base]);
+                self.ast.expressions[call.index()].kind = Expr::Call { callee, args };
+            }
+        }
+        Stmt::Expr(call)
     }
 }

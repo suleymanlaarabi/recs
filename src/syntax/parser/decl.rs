@@ -6,7 +6,6 @@ pub(super) enum FieldContext {
     Fields,
     Prefab,
     Parameters,
-    Event,
 }
 
 /// What the terms of a query can hold.
@@ -33,11 +32,16 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.word("mesh") && self.next.kind == Kind::Name {
             return self.mesh_declaration();
         }
-        if self.word("machine") && self.next.kind == Kind::Name {
-            return self.machine_declaration();
+        if self.at(Kind::Enum) {
+            return self.enum_declaration();
         }
-        if self.word("scope") && self.next.kind == Kind::Name {
-            return self.scope_declaration();
+        if self.resource_word() {
+            self.bump();
+            return self.resource_enum();
+        }
+        if self.word("bind") && self.next.kind == Kind::Name {
+            self.bump();
+            return self.bind_declaration();
         }
         if self.word("track") && self.next.kind == Kind::Name {
             return self.track_declaration();
@@ -92,7 +96,7 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::Event => {
                 let name = self.name()?;
-                let fields = self.fields(FieldContext::Event)?;
+                let fields = self.fields(FieldContext::Fields)?;
                 Ok(Decl::Event { name, fields })
             }
             Kind::Const if self.eat(Kind::Fn) => self.function(true, false),
@@ -100,9 +104,6 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::Operator => self.operator(false, false),
             Kind::Mut | Kind::Const => {
                 let (name, ty, value) = self.binding_value()?;
-                if token.kind == Kind::Mut {
-                    self.scope_of(name, value)?;
-                }
                 self.statement_end("end the declaration with ;")?;
                 Ok(Decl::Global {
                     mutable: token.kind == Kind::Mut,
@@ -166,28 +167,6 @@ impl<T: TokenStream> Parser<'_, T> {
                     locals: RangeDecls { start, end },
                 })
             }
-            Kind::Enum => {
-                let name = self.name()?;
-                self.require(Kind::LBrace, "expected { before the enum variants")?;
-                let variants = self.separated(
-                    ListEnd::Token(Kind::RBrace),
-                    false,
-                    |ast| &mut ast.variants,
-                    Self::name,
-                )?;
-                Ok(Decl::Enum { name, variants })
-            }
-            Kind::State => {
-                let name = self.name()?;
-                self.require(Kind::LBrace, "expected { before the state variants")?;
-                let variants = self.separated(
-                    ListEnd::Token(Kind::RBrace),
-                    false,
-                    |ast| &mut ast.variants,
-                    Self::name,
-                )?;
-                Ok(Decl::State { name, variants })
-            }
             Kind::Phase => {
                 let name = self.name()?;
                 let Schedule { cadence, order, .. } = self.schedule(ScheduleContext::Phase)?;
@@ -229,7 +208,6 @@ impl<T: TokenStream> Parser<'_, T> {
                 })
             }
             Kind::On => self.handler(),
-            Kind::Derive => self.derive_decl(),
             _ => self.error_at(
                 token,
                 "E203",
@@ -379,11 +357,7 @@ impl<T: TokenStream> Parser<'_, T> {
             });
         }
         let is_buffer = self.source.get(self.current.span(self.file).range()) == Some("Buffer");
-        let name = if self.place_word() {
-            self.place_ref(start)?
-        } else {
-            self.name()?
-        };
+        let name = self.name()?;
         if is_buffer && self.eat(Kind::Less) {
             let inner = self.type_ref(false)?;
             if inner.buffer {
@@ -588,35 +562,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.eat(Kind::Comma);
             }
         }
-        let leaving = self.at(Kind::Name)
-            && self.source.get(self.current.span(self.file).range()) == Some("leave")
-            && self.next.kind == Kind::Name;
         let trigger = match self.current.kind {
-            Kind::Enter | Kind::Exit | Kind::Name
-                if leaving || matches!(self.current.kind, Kind::Enter | Kind::Exit) =>
-            {
+            Kind::Enter | Kind::Exit => {
                 let keyword = self.bump();
                 let entering = keyword.kind == Kind::Enter;
                 let query = self.name()?;
-                if !leaving && self.eat(Kind::Dot) {
+                if self.eat(Kind::Dot) {
                     Trigger::State {
                         entering,
                         state: query,
                         variant: self.name()?,
                     }
                 } else {
-                    if keyword.kind == Kind::Exit {
-                        return self.expected("use leave for a query membership handler");
-                    }
-                    self.require(
-                        Kind::LParen,
-                        "expected ( before the query membership binding",
-                    )?;
+                    self.require(Kind::LParen, "name the entity: on enter Slowed(id)")?;
                     let binding = self.name()?;
-                    self.require(
-                        Kind::RParen,
-                        "expected ) after the query membership binding",
-                    )?;
+                    self.require(Kind::RParen, "expected ) after the entity")?;
                     let event = self
                         .ast
                         .declarations()
@@ -705,7 +665,7 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
-    fn derive_decl(&mut self) -> Parsed<Decl> {
+    fn bind_declaration(&mut self) -> Parsed<Decl> {
         let name = self.name()?;
         if self.eat(Kind::For) {
             let query = self.query_terms(Takes::Components)?;

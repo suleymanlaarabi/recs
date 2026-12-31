@@ -18,7 +18,7 @@ use ui;
 struct Inner(lit: bool = true, label: string = "a")
 struct Seen(presses: u32 = 0, held: u32 = 0, clicks: u32 = 0, turn: f32 = 0, inner: Inner = Inner {}, list: [u32; 2] = [1, 2])
 tag Marked()
-state Mode { Idle, Active }
+resource enum Mode { Idle, Active }
 mut activated: u32 = 0;
 probe { Seen: {} Marked }
 prefab Extra { Marked }
@@ -587,14 +587,14 @@ mut t: u32 = 0;
 system Go {
     t += 1;
     if t == 2 {
-        emit SliderRequested(app.root.a, 8.25);
-        emit ToggleRequested(app.root.b, false);
-        emit OptionRequested(app.root.k, 2);
-        emit EditRequested(app.root.s, "chain");
-        emit SliderRequested(app.root.c, 1.5);
-        emit SliderRequested(app.root.i, 6.7);
-        emit SliderRequested(app.root.r, 200);
-        for id: entity, p: __UiPlace { emit SliderRequested(id, p.first as f32 + 10); }
+        emit SliderRequested {app.root.a, 8.25};
+        emit ToggleRequested {app.root.b, false};
+        emit OptionRequested {app.root.k, 2};
+        emit EditRequested {app.root.s, "chain"};
+        emit SliderRequested {app.root.c, 1.5};
+        emit SliderRequested {app.root.i, 6.7};
+        emit SliderRequested {app.root.r, 200};
+        for id: entity, p: __UiPlace { emit SliderRequested {id, p.first as f32 + 10}; }
     }
     if t == 5 {
         mut shown = "";
@@ -602,13 +602,13 @@ system Go {
         println(shown);
         if let c = cordA[Cord] { println("{c.size} {c.both} {c.line.kind} {c.name}"); }
         println("{top.cover} {count} {color.r} {figure[0]} {figure[2]}");
-        despawn cordA;
+        cordA.despawn();
     }
     if t == 7 {
         mut off: u32 = 0;
         for c: UiControl { if c.disabled { off += 1; } }
         println("0 off {off}");
-        emit SliderRequested(app.root.a, 3);
+        emit SliderRequested {app.root.a, 3};
     }
 }
 "#;

@@ -16,14 +16,14 @@ struct Flash(life: f32 = 0.34)
 mut aim = Vec3 {0, 1.2, 0};
 mut shots = AMMO;
 mut fast = false;
-derive flightTime = if fast { 0.3f32 } else { FLIGHT };
+bind flightTime = if fast { 0.3f32 } else { FLIGHT };
 mut score: u32 = 0;
 mut reload: f32 = 0;
 mut settle: f32 = 0;
 mut pointer = Vec2 {-1, -1};
-derive won = score >= GOAL;
-derive finished = won || (shots == 0u32 && settle <= 0);
-derive points = score * 100u32 + (if won { shots * 500u32 } else { 0u32 });
+bind won = score >= GOAL;
+bind finished = won || (shots == 0u32 && settle <= 0);
+bind points = score * 100u32 + (if won { shots * 500u32 } else { 0u32 });
 
 screen : Window {
     title: "Demolition / Dock 07"
@@ -115,7 +115,7 @@ prefab Explosion(at: Vec3) : Spatial {
 }
 
 fn rebuild() {
-    for id: entity, RoundPiece { despawn_tree(id); }
+    for id: entity, RoundPiece { id.despawn_tree(); }
     spawn Fortress {};
     shots = AMMO;
     fast = false;
@@ -175,7 +175,7 @@ fn detonate(id: entity) {
         if charge.spent { return; }
         charge.spent = true;
         let centre = b.position;
-        despawn_tree(id);
+        id.despawn_tree();
         spawn Explosion(at: centre) {};
         for part: RigidBody, Block {
             let d = part.position - centre;
@@ -203,7 +203,7 @@ system Tally in Physics after Reimpact {
     }
     for id: entity, flash: Flash {
         flash.life -= time.dt * physicsSpeed;
-        if flash.life <= 0 { despawn_tree(id); }
+        if flash.life <= 0 { id.despawn_tree(); }
     }
 }
 system Report in Shutdown { println("Demolition: {score} blocks, {shots} shots left, {points} points"); }

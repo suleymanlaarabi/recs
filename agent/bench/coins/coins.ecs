@@ -26,12 +26,12 @@ on enter Game.Playing as FirstCoin after ClearRound {
 }
 system Collect for (id: entity, coin: Transform3d, Coin) when Game.Playing after Move {
     for &p: Transform3d, Player {
-        if distance(p.position, coin.position) < REACH { emit Collected(id); }
+        if distance(p.position, coin.position) < REACH { emit Collected {id}; }
     }
 }
 on Collected(e) as Score {
     let at = world_pose(e.coin).position;
-    despawn_tree(e.coin);
+    e.coin.despawn_tree();
     score += 1;
     sfx(Sfx.Coin);
     burst(at + Vec3 {0, 0.5, 0}, #ffd166);

@@ -12,7 +12,7 @@ tag Marked()
 relation Link(weight: i32 = 2, label: Label = Label {})
 relation Parent() exclusive acyclic
 relation Unused()
-state Mode { Initial }
+resource enum Mode { Initial }
 prefab Seed { (Link, later): {3, Label {}} }
 first : Seed {}
 later { Number }
@@ -46,7 +46,7 @@ system Batch in Startup {
     {}
 "#,
             if index % 4 == 0 {
-                format!("despawn e{index};")
+                format!("e{index}.despawn();")
             } else {
                 format!("e{index}.add((Link, root), {{{index} + 80, Label {{}}}});")
             }
@@ -69,7 +69,7 @@ system Read in Startup after Batch {
         if let to = parent { if to == isolated { observed += 10000; } }
         if near == first { observed += n.value + d.weight; }
     }
-    despawn saved;
+    saved.despawn();
 }
 system Recycle in Startup after Read {
     recycled = spawn Seed {};
@@ -182,7 +182,11 @@ fn pair_command_faults_preserve_prior_edges() {
     for (modifier, command, code) in [
         ("exclusive acyclic", "a.add((Edge, c));", "N108"),
         ("acyclic", "a.add((Edge, c));", "N108"),
-        ("exclusive acyclic", "despawn c; a.add((Edge, c));", "N106"),
+        (
+            "exclusive acyclic",
+            "c.despawn(); a.add((Edge, c));",
+            "N106",
+        ),
     ] {
         let program = format!(
             r#"

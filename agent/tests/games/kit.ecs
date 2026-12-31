@@ -39,11 +39,11 @@ walker : Cube { Walk: {6} (Heads, start) Walked position: {-8, 0, -4} }
 
 board : Board(wide: 4, deep: 3) { position: {6, 0, 0} }
 
-on Touched(hit, b: Bullet, f: Foe) as Strike { touches += 1; emit Harm(f, STRENGTH); }
+on Touched(hit, b: Bullet, f: Foe) as Strike { touches += 1; emit Harm {f, STRENGTH}; }
 on Parted(p) as Leave { parted += 1; }
-on Caught(c) as Bite { caught += 1; emit Harm(c.target, 2); }
+on Caught(c) as Bite { caught += 1; emit Harm {c.target, 2}; }
 on Harmed(h) as Wound { wounds += 1; }
-on Killed(k) as Kill { kills += 1; despawn_tree(k.target); }
+on Killed(k) as Kill { kills += 1; k.target.despawn_tree(); }
 on Reached(r) as Arrive { reached += 1; }
 on RouteEnded(e) as Finish { ended += 1; }
 
@@ -54,8 +54,8 @@ system Build in Startup {
         if t.x == 1 && t.z < 2 { id.add(Wall); }
         if t.x == 3 { s.kind = 2; }
     }
-    emit Harm(guard, 1);
-    emit Harm(guard, 1);
+    emit Harm {guard, 1};
+    emit Harm {guard, 1};
 }
 system Read {
     for &t: Tile, &s: Steps, &c: Cluster where t.x == 3 && t.z == 0 { steps = s.count; joined = c.size; }

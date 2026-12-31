@@ -599,7 +599,7 @@ system __engine_views in __engine_frame {
 system __engine_events in __engine_frame {
     for id, window in __engine_windows {
         if __engine_close_requested(id) {
-            emit WindowCloseRequested(id);
+            emit WindowCloseRequested {id};
         }
     }
 }

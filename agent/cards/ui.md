@@ -14,7 +14,7 @@ screen : Window {
     cam : Camera3d { position: {0, 2, 8} }
     hud : Root { background: #00000000 align: Center justify: Center
         Column { gap: 12 padding: 24 background: #14213dee radius: 12 shown: bind !playing
-            Button { label: "Play" variant: Primary on Activate { emit StartAsked(); } }
+            Button { label: "Play" variant: Primary on Activate { emit StartAsked; } }
             Slider(bind: setup.volume) { min: 0 max: 100 }
             Switch(bind: setup.music) { label: "Music" }
         }

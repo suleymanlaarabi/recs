@@ -58,7 +58,9 @@ pub fn violations(world: &World) -> Vec<Violation> {
                 );
             }
             let declared = crate::items::squeeze(&module.text[item.span.clone()]);
-            if item.kind == Kind::Global && declared.contains("Buffer<entity>") {
+            if matches!(item.kind, Kind::Global | Kind::Resource)
+                && declared.contains("Buffer<entity>")
+            {
                 add(
                     format!("R11 {address}"),
                     format!(
@@ -87,8 +89,9 @@ pub fn violations(world: &World) -> Vec<Violation> {
                             | Kind::Tag
                             | Kind::Relation
                             | Kind::Global
+                            | Kind::Resource
                             | Kind::State
-                            | Kind::Machine
+                            | Kind::Enum
                     )
                 {
                     continue;
@@ -153,8 +156,9 @@ pub fn violations(world: &World) -> Vec<Violation> {
                             | Kind::Relation
                             | Kind::Event
                             | Kind::Global
+                            | Kind::Resource
                             | Kind::Handler
-                            | Kind::Machine
+                            | Kind::Enum
                     );
             if name == "main" && !assembly {
                 add(
@@ -324,7 +328,7 @@ pub fn idle(world: &World) -> Vec<Violation> {
                         add(format!("nothing has the tag `{name}`"));
                     }
                 }
-                Kind::Enum | Kind::State | Kind::Machine => {
+                Kind::Enum | Kind::State => {
                     if others.is_empty() {
                         add(format!("nothing uses `{name}`"));
                         continue;
@@ -337,7 +341,8 @@ pub fn idle(world: &World) -> Vec<Violation> {
                     }
                     let body = &module.text[item.head.end..item.span.end];
                     for (index, variant) in variants(body).into_iter().enumerate() {
-                        if item.kind != Kind::Enum && index == 0 || tested(&variant) {
+                        // It is the first value of a component or of a game.
+                        if index == 0 || tested(&variant) {
                             continue;
                         }
                         let path = format!(". {variant}");
@@ -352,7 +357,9 @@ pub fn idle(world: &World) -> Vec<Violation> {
                                         .iter()
                                         .any(|sign| text.starts_with(sign) || text.ends_with(sign))
                                 };
-                                !compared(&mention.before)
+                                let read = ["enter", "exit", "[", "has ("];
+                                !read.iter().any(|word| mention.before.ends_with(word))
+                                    && !compared(&mention.before)
                                     && !compared(rest)
                                     && !rest.starts_with("=>")
                                     && !rest.starts_with("= >")
@@ -377,6 +384,7 @@ pub fn idle(world: &World) -> Vec<Violation> {
                 | Kind::Relation
                 | Kind::Query
                 | Kind::Derive
+                | Kind::Resource
                 | Kind::Track
                 | Kind::Surface => {
                     if others.is_empty() && !tested(name) && !name.starts_with("operator ") {
@@ -390,7 +398,7 @@ pub fn idle(world: &World) -> Vec<Violation> {
     out
 }
 
-/// The names in the body of an enum, a state or a machine.
+/// The names in the body of an enum.
 fn variants(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0;

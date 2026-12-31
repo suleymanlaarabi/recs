@@ -27,7 +27,7 @@ fn inspect(id: entity) -> Inspection {
     }
     return info;
 }
-derive details = inspect(selected);
+bind details = inspect(selected);
 
 prefab Offer(const kind: Kind, label: string) : Row {
     padding: {8, 12} radius: 8

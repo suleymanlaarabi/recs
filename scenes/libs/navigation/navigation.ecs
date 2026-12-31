@@ -266,7 +266,7 @@ system Navigate {
             n.planned = copy(n.goal);
             if n.arrived {
                 n.waiting = false;
-                emit Arrived(id);
+                emit Arrived {id};
                 continue;
             }
             let frame = navParent(id);

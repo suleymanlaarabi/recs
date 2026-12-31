@@ -1,12 +1,11 @@
 // State of the game, shared by every module
 use ui;
 
-state Game { Playing, Over }
-// What starts again with a new game: entities spawned with the tag `Round`, and
-// each `mut name: Type = value in Round;`
-scope Round;
+resource enum Game { Playing, Over }
+// On what a game spawns
+tag Round()
 
-fn restart() { restart Round; transition Game.Playing; }
+fn restart() { for id: entity, Round { id.despawn_tree(); } transition Game.Playing; }
 fn finish() { transition Game.Over; }
 
 system Quit { if key_pressed(Key.Escape) { stop; } }

@@ -81,7 +81,7 @@ module.exports = grammar({
 
   supertypes: ($) => [$._declaration, $._statement],
   conflicts: ($) => [[$.field_path], [$.field_path, $._type], [$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
-    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path], [$.place_expression, $._atom]],
+    [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path]],
 
   rules: {
     source_file: ($) => repeat($._declaration),
@@ -94,7 +94,7 @@ module.exports = grammar({
         $.relation_declaration,
         $.event_declaration,
         $.global_declaration,
-        $.scope_declaration,
+        $.resource_declaration,
         $.persistent_group,
         $.entity_declaration,
         $.scene_repetition,
@@ -106,10 +106,8 @@ module.exports = grammar({
         $.function_declaration,
         $.query_declaration,
         $.state_declaration,
-        $.machine_declaration,
         $.track_declaration,
         $.private_declaration,
-        $.timer_declaration,
         $.enum_declaration,
         $.operator_declaration,
         $.phase_declaration,
@@ -137,12 +135,7 @@ module.exports = grammar({
 
     primitive_type: (_) => choice(...PRIMITIVES),
 
-    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.field_path, $.array_type, $.buffer_type, $.place_type),
-
-    // `place f32` names a variable of that type, `place Design.gap` is such a name.
-    place_type: ($) => seq('place', field('type', choice($.primitive_type, $._type_name))),
-
-    place_expression: ($) => prec.right(seq('place', $.identifier, repeat(seq('.', alias($.identifier, $.field_identifier))))),
+    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.field_path, $.array_type, $.buffer_type),
 
     buffer_type: ($) => seq('Buffer', '<', field('element', $._type), '>'),
 
@@ -197,19 +190,17 @@ module.exports = grammar({
         optional(seq(':', field('type', $._type))),
         '=',
         field('value', $._expression),
-        optional(seq('in', field('scope', $._type_name))),
         ';',
       ),
 
-    // `scope Round;` and `restart Round;`
-    scope_declaration: ($) => seq('scope', field('name', $._type_name), ';'),
-    restart_statement: ($) => seq('restart', field('scope', $._type_name), ';'),
+    // `resource Match(score: u32 = 0)`: what exists once.
+    resource_declaration: ($) => seq('resource', field('name', $._type_name), field('fields', $.field_list)),
 
     // ----- entities and prefabs -----------------------------------------------------
 
     entity_declaration: ($) =>
       seq(
-        field('name', choice($.identifier, alias(choice('use', 'mesh', 'track', 'private', 'scope'), $.identifier))),
+        field('name', choice($.identifier, alias(choice('use', 'mesh', 'track', 'private', 'resource', 'bind'), $.identifier))),
         optional(seq(':', field('base', $._type_name))),
         optional($.prefab_arguments),
         field('body', $.world_block),
@@ -325,14 +316,14 @@ module.exports = grammar({
     // ----- states and phases ------------------------------------------------------------
 
     state_declaration: ($) =>
-      seq('state', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.state_variant)), '}'),
+      seq('resource', 'enum', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.state_variant)), '}'),
 
     // `private fn step() { }` belongs to its file.
     private_declaration: ($) =>
       seq('private', field('declaration', choice(
         $.struct_declaration, $.tag_declaration, $.relation_declaration, $.event_declaration, $.global_declaration,
         $.prefab_declaration, $.mesh_declaration, $.surface_declaration, $.function_declaration, $.query_declaration,
-        $.state_declaration, $.machine_declaration, $.track_declaration, $.enum_declaration, $.phase_declaration,
+        $.state_declaration, $.resource_declaration, $.track_declaration, $.enum_declaration, $.phase_declaration,
         $.system_declaration, $.derive_declaration))),
 
     // `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`: a value by time.
@@ -346,14 +337,11 @@ module.exports = grammar({
 
     track_ease: ($) => $.identifier,
 
-    // `machine Trip { Home, Waiting(till: entity) }`: a variant has its own fields.
-    machine_declaration: ($) =>
-      seq('machine', field('name', $._type_name), '{', commaSep1($.machine_variant), '}'),
-
-    machine_variant: ($) => seq(field('name', alias($.identifier, $.state_variant)), optional(field('fields', $.field_list))),
-
+    // `enum Trip { Home, Waiting(till: entity) }`: a variant can have its own fields.
     enum_declaration: ($) =>
-      seq('enum', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.enum_variant)), '}'),
+      seq('enum', field('name', $._type_name), '{', commaSep1($.enum_variant), '}'),
+
+    enum_variant: ($) => seq(field('name', alias($.identifier, $.state_variant)), optional(field('fields', $.field_list))),
 
     state_path: ($) => seq(field('state', $._type_name), '.', field('variant', alias($.identifier, $.state_variant))),
 
@@ -403,7 +391,7 @@ module.exports = grammar({
             )),
           ),
           seq(
-            field('trigger', choice('enter', 'leave')),
+            field('trigger', choice('enter', 'exit')),
             field('query', $._type_name),
             '(', field('binding', $.identifier), ')',
           ),
@@ -420,16 +408,12 @@ module.exports = grammar({
 
     hook_names: ($) => seq('(', field('entity', $.identifier), optional(seq(',', field('payload', $.identifier))), ')'),
 
-    timer_declaration: ($) =>
-      seq('after', field('delay', $._header_expression), 'in', field('state', $.state_path), $.hook_names,
-        optional($.phase_clause), optional($.condition), repeat($.order), field('body', $.block)),
-
     // ----- derivations ------------------------------------------------------------------
 
-    derive_declaration: ($) => seq('derive', field('name', $.identifier), '=', field('value', $._expression), ';'),
+    derive_declaration: ($) => seq('bind', field('name', $.identifier), '=', field('value', $._expression), ';'),
 
     projection_declaration: ($) =>
-      seq('derive', field('name', $._type_name), 'for', field('terms', $.query_terms), '{', repeat($.projection_field), '}'),
+      seq('bind', field('name', $._type_name), 'for', field('terms', $.query_terms), '{', repeat($.projection_field), '}'),
 
     projection_field: ($) => seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._expression), ';'),
 
@@ -452,8 +436,6 @@ module.exports = grammar({
         $.stop_statement,
         $.emit_statement,
         $.transition_statement,
-        $.despawn_statement,
-        $.restart_statement,
         $.assignment_statement,
         $.expression_statement,
       ),
@@ -566,10 +548,9 @@ module.exports = grammar({
     break_statement: (_) => seq('break', ';'),
     continue_statement: (_) => seq('continue', ';'),
     stop_statement: (_) => seq('stop', ';'),
-    emit_statement: ($) => seq('emit', field('event', $._declared_name), field('arguments', $.arguments), ';'),
+    emit_statement: ($) => seq('emit', field('event', $._declared_name), optional(field('fields', $.record)), ';'),
     transition_statement: ($) => seq('transition', choice(field('state', $.state_path),
       seq(field('entity', $._expression), '->', field('state', $.state_path), optional(field('fields', $.record)))), ';'),
-    despawn_statement: ($) => seq('despawn', $._expression, ';'),
 
     // ----- expressions ------------------------------------------------------------------
 
@@ -579,11 +560,10 @@ module.exports = grammar({
     _atom: ($) =>
       choice(
         prec.dynamic(1, $.generic_name),
-        alias('restart', $.identifier),$.mesh_variant,
+        alias('resource', $.identifier),$.mesh_variant,
         $.identifier,
         // The words of a search are names everywhere else.
-        alias(choice('first', 'any', 'count', 'place'), $.identifier),
-        $.place_expression,
+        alias(choice('first', 'any', 'count'), $.identifier),
         $.number,
         $.color,
         $.boolean,

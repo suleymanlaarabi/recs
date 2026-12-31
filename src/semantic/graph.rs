@@ -376,9 +376,11 @@ impl Item {
                     Self::condition(ast, condition, pending);
                     pending.push(Self::Block(otherwise));
                 }
-                Stmt::Emit { args, .. } => {
-                    pending.extend(ast.args(args).iter().copied().map(Self::Expr))
-                }
+                Stmt::Emit { fields, .. } => pending.extend(
+                    ast.values(fields)
+                        .iter()
+                        .map(|field| Self::Expr(field.value)),
+                ),
                 _ => {}
             },
             Self::Expr(id) => match ast.expression(id).kind {

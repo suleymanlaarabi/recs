@@ -549,7 +549,7 @@ later { Data: {x: 2.0} }
 last : Seed {}
 alone { Active }
 query Scan(e: entity, d: Data, opt: ?Text)
-state Mode { Ready }
+resource enum Mode { Ready }
 mut snapshot: string = "";
 mut total: f64 = 0.0;
 mut initial: string = "";
@@ -1172,8 +1172,8 @@ fn camera_canvas_projects_parented_targets_and_expires_bursts() {
         screen : Window { (View, rig.cam): {x: 0.5, width: 0.5} }
         display : Cube { (CameraDisplay, rig.cam) position: {0,0,-5} }
         system Begin in Startup {
-            emit SpawnParticleBurst(ParticleBurst {position: {0,0,-2}, count: 7, lifetime: 0.01});
-            emit SpawnParticleBurst(ParticleBurst {position: {0,0,-2}, count: 4, lifetime: 1});
+            emit SpawnParticleBurst {ParticleBurst {position: {0,0,-2}, count: 7, lifetime: 0.01}};
+            emit SpawnParticleBurst {ParticleBurst {position: {0,0,-2}, count: 4, lifetime: 1}};
         }
         system Verify {
             let pose = world_pose(rig.target);

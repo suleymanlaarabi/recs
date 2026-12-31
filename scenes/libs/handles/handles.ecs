@@ -26,12 +26,12 @@ system UseHandles {
         let pressed = scene_pressed(window, MouseButton.Left);
         let removed = scene_pressed(window, MouseButton.Right);
         if !left {
-            for id, h, place in Handles { if h.held { h.held = false; emit HandleReleased(id); } }
+            for id, h, place in Handles { if h.held { h.held = false; emit HandleReleased {id}; } }
             handle_held = false;
         }
         if handle_held && !pressed {
             if input.dx != 0 || input.dy != 0 {
-                for id, h, place in Handles { if h.held { emit HandleMoved(id, copy(ray)); } }
+                for id, h, place in Handles { if h.held { emit HandleMoved {id, copy(ray)}; } }
             }
             continue;
         }
@@ -53,7 +53,7 @@ system UseHandles {
                 h.hover = true;
                 handle_near = true;
                 if pressed { h.held = true; handle_held = true; }
-                else if removed { emit HandleRemoved(id); }
+                else if removed { emit HandleRemoved {id}; }
                 break;
             }
         }

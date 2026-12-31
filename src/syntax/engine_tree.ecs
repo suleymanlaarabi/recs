@@ -4,6 +4,13 @@ fn __engine_local(id: entity, transform: &Transform3d) {}
 query __engine_links(id: entity, (ChildOf, as __engine_parent_id))
 query __engine_locals(id: entity, transform: changed Transform3d)
 
+fn despawn_tree(root: entity) -> unit {
+    for child, parent in __engine_links {
+        if parent == root { child.despawn_tree(); }
+    }
+    root.despawn();
+}
+
 system __engine_topology in __engine_frame {
     for id, __engine_parent_id in __engine_links {
         __engine_parent(id, __engine_parent_id);

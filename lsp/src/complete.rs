@@ -78,7 +78,7 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
         snippets: request.snippets,
         after: text[edit_end as usize..].trim_start_matches([' ', '\t']),
     };
-    if ix.persist
+    if (ix.persist || !ix.grouped.is_empty())
         && let Some(prefix) = text[..completion.span.start as usize]
             .trim_end()
             .strip_suffix('.')
@@ -94,6 +94,14 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
                 "create", "load", "commit", "close", "discard", "delete", "autosave", "at",
                 "exists", "copy", "mark", "undo", "redo", "forget",
             ],
+            _ if (ix.grouped.iter()).any(|(id, path)| {
+                path.split_once('.')
+                    .is_some_and(|(owner, _)| owner == group)
+                    && ix.resources.contains(id)
+            }) =>
+            {
+                &["reset"]
+            }
             _ => &[],
         };
         let properties: &[&str] = match group {
@@ -118,7 +126,7 @@ pub fn complete(request: &Request<'_>) -> Vec<CompletionItem> {
             c.add(*method, CompletionItemKind::METHOD, 990);
         }
         let mut matched = !methods.is_empty();
-        for (&id, key) in &ix.persistent {
+        for (&id, key) in &ix.grouped {
             if let Some((owner, name)) = key.split_once('.')
                 && owner == group
             {
@@ -230,6 +238,15 @@ fn fallback(
                 decl = Some((i, k));
                 parens.clear();
             }
+            // `bind View for (...) { ... }` holds expressions, like a `let`.
+            K::Name
+                if depth == 0
+                    && text.get(token.start as usize..token.end as usize) == Some("bind")
+                    && before.get(i + 1).is_some_and(|next| next.kind == K::Name) =>
+            {
+                decl = Some((i, K::Let));
+                parens.clear();
+            }
             K::Name
                 if depth == 0
                     && i + 1 < before.len()
@@ -255,7 +272,7 @@ fn fallback(
             || (k1 == Some(K::For) && k2 == Some(K::Name))
     });
     let in_body =
-        depth > 0 && decl.is_some_and(|(_, k)| matches!(k, K::System | K::On | K::Fn | K::Derive));
+        depth > 0 && decl.is_some_and(|(_, k)| matches!(k, K::System | K::On | K::Fn | K::Let));
     let expr = |statement: bool| Role::Expr {
         expect: Type::Error,
         statement,
@@ -341,14 +358,7 @@ fn fallback(
         Some(K::Let) if kind(1) == Some(K::If) => Role::NewName,
         Some(K::Equal) if kind(2) == Some(K::Let) && kind(3) == Some(K::If) => expr(false),
         Some(
-            K::Return
-            | K::Despawn
-            | K::Equal
-            | K::PlusEq
-            | K::MinusEq
-            | K::StarEq
-            | K::SlashEq
-            | K::PercentEq,
+            K::Return | K::Equal | K::PlusEq | K::MinusEq | K::StarEq | K::SlashEq | K::PercentEq,
         ) => expr(false),
         Some(K::Every) => return None,
         Some(K::For) if in_body => Role::LoopStart,
@@ -438,11 +448,10 @@ fn is_decl_keyword(kind: K) -> bool {
             | K::Prefab
             | K::Fn
             | K::Query
-            | K::State
+            | K::Enum
             | K::Phase
             | K::System
             | K::On
-            | K::Derive
     )
 }
 
@@ -967,20 +976,25 @@ impl Collector<'_> {
         self.keyword("fn", "fn ${1:name}($2) {\n\t$0\n}", 960);
         self.keyword("mut", "mut ${1:name} = ${2:0};", 955);
         self.keyword("const", "const ${1:NAME}: ${2:f32} = ${3:0};", 950);
-        self.keyword("state", "state ${1:Name} {\n\t${2:Variant},\n}", 945);
-        self.keyword("machine", "machine ${1:Name} {\n\t${2:Variant},\n}", 944);
+        self.keyword(
+            "resource",
+            "resource ${1:Name}(${2:value}: ${3:u32} = ${4:0})",
+            945,
+        );
+        self.snippet(
+            "resource enum",
+            k,
+            "resource enum ${1:Name} {\n\t${2:Variant},\n}".into(),
+            945,
+        )
+        .description = Some("state of the game".into());
+        self.keyword("enum", "enum ${1:Name} {\n\t${2:Variant},\n}", 944);
         self.keyword(
             "track",
             "track ${1:Name}(cycle: ${2:10s}) -> ${3:f32} {\n\t${4:0s: 0, 1s: 1 ease Smooth}\n}",
             943,
         );
         self.keyword("private", "private ", 943);
-        self.keyword("scope", "scope ${1:Round};", 942);
-        self.keyword(
-            "after",
-            "after ${1:2s} in ${2:Machine.Variant}(${3:id}) {\n\t$0\n}",
-            943,
-        );
         self.keyword("relation", "relation ${1:Name}()", 940);
         self.keyword("prefab", "prefab ${1:Name} {\n\t$0\n}", 935);
         self.keyword("mesh", "mesh ${1:Name} {\n\t$0\n}", 932);
@@ -991,7 +1005,7 @@ impl Collector<'_> {
                 931,
             );
         }
-        self.keyword("derive", "derive ${1:name} = $0;", 930);
+        self.keyword("bind", "bind ${1:name} = $0;", 930);
         self.keyword("phase", "phase ${1:Name} after ${2:Update}", 925);
         self.snippet(
             "system … every",
@@ -1015,9 +1029,9 @@ impl Collector<'_> {
         )
         .description = Some("runs per row".into());
         self.snippet(
-            "derive … for (projection)",
+            "bind … for (projection)",
             k,
-            "derive ${1:View} for (${2:item}: ${3:Component}) {\n\t${4:field} = $0;\n}".into(),
+            "bind ${1:View} for (${2:item}: ${3:Component}) {\n\t${4:field} = $0;\n}".into(),
             900,
         )
         .description = Some("per-entity projection".into());
@@ -1232,7 +1246,7 @@ impl Collector<'_> {
     }
 
     fn events(&mut self) {
-        let parens = !self.followed_by('(');
+        let fields = !self.followed_by('{');
         for def in self.defs(&[DefKind::Event]) {
             let d = self.ix.def(def);
             let name = d.name.clone();
@@ -1244,8 +1258,10 @@ impl Collector<'_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let semi = if self.followed_by(';') { "" } else { ";" };
-            let body = if parens {
-                format!("{name}({args}){semi}")
+            let body = if fields && args.is_empty() {
+                format!("{name}{semi}")
+            } else if fields {
+                format!("{name} {{{args}}}{semi}")
             } else {
                 name.clone()
             };
@@ -1768,10 +1784,8 @@ impl Collector<'_> {
         self.keyword("for", &for_body, 675);
         let while_body = block("while ${1:condition}");
         self.keyword("while", &while_body, 600);
-        self.keyword("emit", "emit ${1:Event}($2);", 660);
+        self.keyword("emit", "emit ${1:Event} {$2};", 660);
         self.keyword("transition", "transition ${1:State}.${2:Variant};", 560);
-        self.keyword("despawn", "despawn ${1:entity};", 550);
-        self.keyword("restart", "restart ${1:Round};", 545);
         if in_fn {
             self.keyword("return", "return $0;", 670);
         }
@@ -1829,6 +1843,11 @@ impl Collector<'_> {
                 item.filter = Some("seconds".into());
             }
             Type::Entity => {
+                for (name, score) in [("despawn", 700), ("despawn_tree", 690)] {
+                    let body = format!("{name}()");
+                    let item = self.snippet(name, CompletionItemKind::METHOD, body, score);
+                    item.doc = docs::keyword(name).map(str::to_owned);
+                }
                 for (name, builtin, score) in
                     [("add", Builtin::Add, 900), ("remove", Builtin::Remove, 890)]
                 {

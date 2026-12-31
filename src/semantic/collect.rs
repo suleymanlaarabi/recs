@@ -254,7 +254,7 @@ impl Checker<'_, '_> {
         self.hir.time_scale = ast
             .time_scale
             .and_then(|symbol| self.symbols[symbol.index()]);
-        for &(alias, ty) in &ast.place_aliases {
+        for &(alias, ty) in &ast.type_aliases {
             self.symbols[alias.index()] = self.symbols[ty.index()];
         }
         if let Some(engine) = self.hir.engine.as_mut().filter(|e| e.hierarchy()) {

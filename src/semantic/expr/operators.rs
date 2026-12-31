@@ -306,15 +306,6 @@ impl Checker<'_, '_> {
         self.call_operator(span, id, &[left, right])
     }
 
-    /// The functions of `place T`, when this is its type.
-    pub(in super::super) fn place_functions(&self, ty: Type) -> Option<crate::syntax::PlaceType> {
-        let Type::Record(owner) = ty else {
-            return None;
-        };
-        (self.ast.places.iter().copied())
-            .find(|place| self.symbols[place.name.symbol.index()] == Some(owner))
-    }
-
     /// Operands are read by value, as arguments are.
     pub(in super::super) fn call_operator(
         &mut self,

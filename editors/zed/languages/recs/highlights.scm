@@ -19,7 +19,7 @@
 (prefab_declaration name: (type_identifier) @type)
 (mesh_declaration name: (type_identifier) @type)
 (state_declaration name: (type_identifier) @enum)
-(machine_declaration name: (type_identifier) @enum)
+(resource_declaration name: (type_identifier) @type)
 (track_declaration name: (identifier) @function)
 (track_ease (identifier) @constant)
 (phase_declaration name: (type_identifier) @namespace)
@@ -44,7 +44,6 @@
 (search_expression kind: _ @keyword)
 
 (state_variant) @variant
-(enum_variant) @variant
 (wildcard_pattern) @variable.special
 (field_identifier) @property
 (relation_modifier) @attribute
@@ -101,7 +100,7 @@
 
 [
   "struct" "tag" "relation" "event" "const" "mut" "prefab" "mesh" "surface" "fn" "inline" "query"
-  "state" "machine" "track" "private" "scope" "place" "enum" "operator" "phase" "system" "on" "derive" "let" "with" "expose"
+  "resource" "track" "private" "enum" "operator" "phase" "system" "on" "let" "with" "expose"
 ] @keyword
 
 [
@@ -113,7 +112,7 @@
 ] @keyword
 
 [
-  "emit" "transition" "despawn" "restart" "spawn" "changed"
+  "emit" "transition" "spawn" "changed"
 ] @keyword
 
 ["exclusive" "acyclic"] @attribute

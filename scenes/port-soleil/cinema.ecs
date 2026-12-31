@@ -15,7 +15,7 @@ const FILM_LENGTH: f32 = 18;
 
 event VisitCinema()
 system CinemaShortcut before Fly {
-    if key_pressed(screen, 6u16) { emit VisitCinema(); }
+    if key_pressed(screen, 6u16) { emit VisitCinema; }
 }
 on VisitCinema as SeatViewer before Fly {
     if let pose, look = camera[Transform3d, FirstPerson] {
@@ -100,12 +100,12 @@ projector : Camera3d {
                     if programme == Programme.Film {
                         salvo += 1;
                         let x = rand01(salvo)*6-3;
-                        emit SpawnParticleBurst(ParticleBurst {position: {x,121,1}, count: 160,
+                        emit SpawnParticleBurst {ParticleBurst {position: {x,121,1}, count: 160,
                             velocity: {0,1.3,0}, acceleration: {0,-4,0}, spread: 2.6,
-                            size: 0.18, end_size: 0.06, lifetime: 1.4, layers: 2, color: #fff7b2});
-                        emit SpawnParticleBurst(ParticleBurst {position: {-x,121.5,1.2}, count: 90,
+                            size: 0.18, end_size: 0.06, lifetime: 1.4, layers: 2, color: #fff7b2}};
+                        emit SpawnParticleBurst {ParticleBurst {position: {-x,121.5,1.2}, count: 90,
                             velocity: {0,1,0}, acceleration: {0,-3,0}, spread: 1.9,
-                            size: 0.15, lifetime: 1.6, layers: 2, color: #86ffec});
+                            size: 0.15, lifetime: 1.6, layers: 2, color: #86ffec}};
                     } else if programme == Programme.Wheel {
                         night = !night;
                     } else {

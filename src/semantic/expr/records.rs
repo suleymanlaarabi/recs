@@ -49,6 +49,20 @@ impl Checker<'_, '_> {
             );
             return self.bad(span);
         }
+        let values = self.record_values(span, owner, fields);
+        let start = self.hir.record_fields.len() as u32;
+        self.hir.record_fields.extend(values);
+        let op = Operation::Record(start..self.hir.record_fields.len() as u32);
+        self.value(span, Type::Record(owner), Place::Owned, op)
+    }
+
+    /// The value of each field, those that are written first.
+    pub(in super::super) fn record_values(
+        &mut self,
+        span: Span,
+        owner: DeclId,
+        fields: &[ValueField],
+    ) -> Vec<(FieldId, ValueId)> {
         let range = self.hir.declarations[owner.index()].fields.clone();
         let mut initialized = vec![false; range.len()];
         let mut values = Vec::with_capacity(range.len());
@@ -153,10 +167,7 @@ impl Checker<'_, '_> {
             );
             values.push((FieldId(index), value));
         }
-        let start = self.hir.record_fields.len() as u32;
-        self.hir.record_fields.extend(values);
-        let op = Operation::Record(start..self.hir.record_fields.len() as u32);
-        self.value(span, Type::Record(owner), Place::Owned, op)
+        values
     }
 
     /// What a record gives to a field.

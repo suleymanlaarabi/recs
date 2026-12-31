@@ -275,8 +275,12 @@ impl<'a, 's> Walk<'a, 's> {
                 generated,
                 engine_import: engine_import.map(sp),
                 persist: ast.persist_import().is_some(),
-                persistent: ast
-                    .persistent_fields()
+                resources: ast
+                    .resource_fields()
+                    .map(|id| id.index() as DefId)
+                    .collect(),
+                grouped: ast
+                    .grouped()
                     .map(|(id, key)| (id.index() as DefId, key.to_string()))
                     .collect(),
                 ..Index::default()
@@ -349,14 +353,6 @@ impl<'a, 's> Walk<'a, 's> {
         self.note(name, role);
         let mut text = self.name_text(name);
         let mut name = name;
-        // `place f32` is one name for the compiler.
-        if let Some(element) = text.strip_prefix("place ") {
-            if want != Want::Type || element.contains('.') {
-                return Target::Unresolved;
-            }
-            text = element.trim();
-            name.span.start = name.span.end - text.len() as u32;
-        }
         // `kit.Stat<Speed>` is one name too.
         if let Some((plain, _)) = text.split_once('<') {
             name.span.end = name.span.start + plain.len() as u32;
@@ -535,7 +531,7 @@ impl<'a, 's> Walk<'a, 's> {
             };
             let name_text = self
                 .ix
-                .persistent
+                .grouped
                 .get(&(id.index() as DefId))
                 .cloned()
                 .unwrap_or(name_text);
@@ -627,6 +623,13 @@ impl<'a, 's> Walk<'a, 's> {
                 self.twins.get(&machine.state.symbol),
             ) {
                 self.ix.machines.insert(def, state);
+                if machine
+                    .variants
+                    .iter()
+                    .all(|(_, payload)| payload.is_none())
+                {
+                    self.ix.enum_values.insert(def, state);
+                }
             }
         }
         self.ix.surfaces = self.ast.surfaces().map(|id| id.index() as DefId).collect();

@@ -48,7 +48,7 @@ fn comment(text: &str, start: usize) -> String {
 pub fn guide(text: &str, brief: bool) -> Result<String, Diagnostic> {
     let source = Source::new(FileId(0), "library", text)?;
     let found = items(&source, 0..text.len());
-    // `emit Name(` and `on Name` in the file tell who acts first.
+    // `emit Name` and `on Name` in the file tell who acts first.
     let code: Vec<_> = (text
         .lines()
         .map(|line| line.split("//").next().unwrap_or("")))
@@ -86,14 +86,9 @@ pub fn guide(text: &str, brief: bool) -> Result<String, Diagnostic> {
             (Some(Kind::Event), _) => (Use::Emit, whole),
             (Some(Kind::Fn | Kind::Inline), _) => (Use::Call, &whole[..body(whole)]),
             (Some(Kind::Const), _) if head().contains("fn ") => (Use::Call, &whole[..body(whole)]),
-            (
-                Some(
-                    Kind::Const | Kind::Mut | Kind::Derive | Kind::Enum | Kind::State | Kind::Phase,
-                ),
-                _,
-            ) => (Use::Read, whole),
+            (Some(Kind::Const | Kind::Mut | Kind::Enum | Kind::Phase), _) => (Use::Read, whole),
             (Some(Kind::Name), "mesh") => (Use::Place, &whole[..body(whole)]),
-            (Some(Kind::Name), "machine") => (Use::Place, whole),
+            (Some(Kind::Name), "bind" | "resource") => (Use::Read, whole),
             _ => continue,
         };
         let shown: Vec<_> = shown

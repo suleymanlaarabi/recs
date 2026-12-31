@@ -15,9 +15,9 @@ fn world(name: &str, files: &[(&str, &str)]) -> World {
 }
 
 const LINKS: &str = "use \"./game.ecs\";\nuse \"./coins.ecs\";\nuse \"./hud.ecs\";\n";
-const GAME: &str = "use ui;\nstate Game { Playing, Over }\nscope Round;\nfn again() { restart Round; transition Game.Playing; }\n";
-const COINS: &str = "mut score: u32 = 0 in Round;\nevent Lost()\nfn gain() { score += 1; }\n";
-const HUD: &str = "derive label = \"{score}\";\n";
+const GAME: &str = "use ui;\nresource enum Game { Playing, Over }\ntag Round()\nfn again() { transition Game.Playing; }\n";
+const COINS: &str = "mut score: u32 = 0;\nevent Lost()\nfn gain() { score += 1; }\n";
+const HUD: &str = "bind label = \"{score}\";\n";
 
 fn rules(name: &str, main: &str, coins: &str, hud: &str) -> Vec<String> {
     let world = world(
@@ -40,7 +40,7 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
     let long = format!("fn long() {{ {} }}\n", "score += 1;\n".repeat(70));
     std::thread::scope(|scope| {
         for (name, main, coins, hud, expected) in [
-            ("clean", "", "", "system Beep { emit Lost(); }\n", None),
+            ("clean", "", "", "system Beep { emit Lost; }\n", None),
             ("long", "", &*long, "", Some("R1 coins.long")),
             (
                 "phase",

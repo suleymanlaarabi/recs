@@ -126,9 +126,9 @@ system Play {
         mut since = 0;
         for id: entity, k: (Knows, = north), (In, = friend) { since += k.since; }
         println("{since}");
-        if let id = first for id: entity, q: Till, (In, = home) by -q.lane { despawn id; }
+        if let id = first for id: entity, q: Till, (In, = home) by -q.lane { id.despawn(); }
     }
-    if tick == 3 { despawn home; }
+    if tick == 3 { home.despawn(); }
 }
 "#;
     agrees(text, 4, "10 4\n10\n6 3\n0 0\n");

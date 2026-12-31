@@ -26,7 +26,7 @@ system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>, !Pau
         if t.delay > time.delta { t.delay -= time.delta; return; }
         t.moving = true;
         t.from = v;
-        emit Taken<F>(id);
+        emit Taken<F> {id};
     } else {
         t.spent += time.delta;
     }
@@ -39,7 +39,7 @@ system Tweens<F> in Animation for (id: entity, &mut v: F, &mut t: Tween<F>, !Pau
     if t.over == 0ns || t.repeat > 0 && leg >= legs {
         v = if t.back { t.from } else { t.to };
         id.remove(Tween<F>);
-        emit Settled<F>(id);
+        emit Settled<F> {id};
         return;
     }
     let x = (t.spent % t.over / t.over) as f32;
@@ -51,7 +51,7 @@ system Plays<F, K> in Animation for (id: entity, &mut v: F, &mut p: Play<F, K>, 
     if !p.moving {
         if p.delay > time.delta { p.delay -= time.delta; return; }
         p.moving = true;
-        emit Taken<F>(id);
+        emit Taken<F> {id};
     } else {
         p.spent += time.delta;
     }
@@ -60,7 +60,7 @@ system Plays<F, K> in Animation for (id: entity, &mut v: F, &mut p: Play<F, K>, 
         if p.repeat == 0 || p.spent / length < p.repeat as f64 { v = K(p.spent % length); return; }
     }
     v = K(p.spent);
-    if p.spent >= length { id.remove(Play<F, K>); emit Settled<F>(id); }
+    if p.spent >= length { id.remove(Play<F, K>); emit Settled<F> {id}; }
 }
 on<F, K> Taken<F>(e) { if let p = e.target[Play<F, K>] && p.spent > 0ns { e.target.remove(Play<F, K>); } }
 

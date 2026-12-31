@@ -92,7 +92,10 @@ impl<'a, 's> Walk<'a, 's> {
                     member
                 }
                 None => {
-                    if let Expr::Name(name) = self.ast.expression(field.value).kind {
+                    // After a value without a name, the next ones have none either.
+                    if index == 0
+                        && let Expr::Name(name) = self.ast.expression(field.value).kind
+                    {
                         let used = used.clone();
                         self.note(name, |_| Role::RecordField { record, used });
                     }
@@ -348,12 +351,6 @@ impl<'a, 's> Walk<'a, 's> {
                 if text.starts_with('#') {
                     return;
                 }
-                if text.starts_with("place ") {
-                    if let [_, path] = self.ast.values(fields) {
-                        self.expr(path.value, Ctx::value(Type::Error));
-                    }
-                    return;
-                }
                 let record = ty.and_then(|t| {
                     let expect = ctx.expect;
                     self.global(t, Want::Type, |_| Role::Expr {
@@ -432,7 +429,7 @@ impl<'a, 's> Walk<'a, 's> {
 
     fn resolve_value(&mut self, name: Name, want: Want) -> Target {
         let text = self.name_text(name);
-        let target = if let Some(id) = self.ast.persistent_global(name.symbol) {
+        let target = if let Some(id) = self.ast.grouped_global(name.symbol) {
             Target::Def(id.index() as DefId)
         } else if self.surface && matches!(text, "u" | "v") {
             Target::Builtin(Builtin::SurfaceAxis)

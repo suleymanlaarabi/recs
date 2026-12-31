@@ -151,7 +151,7 @@ impl<'a, 's> Walk<'a, 's> {
                 }
             }
             Stmt::Break | Stmt::Continue | Stmt::Stop => {}
-            Stmt::Emit { event, args } => self.emit(event, args, node.span.end),
+            Stmt::Emit { event, fields } => self.emit(node.span, event, fields),
             Stmt::Transition { state, variant } => self.state_variant(state, variant),
             Stmt::Despawn(value) => self.expr(value, Ctx::value(Type::Entity)),
         }
@@ -185,21 +185,13 @@ impl<'a, 's> Walk<'a, 's> {
         self.declare_local(name, kind, visible, fallback);
     }
 
-    fn emit(&mut self, event: Name, args: List<ExprId>, end: u32) {
+    fn emit(&mut self, span: recs::source::Span, event: Name, fields: List<ValueField>) {
         let target = self.global(event, Want::Event, |_| Role::Event);
-        let args = self.ast.args(args).to_vec();
-        let fields: Vec<Type> = match target {
-            Target::Def(def) => self.field_types(def),
-            _ => Vec::new(),
+        let event = match target {
+            Target::Def(def) => Some(def),
+            _ => None,
         };
-        for (index, &arg) in args.iter().enumerate() {
-            let expect = fields.get(index).copied().unwrap_or(Type::Error);
-            self.expr(arg, Ctx::value(expect));
-        }
-        if let Target::Def(def) = target {
-            let open = self.find_after(event.span.end, '(');
-            self.call_site(Callee::Record(def), open, end, &args, None);
-        }
+        self.record(span, fields, event);
     }
 
     /// A loop over the rows of a query.

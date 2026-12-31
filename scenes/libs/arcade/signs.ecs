@@ -13,7 +13,7 @@ prefab Pin(up: f32 = 1.2) : Column {
 }
 private tag Held3d()
 private system HoldPins for (id: entity, Pinned, (Over, _), !Held3d) { id.add(Held3d); }
-private system DropPins for (id: entity, Held3d, !(Over, _)) { despawn_tree(id); }
+private system DropPins for (id: entity, Held3d, !(Over, _)) { id.despawn_tree(); }
 private system MovePins after Update after MoveRig {
     for window: entity, Window { for eye: entity, Camera3d {
         let size = window_size(window);
@@ -32,8 +32,8 @@ private system MovePins after Update after MoveRig {
 // News of a moment. `say(IconName.Key, "Found")` shows a small line that leaves by
 // itself, `announce("Night falls")` a big one: both need a `News {}` in the HUD.
 event Said(icon: IconName, text: string, big: bool)
-fn say(icon: IconName, text: string) { emit Said(icon, text, false); }
-fn announce(text: string) { emit Said(IconName.None, text, true); }
+fn say(icon: IconName, text: string) { emit Said {icon, text, false}; }
+fn announce(text: string) { emit Said {IconName.None, text, true}; }
 private struct Leaving(left: f32)
 prefab News : Column { NewsBox position: Absolute left: 0 right: 0 top: 90 align: Center gap: 8 hit: None }
 private tag NewsBox()
@@ -50,12 +50,12 @@ private prefab Headline(text: string) : Text {
 on Said(s) as ShowNews {
     for box: entity, NewsBox {
         // The latest one replaces the others.
-        for old: entity, Leaving, (ChildOf, = box) { despawn_tree(old); }
+        for old: entity, Leaving, (ChildOf, = box) { old.despawn_tree(); }
         if s.big { spawn Headline(text: s.text) { (ChildOf, box) }; } else { spawn Line(icon: s.icon, text: s.text) { (ChildOf, box) }; }
     }
 }
 private system LeaveNews for (id: entity, l: Leaving, look: UiAppearance) {
     l.left -= time.dt;
     look.opacity = clamp(l.left * 3, 0, 1);
-    if l.left <= 0 { despawn_tree(id); }
+    if l.left <= 0 { id.despawn_tree(); }
 }

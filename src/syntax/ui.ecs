@@ -622,7 +622,7 @@ prefab __UiStep : Button {
                 if let r = part.owner[__UiRange] {
                     let value = (floor(r.value / r.step + 0.5) + nudge.by) * r.step;
                     __ui_open(part.owner, value);
-                    emit SliderRequested(part.owner, value);
+                    emit SliderRequested {part.owner, value};
                 }
             }
         }
@@ -654,7 +654,7 @@ prefab SliderField : Column {
         value: bind __UiRange.value step: bind __UiRange.step
         min: bind __ui_low(__UiRange)
         max: bind __ui_high(__UiRange)
-        on SliderRequested(e) { if let part = e.target[__UiPart] { __ui_open(part.owner, e.value); emit SliderRequested(part.owner, e.value); } }
+        on SliderRequested(e) { if let part = e.target[__UiPart] { __ui_open(part.owner, e.value); emit SliderRequested {part.owner, e.value}; } }
     }
     expose amount.value as text
     expose track.disabled as disabled
@@ -757,8 +757,8 @@ fn __engine_ui_widget_request(fallback: entity) -> __UiWidgetRequest {
 system __engine_ui_dispatch in __engine_frame {
     for id, window in __engine_windows {
         let action = __engine_ui_action(id);
-        if action.hover == 1 { emit HoverEnter(action.target); break; }
-        if action.hover == 2 { emit HoverLeave(action.target); break; }
+        if action.hover == 1 { emit HoverEnter {action.target}; break; }
+        if action.hover == 2 { emit HoverLeave {action.target}; break; }
         mut index: u32 = 0;
         mut prevent = false;
         while index < action.steps {
@@ -775,33 +775,33 @@ system __engine_ui_dispatch in __engine_frame {
         }
         if prevent { __engine_ui_prevent(); break; }
         if __engine_ui_default() {
-            emit EditRequested(action.target, __engine_ui_edit());
+            emit EditRequested {action.target, __engine_ui_edit()};
         }
         let request = __engine_ui_widget_request(id);
         if request.kind != __UiRequestKind.None {
-            if request.kind == __UiRequestKind.Option { emit OptionRequested(request.target, request.index); }
-            if request.kind == __UiRequestKind.Dismiss { emit DismissRequested(request.target); }
-            if request.kind == __UiRequestKind.Tab { emit TabRequested(request.target, request.index); }
-            if request.kind == __UiRequestKind.Tree { emit TreeSelectionRequested(request.target, request.source); }
-            if request.kind == __UiRequestKind.Selection { emit SelectionRequested(request.target, request.source); }
+            if request.kind == __UiRequestKind.Option { emit OptionRequested {request.target, request.index}; }
+            if request.kind == __UiRequestKind.Dismiss { emit DismissRequested {request.target}; }
+            if request.kind == __UiRequestKind.Tab { emit TabRequested {request.target, request.index}; }
+            if request.kind == __UiRequestKind.Tree { emit TreeSelectionRequested {request.target, request.source}; }
+            if request.kind == __UiRequestKind.Selection { emit SelectionRequested {request.target, request.source}; }
             break;
         }
         if action.dropped {
             if let destination = action.destination[UiNode] {
-                emit Dropped(action.target, action.destination);
+                emit Dropped {action.target, action.destination};
             }
         }
         if !action.request { break; }
         if let control = action.target[UiControl] {
             if !control.disabled {
-                if action.click { emit Click(action.target, action.position, action.button); }
+                if action.click { emit Click {action.target, action.position, action.button}; }
                 if control.role == UiRole.Slider {
-                    emit SliderRequested(action.target, action.value);
+                    emit SliderRequested {action.target, action.value};
                 } else if action.activate {
                     if control.role == UiRole.Checkbox {
-                        emit ToggleRequested(action.target, !control.checked);
+                        emit ToggleRequested {action.target, !control.checked};
                     } else if control.role == UiRole.Button {
-                        emit Activate(action.target);
+                        emit Activate {action.target};
                     }
                 }
             }
@@ -936,13 +936,6 @@ system __engine_ui_results_work in __engine_frame {
             if copy(clip_result) != clip { clip_result = clip; }
         }
     }
-}
-
-fn despawn_tree(root: entity) -> unit {
-    for child, parent in __engine_links {
-        if parent == root { despawn_tree(child); }
-    }
-    despawn root;
 }
 
 struct UiWorldAnchor(camera: entity, target: entity = __engine_ui_no_selection, point: Vec3 = Vec3 {}, offset: Vec2 = Vec2 {})

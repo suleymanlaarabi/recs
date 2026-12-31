@@ -13,7 +13,7 @@ system Blow for (g: Horn, t: Transform3d, Loud) {
     }
 }
 system Expire in Sim for (id: entity, l: Life) {
-    if l.left <= time.step { despawn id; } else { l.left -= time.step; }
+    if l.left <= time.step { id.despawn(); } else { l.left -= time.step; }
 }
 system Drop every 2s after Blow { spawn Cube { position: {0, 5, 0} Life: {3s} }; }
 ```

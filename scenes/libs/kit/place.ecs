@@ -31,6 +31,6 @@ struct Loose(radius: f32 = 0.5)
 private tag Settled()
 system KitYield for (id: entity, l: Loose, !Settled) {
     let at = world_pose(id).position;
-    if any for r: Room, &t: Transform3d where distance(Vec2 {t.position.x, t.position.z}, Vec2 {at.x, at.z}) < r.radius + l.radius { despawn_tree(id); return; }
+    if any for r: Room, &t: Transform3d where distance(Vec2 {t.position.x, t.position.z}, Vec2 {at.x, at.z}) < r.radius + l.radius { id.despawn_tree(); return; }
     id.add(Settled);
 }

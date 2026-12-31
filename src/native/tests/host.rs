@@ -110,8 +110,8 @@ fn projections_and_row_reactions_match_the_oracle() {
             "projection aliases refresh and copies keep their value",
             r#"
 struct Item(count: u32 = 1u32)
-derive Count for (item: Item) { value = item.count; }
-derive Caption for (count: Count) { text = "{count.value}"; }
+bind Count for (item: Item) { value = item.count; }
+bind Caption for (count: Count) { text = "{count.value}"; }
 row { Item }
 
 fn edit(item: &mut u32, caption: &Caption) {
@@ -159,7 +159,7 @@ prefab Player { Score }
 tag Bonus()
 first: Player {}
 second: Player { Bonus }
-derive View for (score: Score) { value = score.value; }
+bind View for (score: Score) { value = score.value; }
 system ShowAndIncrement {
     for view: View { print("{view.value}"); }
     for score: Score { score.value += 1; }
@@ -175,13 +175,13 @@ system ShowAndIncrement {
             r#"
 struct Item(count: u32)
 struct Text(value: u32 = 0u32)
-derive View for (item: Item) {
+bind View for (item: Item) {
     visible = item.count / 2u32;
     count = item.count;
 }
 first { Item: {0u32} Text }
 second { Item: {2u32} }
-state Mode { Active, Paused }
+resource enum Mode { Active, Paused }
 mut tick = 0u32;
 
 system Edit {
@@ -209,7 +209,7 @@ system UpdateRow for (view: View, text: Text)
             "changed projection windows use published values",
             r#"
 struct Item(count: u32)
-derive View for (item: Item) { visible = item.count / 2u32; }
+bind View for (item: Item) { visible = item.count / 2u32; }
 row { Item: {0u32} }
 query Updated(view: changed View)
 mut tick = 0u32;
@@ -269,7 +269,7 @@ system Summary after Observe { println(count); }
             "a changed projection binding runs once per published row",
             r#"
 struct Data(x: i32)
-derive View for (data: Data) { value = data.x * 2; }
+bind View for (data: Data) { value = data.x * 2; }
 row { Data: {3} }
 system Each for (view: changed View) when changed view.value {
     println(view.value);
@@ -289,8 +289,8 @@ fn count() -> i32 {
     for e in Entities { total += 1; }
     return total;
 }
-derive Count = count();
-derive Doubled = Count * 2;
+bind Count = count();
+bind Doubled = Count * 2;
 mut last = anchor;
 system Spawn in Startup before Observe {
     last = spawn {};
@@ -299,7 +299,7 @@ system Observe in Startup {
     println("{Count} {Doubled}");
 }
 system Remove after Watch {
-    despawn last;
+    last.despawn();
 }
 system Watch when changed Doubled {
     println("{Count} {Doubled}");
@@ -312,10 +312,10 @@ system Watch when changed Doubled {
         (
             "timed reactions keep changes while inactive until the next deadline",
             r#"
-state Mode { Active, Paused }
+resource enum Mode { Active, Paused }
 mut tick = 0;
 mut input = 0;
-derive Display = input * 2;
+bind Display = input * 2;
 system Edit before DisplayAtDeadline {
     tick += 1;
     if tick == 2 { transition Mode.Paused; }
@@ -344,10 +344,10 @@ fn event_batches_match_the_oracle_trace() {
             r#"
 event Step(value: i32)
 mut trace = "";
-system Start in Startup { emit Step(1); emit Step(2); }
+system Start in Startup { emit Step {1}; emit Step {2}; }
 on Step(step) {
     trace = "{trace} {step.value}";
-    if step.value < 3 { emit Step(step.value + 2); }
+    if step.value < 3 { emit Step {step.value + 2}; }
 }
 "#,
             2,
@@ -358,7 +358,7 @@ on Step(step) {
             r#"
 struct Data(value: u32)
 item { Data: {0} }
-state Gate { Open, Closed }
+resource enum Gate { Open, Closed }
 query Updates(data: changed Data)
 phase Draw after Update
 event Request(value: u32)
@@ -371,7 +371,7 @@ fn accept() -> bool {
     for data in Updates { ready = true; }
     if ready && Gate.Open {
         transition Gate.Closed;
-        emit Report(2);
+        emit Report {2};
     }
     return ready;
 }
@@ -381,8 +381,8 @@ system Produce {
     if tick == 3 {
         if let data = item[Data] { data.value += 1; }
     }
-    emit Request(tick);
-    if tick == 1 { emit Report(1); }
+    emit Request {tick};
+    if tick == 1 { emit Report {1}; }
 }
 on Request(message) as Apply in Draw when accept() {
     trace = "{trace} request={message.value}";
@@ -410,7 +410,7 @@ mut trace = "";
 system Send {
     mut index = 0u32;
     while index < 65537u32 {
-        emit Step(index);
+        emit Step {index};
         index += 1;
     }
 }
@@ -432,8 +432,8 @@ system End in Shutdown { trace = "{trace} shutdown"; }
         ),
         (
             r#"
-state Game { Menu, Loading, Running, Committed, Paused }
-state Link { Down, Up }
+resource enum Game { Menu, Loading, Running, Committed, Paused }
+resource enum Link { Down, Up }
 mut trace = "";
 mut tick = 0;
 struct Health(value: i32)
@@ -450,7 +450,7 @@ on exit Link.Down as ExitLink after ExitGame { trace = "{trace} link:{Game.Menu}
 on enter Game.Loading as Load {
     trace = "{trace} load:{Link.Up}";
     transition Game.Running;
-    emit Hit(player, 2, "{trace}");
+    emit Hit {player, 2, "{trace}"};
 }
 on enter Link.Up as LinkReady after Load {}
 on enter Game.Running as Launch { trace = "{trace} launch"; }
@@ -466,8 +466,8 @@ fn eligible() -> bool {
 
 system Produce in Update after Mirror {
     if tick == 0 {
-        emit Hit(player, 3, "first");
-        emit Hit(player, 1, "second");
+        emit Hit {player, 3, "first"};
+        emit Hit {player, 1, "second"};
         gate.add(Permit);
         transition Game.Committed;
     }
@@ -479,7 +479,7 @@ on Hit(hit) as Apply in Render when eligible() && Link.Up {
         trace = "{trace} HP={life.value}";
     }
     if hit.label == "first" {
-        emit Hit(player, 1, "deferred");
+        emit Hit {player, 1, "deferred"};
         transition Game.Paused;
     }
 }
@@ -502,8 +502,8 @@ fn cadences_match_the_oracle_trace() {
     let frame_delta = r#"
 mut trace = "";
 fn frame_delta() -> duration { return time.delta; }
-derive Frame = frame_delta();
-derive Text = "delta={Frame}";
+bind Frame = frame_delta();
+bind Text = "delta={Frame}";
 system Begin in Startup { trace = "{trace} start:{time.delta}"; }
 system Changed when changed Text before Log { trace = "{trace} {Text}"; }
 system Log { trace = "{trace} frame:{frame_delta()}"; }
@@ -538,8 +538,8 @@ system Sample in Shutdown {
         ),
         (
             r#"
-state Run { Active, Paused }
-state StartupOnly { Entry }
+resource enum Run { Active, Paused }
+resource enum StartupOnly { Entry }
 mut tick = 0;
 mut score = 0;
 mut trace = "";
@@ -565,7 +565,7 @@ system Sample every 2ns when active() && changed score after Edit {
         ),
         (
             r#"
-state Mode { Running, Paused, ResumeInHook }
+resource enum Mode { Running, Paused, ResumeInHook }
 mut tick = 0u32;
 mut trace = "";
 
@@ -591,7 +591,7 @@ system Observe every 16ms when Mode.Running after Physics {
         ),
         (
             r#"
-state Mode { Paused, Running }
+resource enum Mode { Paused, Running }
 mut trace = "";
 system Resume every 10ms when Mode.Paused {
     trace = "{trace} resume:{time.elapsed}/{time.delta}";
@@ -642,7 +642,7 @@ system Edit {
         b.add((Link, right), {7});
         a.add((Parent, right));
     }
-    if tick == 4 { despawn left; }
+    if tick == 4 { left.despawn(); }
 }
 system Watch after Edit {
     mut links = 0;
@@ -709,7 +709,7 @@ system Edit {
     if tick == 2 {
         if let row = first[Data] { row.x = 99; }
         if let row = second[Data] { row.x = 9; }
-        despawn first;
+        first.despawn();
     }
     if tick == 3 { spawn Seed {}; }
 }
@@ -748,7 +748,7 @@ system Edit {
         if let row = third[Data] { adjust(&mut row.x); }
         if let row = wide[Wide] { adjust(&mut row.x); }
         first.add(Mark);
-        despawn second;
+        second.despawn();
     }
     if tick == 3 {
         first.remove(Mark);
@@ -791,7 +791,7 @@ mut raw = Pair {};
 mut flag = 0;
 mut pulse = 0;
 mut trace = "";
-derive Number = (raw.x as f64) * 0.0;
+bind Number = (raw.x as f64) * 0.0;
 
 fn set(dst: &mut i32, value: i32) { dst = value; }
 fn restore() { set(&mut raw.x, -1); Number; set(&mut raw.x, 1); }
@@ -827,7 +827,7 @@ fn reactions_cannot_change_their_sources() {
             r#"{body}
 tag Extra()
 prefab Plain {{}}
-derive Count = count();
+bind Count = count();
 system React when changed Count {{
     println(Count);
     {effect}
@@ -871,7 +871,7 @@ fn count() -> i32 {
     let nested = r#"tag Visible()
 tag Hidden()
 anchor { Visible }
-derive View for (Visible, !Hidden) { value = 1; }
+bind View for (Visible, !Hidden) { value = 1; }
 fn count() -> i32 {
     mut total = 0;
     for view: View { total += view.value; }
@@ -887,7 +887,7 @@ fn count() -> i32 {
     // (program, effect, count printed when it is accepted)
     let cases = [
         (entities, "spawn Plain {};", None),
-        (entities, "despawn anchor;", None),
+        (entities, "anchor.despawn();", None),
         (entities, "anchor.add(Extra);", Some("1")),
         (tagged, "spawn Seed {};", None),
         (tagged, "spawn Plain { Visible };", None),
@@ -898,7 +898,7 @@ fn count() -> i32 {
         (pairs, "left.add((Link, target));", None),
         (pairs, "left.remove((Link, target));", None),
         (pairs, "spawn Seed {};", None),
-        (pairs, "despawn target;", None),
+        (pairs, "target.despawn();", None),
         (pairs, "spawn Plain {};", Some("0")),
         (optional, "anchor.add(Data, {2});", None),
         (optional, "anchor.remove(Data);", None),
@@ -907,7 +907,7 @@ fn count() -> i32 {
         (nested, "anchor.add(Extra);", Some("1")),
         (point, "if let data = left[Data] { data.value = 3; }", None),
         (point, "left.remove(Data);", None),
-        (point, "despawn left;", None),
+        (point, "left.despawn();", None),
         (
             point,
             "if let data = right[Data] { data.value = 3; }",
@@ -944,13 +944,13 @@ fn rejects_feedback(text: &str, effect: &str) {
 #[test]
 fn derived_faults_report_cycles_and_initial_values_before_hooks() {
     let paused = r#"
-state Mode { Active, Paused }
+resource enum Mode { Active, Paused }
 mut enabled = false;
 fn choose() -> i32 {
     if enabled { return Result; }
     return 1;
 }
-derive Result = choose();
+bind Result = choose();
 system Pause in Startup { transition Mode.Paused; }
 system Enable {
     enabled = true;
@@ -968,11 +968,11 @@ system Observe when Mode.Active && changed Result after Enable {
     // An unobserved derivation stays lazy; a paused subscriber still stabilizes it.
     let cases: &[(&str, u64, &str, Option<(&str, &str)>)] = &[
         (paused, 1, "enabled\n", None),
-        (&observed, 1, "enabled\n", Some(("R015", "derive Result"))),
+        (&observed, 1, "enabled\n", Some(("R015", "bind Result"))),
         (
             r#"mut divisor = 0;
-derive Quotient = 1 / divisor;
-state Mode { Initial }
+bind Quotient = 1 / divisor;
+resource enum Mode { Initial }
 on enter Mode.Initial { println("hook"); }
 system Start in Startup { println("startup"); }
 system React when changed Quotient { println(Quotient); }
@@ -997,7 +997,7 @@ fn value_of(target: entity) -> i32 {
     if let path = target[Path] { return path.value; }
     return 1;
 }
-derive Path for (selection: Selection) { value = value_of(selection.entity); }
+bind Path for (selection: Selection) { value = value_of(selection.entity); }
 system Read in Startup {
     println(value_of(second));
     if let selection = first[Selection] { selection.entity = second; }
@@ -1033,9 +1033,9 @@ fn read_health() -> i32 {
     if let health = selected[Health] { return health.value; }
     return 0;
 }
-derive Current = read_health();
-derive Double = Current * 2;
-derive Text = "HP {Double}";
+bind Current = read_health();
+bind Double = Current * 2;
+bind Text = "HP {Double}";
 system Edit {
     tick += 1;
     if tick == 1 {
@@ -1094,7 +1094,7 @@ fn publication_and_deadline_faults_preserve_prior_effects_and_skip_shutdown() {
     for (text, code, at, period, remaining) in [
         (
             r#"
-state Mode { A, B, C }
+resource enum Mode { A, B, C }
 mut conflict = true;
 mut trace = "initial";
 on exit Mode.A { trace = "unexpected exit"; }
@@ -1192,7 +1192,7 @@ first : Seed {}
 mut selected = later;
 second : Seed {}
 later { Data: {"later", first} }
-state Mode { Initial }
+resource enum Mode { Initial }
 mut trace = "";
 fn observe() {
     if let a = first[Data] { if let b = second[Data] {

@@ -3,13 +3,13 @@ prefab Marker { Position: {} }
 point : Marker {}
 query Points(p: Position)
 
-state Mode { Idle, Running }
+resource enum Mode { Idle, Running }
 mut total = 0;
 mut elapsed: duration = 0ns;
 mut display = "";
 mut trace = "";
 
-derive Label = "Total: {total}";
+bind Label = "Total: {total}";
 
 fn increment(value: &mut i32) {
     value += 1;

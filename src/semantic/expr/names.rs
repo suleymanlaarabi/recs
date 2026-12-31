@@ -130,6 +130,10 @@ impl Checker<'_, '_> {
         self.readable(base);
         let ty = self.get(base).ty;
         let place = self.get(base).place;
+        // `mood == Mood.Calm`, where `mood` is already the value.
+        if matches!(ty, Type::Enum(_)) && Some(field.symbol) == self.ast.machine_state {
+            return base;
+        }
         if matches!(ty, Type::Buffer(_)) {
             let op = match self.spelling(field) {
                 "count" => Some(ir::BufferOp::Count),
@@ -174,12 +178,6 @@ impl Checker<'_, '_> {
                 other => other,
             };
             return self.value(span, ty, place, Operation::Field(base, FieldId(index)));
-        }
-        if self.spelling(field) == "value"
-            && let Some(ty) = self.place_functions(ty)
-            && let Some(get) = self.find(ty.get)
-        {
-            return self.call_operator(span, get, &[base]);
         }
         if self.spelling(field) == "age"
             && let Type::Record(owner) = ty
@@ -259,9 +257,7 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        if let Some(id) = self.find(name)
-            && matches!(self.ast.declaration(id).kind, Decl::Enum { .. })
-        {
+        if let Some(id) = self.enum_named(name) {
             let Some(&index) = self.members.get(&(id, field.symbol)) else {
                 let label = self.spelling(name).to_owned();
                 self.error("E308", field.span, format!("unknown variant of {label}"));

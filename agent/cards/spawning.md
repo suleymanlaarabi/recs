@@ -19,11 +19,11 @@ system Send every 800ms {
 }
 system Advance for (id: entity, t: Transform3d, s: Speed, Floating) {
     t.position.z += s.value * time.dt;
-    if t.position.z > 12 { despawn id; }
+    if t.position.z > 12 { id.despawn(); }
 }
 ```
 
 - Entries of an entity have no commas. Tags and components come with their name: `Floating Speed: {3}`. Records use commas.
 - `spawn` returns the handle at once, but its components are readable after the system.
-- `despawn id;` detaches the children. `despawn_tree(id);` with `use ui;` removes them too.
+- `id.despawn();` detaches the children. `id.despawn_tree();` removes them too.
 - Random numbers come from an explicit seed that changes: a counter, never the time.

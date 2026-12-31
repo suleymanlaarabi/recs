@@ -69,7 +69,7 @@ system fill after make {
         id.add(Old);
     }
 }
-system drop after fill { for id: entity, Bag, Old { despawn id; } }
+system drop after fill { for id: entity, Bag, Old { id.despawn(); } }
 "#,
     )
     .unwrap();

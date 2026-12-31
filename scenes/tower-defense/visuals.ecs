@@ -53,7 +53,7 @@ fn trace(start: Vec2, end: Vec2, kind: Kind) {
 }
 system Fade after Controls {
     for id: entity, &mut f: Flash {
-        if f.left <= time.delta { despawn id; } else { f.left -= time.delta; }
+        if f.left <= time.delta { id.despawn(); } else { f.left -= time.delta; }
     }
 }
 preview : Cube { scale: {0.95, 0.06, 0.95} NoShadowCast }

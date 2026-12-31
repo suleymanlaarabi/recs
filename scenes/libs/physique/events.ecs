@@ -40,7 +40,7 @@ fn phyFinishPairs() {
     mut k: u32 = 0;
     while k < ended.count {
         let p = ended[k];
-        emit CollisionEnded(p.a,p.b,p.normal,p.speed);
+        emit CollisionEnded {p.a,p.b,p.normal,p.speed};
         k += 1;
     }
     ended.clear();
@@ -48,11 +48,11 @@ fn phyFinishPairs() {
     while k < phyNotifications.count {
         let item = phyNotifications[k];
         let p = item.contact;
-        if item.started { emit CollisionStarted(p.a,p.b,p.normal,p.speed); }
+        if item.started { emit CollisionStarted {p.a,p.b,p.normal,p.speed}; }
         if CollisionStayed.subscribed {
             if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { phyIdle = false; }
             if !item.started && pairAwake(item.i,item.j) {
-                emit CollisionStayed(p.a,p.b,p.normal,p.speed);
+                emit CollisionStayed {p.a,p.b,p.normal,p.speed};
             }
         }
         k += 1;

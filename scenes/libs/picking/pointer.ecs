@@ -40,23 +40,23 @@ fn pointerStep(win: entity, cam: entity, hit: RayHit, pos: Vec2, moved: bool, fo
     let old = s.hover;
     if old.target != hit.target || cam != s.camera {
         if old.target != noPick {
-            emit PointerLeave(old.target,win,s.camera,pos,0,old.position,old.normal,old.distance);
+            emit PointerLeave {old.target,win,s.camera,pos,0,old.position,old.normal,old.distance};
         }
         if hit.target != noPick {
-            emit PointerEnter(hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance);
+            emit PointerEnter {hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance};
         }
     }
     s.hover = hit;
     s.camera = cam;
     if moved && hit.target != noPick {
-        emit PointerMove(hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance);
+        emit PointerMove {hit.target,win,cam,pos,0,hit.position,hit.normal,hit.distance};
     }
     if s.button == 0 && pressed != 0 && hit.target != noPick && focused {
         s.button = pressed;
         s.origin = pos;
         s.capture = hit;
         s.source = cam;
-        emit PointerDown(hit.target,win,cam,pos,pressed,hit.position,hit.normal,hit.distance);
+        emit PointerDown {hit.target,win,cam,pos,pressed,hit.position,hit.normal,hit.distance};
     }
     if s.button == 0 { return; }
     let button = s.button;
@@ -64,7 +64,7 @@ fn pointerStep(win: entity, cam: entity, hit: RayHit, pos: Vec2, moved: bool, fo
     if same { s.capture = hit; }
     let c = s.capture;
     if !focused || PickTargets.index(c.target) == PHY_END {
-        emit PointerCancel(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        emit PointerCancel {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
         s.button = 0;
         s.dragging = false;
         return;
@@ -73,17 +73,17 @@ fn pointerStep(win: entity, cam: entity, hit: RayHit, pos: Vec2, moved: bool, fo
     let dy = pos.y-s.origin.y;
     if !s.dragging && dx*dx+dy*dy >= 16 {
         s.dragging = true;
-        emit PointerDragStart(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        emit PointerDragStart {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
     }
     if s.dragging && moved {
-        emit PointerDrag(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        emit PointerDrag {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
     }
     if released {
-        emit PointerUp(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+        emit PointerUp {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
         if s.dragging {
-            emit PointerDragEnd(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+            emit PointerDragEnd {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
         } else if same {
-            emit PointerClick(c.target,win,s.source,pos,button,c.position,c.normal,c.distance);
+            emit PointerClick {c.target,win,s.source,pos,button,c.position,c.normal,c.distance};
         }
         s.button = 0;
         s.dragging = false;

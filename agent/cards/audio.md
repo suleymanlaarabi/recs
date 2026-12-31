@@ -6,7 +6,7 @@ Sounds are WAV files, 16-bit PCM, mono or stereo, in `assets/`. The path is a li
 ```text
 screen : Window { eye : Camera3d { AudioListener } }
 radio : Cube { SpatialSound: {clip: "assets/song.wav", loop: true, gain_db: -6} }
-on Collected(e) as Chime { emit PlaySound("assets/coin.wav"); }
+on Collected(e) as Chime { emit PlaySound {"assets/coin.wav"}; }
 ```
 
 - `PlaySound` is heard everywhere, `SpatialSound` comes from its entity.

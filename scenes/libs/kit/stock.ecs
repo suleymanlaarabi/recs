@@ -59,7 +59,7 @@ private fn put(bag: entity, kind: entity, count: u32) {
     if let &mut h = bag[(Holds, kind)] { h.count += count; return; }
     if let &mut b = bag[Bag] {
         for &mut f in b.fresh { if f.kind == kind { f.count += count; return; } }
-        if b.fresh.count == 0 { emit Settle(bag); }
+        if b.fresh.count == 0 { emit Settle {bag}; }
         b.fresh.push(Fresh {kind, count});
     }
 }
@@ -81,22 +81,22 @@ on Settle(s) as KitSettle {
 }
 system KitEmpty { for bag: entity, h: changed (Holds, as kind) { if h.count == 0 { bag.remove((Holds, kind)); } } }
 
-on Give(g) as KitGive { if fits(g.target, g.kind, g.count) { put(g.target, g.kind, g.count); } else { emit Refused(g.target, g.kind, Lack.Room); } }
-on Take(t) as KitTake { if held(t.target, t.kind) >= t.count { pull(t.target, t.kind, t.count); } else { emit Refused(t.target, t.kind, Lack.Items); } }
+on Give(g) as KitGive { if fits(g.target, g.kind, g.count) { put(g.target, g.kind, g.count); } else { emit Refused {g.target, g.kind, Lack.Room}; } }
+on Take(t) as KitTake { if held(t.target, t.kind) >= t.count { pull(t.target, t.kind, t.count); } else { emit Refused {t.target, t.kind, Lack.Items}; } }
 on Pass(p) as KitPass {
-    if held(p.target, p.kind) < p.count { emit Refused(p.target, p.kind, Lack.Items); return; }
+    if held(p.target, p.kind) < p.count { emit Refused {p.target, p.kind, Lack.Items}; return; }
     if p.to == p.target { return; }
-    if !fits(p.to, p.kind, p.count) { emit Refused(p.to, p.kind, Lack.Room); return; }
+    if !fits(p.to, p.kind, p.count) { emit Refused {p.to, p.kind, Lack.Room}; return; }
     pull(p.target, p.kind, p.count);
     put(p.to, p.kind, p.count);
 }
 on Craft(c) as KitCraft {
-    for n: (Needs, as kind) from c.recipe { if held(c.target, kind) < n.count { emit Refused(c.target, kind, Lack.Items); return; } }
+    for n: (Needs, as kind) from c.recipe { if held(c.target, kind) < n.count { emit Refused {c.target, kind, Lack.Items}; return; } }
     if !craftable(c.target, c.recipe) {
-        for (Makes, as kind) from c.recipe { emit Refused(c.target, kind, Lack.Room); return; }
+        for (Makes, as kind) from c.recipe { emit Refused {c.target, kind, Lack.Room}; return; }
         return;
     }
     for n: (Needs, as kind) from c.recipe { pull(c.target, kind, n.count); }
     for m: (Makes, as kind) from c.recipe { put(c.target, kind, m.count); }
-    emit Crafted(c.target, c.recipe);
+    emit Crafted {c.target, c.recipe};
 }

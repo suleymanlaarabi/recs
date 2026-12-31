@@ -100,7 +100,7 @@ private fn sync(id: entity) {
     }
 }
 
-on leave PickTargets(id) as PickRemoved in Picking before PickAdded {
+on exit PickTargets(id) as PickRemoved in Picking before PickAdded {
     if pickBuckets.count > 0 {
         mut node = pickBuckets[hash(id) % pickBuckets.count];
         while node != PHY_END {
@@ -112,7 +112,7 @@ on leave PickTargets(id) as PickRemoved in Picking before PickAdded {
 on enter PickTargets(id) as PickAdded in Picking before IndexPicks { sync(id); }
 on SpatialBodyChanged(e) in Picking before IndexPicks { sync(e.target); }
 private query Colliders(id: entity, Pickable, Collider, Transform3d)
-on leave Colliders(id) in Picking before IndexPicks { sync(id); }
+on exit Colliders(id) in Picking before IndexPicks { sync(id); }
 private mut pickInitial = true;
 system IndexPicks in Picking {
     // Initial membership already supplied every transform and collider.

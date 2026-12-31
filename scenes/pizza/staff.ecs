@@ -73,7 +73,7 @@ system Serve after FollowTicket before Navigate {
                 if progress < 1 { continue; }
                 let k = line.kind;
                 s.work = 0;
-                if q.step == Task.Serve { emit Served(s.till,id); }
+                if q.step == Task.Serve { emit Served {s.till,id}; }
                 else if q.step == Task.Order {
                     q.started = time.elapsed;
                     q.step = if s.tray[k] > 0 { Task.Serve } else { Task.Dough };
