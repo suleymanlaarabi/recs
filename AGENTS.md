@@ -30,7 +30,7 @@ Start with the [architecture](docs/architecture.md): it follows a program throug
 - Write in English. Update the RFC when the language contract changes.
 - One implementation per behavior: no toggles, experimental modes or compatibility paths.
 - Nothing here is in production. Never preserve legacy code, old formats, saves or existing projects: no migration, fallback or compatibility layer. Always dare a breaking change when it is justified, update every use of it in the repository, and reset the local data that no longer fits.
-- Editors (`scenes/studio` first) never limit or frustrate the user, who is the designer. The ends of a slider are only the usual range: the user can always go past them. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
+- Editors never limit or frustrate the user, who is the designer. The ends of a slider are only the usual range: the user can always go past them. Keep a bound only where the math has no answer (order of the points of a curve, a color channel), never as a matter of taste, and make extreme values work instead of refusing them.
 - RECS code is ECS first, in libraries, scenes, tests, benchmarks and examples alike. Read "Think in ECS" of `.agents/skills/recs-game-dev/SKILL.md` before writing `.ecs`, and apply it.
 - RECS and Forge make any kind of game. A bad generated game is never a reason to add a brick, card, guide, prompt, example, template or check for its genre: that improves one case and no other.
   - Look for the cause that would hurt a puzzle, a driving game and a story as much, and fix that one: language, diagnostics, tools, the way the agent works.

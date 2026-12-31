@@ -1,6 +1,6 @@
 # Mesh toolkit
 
-Status: implemented, the [specification](rfc.md) is the contract. This page keeps the reasons and the measurements. It makes editors such as `scenes/studio` short and fast.
+Status: implemented, the [specification](rfc.md) is the contract. This page keeps the reasons and the measurements. It makes editors short and fast. "The studio" below is the editor it was written for, `scenes/studio`, deleted since.
 
 ## Principles
 

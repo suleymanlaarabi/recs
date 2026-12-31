@@ -12,4 +12,3 @@ Lines through space, as `Buffer<TubeStop>`, and what is laid along them. Written
 | `lay_line(&mut m, &path, &line, closed)` | A ribbon, a string, a chain, rings or beads, in one or more strands. `Line` is in millimetres. |
 | `lay_ruffle(&mut m, &path, frill, full, closed, calm)` | A strip in waves. `frill` is its depth and the length of a wave, in millimetres. |
 
-`scenes/studio` uses all of them for cords, hems and the borders of cut-outs.
