@@ -124,7 +124,7 @@ system wave {
   ```
 
   Ask before you borrow `&mut` the `MeshData`: the questions read it. `examples/dynamic-mesh.ecs` is a small sculpting editor.
-- Keep the rest shape in another component or global buffer when you deform from it: `m.points[i]` must be written at the loop index in `parallel for`.
+- Keep the rest shape in another component or resource buffer when you deform from it: `m.points[i]` must be written at the loop index in `parallel for`.
 - Order `faces` by place, in tiles rather than long rows: culling works on blocks of 1,024 faces.
 - Draw one shape many times with `spawn MeshInstance { (ShapeOf, clay) position: at color: #80a0d8 };`. Change the shape with `e.add((ShapeOf, other))`.
 - For characters and blended sliders, do not move the points yourself. Fill `m.bones`, `m.joints`, `m.weights` and `m.moves` once, then write a small `MeshPose` per entity: the GPU bends the points.
@@ -138,5 +138,5 @@ system wave {
 
   `pose.bones` holds one transform per bone, positions included, or nothing for the rest pose. In a struct value a rotation is a `Quat`: use `axis_angle` or `rotation_euler`, not three angles. `examples/mesh-instances.ecs` shows all of it.
 - Do not write topology by hand. On a `MeshData`, in a local or a component: `mesh_cut(&mut m, &keep)` with one number per point, `mesh_refine(&mut m, &near)` for smaller faces along that limit first, `mesh_relax`, `mesh_tube`, `mesh_append`, `mesh_rims`, `mesh_at(&m, &hit)`, `mesh_bake(&m, &pose)`; questions `shape_hit(&m, ray)`, `shape_near`, `shape_bounds`.
-- Editors: `scenes/libs/curve` (smooth edges), `orbit` (camera), `handles` (points to drag), and `save.mark()/undo()/redo()/copy(id)` on `save` groups whose records hold buffers. What the user places is an entity: `persist Cord; persist CordItem;` saves the spawned instances, their buffers and the entities they name, and steps cover them. Buffers cannot be watched by `when changed`: count their edits in a global.
+- Editors: `scenes/libs/curve` (smooth edges), `orbit` (camera), `handles` (points to drag), and `save.mark()/undo()/redo()/copy(id)` on `save` groups whose records hold buffers. What the user places is an entity: `persist Cord; persist CordItem;` saves the spawned instances, their buffers and the entities they name, and steps cover them. A buffer inside a component cannot be watched by `on changed`: count its edits in a resource field.
 - Use `mesh` for shapes that never change: they are built at compile time.

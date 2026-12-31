@@ -18,9 +18,11 @@ private const SANTE: f32 = 6;
 // Protection après blessure
 private const GRACE: duration = 800ms;
 
-// Pleine vie au début, augmentée par la relique Cœur
-bind coeurs = (sonneur[Health].value ?? 0) as u32;
-bind vieMax = (sonneur[Health].most ?? 0) as u32;
+resource Cloche(
+    // Pleine vie au début, augmentée par la relique Cœur
+    coeurs: u32 = bind (sonneur[Health].value ?? 0) as u32,
+    vieMax: u32 = bind (sonneur[Health].most ?? 0) as u32,
+)
 
 on enter Game.Playing as Reveil {
     if let &mut vie, &mut grace, &mut t = sonneur[Health, Grace, Transform3d] {
@@ -42,7 +44,7 @@ on Killed(k) as Succomber { if k.target.has(Heros) { sfx(Sfx.Lose); finish(); } 
 
 fn soigner() { emit Heal {sonneur, 1}; burst(world_pose(sonneur).position, #5effe1); }
 
-system Marcheur for (t: Transform3d, Heros) when actif after Verdict {
+system Marcheur for (t: Transform3d, Heros) when Veille.actif after Verdict {
  let axe = axis(ARROWS_OR_WASD);
  let dir = Vec3 {if key_down(Key.Q) { -1 } else { axe.x },0,if key_down(Key.Z) { -1 } else { -axe.y }};
  if length(dir)>0 { t.position += normalize(dir)*(ALLURE*time.dt); if length(t.position)>RAYON { t.position = normalize(t.position)*RAYON; } t.rotation = turned(t.rotation,dir,18*time.dt); }
@@ -102,7 +104,7 @@ sonneur : Spatial { Heros Followed Touch: {radius: 0.4, layer: 1, mask: 2} Healt
  braise : Spatial { position: {0.52,-0.36,0.04} PointLight: {range: 2.05, color: #ffab32, intensity: 5.2} } }
 }
 
-system Brise when actif after Temps {
+system Brise when Veille.actif after Temps {
  let t = Nuit.temps;
  let souffle = sin(3.3*t) + 0.35*sin(5.4*t);
  if let v = sonneur.voile[Transform3d] { v.rotation = rotation_euler(66deg + 9deg*souffle,-37deg + 11deg*sin(3.3*t-0.8),6deg*sin(5.4*t)); }

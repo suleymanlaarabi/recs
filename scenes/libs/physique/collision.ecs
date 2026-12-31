@@ -23,7 +23,7 @@ private fn phyEntry(m: &PhyManifold, v: Vec3, local: Vec3, h: Vec3, inverse: Qua
         return axis * phySign(dot(n, axis));
     }
     // Follow the motion of the last step backwards to the first face.
-    mut time = phyOldDt;
+    mut time = Physics.oldDt;
     mut face = Vec3 {};
     mut k: u32 = 0;
     while k < 3 {

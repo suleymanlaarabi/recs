@@ -14,12 +14,14 @@ phase Battle every 100ms after Update
 phase Movement every 16ms after Battle
 tag RoundPiece()
 nobody {}
-mut selected = nobody;
-mut gold: u32 = 180;
-mut lives: u32 = 10;
-mut wave: u32 = 0;
-mut pending: u32 = 0;
-mut choice = Kind.Archer;
+resource Match(
+    selected: entity = nobody,
+    gold: u32 = 180,
+    lives: u32 = 10,
+    wave: u32 = 0,
+    pending: u32 = 0,
+    choice: Kind = Kind.Archer,
+)
 
 screen : Window {
     title: "Briar Keep | Tower Defense"
@@ -34,20 +36,20 @@ system Controls {
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.Space) {
         if Game.Building {
-            wave += 1;
-            delay = 0;
-            pending = 5 + wave * 2;
+            Match.wave += 1;
+            Waves.delay = 0;
+            Match.pending = 5 + Match.wave * 2;
             transition Game.Playing;
         } else if Game.Playing { transition Game.Paused; }
         else if Game.Paused { transition Game.Playing; }
         else {
             for id: entity, RoundPiece { id.despawn(); }
-            gold = 180;
-            lives = 10;
-            wave = 0;
-            pending = 0;
-            selected = nobody;
-            choice = Kind.Archer;
+            Match.gold = 180;
+            Match.lives = 10;
+            Match.wave = 0;
+            Match.pending = 0;
+            Match.selected = nobody;
+            Match.choice = Kind.Archer;
             transition Game.Building;
         }
     }

@@ -32,7 +32,7 @@ fn a_clicked_object_says_where_it_comes_from() {
     let game = game("pick");
     std::fs::write(
         game.join("tests/far.play"),
-        "scenario \"far\"\ngiven score = 7;\nat 1 expect score == 7\n",
+        "scenario \"far\"\ngiven Coins.score = 7;\nat 1 expect Coins.score == 7\n",
     )
     .unwrap();
     let sandbox = Sandbox::new().unwrap();
@@ -59,7 +59,7 @@ fn a_clicked_object_says_where_it_comes_from() {
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     std::fs::write(
         game.join("coins.ecs"),
-        code + "system Bad when score == 0 { score -= 1; }\n",
+        code + "system Bad when Coins.score == 0 { Coins.score -= 1; }\n",
     )
     .unwrap();
     let mut player = Player::start(&sandbox, &game, None, || {}).unwrap();
@@ -154,7 +154,7 @@ fn an_export_runs_alone() {
     );
     std::fs::write(
         game.join("tests/bad.play"),
-        "scenario \"x\"\nat 1 expect score == 5\n",
+        "scenario \"x\"\nat 1 expect Coins.score == 5\n",
     )
     .unwrap();
     let error = forge::export::export(&sandbox, &game, &out, &stop).unwrap_err();

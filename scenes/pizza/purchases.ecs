@@ -11,50 +11,54 @@ inline const fn rank(a: Asset) -> i32 { return (a.kind as i32)*100+a.slot; }
 inline const fn listed(a: Asset, category: i32) -> bool {
     return page(a.kind) == category && !((a.kind == Purchase.Till || a.kind == Purchase.Table) && a.slot == (if a.kind == Purchase.Table { 1 } else { 0 }));
 }
-mut category: i32 = 0;
-mut cursor: i32 = 0;
-mut count: i32 = 0;
-mut offered: entity = nobody;
-mut preview = Asset {Purchase.Table,2,0};
-mut confirmReset = false;
+resource Shop(
+    category: i32 = 0,
+    cursor: i32 = 0,
+    count: i32 = 0,
+    offered: entity = nobody,
+    preview: Asset = Asset {Purchase.Table,2,0},
+    confirmReset: bool = false,
+    shopping: bool = false,
+    blocked: string = "",
+)
 const SECTIONS = ["Tables","Registers","Production","Staff","Campaign","Franchise"];
-bind section = (SECTIONS)[category];
-mut shopping = false;
-mut blocked = "";
-
-const LINES: [[i64; 4]; 5] = [[0,80,140,2000],[0,0,600,1400],[0,0,1600,3400],[0,0,3600,7500],[0,0,8000,16000]];
-const WAGES: [i64; 5] = [1200,2000,3500,6000,10000];
-bind applicant = profile(nearby.number,if preview.kind == Purchase.Server { preview.slot } else { 0 });
-bind headline = match preview.kind {
-    Table => "Table {preview.slot}", Till => "Register {preview.slot+1}",
-    Server => "{applicant.name}   •   Register {preview.slot+1}", Manager => "{(BOSSES)[nearby.number].name}   •   Manager",
-    Line => (DISH)[(MENU)[nearby.number][preview.slot]],
-    Storage => "Extra shelves", Turbo => "Turbo", Promo => match preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
+resource Offer(
+    section: string = bind (SECTIONS)[Shop.category],
+    applicant: Profile = bind profile(Sales.nearby.number,if Shop.preview.kind == Purchase.Server { Shop.preview.slot } else { 0 }),
+    headline: string = bind match Shop.preview.kind {
+    Table => "Table {Shop.preview.slot}", Till => "Register {Shop.preview.slot+1}",
+    Server => "{Offer.applicant.name}   •   Register {Shop.preview.slot+1}", Manager => "{(BOSSES)[Sales.nearby.number].name}   •   Manager",
+    Line => (DISH)[(MENU)[Sales.nearby.number][Shop.preview.slot]],
+    Storage => "Extra shelves", Turbo => "Turbo", Promo => match Shop.preview.slot { 0 => "Classic", 1 => "Dinner club", 2 => "Express", _ => "Chef special" },
     Franchise => "Franchise"
-};
-bind benefit = match preview.kind {
+},
+    benefit: string = bind match Shop.preview.kind {
     Table => "+1 dine-in seat", Till => "+1 order at a time",
-    Server => "{applicant.speed/10}.{applicant.speed%10} m/s • {applicant.prep/10}.{applicant.prep%10} s • ×{applicant.load} • {(GIFTS)[applicant.gift]}",
+    Server => "{Offer.applicant.speed/10}.{Offer.applicant.speed%10} m/s • {Offer.applicant.prep/10}.{Offer.applicant.prep%10} s • ×{Offer.applicant.load} • {(GIFTS)[Offer.applicant.gift]}",
     Manager => "Hires, trains, builds • 1/3 of sales", Line => "Dough to oven • Ready to serve",
     Storage => "3 → 5 pizzas per line", Turbo => "All belts ×2 speed",
-    Promo => match preview.slot {
+    Promo => match Shop.preview.slot {
         0 => "Mixed orders", 1 => "Long stays • +$15 per table",
         2 => "To go only • +$28 under 16s", _ => "Finest line only • +$22 each"
     },
     Franchise => "Reset all shops • Income ×{Progress.multiplier+1}"
-};
+},
+    objective: string = bind (OBJECTIVES)[Sales.nearby.number],
+    reward: string = bind (REWARDS)[Sales.nearby.number],
+)
+
+const LINES: [[i64; 4]; 5] = [[0,80,140,2000],[0,0,600,1400],[0,0,1600,3400],[0,0,3600,7500],[0,0,8000,16000]];
+const WAGES: [i64; 5] = [1200,2000,3500,6000,10000];
 
 // The catalog stays on the wall. Walking away returns the screen to its sign.
 const OBJECTIVES = ["Manual orders","Pesto pizzas","Table service","Staff orders","Tartufo pizzas"];
-bind objective = (OBJECTIVES)[nearby.number];
 const REWARDS = ["+$12 manual","+$25 specials","+$20 dine-in","+$18 staff","+25% all sales"];
-bind reward = (REWARDS)[nearby.number];
 tag Management()
 prefab Terminal : Spatial {
     Management
     Visible: {bind Branch.purchased}
     Interactable: {range: 3.4, cone: 32deg, keys: [Key.E,Key.F,0,0],
-        enabled: bind Branch.purchased && !holding && offset.x > -venue.west+0.64}
+        enabled: bind Branch.purchased && !Hands.holding && Sales.offset.x > -Here.venue.west+0.64}
     Cube { scale: {2.61,1.62,0.16} color: OAK }
     Cube { position: {0,0,0.09} scale: {2.49,1.5,0.06} color: STEEL }
     Cube { (CameraDisplay,catalog): {interactive: false} position: {0,0,0.13} scale: {2.4,1.4,0.02} }
@@ -64,34 +68,34 @@ catalog : Camera3d {
     CameraCanvas: {width: 840, height: 490, layers: 0}
     CameraRoot { background: #103c36 justify: Center padding: 28
         Column { align: Center gap: 26
-            shown: bind !shopping
+            shown: bind !Shop.shopping
             Icon { name: IconName.Store size: 76 color: #ffcd67 }
             Text { value: "UPGRADES" size: 66 weight: 800 color: #fff3d4 }
-            Text { value: bind if Progress.awards[nearby.number] { "All shops   •   {reward}" } else {
-                "{objective}   {nearby.progress}/{(TARGET)[nearby.number]}   •   {reward}"
+            Text { value: bind if Progress.awards[Sales.nearby.number] { "All shops   •   {Offer.reward}" } else {
+                "{Offer.objective}   {Sales.nearby.progress}/{(TARGET)[Sales.nearby.number]}   •   {Offer.reward}"
             } size: 31 weight: 700 color: #a4ead2 }
             Row { radius: 16 background: #ffcd67 padding: {10,32}
-                Text { value: bind if !holding { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
+                Text { value: bind if !Hands.holding { "E   Open" } else { "Hands full" } size: 40 weight: 800 color: #103c36 }
             }
         }
         Column { gap: 20
-            shown: bind shopping
+            shown: bind Shop.shopping
             Row { justify: SpaceBetween align: Center
-                Text { value: bind "←   {section}   →" size: 45 weight: 800 color: #ffcd67 }
+                Text { value: bind "←   {Offer.section}   →" size: 45 weight: 800 color: #ffcd67 }
                 Text { value: "E   Close" size: 30 color: #c1e3d3 }
             }
             Column { background: #fff4d9 radius: 22 padding: 26 gap: 12
                 Row { align: Center justify: SpaceBetween
-                    Text { value: bind headline weight: 800 size: 48 color: #133931 }
-                    Text { value: bind if preview.cost == 0 { "Free" } else { "${preview.cost}" } size: 44 weight: 800 color: #117451 }
+                    Text { value: bind Offer.headline weight: 800 size: 48 color: #133931 }
+                    Text { value: bind if Shop.preview.cost == 0 { "Free" } else { "${Shop.preview.cost}" } size: 44 weight: 800 color: #117451 }
                 }
-                Text { value: bind benefit size: 34 color: #40594e }
+                Text { value: bind Offer.benefit size: 34 color: #40594e }
             }
             Row { align: Center justify: SpaceBetween
-                Text { value: bind if count > 1 { "↑ ↓   {cursor+1} / {count}" } else { "" } size: 36 color: #fff4d9 }
+                Text { value: bind if Shop.count > 1 { "↑ ↓   {Shop.cursor+1} / {Shop.count}" } else { "" } size: 36 color: #fff4d9 }
                 Row { background: #ffcd67 padding: {10,22} radius: 15
-                    Text { value: bind if blocked != "" { blocked } else { if Progress.cash < preview.cost { "-${preview.cost-Progress.cash}" } else {
-                        if preview.kind == Purchase.Promo { "F   Start" } else { if confirmReset { "F   Confirm reset" } else { "F   Buy" } }
+                    Text { value: bind if Shop.blocked != "" { Shop.blocked } else { if Progress.cash < Shop.preview.cost { "-${Shop.preview.cost-Progress.cash}" } else {
+                        if Shop.preview.kind == Purchase.Promo { "F   Start" } else { if Shop.confirmReset { "F   Confirm reset" } else { "F   Buy" } }
                     } } size: 36 weight: 800 color: #103c36 }
                 }
             }
@@ -145,33 +149,33 @@ system ApplyUpgrades after FindShop {
 }
 on Interact(e) as Buy {
     if e.target.has(Management) {
-        let reset = preview.kind == Purchase.Franchise;
-        if e.action == 0 { shopping = !shopping; confirmReset = false; }
-        else if shopping && blocked == "" && Progress.cash >= preview.cost {
-            if reset && !confirmReset { confirmReset = true; }
+        let reset = Shop.preview.kind == Purchase.Franchise;
+        if e.action == 0 { Shop.shopping = !Shop.shopping; Shop.confirmReset = false; }
+        else if Shop.shopping && Shop.blocked == "" && Progress.cash >= Shop.preview.cost {
+            if reset && !Shop.confirmReset { Shop.confirmReset = true; }
             else {
-                Progress.cash -= preview.cost;
-                if reset { shopping = false; confirmReset = false; emit Franchise; } else { emit Install {offered}; }
+                Progress.cash -= Shop.preview.cost;
+                if reset { Shop.shopping = false; Shop.confirmReset = false; emit Franchise; } else { emit Install {Shop.offered}; }
             }
         }
     }
 }
 system Browse after FocusInteraction {
-    if !focus.has(Management) { shopping = false; }
-    if shopping {
+    if !Interaction.focus.has(Management) { Shop.shopping = false; }
+    if Shop.shopping {
         let turn = (if key_pressed(Key.Right) { 1 } else { 0 })-(if key_pressed(Key.Left) { 1 } else { 0 });
         let step = (if key_pressed(Key.Down) { 1 } else { 0 })-(if key_pressed(Key.Up) { 1 } else { 0 });
-        category = (category+turn+6)%6;
-        cursor = if turn != 0 { 0 } else { cursor+step };
-        if turn != 0 || step != 0 { confirmReset = false; }
-        count = (count for a: Asset, (ChildOf,= shop) where listed(a,category)) as i32;
-        cursor = (cursor+count)%count;
+        Shop.category = (Shop.category+turn+6)%6;
+        Shop.cursor = if turn != 0 { 0 } else { Shop.cursor+step };
+        if turn != 0 || step != 0 { Shop.confirmReset = false; }
+        Shop.count = (count for a: Asset, (ChildOf,= Sales.shop) where listed(a,Shop.category)) as i32;
+        Shop.cursor = (Shop.cursor+Shop.count)%Shop.count;
         // The entry with `cursor` others before it.
-        for id: entity, a: Asset, (ChildOf,= shop) where listed(a,category) {
-            let ahead = count for o: Asset, (ChildOf,= shop) where listed(o,category) && rank(o) < rank(a);
-            if ahead as i32 == cursor { offered = id; preview = copy(a); }
+        for id: entity, a: Asset, (ChildOf,= Sales.shop) where listed(a,Shop.category) {
+            let ahead = count for o: Asset, (ChildOf,= Sales.shop) where listed(o,Shop.category) && rank(o) < rank(a);
+            if ahead as i32 == Shop.cursor { Shop.offered = id; Shop.preview = copy(a); }
         }
-        blocked = obstacle(offered);
+        Shop.blocked = obstacle(Shop.offered);
     }
-    for Walker, &mut look: FirstPerson { look.turn = if shopping { 0 } else { 2 }; }
+    for Walker, &mut look: FirstPerson { look.turn = if Shop.shopping { 0 } else { 2 }; }
 }

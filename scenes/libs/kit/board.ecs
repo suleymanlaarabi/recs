@@ -19,16 +19,21 @@ query Tiles(id: entity, tile: Tile, place: Transform3d)
 
 private tag KitLinked()
 private query KitFresh(Tile, !KitLinked)
-private mut kit_tiles: Buffer<entity> = [];
+private resource BoardCache(
+    tiles: Buffer<entity> = [],
+    ways: bool = false,
+    open: Buffer<entity> = [],
+    suits: bool = false,
+)
 system KitLink when KitFresh.count > 0u32 {
     for board: entity, &b: BoardSize {
-        kit_tiles.clear();
-        for i in 0..b.wide * b.deep { kit_tiles.push(board); }
-        for id: entity, &t: Tile, (ChildOf, = board), !KitLinked { kit_tiles[t.z * b.wide + t.x] = id; id.add(KitLinked); }
-        for i, id in kit_tiles {
+        BoardCache.tiles.clear();
+        for i in 0..b.wide * b.deep { BoardCache.tiles.push(board); }
+        for id: entity, &t: Tile, (ChildOf, = board), !KitLinked { BoardCache.tiles[t.z * b.wide + t.x] = id; id.add(KitLinked); }
+        for i, id in BoardCache.tiles {
             if id == board { continue; }
-            if i % b.wide > 0 { let left = kit_tiles[i - 1]; if left != board { id.add((Beside, left)); left.add((Beside, id)); } }
-            if i >= b.wide { let back = kit_tiles[i - b.wide]; if back != board { id.add((Beside, back)); back.add((Beside, id)); } }
+            if i % b.wide > 0 { let left = BoardCache.tiles[i - 1]; if left != board { id.add((Beside, left)); left.add((Beside, id)); } }
+            if i >= b.wide { let back = BoardCache.tiles[i - b.wide]; if back != board { id.add((Beside, back)); back.add((Beside, id)); } }
         }
     }
 }
@@ -43,23 +48,21 @@ struct Steps(count: u32 = FAR)
 relation Leads() exclusive
 query KitWalls(id: entity, Tile, Wall)
 query KitExits(id: entity, Tile, Exit)
-private mut kit_ways: bool = false;
-on enter KitWalls(id) as KitWallIn { kit_ways = true; }
-on exit KitWalls(id) as KitWallOut { kit_ways = true; }
-on enter KitExits(id) as KitExitIn { kit_ways = true; }
-on exit KitExits(id) as KitExitOut { kit_ways = true; }
-private mut kit_open: Buffer<entity> = [];
-system KitFlood when kit_ways after KitLink {
-    kit_ways = false;
+on enter KitWalls(id) as KitWallIn { BoardCache.ways = true; }
+on exit KitWalls(id) as KitWallOut { BoardCache.ways = true; }
+on enter KitExits(id) as KitExitIn { BoardCache.ways = true; }
+on exit KitExits(id) as KitExitOut { BoardCache.ways = true; }
+system KitFlood when BoardCache.ways after KitLink {
+    BoardCache.ways = false;
     for &mut s: Steps { s.count = FAR; }
-    kit_open.clear();
-    for id: entity, &mut s: Steps, Exit { s.count = 0; kit_open.push(id); }
+    BoardCache.open.clear();
+    for id: entity, &mut s: Steps, Exit { s.count = 0; BoardCache.open.push(id); }
     mut next = 0u32;
-    while next < kit_open.count {
-        let here = kit_open[next];
+    while next < BoardCache.open.count {
+        let here = BoardCache.open[next];
         let far = (here[Steps].count ?? 0) + 1;
         for id: entity, &mut s: Steps, (Beside, = here), !Wall {
-            if s.count == FAR { s.count = far; id.add((Leads, here)); kit_open.push(id); }
+            if s.count == FAR { s.count = far; id.add((Leads, here)); BoardCache.open.push(id); }
         }
         next += 1;
     }
@@ -70,25 +73,24 @@ system KitFlood when kit_ways after KitLink {
 struct Suit(kind: u32 = 0)
 struct Cluster(size: u32 = 0)
 relation Joined() exclusive
-private mut kit_suits: bool = false;
-system KitSuit for (s: Suit, c: Cluster) when changed s { kit_suits = true; }
-system KitJoin when kit_suits after KitSuit after KitLink {
-    kit_suits = false;
+system KitSuit for (s: changed Suit, c: Cluster) { BoardCache.suits = true; }
+system KitJoin when BoardCache.suits after KitSuit after KitLink {
+    BoardCache.suits = false;
     for &mut c: Cluster { c.size = 0; }
     for id: entity, &s: Suit, (Joined, as head) where s.kind == 0 { id.remove((Joined, head)); }
     for head: entity, &s: Suit, &c: Cluster {
         if s.kind == 0 || c.size > 0 { continue; }
-        kit_open.clear();
-        kit_open.push(head);
+        BoardCache.open.clear();
+        BoardCache.open.push(head);
         if let &mut own = head[Cluster] { own.size = 1; }
         mut next = 0u32;
-        while next < kit_open.count {
-            let here = kit_open[next];
+        while next < BoardCache.open.count {
+            let here = BoardCache.open[next];
             for id: entity, &other: Suit, &mut found: Cluster, (Beside, = here) where other.kind == s.kind {
-                if found.size == 0 { found.size = 1; kit_open.push(id); }
+                if found.size == 0 { found.size = 1; BoardCache.open.push(id); }
             }
             next += 1;
         }
-        for id in kit_open { id.add((Joined, head)); if let &mut m = id[Cluster] { m.size = kit_open.count; } }
+        for id in BoardCache.open { id.add((Joined, head)); if let &mut m = id[Cluster] { m.size = BoardCache.open.count; } }
     }
 }

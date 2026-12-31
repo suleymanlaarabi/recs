@@ -6,18 +6,18 @@ struct Lamp(oil: u32 = 10)
 tag Broken()
 query Lamps(id: entity, t: Transform3d, l: Lamp, !Broken)
 struct Keeper(range: f32 = 6)
-mut rounds: u32 = 0;
+resource Tending(rounds: u32 = 0)
 system Tend for (at: Transform3d, k: Keeper) {
     if let id, &t, &mut l = first Lamps where distance(t.position, at.position) < k.range by l.oil {
         l.oil += 1;
         if l.oil > 20 { id.add(Broken); }
-        rounds += 1;
+        Tending.rounds += 1;
     }
 }
 system Check when Lamps.count > 0u32 {
     let low = any for t: Transform3d, Lamp where t.position.y < 0;
     let full = count for l: Lamp where l.oil > 5;
-    if low && full > 3u32 { rounds = 0; }
+    if low && full > 3u32 { Tending.rounds = 0; }
 }
 ```
 

@@ -28,7 +28,7 @@ const PALETTE: [Color; 8] = [
 tag RoundPiece()
 struct Block(origin: Vec3, counted: bool = false)
 
-mut shoot_cooldown: f32 = 0;
+resource Shooting(shoot_cooldown: f32 = 0)
 
 sun : DirectionalLight {
     rotation: {-46deg, -34deg, 0}
@@ -110,7 +110,7 @@ prefab Ball(at: Vec3, speed: Vec3) : PhysicsBall(at: at, radius: BALL_RADIUS, ve
 fn rebuild() {
     for id: entity, RoundPiece { id.despawn_tree(); }
     spawn Pyramid {};
-    shoot_cooldown = 0;
+    Shooting.shoot_cooldown = 0;
 }
 
 system BuildScene in Startup {
@@ -121,7 +121,7 @@ const FAST = Action {Key.LeftShift, Key.RightShift};
 
 system FlyAndShoot after LookAround {
     let dt = time.dt;
-    shoot_cooldown = max(0, shoot_cooldown - dt);
+    Shooting.shoot_cooldown = max(0, Shooting.shoot_cooldown - dt);
 
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.N) { rebuild(); }
@@ -131,10 +131,10 @@ system FlyAndShoot after LookAround {
         // Use the heading from this frame, even when looking straight down.
         pose.position += rotation_y(look.yaw) * fly_input() * speed;
 
-        if shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_down(KEY_F)) {
+        if Shooting.shoot_cooldown <= 0 && (mouse_pressed(screen, MouseButton.Right) || key_down(KEY_F)) {
             let forward = pose.rotation * Vec3 {0, 0, -1};
             spawn Ball(at: pose.position + forward * 1.6, speed: forward * BALL_SPEED) {};
-            shoot_cooldown = 0.05;
+            Shooting.shoot_cooldown = 0.05;
         }
     }
 }

@@ -1,4 +1,4 @@
-mut captured = true;
+resource Pointer(captured: bool = true)
 settings Options {
     fullscreen: bool = false,
     sensitivity: f32 = 30 range(5, 200),
@@ -7,16 +7,16 @@ settings Options {
 }
 
 system SettingsKeys before ApplySettings {
-    if key_pressed(screen,Key.Escape) { captured = !captured; }
+    if key_pressed(screen,Key.Escape) { Pointer.captured = !Pointer.captured; }
     if key_pressed(screen,Key.F11) { Options.fullscreen = !Options.fullscreen; }
 }
-system ApplySettings when changed (captured,Options.fullscreen,Options.sensitivity,Options.fieldOfView) before LookAround {
+on changed(Pointer.captured,Options.fullscreen,Options.sensitivity,Options.fieldOfView) as ApplySettings before LookAround {
     if let window = screen[Window] {
-        window.relative_mouse = captured;
+        window.relative_mouse = Pointer.captured;
         window.fullscreen = Options.fullscreen;
     }
     if let look, lens = player.eye[FirstPerson,Camera3d] {
-        look.enabled = captured;
+        look.enabled = Pointer.captured;
         look.sensitivity = Options.sensitivity*0.00005;
         lens.fov_y_degrees = Options.fieldOfView;
     }
@@ -24,7 +24,7 @@ system ApplySettings when changed (captured,Options.fullscreen,Options.sensitivi
 
 prefab AimDot : Column {
     position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center
-    shown: bind captured && Options.showDot
+    shown: bind Pointer.captured && Options.showDot
     Column { width: 8 height: 8 radius: 4 background: #10251fe0 align: Center justify: Center
         Column { width: 5 height: 5 radius: 3 background: #ffffff }
     }
@@ -44,7 +44,7 @@ const fn fornoTheme() -> UiTheme {
 }
 prefab GameSettings : Column {
     position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center
-    shown: bind !captured
+    shown: bind !Pointer.captured
     background: #071d19ae
     theme: fornoTheme()
     Column { width: 460 max_width: 96% radius: 22 background: #fff8e6 padding: 12
@@ -82,7 +82,7 @@ prefab GameSettings : Column {
         Row { gap: 10 padding: {0,10,10,10}
             Button { label: "Reset" on Activate { settings.reset(Options); } }
             Button { label: "Resume   ·   Esc" variant: Primary grow: 1
-                on Activate { captured = true; }
+                on Activate { Pointer.captured = true; }
             }
         }
     }

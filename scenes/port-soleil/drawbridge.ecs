@@ -100,12 +100,14 @@ prefab MovingSpan(const driver: entity) : Spatial {
     }
 }
 
-// The timetable reserves each span in advance. Evaluate both directions
-// analytically so a long frame cannot leave a taxi under a closed deck.
-// A forced lift warns for seven seconds before the deck moves.
-mut forced = false;
-mut warning_time: f32 = 0;
-mut manual_lift: f32 = 0;
+resource Bridge(
+    // The timetable reserves each span in advance. Evaluate both directions
+    // analytically so a long frame cannot leave a taxi under a closed deck.
+    // A forced lift warns for seven seconds before the deck moves.
+    forced: bool = false,
+    warning_time: f32 = 0,
+    manual_lift: f32 = 0,
+)
 const WARN: f32 = 0.01;
 inline fn reservation(t: f32) -> f32 {
     let slot = (t + 156) % 78;
@@ -117,13 +119,13 @@ inline fn slot_clear(t: f32) -> bool {
     return slot >= 14 && slot < 71;
 }
 system LiftBridges in Animate {
-    if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { forced = !forced; }
+    if key_pressed(screen, Key.N) && (key_down(Key.LeftShift) || key_down(Key.RightShift)) { Bridge.forced = !Bridge.forced; }
     let step = time.dt;
-    if forced {
-        warning_time += step;
-        if warning_time > 7 { manual_lift = min(4, manual_lift + step); }
-    } else { warning_time = 0; manual_lift = max(0, manual_lift - step); }
-    let floor = if forced { max(manual_lift, WARN) } else { manual_lift };
+    if Bridge.forced {
+        Bridge.warning_time += step;
+        if Bridge.warning_time > 7 { Bridge.manual_lift = min(4, Bridge.manual_lift + step); }
+    } else { Bridge.warning_time = 0; Bridge.manual_lift = max(0, Bridge.manual_lift - step); }
+    let floor = if Bridge.forced { max(Bridge.manual_lift, WARN) } else { Bridge.manual_lift };
     let now = (time.elapsed.seconds() % 312) as f32;
     for &mut s: Signal, &mut b: Barrier, span: Span {
         let east = now - 12 * span.index;

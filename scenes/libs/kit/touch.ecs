@@ -16,9 +16,7 @@ private struct KitCell(x: u32, y: u32, z: u32)
 private struct KitBall(at: Vec3, radius: f32, low: KitCell, high: KitCell, id: entity, layer: u32, mask: u32)
 private struct KitSlot(ball: u32, next: u32, cell: KitCell)
 private const KIT_END: u32 = 4294967295;
-private mut kit_balls: Buffer<KitBall> = [];
-private mut kit_slots: Buffer<KitSlot> = [];
-private mut kit_heads: Buffer<u32> = [];
+private resource Contacts(balls: Buffer<KitBall> = [], slots: Buffer<KitSlot> = [], heads: Buffer<u32> = [])
 private inline fn kit_cell(at: Vec3, off: f32, size: f32) -> KitCell {
     return KitCell {(floor((at.x + off) / size) + 1000000) as u32, (floor((at.y + off) / size) + 1000000) as u32, (floor((at.z + off) / size) + 1000000) as u32};
 }
@@ -41,33 +39,33 @@ system KitMeet after KitPart {
     mut sum: f32 = 0;
     mut count: u32 = 0;
     for &c: Touch { sum += c.radius; count += 1; }
-    kit_balls.clear();
-    kit_slots.clear();
+    Contacts.balls.clear();
+    Contacts.slots.clear();
     if count < 2 { return; }
     let size = max(sum / count as f32 * 2.5, 0.05);
     for id: entity, &t: Transform3d, &c: Touch {
-        kit_balls.push(KitBall {t.position, c.radius, kit_cell(t.position, -c.radius, size), kit_cell(t.position, c.radius, size), id, c.layer, c.mask});
+        Contacts.balls.push(KitBall {t.position, c.radius, kit_cell(t.position, -c.radius, size), kit_cell(t.position, c.radius, size), id, c.layer, c.mask});
     }
     mut buckets: u32 = 64;
     while buckets < count * 2 { buckets *= 2; }
-    kit_heads.clear();
-    for i in 0..buckets { kit_heads.push(KIT_END); }
-    for i, a in kit_balls {
+    Contacts.heads.clear();
+    for i in 0..buckets { Contacts.heads.push(KIT_END); }
+    for i, a in Contacts.balls {
         for x in a.low.x..a.high.x + 1 { for y in a.low.y..a.high.y + 1 { for z in a.low.z..a.high.z + 1 {
             let bucket = hash(hash(hash(x) ^ y) ^ z) & (buckets - 1);
-            mut k = kit_heads[bucket];
+            mut k = Contacts.heads[bucket];
             while k != KIT_END {
-                let slot = kit_slots[k];
+                let slot = Contacts.slots[k];
                 k = slot.next;
-                let b = kit_balls[slot.ball];
+                let b = Contacts.balls[slot.ball];
                 if slot.cell.x != x || slot.cell.y != y || slot.cell.z != z || !kit_meet(a, b, x, y, z) { continue; }
                 if let known = a.id[(Touching, b.id)] { continue; }
                 a.id.add((Touching, b.id));
                 b.id.add((Touching, a.id));
                 emit Touched {a.id, b.id};
             }
-            kit_slots.push(KitSlot {i, kit_heads[bucket], KitCell {x, y, z}});
-            kit_heads[bucket] = kit_slots.count - 1;
+            Contacts.slots.push(KitSlot {i, Contacts.heads[bucket], KitCell {x, y, z}});
+            Contacts.heads[bucket] = Contacts.slots.count - 1;
         } } }
     }
 }

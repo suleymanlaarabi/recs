@@ -29,8 +29,8 @@ fn a_machine_runs_its_hooks_and_timers() {
         r#"
 a { Trip: Home }
 b { Trip: Trip.Waiting {desk, 7} }
-mut n = 0;
-fn log(id: entity, what: string) { println("{n} {if id == a { "a" } else { "b" }} {what}"); }
+resource Var(n: i32 = 0)
+fn log(id: entity, what: string) { println("{Var.n} {if id == a { "a" } else { "b" }} {what}"); }
 on enter Trip.Eating(id, e) { log(id, "sits"); if let &mut d = e.desk[Desk] { d.taken = true; } }
 on exit Trip.Eating(id, e) { log(id, "leaves"); if let &mut d = e.desk[Desk] { d.taken = false; } }
 on enter Trip.Home(id) { log(id, "home"); }
@@ -43,11 +43,11 @@ system Serve for (id: entity, trip: Trip) {
     }
 }
 system Count after Serve {
-    n += 1;
+    Var.n += 1;
     let eating = count for t: Trip where t == Trip.Eating;
-    println("{n} {eating} {desk[Desk].taken ?? false} {b[Trip.Waiting].ticket ?? -1} {a.has(Trip.Home)}");
-    if n == 8 { a.despawn(); }
-    if n == 12 { stop; }
+    println("{Var.n} {eating} {desk[Desk].taken ?? false} {b[Trip.Waiting].ticket ?? -1} {a.has(Trip.Home)}");
+    if Var.n == 8 { a.despawn(); }
+    if Var.n == 12 { stop; }
 }
 "#
     );
@@ -93,18 +93,17 @@ fn an_entity_enters_again_and_starts_later() {
     let text = format!(
         "{TRIP}{}",
         r#"
-mut late = desk;
-mut n = 0;
-on enter Trip.Home(id) { println("home {n}"); }
-on exit Trip.Home(id) { println("out {n}"); }
+resource Var(late: entity = desk, n: i32 = 0)
+on enter Trip.Home(id) { println("home {Var.n}"); }
+on exit Trip.Home(id) { println("out {Var.n}"); }
 system Run {
-    n += 1;
-    if n == 1 { late = spawn { Trip: Home }; }
-    if n == 3 { transition late -> Trip.Home; }
-    if n == 7 { transition late -> Trip.Home; transition late -> Trip.Waiting {late, 1}; }
-    if n == 8 { late.add(Trip, Trip.Home); }
-    if n == 9 { late.remove(Trip); }
-    if n == 11 { stop; }
+    Var.n += 1;
+    if Var.n == 1 { Var.late = spawn { Trip: Home }; }
+    if Var.n == 3 { transition Var.late -> Trip.Home; }
+    if Var.n == 7 { transition Var.late -> Trip.Home; transition Var.late -> Trip.Waiting {Var.late, 1}; }
+    if Var.n == 8 { Var.late.add(Trip, Trip.Home); }
+    if Var.n == 9 { Var.late.remove(Trip); }
+    if Var.n == 11 { stop; }
 }
 "#
     );
@@ -123,18 +122,18 @@ struct Slowed(factor: f32)
 tag Stunned()
 a {}
 b { Expires<Stunned>: {20ms} Stunned }
-mut n = 0;
+resource Var(n: i32 = 0)
 system Run {
-    n += 1;
-    if n == 1 {
+    Var.n += 1;
+    if Var.n == 1 {
         a.add(Slowed, {0.5}); a.add(Expires<Slowed>, {30ms});
         b.add(Slowed, {0.5}); b.add(Expires<Slowed>, {30ms});
         b.add(Paused);
     }
-    if n == 3 { a.add(Slowed, {0.25}); a.add(Expires<Slowed>, {30ms}); b.remove(Paused); }
-    if n == 5 { a.remove(Slowed); }
+    if Var.n == 3 { a.add(Slowed, {0.25}); a.add(Expires<Slowed>, {30ms}); b.remove(Paused); }
+    if Var.n == 5 { a.remove(Slowed); }
     print("{a[Slowed].factor ?? 0.0} {b.has(Slowed)} {b.has(Stunned)} {a[Expires<Slowed>].left ?? 0ns} {b[Expires<Slowed>].left ?? 0ns}, ");
-    if n == 8 { println(""); stop; }
+    if Var.n == 8 { println(""); stop; }
 }
 on Expired<Slowed>(e) after Run { print("{e.target == b} "); }
 "#;
@@ -211,10 +210,10 @@ fn next(m: Mood) -> Mood { return match m { Calm => Mood.Angry, Angry => Mood.Ca
 on enter Mood.Angry(id) { println("angry {id == a}"); }
 on enter Hot(id) { println("hot {id == b}"); }
 on exit Hot(id) { println("cold {id == b}"); }
-mut n = 0;
+resource Var(n: i32 = 0)
 system Run {
-    n += 1;
-    if n > 1 { return; }
+    Var.n += 1;
+    if Var.n > 1 { return; }
     Match.score += 3; Match.list.push(4); Match.last = Mood.Angry; Other.score = 9;
     println("{Match.score} {Match.list.count} {Match.last == Mood.Angry}");
     Match.reset();

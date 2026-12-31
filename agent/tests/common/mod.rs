@@ -159,7 +159,7 @@ pub fn plan(tasks: Vec<Value>) -> Value {
     json!({"kind": "work", "reply": "Red coins arrive.", "requirements": ["A red coin gives three points"], "questions": [], "tasks": tasks})
 }
 
-pub const TEST: &str = "scenario \"A red coin gives three points\"\nrequirement \"A red coin gives three points\"\ngiven spawn RedCoin(at: Vec3 {0, 0.5, 0}) {};\nat 20 expect score == 3\nend 20\n";
+pub const TEST: &str = "scenario \"A red coin gives three points\"\nrequirement \"A red coin gives three points\"\ngiven spawn RedCoin(at: Vec3 {0, 0.5, 0}) {};\nat 20 expect Coins.score == 3\nend 20\n";
 
 pub fn good() -> Value {
     plan(vec![task()])
@@ -173,7 +173,7 @@ pub fn edit(code: &str) -> Step {
 }
 
 pub const RED_DONE: &str = "// How much a coin gives\nstruct Worth(points: u32 = 1)\nprefab RedCoin(at: Vec3) : CoinPiece(at: at) { Worth: {3} scale: 1.4 }\n\
-    on Collected(e) as Score {\n    score += e.coin[Worth].points ?? 1;\n    e.coin.despawn_tree();\n    if score >= GOAL { finish(); } else { spawn CoinPiece(at: place(score)) {}; }\n}";
+    on Collected(e) as Score {\n    Coins.score += e.coin[Worth].points ?? 1;\n    e.coin.despawn_tree();\n    if Coins.score >= GOAL { finish(); } else { spawn CoinPiece(at: place(Coins.score)) {}; }\n}";
 
 fn operation(op: &str, module: Value, address: Value, code: &str) -> Value {
     json!({"op": op, "module": module, "code": code, "address": address, "old": null, "new": null})

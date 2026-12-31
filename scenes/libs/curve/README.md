@@ -6,11 +6,11 @@ through them that never overshoots.
 ```ecs
 use curve;
 
-mut edge = Curve {level: true};
+resource Profile(edge: Curve = Curve {level: true})
 system Start in Startup {
-    curve_insert(&mut edge, Vec2 {0, 1});
-    curve_insert(&mut edge, Vec2 {90, 3});
-    println("{curve_at(&edge, 45)}");
+    curve_insert(&mut Profile.edge, Vec2 {0, 1});
+    curve_insert(&mut Profile.edge, Vec2 {90, 3});
+    println("{curve_at(&Profile.edge, 45)}");
 }
 ```
 

@@ -159,8 +159,9 @@ impl Checker<'_, '_> {
                 self.hir.declarations[index].result = Some(self.get(value).ty);
                 self.hir.declarations[index].value = Some(value);
             }
-            Decl::Derive { value, .. } => {
-                let value = self.owned(value, None, true);
+            Decl::Derive { value, ty, .. } => {
+                let expected = ty.map(|ty| self.constant_type(ty));
+                let value = self.owned(value, expected, true);
                 self.hir.declarations[index].result = Some(self.get(value).ty);
                 self.hir.declarations[index].value = Some(value);
             }

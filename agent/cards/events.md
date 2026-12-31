@@ -7,7 +7,7 @@ An event is how a module tells the others what happened. The module that owns th
 event Knock(target: entity, force: u32)
 event Opened(target: entity)
 struct Lock(strength: u32 = 3)
-mut opened: u32 = 0;
+resource Loot(opened: u32 = 0)
 prefab Chest : Cube { Lock: {2} }
 box : Chest { position: {0, 1, 0} }
 on Knock(k) as Weaken {
@@ -18,7 +18,7 @@ on Knock(k) as Weaken {
         }
     }
 }
-on Opened(o) as Count { opened += 1; o.target.despawn(); }
+on Opened(o) as Count { Loot.opened += 1; o.target.despawn(); }
 system Strike { if key_pressed(Key.Space) { emit Knock {box, 1}; } }
 ```
 

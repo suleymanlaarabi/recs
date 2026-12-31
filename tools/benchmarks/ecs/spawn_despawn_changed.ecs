@@ -14,5 +14,5 @@ system Age { for id: entity, l: Life {
         spawn { P: {1.0, 2.0, 3.0} V: {1.0, 1.0, 1.0} Life: {n: 9u32} };
     } else { l.n -= 1u32; }
 } }
-mut seen: f32 = 0.0;
-system Watch after Age { for p: P, changed P { seen += p.x; } }
+resource Bench(seen: f32 = 0.0)
+system Watch after Age { for p: P, changed P { Bench.seen += p.x; } }

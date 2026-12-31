@@ -7,9 +7,9 @@ A `resource enum` is one value for the whole game, in `game`. A `resource` holds
 resource enum Phase { Ready, Playing, Over }
 tag Round()
 resource Match(left: u32 = 3)
-mut best: u32 = 0;
+resource Record(best: u32 = 0)
 prefab Piece(at: Vec3) : Cube { Round position: at }
-fn close() { best = max(best, Match.left); transition Phase.Over; }
+fn close() { Record.best = max(Record.best, Match.left); transition Phase.Over; }
 fn again() { for id: entity, Round { id.despawn_tree(); } transition Phase.Playing; }
 on enter Phase.Playing as Deal { Match.reset(); for i in 0..4 { spawn Piece(at: Vec3 {i as f32, 0.5, 0}) {}; } }
 system Pause when Phase.Playing { if key_pressed(Key.P) { time.scale = if time.scale == 0 { 1 } else { 0 }; } }

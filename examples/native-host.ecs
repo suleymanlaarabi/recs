@@ -4,12 +4,11 @@ point : Marker {}
 query Points(p: Position)
 
 resource enum Mode { Idle, Running }
-mut total = 0;
-mut elapsed: duration = 0ns;
-mut display = "";
-mut trace = "";
+resource Counter(total: i32 = 0, elapsed: duration = 0ns, display: string = "", trace: string = "")
 
-bind Label = "Total: {total}";
+resource Readout(
+    Label: string = bind "Total: {Counter.total}",
+)
 
 fn increment(value: &mut i32) {
     value += 1;
@@ -21,15 +20,15 @@ fn sample() -> duration {
 }
 
 on enter Mode.Idle {
-    trace = "idle";
+    Counter.trace = "idle";
 }
 
 on exit Mode.Idle {
-    trace = "{trace}/exit";
+    Counter.trace = "{Counter.trace}/exit";
 }
 
 on enter Mode.Running {
-    trace = "{trace}/run";
+    Counter.trace = "{Counter.trace}/run";
 }
 
 system Begin in Startup {
@@ -39,15 +38,15 @@ system Begin in Startup {
 system Advance every 4ms when Mode.Running before Display {
     for p in Points {
         increment(&mut p.x);
-        total += p.x;
+        Counter.total += p.x;
     }
-    elapsed = sample();
+    Counter.elapsed = sample();
 }
 
-system Display when Mode.Running && changed Label {
-    display = Label;
+on changed(Readout.Label) as Display when Mode.Running {
+    Counter.display = Readout.Label;
 }
 
 system End in Shutdown {
-    trace = "{trace}/{display}/{elapsed}";
+    Counter.trace = "{Counter.trace}/{Counter.display}/{Counter.elapsed}";
 }

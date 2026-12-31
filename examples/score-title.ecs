@@ -1,11 +1,12 @@
-mut score: u32 = 0;
-mut title = "";
-bind Title = "Score: {score}";
+resource Match(score: u32 = 0, title: string = "")
+resource Board(
+    Title: string = bind "Score: {Match.score}",
+)
 
 system Award {
-    score += 1;
+    Match.score += 1;
 }
 
-system FormatTitle when changed Title after Award {
-    title = Title;
+on changed(Board.Title) as FormatTitle after Award {
+    Match.title = Board.Title;
 }

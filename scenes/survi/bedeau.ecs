@@ -39,7 +39,7 @@ private tag Menace()
 
 prefab TocsinMarque : Spatial { Menace position: {0,0.16,0} Cercle(rayon: REFUGE, trait: 0.13, encre: #ff733a) {} Cercle(rayon: FRACAS, trait: 0.14, encre: #ff733a) {} OndeGlas { Bloom: {intensity: 0.8} } }
 
-system EntreeGeant for (id: entity, a: Entree, Office) when actif after Defile {
+system EntreeGeant for (id: entity, a: Entree, Office) when Veille.actif after Defile {
     let p = world_pose(sonneur).position - a.axe * 7;
     spawn Spatial { RoundPiece position: p Bedeau: Bedeau.Approche {} Ennemi: {1.55} Health: {100} Touch: {radius: 1.13, layer: 2, mask: 0} Sacristain {} };
     burst(p, #ff991e);
@@ -48,7 +48,7 @@ system EntreeGeant for (id: entity, a: Entree, Office) when actif after Defile {
     saluer(id);
 }
 
-system Marteler for (id: entity, b: Bedeau, e: Ennemi, t: Transform3d) when actif after EntreeGeant {
+system Marteler for (id: entity, b: Bedeau, e: Ennemi, t: Transform3d) when Veille.actif after EntreeGeant {
     let d = world_pose(sonneur).position - t.position;
     let r = length(d);
     match b {

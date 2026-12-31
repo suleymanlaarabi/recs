@@ -61,11 +61,11 @@ marker : Cylinder { scale: {0.92, 0.05, 0.92} color: #fff3ab NoShadowCast }
 system Draw after SelectTile {
     let hidden = Vec3 {0, -5, 0};
     if let t, c = preview[Transform3d, Color] {
-        t.position = if buildable { from_xz(cursor, 0.04) } else { hidden };
-        c = if gold >= GUNS[choice].price { GUNS[choice].tint } else { #eb4141 };
+        t.position = if Cursor.buildable { from_xz(Cursor.cursor, 0.04) } else { hidden };
+        c = if Match.gold >= GUNS[Match.choice].price { GUNS[Match.choice].tint } else { #eb4141 };
     }
     if let t = marker[Transform3d] {
-        if let &p = selected[PathFollower] { t.position = from_xz(p.pos, 0.05); }
+        if let &p = Match.selected[PathFollower] { t.position = from_xz(p.pos, 0.05); }
         else { t.position = hidden; }
     }
     for id: entity, &p: PathFollower, &mut t: Transform3d, &mut c: Color, &s: Species {

@@ -14,7 +14,7 @@ struct Skin(
     line: f32 = 0,
     dim: UiPaint = #80809060, // The empty part of a ring or a bar
 )
-mut skin: Skin = Skin {};
+resource Panels(skin: Skin = Skin {})
 fn edged(s: &Skin) -> UiBorder { return UiBorder {UiEdges {s.line, s.line, s.line, s.line}, s.edge}; }
 
 
@@ -31,8 +31,8 @@ private fn dressed(s: &Skin) -> UiTheme {
     }, UiTypography {}, UiMetrics {control_radius: s.radius, panel_radius: s.radius});
 }
 private tag Dressed()
-private system DressRoots for (id: entity, UiRoot, !UiTheme) { id.add(UiTheme, dressed(&skin)); id.add(Dressed); }
-private system DressAgain when changed skin { for &mut theme: UiTheme, Dressed { theme = dressed(&skin); } }
+private system DressRoots for (id: entity, UiRoot, !UiTheme) { id.add(UiTheme, dressed(&Panels.skin)); id.add(Dressed); }
+on changed(Panels.skin) as DressAgain { for &mut theme: UiTheme, Dressed { theme = dressed(&Panels.skin); } }
 
 // One choice of the player: a tool, a building, a spell, an upgrade, a recipe. The
 // icon says it, the ring round it recharges, a `Tooltip` holds the words:
@@ -46,40 +46,40 @@ prefab Card(icon: IconName) : Column {
     expose name.value as title
     expose cost.value as price
     expose letter.value as key
-    hit: SelfOnly min_width: 92 padding: {10, 12} gap: 4 align: Center radius: bind skin.radius background: bind skin.panel border: bind edged(&skin)
-    UiHover: {outline: bind skin.soft, mask: 8}
+    hit: SelfOnly min_width: 92 padding: {10, 12} gap: 4 align: Center radius: bind Panels.skin.radius background: bind Panels.skin.panel border: bind edged(&Panels.skin)
+    UiHover: {outline: bind Panels.skin.soft, mask: 8}
     UiPressed: {opacity: 0.8, mask: 4}
-    UiChecked: {outline: bind skin.accent, mask: 8}
+    UiChecked: {outline: bind Panels.skin.accent, mask: 8}
     UiDisabled: {opacity: 0.45, mask: 4}
-    ring : Dial { value: 1 max: 1 width: 52 height: 52 color: bind skin.accent background: bind skin.dim border: {3, #00000000}
-        mark : Icon { name: icon width: 28 height: 28 color: bind skin.ink }
+    ring : Dial { value: 1 max: 1 width: 52 height: 52 color: bind Panels.skin.accent background: bind Panels.skin.dim border: {3, #00000000}
+        mark : Icon { name: icon width: 28 height: 28 color: bind Panels.skin.ink }
     }
-    name : Text { value: "" color: bind skin.ink size: 15 weight: 700 }
-    cost : Text { value: "" color: bind skin.accent size: 15 weight: 700 shown: bind UiText.value != "" }
-    letter : Text { value: "" color: bind skin.soft size: 14 weight: 700 position: Absolute top: 0 right: 0 }
+    name : Text { value: "" color: bind Panels.skin.ink size: 15 weight: 700 }
+    cost : Text { value: "" color: bind Panels.skin.accent size: 15 weight: 700 shown: bind UiText.value != "" }
+    letter : Text { value: "" color: bind Panels.skin.soft size: 14 weight: 700 position: Absolute top: 0 right: 0 }
 }
 
 // What is chosen in the scene: `Sheet { title: "Name" Fact { label: "Size" value: "4.6" } Button { ... } }`.
 prefab Sheet : Column {
     expose name.value as title
-    width: 240 padding: 16 gap: 10 radius: bind skin.radius background: bind skin.panel border: bind edged(&skin)
-    name : Text { value: "" color: bind skin.ink size: 20 weight: 700 }
+    width: 240 padding: 16 gap: 10 radius: bind Panels.skin.radius background: bind Panels.skin.panel border: bind edged(&Panels.skin)
+    name : Text { value: "" color: bind Panels.skin.ink size: 20 weight: 700 }
 }
 prefab Fact : Row {
     expose what.value as label
     expose number.value as value
     gap: 12 align: Center
-    what : Text { value: "" color: bind skin.soft size: 15 grow: 1 }
-    number : Text { value: "" color: bind skin.ink size: 16 weight: 700 }
+    what : Text { value: "" color: bind Panels.skin.soft size: 15 grow: 1 }
+    number : Text { value: "" color: bind Panels.skin.ink size: 16 weight: 700 }
 }
 
 // What arrives soon, or what is owned: an icon and a count, in a row of the HUD.
 prefab Chip(icon: IconName) : Row {
     expose number.value as value
     expose mark.color as tint
-    padding: {6, 10} gap: 6 radius: bind skin.radius align: Center background: bind skin.panel border: bind edged(&skin)
-    mark : Icon { name: icon width: 20 height: 20 color: bind skin.accent }
-    number : Text { value: "" color: bind skin.ink size: 16 weight: 700 }
+    padding: {6, 10} gap: 6 radius: bind Panels.skin.radius align: Center background: bind Panels.skin.panel border: bind edged(&Panels.skin)
+    mark : Icon { name: icon width: 20 height: 20 color: bind Panels.skin.accent }
+    number : Text { value: "" color: bind Panels.skin.ink size: 16 weight: 700 }
 }
 // A screen over the game, for the start, the pause and the end, last child of the window:
 // `Screen { title: "Title" detail: "One line" shown: bind Game.Title Fact { ... } Button { ... } }`.
@@ -87,11 +87,11 @@ prefab Screen : Root {
     expose head.value as title
     expose line.value as detail
     expose head.color as tint
-    background: bind skin.veil align: Center justify: Center
+    background: bind Panels.skin.veil align: Center justify: Center
     Column {
-        width: 420 padding: 34 gap: 14 radius: bind skin.radius background: bind skin.panel border: bind edged(&skin)
-        head : Text { value: "" color: bind skin.accent size: 44 weight: 700 text_align: Center }
-        line : Text { value: "" color: bind skin.soft size: 18 text_align: Center }
+        width: 420 padding: 34 gap: 14 radius: bind Panels.skin.radius background: bind Panels.skin.panel border: bind edged(&Panels.skin)
+        head : Text { value: "" color: bind Panels.skin.accent size: 44 weight: 700 text_align: Center }
+        line : Text { value: "" color: bind Panels.skin.soft size: 18 text_align: Center }
         slot children
     }
 }

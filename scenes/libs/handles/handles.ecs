@@ -13,10 +13,12 @@ event HandleRemoved(target: entity)
 private query HandleViews(window: entity, input: WindowInput, Window, (View, as viewer))
 query Handles(id: entity, h: Handle, place: Transform3d)
 
-// Whether the left button holds a handle, or was pressed on one in this tick.
-mut handle_held = false;
-// Whether the mouse is over a handle.
-mut handle_near = false;
+resource Handles(
+    // Whether the left button holds a handle, or was pressed on one in this tick.
+    handle_held: bool = false,
+    // Whether the mouse is over a handle.
+    handle_near: bool = false,
+)
 
 system UseHandles {
     for window, input, viewer in HandleViews {
@@ -27,9 +29,9 @@ system UseHandles {
         let removed = scene_pressed(window, MouseButton.Right);
         if !left {
             for id, h, place in Handles { if h.held { h.held = false; emit HandleReleased {id}; } }
-            handle_held = false;
+            Handles.handle_held = false;
         }
-        if handle_held && !pressed {
+        if Handles.handle_held && !pressed {
             if input.dx != 0 || input.dy != 0 {
                 for id, h, place in Handles { if h.held { emit HandleMoved {id, copy(ray)}; } }
             }
@@ -40,7 +42,7 @@ system UseHandles {
             let hit = mesh_hit(id, copy(ray));
             if hit.hit { wall = min(wall, hit.distance + w.slack); }
         }
-        handle_near = false;
+        Handles.handle_near = false;
         mut best: f32 = 1000000;
         for id, h, place in Handles {
             if h.hover { h.hover = false; }
@@ -51,8 +53,8 @@ system UseHandles {
         for id, h, place in Handles {
             if handle_distance(window, viewer, &mouse, &place, &ray, wall) == best {
                 h.hover = true;
-                handle_near = true;
-                if pressed { h.held = true; handle_held = true; }
+                Handles.handle_near = true;
+                if pressed { h.held = true; Handles.handle_held = true; }
                 else if removed { emit HandleRemoved {id}; }
                 break;
             }

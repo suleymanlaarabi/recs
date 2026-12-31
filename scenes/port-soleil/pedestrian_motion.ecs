@@ -13,7 +13,7 @@ fn serve(id: entity) {
     id.add(Play<Gesture.nod, ServeNod>);
 }
 
-system PlacePedestrians in Animate when pedestrians_enabled {
+system PlacePedestrians in Animate when Crowd.pedestrians_enabled {
     let now = time.elapsed.seconds();
     let step = DRIVE_PERIOD.seconds() as f32;
     let lag = max(0, step - time.since(Drive).seconds() as f32);

@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum FieldContext {
     Fields,
+    Resource,
     Prefab,
     Parameters,
 }
@@ -102,6 +103,13 @@ impl<T: TokenStream> Parser<'_, T> {
             Kind::Const if self.eat(Kind::Fn) => self.function(true, false),
             Kind::Const if self.eat(Kind::Operator) => self.operator(true, false),
             Kind::Operator => self.operator(false, false),
+            // What the compiler writes itself keeps its plain variables.
+            Kind::Mut if self.synthetic.is_none() => self.error_at(
+                token,
+                "E203",
+                "`mut` is a variable of a body: what the program keeps is a resource",
+                "write resource Match(score: u32 = 0) and read Match.score",
+            ),
             Kind::Mut | Kind::Const => {
                 let (name, ty, value) = self.binding_value()?;
                 self.statement_end("end the declaration with ;")?;
@@ -307,11 +315,21 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
                 p.require(Kind::Colon, "expected : between the name and its type")?;
                 let ty = p.type_ref(matches!(context, FieldContext::Parameters))?;
-                let default = if matches!(context, FieldContext::Fields | FieldContext::Prefab)
-                    && p.eat(Kind::Equal)
+                let default = if matches!(
+                    context,
+                    FieldContext::Fields | FieldContext::Resource | FieldContext::Prefab
+                ) && p.eat(Kind::Equal)
                 {
+                    // `title: string = bind "{Match.score}"` follows what it reads.
+                    let bound = matches!(context, FieldContext::Resource)
+                        && p.word("bind")
+                        && !matches!(p.next.kind, Kind::Comma | Kind::RParen);
+                    if bound {
+                        p.bump();
+                        p.resources.bound.insert(name.span.start);
+                    }
                     // A buffer has no other default than `[]`.
-                    if ty.buffer {
+                    if ty.buffer && !bound {
                         p.require(Kind::LBracket, "a buffer field starts empty: write = []")?;
                         p.require(Kind::RBracket, "a buffer field starts empty: write = []")?;
                         None
@@ -562,6 +580,9 @@ impl<T: TokenStream> Parser<'_, T> {
                 self.eat(Kind::Comma);
             }
         }
+        if self.at(Kind::Changed) {
+            return self.change_handler();
+        }
         let trigger = match self.current.kind {
             Kind::Enter | Kind::Exit => {
                 let keyword = self.bump();
@@ -665,7 +686,58 @@ impl<T: TokenStream> Parser<'_, T> {
         })
     }
 
+    /// `on changed(a, b) as Name`: once at the start, then after a change.
+    fn change_handler(&mut self) -> Parsed<Decl> {
+        let start = self.bump().start;
+        if !self.at(Kind::LParen) {
+            return self.expected("write what is watched in parentheses: on changed(Match.score)");
+        }
+        let sources = self.change_sources()?;
+        let changed = self.expression_node(start, Expr::Changed(sources));
+        let name = if self.eat(Kind::As) {
+            self.name()?
+        } else {
+            let span = self.span_from(start);
+            self.fresh(span)
+        };
+        let mut schedule = self.schedule(ScheduleContext::System)?;
+        if schedule.query.is_some() {
+            return self.error(
+                "E205",
+                "on changed has no rows",
+                "a system takes rows: write changed before the component in its for",
+            );
+        }
+        schedule.condition = Some(match schedule.condition {
+            None => changed,
+            Some(left) => {
+                let span = self.ast.expression(left).span;
+                self.node(
+                    span,
+                    Expr::Binary {
+                        op: Binary::And,
+                        left,
+                        right: changed,
+                    },
+                )
+            }
+        });
+        let body = self.block()?;
+        Ok(Decl::System {
+            name,
+            schedule,
+            body,
+        })
+    }
+
     fn bind_declaration(&mut self) -> Parsed<Decl> {
+        if self.synthetic.is_none() {
+            return self.error(
+                "E203",
+                "a derived value is a field",
+                "write resource Hud(title: string = bind \"{Match.score}\"), or bind on a field of a component",
+            );
+        }
         let name = self.name()?;
         if self.eat(Kind::For) {
             let query = self.query_terms(Takes::Components)?;
@@ -686,7 +758,11 @@ impl<T: TokenStream> Parser<'_, T> {
             )?;
             let value = self.expr()?;
             self.require(Kind::Semicolon, "end the derivation with ;")?;
-            Ok(Decl::Derive { name, value })
+            Ok(Decl::Derive {
+                name,
+                ty: None,
+                value,
+            })
         }
     }
 
@@ -743,9 +819,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if matches!(context, ScheduleContext::System | ScheduleContext::Event)
             && self.eat(Kind::When)
         {
-            self.watches_row = schedule.query.is_some();
-            schedule.condition =
-                Some(self.header_expr(matches!(context, ScheduleContext::System))?);
+            schedule.condition = Some(self.header_expr(false)?);
         }
         if !self.row_tags.is_empty() {
             let tags = std::mem::take(&mut self.row_tags);

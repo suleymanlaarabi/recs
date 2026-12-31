@@ -51,45 +51,49 @@ tag Lot()
 tag Walker()
 event Franchise()
 event Built(point: Vec3)
-mut receipt: i64 = 0;
-mut paidAt: duration = 0ns;
-// The closest shop, and the player in its plane.
-mut shop: entity = nobody;
-mut nearby = Branch {0};
-mut offset = Vec2 {0,12};
-bind venue = (VENUES)[nearby.number];
-bind inside = offset.x > -venue.west && offset.x < venue.east && offset.y > -7.5 && offset.y < entrance(nearby.number)+0.4;
+resource Sales(
+    receipt: i64 = 0,
+    paidAt: duration = 0ns,
+    // The closest shop, and the player in its plane.
+    shop: entity = nobody,
+    nearby: Branch = Branch {0},
+    offset: Vec2 = Vec2 {0,12},
+)
+resource Here(
+    venue: Venue = bind (VENUES)[Sales.nearby.number],
+    inside: bool = bind Sales.offset.x > -Here.venue.west && Sales.offset.x < Here.venue.east && Sales.offset.y > -7.5 && Sales.offset.y < entrance(Sales.nearby.number)+0.4,
+)
 sun : DirectionalLight { rotation: {-55deg, -30deg, 0} ambient: 0.68 shadows: true shadow_distance: 105 }
 
 system Walk for (Walker, look: FirstPerson) after LookAround {
     if let &mut c = player[CharacterController] {
-        let speed: f32 = if key_down(Key.LeftShift) && !holding { 7.8 } else { 4.6 };
-        c.walk = if captured { rotation_y(look.yaw)*walk_input()*speed } else { Vec3 {} };
+        let speed: f32 = if key_down(Key.LeftShift) && !Hands.holding { 7.8 } else { 4.6 };
+        c.walk = if Pointer.captured { rotation_y(look.yaw)*walk_input()*speed } else { Vec3 {} };
     }
 }
 system FindShop after Walk before FocusInteraction {
     let at = to_xz(world_pose(player).position);
     mut best: f32 = 1e9;
-    mut found = shop;
+    mut found = Sales.shop;
     for id, b, t in Branches {
         let p = at-to_xz(t.position);
         let v = VENUES[b.number];
         let d = length(Vec2 {max(0.0,max(-v.west-p.x,p.x-v.east)),max(0.0,max(-7.5-p.y,p.y-entrance(b.number)))});
         // An order in hand belongs to its kitchen.
-        if d < best && !holding { best = d; found = id; }
+        if d < best && !Hands.holding { best = d; found = id; }
     }
-    shop = found;
-    if let b, t = shop[Branch,Transform3d] {
-        nearby = copy(b);
-        offset = at-to_xz(t.position);
+    Sales.shop = found;
+    if let b, t = Sales.shop[Branch,Transform3d] {
+        Sales.nearby = copy(b);
+        Sales.offset = at-to_xz(t.position);
     }
-    for id, &mut b, t in Branches { b.open = b.purchased && (b.staffed || id == shop && inside); }
+    for id, &mut b, t in Branches { b.open = b.purchased && (b.staffed || id == Sales.shop && Here.inside); }
 }
 on Interact(e) as BuyLot {
     if let lot = e.target[Lot] {
-        if Progress.cash >= venue.cost {
-            Progress.cash -= venue.cost;
-            if let &mut b = shop[Branch] { b.purchased = true; }
+        if Progress.cash >= Here.venue.cost {
+            Progress.cash -= Here.venue.cost;
+            if let &mut b = Sales.shop[Branch] { b.purchased = true; }
             emit Built {world_pose(e.target).position};
         }
     }
@@ -101,8 +105,8 @@ on Franchise {
     Progress.awards = [false,false,false,false,false];
     Progress.cash = 110;
     Progress.multiplier += 1;
-    receipt = 0;
-    job = nobody;
+    Sales.receipt = 0;
+    Service.job = nobody;
     for &mut b: Branch { b = Branch {b.number}; }
     for &mut a: Asset { a.owned = false; }
     for &mut m: Member { m = Member {}; }

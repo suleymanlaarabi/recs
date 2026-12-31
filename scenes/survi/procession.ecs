@@ -36,7 +36,7 @@ struct Entree(axe: Vec3)
 fn saluer(id: entity) { id.remove(Entree); }
 
 on Arrival(a) as Defile {
-    if !actif || !a.stream.has(Cortege) { return; }
+    if !Veille.actif || !a.stream.has(Cortege) { return; }
     let p = world_pose(sonneur).position;
     let tour = sin(Nuit.temps * 1.72) * 0.82;
     let axe = rotation_y(tour) * (if length(p) > 4 { normalize(p) } else { Vec3 {0,0,1} });
@@ -58,7 +58,7 @@ mesh Noctule {
 enum Pique { Arme(direction: Vec3), Vol(direction: Vec3) }
 private tag TraceVol()
 
-system Croissant for (id: entity, Entree, Nuee) when actif {
+system Croissant for (id: entity, Entree, Nuee) when Veille.actif {
     let p = world_pose(sonneur).position;
     let sens: f32 = if p.x > 0 { -1 } else { 1 };
     let avance = Piste.allure * ELAN;
@@ -82,7 +82,7 @@ system Croissant for (id: entity, Entree, Nuee) when actif {
 
 on Expired<TraceVol>(t) as Effacer { t.target.despawn(); }
 
-system Plonger for (id: entity, t: Transform3d, b: Pique, e: Ennemi) when actif after Croissant {
+system Plonger for (id: entity, t: Transform3d, b: Pique, e: Ennemi) when Veille.actif after Croissant {
     match b {
         Arme(a) => { if b.age >= 1s * ELAN { transition id -> Pique.Vol {a.direction}; } },
         Vol(v) => {
@@ -104,7 +104,7 @@ mesh Bourdon {
 private tag Porteur()
 private tag Sommeil()
 
-system Barrage for (id: entity, a: Entree, Carillon) when actif {
+system Barrage for (id: entity, a: Entree, Carillon) when Veille.actif {
     for i in 0..3 {
         let p = world_pose(sonneur).position - a.axe*8 + Vec3 {a.axe.z,0,-a.axe.x} * ((i as f32 - 1) * 1.75);
         spawn Spatial { RoundPiece Porteur Sommeil Expires<Sommeil>: {1s} position: p Ennemi: {1.68} Health: {12} Touch: {radius: 0.77, layer: 2, mask: 0} Bourdon {} Sphere { scale: {1.65,0.035,1.65} Ombre } };
@@ -114,9 +114,9 @@ system Barrage for (id: entity, a: Entree, Carillon) when actif {
     id.remove(Entree);
 }
 
-system Emerger for (t: Transform3d, Sommeil, e: Expires<Sommeil>) when actif { t.position.y = e.left.seconds() as f32 * 3; }
+system Emerger for (t: Transform3d, Sommeil, e: Expires<Sommeil>) when Veille.actif { t.position.y = e.left.seconds() as f32 * 3; }
 
-system Verrou for (t: Transform3d, e: Ennemi, Porteur, !Sommeil) when actif after Barrage {
+system Verrou for (t: Transform3d, e: Ennemi, Porteur, !Sommeil) when Veille.actif after Barrage {
     let d = world_pose(sonneur).position - t.position;
     t.position.y = 0;
     if length(d) > 0.6 { t.position += normalize(d) * (time.dt * e.pas); t.rotation = turned(t.rotation, d, 0.18); }

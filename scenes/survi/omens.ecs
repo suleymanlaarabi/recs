@@ -29,14 +29,14 @@ private tag Recueillement()
 private tag Verset()
 private tag Germe()
 
-system Liturgie for (id: entity, a: Entree, Choeur) when actif after Defile {
+system Liturgie for (id: entity, a: Entree, Choeur) when Veille.actif after Defile {
     let p = world_pose(sonneur).position - a.axe * 7;
     spawn Spatial { RoundPiece Verset position: p Ennemi: {1.9} Health: {7} Touch: {radius: 0.45, layer: 2, mask: 0} Recueillement Expires<Recueillement>: {1s} Cantor { Bobbing: {0.14,4} } };
     burst(p, #ca75ff);
     saluer(id);
 }
 
-system Psalmodie for (id: entity, t: Transform3d, e: Ennemi, Verset) when actif after Liturgie {
+system Psalmodie for (id: entity, t: Transform3d, e: Ennemi, Verset) when Veille.actif after Liturgie {
     let p = world_pose(sonneur).position;
     let d = p - t.position;
     if length(d) > 8 { t.position += normalize(d) * (time.dt * e.pas); }
@@ -49,7 +49,7 @@ system Psalmodie for (id: entity, t: Transform3d, e: Ennemi, Verset) when actif 
     }
 }
 
-system Tourner for (t: Transform3d, Germe, e: Expires<Germe>) when actif {
+system Tourner for (t: Transform3d, Germe, e: Expires<Germe>) when Veille.actif {
     let reste = e.left.seconds() as f32;
     t.rotation = rotation_y(reste * reste);
 }
@@ -57,7 +57,7 @@ system Tourner for (t: Transform3d, Germe, e: Expires<Germe>) when actif {
 on Expired<Germe>(g) as Floraison {
     let p = world_pose(g.target).position - Vec3 {0,0.13,0};
     g.target.despawn_tree();
-    if !actif { return; }
+    if !Veille.actif { return; }
     if distance(p, world_pose(sonneur).position) <= HALO { emit Harm {sonneur, 1}; }
     for i in 0..8 { burst(p + rotation_y(i as f32 * 45deg) * Vec3 {1.52,0,0}, #e967ff); }
     sfx(Sfx.Hit);

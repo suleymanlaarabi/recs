@@ -68,7 +68,7 @@ fn effects_name_their_owner() {
     let gold: Vec<_> = (world
         .decls
         .iter()
-        .filter(|d| d.effects.writes.contains("main.gold")))
+        .filter(|d| d.effects.writes.contains("main.Match")))
     .map(|d| &*world.modules[d.module].name)
     .collect();
     for module in ["main", "waves", "combat", "board"] {
@@ -83,9 +83,9 @@ fn effects_name_their_owner() {
     );
     assert!(
         world
-            .resolve("main.golt")
+            .resolve("main.Matc")
             .unwrap_err()
-            .contains("main.gold")
+            .contains("main.Match")
     );
 }
 
@@ -119,13 +119,13 @@ fn the_map_of_a_large_game_fits_its_budget() {
             &world,
             &[
                 "combat.Hit".into(),
-                "gold".into(),
+                "Match".into(),
                 "Transform3d".into(),
                 "Nothing".into()
             ]
         )
         .unwrap_or_else(|e| e)
     );
-    println!("{}", forge::tools::read::uses(&world, "gold").unwrap());
+    println!("{}", forge::tools::read::uses(&world, "Match").unwrap());
     assert!(forge::context::api().len() > 100);
 }

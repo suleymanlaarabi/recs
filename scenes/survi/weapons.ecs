@@ -18,7 +18,7 @@ mesh Epine {
 private struct Satellite(index: i32)
 private tag Halo()
 
-system Tir when actif after Balayer {
+system Tir when Veille.actif after Balayer {
     if sonneur.has(Recharge) { return; }
     let p = world_pose(sonneur).position;
     for i in 0..(1 + Reliques.dons[Don.Clou]) as u32 {
@@ -40,7 +40,7 @@ on Caught(c) as Percer {
     c.hunter.despawn_tree();
 }
 
-system Orbites when actif after Tir {
+system Orbites when Veille.actif after Tir {
     let p = world_pose(sonneur).position;
     let n = Reliques.dons[Don.Lame];
     let nb = count for Satellite;
@@ -52,7 +52,7 @@ system Orbites when actif after Tir {
     }
 }
 
-system Onde when actif after Orbites {
+system Onde when Veille.actif after Orbites {
     let rang = Reliques.dons[Don.Onde];
     if rang == 0 || sonneur.has(Accalmie) { return; }
     let p = world_pose(sonneur).position;
@@ -71,7 +71,7 @@ system Onde when actif after Orbites {
 
 on Expired<Halo>(e) as Dissiper { e.target.despawn_tree(); }
 
-system Faucher when actif after Orbites {
+system Faucher when Veille.actif after Orbites {
     for blade: entity, Satellite {
         for foe: entity, t: Transform3d, Ennemi, (Touching, = blade) {
             if surDisque(t.position) { emit Harm {foe, 3}; }

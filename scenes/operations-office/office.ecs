@@ -15,11 +15,10 @@ struct Inbox(folder: u32 = 0, mail: u32 = 0, latest: u32 = 9, read: [bool; 10] =
 struct Workbook(folder: u32 = 0, book: u32 = 0, cell: u32 = 0, amounts: [u32; 24] = [0;24])
 struct Host(cpu: [u32; 8] = [0;8], ram: [u32; 8] = [0;8], net: [u32; 8] = [0;8],
             input: string = "", history: string = "", last: string = "", load: u32 = 0, metric: u32 = 0)
-mut stepNo: u32 = 0;
-mut closedTotal: u32 = 0;
-mut openTotal: u32 = 0;
-mut incident = false;
-bind statusLine = if incident { "INCIDENT    /    Edge latency" } else { "NETWORK    /    Normal" };
+resource Office(stepNo: u32 = 0, closedTotal: u32 = 0, openTotal: u32 = 0, incident: bool = false)
+resource Status(
+    statusLine: string = bind if Office.incident { "INCIDENT    /    Edge latency" } else { "NETWORK    /    Normal" },
+)
 
 fn colleague(i: u32) -> string {
     let key = i % 8; return match key { 0 => "Maya Chen", 1 => "Eli Grant", 2 => "Lea Costa", 3 => "Noah Park",
@@ -54,8 +53,8 @@ fn resolve(q: &mut Queue, w: &mut Worker, i: u32) {
     if q.items[i].closed { return; }
     q.items[i].closed = true;
     q.resolved += 1;
-    closedTotal += 1;
-    openTotal -= 1;
+    Office.closedTotal += 1;
+    Office.openTotal -= 1;
     w.notice = "Resolved #{q.items[i].number}   ·   {topic(q.items[i].topic)}";
 }
 fn newIssue(q: &mut Queue, w: &mut Worker, kind: u32) {
@@ -65,7 +64,7 @@ fn newIssue(q: &mut Queue, w: &mut Worker, kind: u32) {
             let code = w.id * 10000 + q.next;
             q.items[i] = Issue {code,kind,kind%3,w.id%8,false};
             q.next += 1;
-            openTotal += 1;
+            Office.openTotal += 1;
             w.notice = "New request   ·   #{code}";
             return;
         }
@@ -85,7 +84,7 @@ fn sample(h: &mut Host, seed: u32) {
     }
     h.cpu[0] = 9 + hash(seed)%36 + (if h.load > 0 { 44 } else { 0 });
     h.ram[0] = 51 + hash(seed+1)%12 + (if h.load > 0 { 15 } else { 0 });
-    h.net[0] = 4 + hash(seed+2)%39 + (if incident { 46 } else { 0 });
+    h.net[0] = 4 + hash(seed+2)%39 + (if Office.incident { 46 } else { 0 });
     if h.load > 0 { h.load -= 1; }
 }
 system Populate in Startup {
@@ -101,7 +100,7 @@ system Populate in Startup {
                 q.samples[i] = 2+hash(seed+i)%6;
                 i += 1;
             }
-            openTotal += 6;
+            Office.openTotal += 6;
             id.add(Queue,q);
         } else if w.pair == 1 {
             mut t = Team {};
@@ -146,21 +145,21 @@ system Populate in Startup {
 
 phase OfficeClock every 250ms after Update
 system TickOffice in OfficeClock {
-    stepNo += 1;
-    let beforeIncident = incident;
-    incident = stepNo%240 >= 180;
+    Office.stepNo += 1;
+    let beforeIncident = Office.incident;
+    Office.incident = Office.stepNo%240 >= 180;
     for id: entity, &mut w: Worker {
-        if beforeIncident != incident {
-            w.notice = if incident { "Alert   ·   Edge latency" } else { "Edge service restored" };
+        if beforeIncident != Office.incident {
+            w.notice = if Office.incident { "Alert   ·   Edge latency" } else { "Edge service restored" };
             if let t = id[Team] { logChat(&mut t,1,"Network","{w.notice}"); }
             if let m = id[Inbox] { receive(&mut m); }
-            if let q = id[Queue] { if incident { newIssue(&mut q,&mut w,1); } }
+            if let q = id[Queue] { if Office.incident { newIssue(&mut q,&mut w,1); } }
             w.revision += 1;
         }
-        if w.due > stepNo { continue; }
+        if w.due > Office.stepNo { continue; }
         w.cycle += 1;
         let r = hash(SEED+w.id*931+w.cycle)%100000;
-        w.due = stepNo + (if w.pair == 4 { 4+r%4 } else { 18+r%31 });
+        w.due = Office.stepNo + (if w.pair == 4 { 4+r%4 } else { 18+r%31 });
         w.away = r%11 == 0;
         w.revision += 1;
         if let q = id[Queue] {

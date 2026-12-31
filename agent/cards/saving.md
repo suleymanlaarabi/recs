@@ -6,18 +6,18 @@ words: save, persist, settings, profile, best score, record, progress, load, kee
 ```ecs
 use engine;
 use persist;
-mut score: u32 = 0;
+resource Run(score: u32 = 0)
 save Career { best: u32 = 0, games: u32 = 0 }
 const SLOT = "main";
 system OpenCareer in Startup { if save.exists(SLOT) { save.load(SLOT); } else { save.create(SLOT); } }
 fn finish_game() {
     if save.active {
         Career.games += 1;
-        if score > Career.best { Career.best = score; }
+        if Run.score > Career.best { Career.best = Run.score; }
         save.commit();
     }
 }
-system End { if key_pressed(Key.Enter) { finish_game(); score = 0; } }
+system End { if key_pressed(Key.Enter) { finish_game(); Run.score = 0; } }
 ```
 
 - The game needs `id = "studio.name"` under `[game]` in `recs.toml`. Forge writes it.

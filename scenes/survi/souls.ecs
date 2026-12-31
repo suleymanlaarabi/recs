@@ -21,7 +21,9 @@ resource Reliques(
     offres: i32 = 0,
 )
 
-bind seuil = 5 + 3 * Reliques.niveau;
+resource Palier(
+    seuil: i32 = bind 5 + 3 * Reliques.niveau,
+)
 
 tag Butin()
 
@@ -35,7 +37,7 @@ fn deposer(at: Vec3) {
 }
 
 // Once in reach of the magnet, a soul chases the sonneur until it is caught
-system Attirer for (id: entity, t: Transform3d, Butin, !(Chases, _)) when actif after Balayer {
+system Attirer for (id: entity, t: Transform3d, Butin, !(Chases, _)) when Veille.actif after Balayer {
     if distance(t.position, world_pose(sonneur).position) < 3 + Reliques.dons[Don.Aimant] as f32 {
         id.add((Chases, sonneur));
     }
@@ -49,9 +51,9 @@ on Caught(c) as Recueillir {
     sonCollecte(at);
 }
 
-system Elevation when actif after Attirer {
-    if Reliques.ames < seuil || coeurs == 0u32 || Nuit.temps >= MINUIT { return; }
-    Reliques.ames -= seuil;
+system Elevation when Veille.actif after Attirer {
+    if Reliques.ames < Palier.seuil || Cloche.coeurs == 0u32 || Nuit.temps >= MINUIT { return; }
+    Reliques.ames -= Palier.seuil;
     Reliques.niveau += 1;
     Reliques.offres = 0;
     let liste = [Don.Clou,Don.Cadence,Don.Lame,Don.Onde,Don.Aimant,Don.Coeur];

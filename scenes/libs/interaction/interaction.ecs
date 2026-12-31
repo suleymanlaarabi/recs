@@ -9,9 +9,11 @@ struct Interactable(range: f32 = 1.5, cone: f32 = 60deg, enabled: bool = true,
                     label: string = "", keys: [u16; 4] = [Key.E, 0, 0, 0])
 event Interact(target: entity, action: u32)
 nobody {}
-mut focus: entity = nobody;
-// The label of the entity in focus.
-mut prompt: string = "";
+resource Interaction(
+    focus: entity = nobody,
+    // The label of the entity in focus.
+    prompt: string = "",
+)
 
 // Whether a viewer at `eye` facing `yaw` reaches a point of the plane.
 inline const fn in_reach(eye: Vec2, yaw: f32, at: Vec2, range: f32, cone: f32) -> bool {
@@ -36,13 +38,13 @@ system FocusInteraction after LookAround {
             if score > best { best = score; target = id; }
         }
     }
-    if focus != target { focus = target; }
+    if Interaction.focus != target { Interaction.focus = target; }
     if let item = target[Interactable] {
-        if prompt != item.label { prompt = copy(item.label); }
+        if Interaction.prompt != item.label { Interaction.prompt = copy(item.label); }
         for action, key in item.keys {
             if key != 0 && key_pressed(key) { emit Interact {target, action}; }
         }
-    } else if prompt != "" { prompt = ""; }
+    } else if Interaction.prompt != "" { Interaction.prompt = ""; }
 }
 
 // An arrow in the world, above an `Interactable` parent, while it can be used.

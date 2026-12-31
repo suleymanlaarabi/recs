@@ -36,16 +36,18 @@ screen : Window {
     (View, camera)
 }
 
-mut aboard = false;
-// Pose of the dining car when the camera last followed it.
-mut seat_at: Vec3 = Vec3 {};
-mut seat_yaw: f32 = 0;
+resource Seat(
+    aboard: bool = false,
+    // Pose of the dining car when the camera last followed it.
+    seat_at: Vec3 = Vec3 {},
+    seat_yaw: f32 = 0,
+)
 
 system Fly after LookAround {
     if key_pressed(Key.Escape) { stop; }
     if let pose, &look = camera[Transform3d, FirstPerson] {
         let fast: f32 = if key_down(Key.LeftShift) || key_down(Key.RightShift) { 4 } else { 1 };
-        let base: f32 = if aboard { 2 } else { 10 };
+        let base: f32 = if Seat.aboard { 2 } else { 10 };
         pose.position += rotation_y(look.yaw) * fly_input() * (base * fast * time.dt);
     }
 }
@@ -56,8 +58,8 @@ system Ride after MoveTrain after Fly {
         let yaw = train_yaw(DINING_BACK);
         if let &mut pose, &mut look = camera[Transform3d, FirstPerson] {
             if key_pressed(Key.F) {
-                aboard = !aboard;
-                if aboard {
+                Seat.aboard = !Seat.aboard;
+                if Seat.aboard {
                     pose.position = car.position + rotation_y(yaw) * Vec3 {0, 2.75, -5.6};
                     look.yaw = yaw + 205deg;
                     look.pitch = -8deg;
@@ -66,14 +68,14 @@ system Ride after MoveTrain after Fly {
                     look.yaw = yaw + 90deg;
                     look.pitch = -20deg;
                 }
-            } else if aboard {
-                let turn = wrap_angle(yaw - seat_yaw);
-                pose.position = car.position + rotation_y(turn) * (pose.position - seat_at);
+            } else if Seat.aboard {
+                let turn = wrap_angle(yaw - Seat.seat_yaw);
+                pose.position = car.position + rotation_y(turn) * (pose.position - Seat.seat_at);
                 look.yaw = wrap_angle(look.yaw + turn);
             }
             pose.rotation = rotation_euler(look.pitch, look.yaw, 0);
         }
-        seat_at = car.position;
-        seat_yaw = yaw;
+        Seat.seat_at = car.position;
+        Seat.seat_yaw = yaw;
     }
 }

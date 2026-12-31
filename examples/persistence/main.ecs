@@ -25,14 +25,16 @@ treasure {
     Chest: {}
 }
 
-mut status = "Choose a profile and create or load a slot.";
-bind appearance = if Preferences.light { UiLight } else { UiDark };
+resource Screen(status: string = "Choose a profile and create or load a slot.")
+resource Theme(
+    appearance: UiTheme = bind if Preferences.light { UiLight } else { UiDark },
+)
 
 app : Window {
     title: "RECS • Treasure chest"
     size: {760, 760}
     Root {
-        theme: bind appearance
+        theme: bind Theme.appearance
         padding: 24
         gap: 12
         Heading { value: "Treasure chest" }
@@ -67,13 +69,13 @@ app : Window {
                     on Activate {
                         if save.active {
                             if let &mut chest = treasure[Chest] {
-                                if chest.opened { status = "The chest is empty."; }
+                                if chest.opened { Screen.status = "The chest is empty."; }
                                 else {
                                     chest.opened = true;
                                     Adventure.inventory.push(StackItem {5});
                                     Adventure.gems += 5;
                                     Player.opened += 1;
-                                    status = "Found five gems. Save to keep them.";
+                                    Screen.status = "Found five gems. Save to keep them.";
                                 }
                             }
                         }
@@ -83,14 +85,14 @@ app : Window {
                 Button { label: "Discard and close" on Activate { save.discard(); } }
             }
         }
-        Text { value: bind status }
+        Text { value: bind Screen.status }
     }
 }
 
-on SaveCreated { status = "New adventure. Open the chest."; }
-on SaveLoaded { status = "Restored {Adventure.inventory.count} stacks."; }
-on SaveCompleted { status = "Checkpoint saved."; }
-on SaveClosed { status = "Adventure closed."; }
-on SaveFailed(e) { status = copy(e.message); }
-on ProfileChanged { status = "Profile: {profile.current}"; }
-on ProfileFailed(e) { status = copy(e.message); }
+on SaveCreated { Screen.status = "New adventure. Open the chest."; }
+on SaveLoaded { Screen.status = "Restored {Adventure.inventory.count} stacks."; }
+on SaveCompleted { Screen.status = "Checkpoint saved."; }
+on SaveClosed { Screen.status = "Adventure closed."; }
+on SaveFailed(e) { Screen.status = copy(e.message); }
+on ProfileChanged { Screen.status = "Profile: {profile.current}"; }
+on ProfileFailed(e) { Screen.status = copy(e.message); }

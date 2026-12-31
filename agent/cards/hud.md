@@ -5,15 +5,17 @@ A HUD reads the game and never changes it: its controls emit events. This page i
 
 ```ecs
 use ui;
-mut warmth: f32 = 80;
+resource Camp(
+    warmth: f32 = 80,
+    seconds: u32 = 90,
+    clock: string = bind "{Camp.seconds / 60}:{Camp.seconds % 60}",
+)
 resource enum Match { Playing, Over }
-mut seconds: u32 = 90;
-bind clock = "{seconds / 60}:{seconds % 60}";
 prefab Hud : Root {
     background: #00000000 padding: 20 hit: Children justify: SpaceBetween
     Row { justify: SpaceBetween
-        Text { value: bind clock color: #f3e9d8 size: 22 weight: 700 }
-        Row { gap: 8 align: Center Icon { name: IconName.Flame width: 24 height: 24 color: #e76f51 } Progress { value: bind warmth max: 100 width: 220 } }
+        Text { value: bind Camp.clock color: #f3e9d8 size: 22 weight: 700 }
+        Row { gap: 8 align: Center Icon { name: IconName.Flame width: 24 height: 24 color: #e76f51 } Progress { value: bind Camp.warmth max: 100 width: 220 } }
     }
     Column { align: Center shown: bind Match.Over Text { value: "One long sentence that says what happened." color: #f3e9d8 size: 26 width: 640 } }
 }

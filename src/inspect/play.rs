@@ -179,10 +179,10 @@ fn left_side(condition: &str) -> Option<&str> {
 /// `interface::Interface`: its box in its parent, its paint and its text.
 const BOXES: &str = "
     for __id: entity, &__b: UiLayout, &__a: UiAppearance, &__p: UiPosition, (ChildOf, as __up) {
-        println(\"@ui box {__play_tick} {__id} {__up} {__b.x} {__b.y} {__b.width} {__b.height} {__b.content_x} {__b.content_y} {__b.extent_width} {__b.extent_height} {__a.opacity} {__p.z_index} {__a.visibility == UiVisibility.Visible}\");
+        println(\"@ui box {__Play.tick} {__id} {__up} {__b.x} {__b.y} {__b.width} {__b.height} {__b.content_x} {__b.content_y} {__b.extent_width} {__b.extent_height} {__a.opacity} {__p.z_index} {__a.visibility == UiVisibility.Visible}\");
     }
-    for __id: entity, &__c: UiBackground { if __c.color.a > 40 { println(\"@ui back {__play_tick} {__id}\"); } }
-    for __id: entity, &__t: UiText { if __t.value != \"\" { println(\"@ui text {__play_tick} {__id} {__t.value}\"); } }
+    for __id: entity, &__c: UiBackground { if __c.color.a > 40 { println(\"@ui back {__Play.tick} {__id}\"); } }
+    for __id: entity, &__t: UiText { if __t.value != \"\" { println(\"@ui text {__Play.tick} {__id} {__t.value}\"); } }
 ";
 
 /// The names of `ui` exist only in a program that uses it.
@@ -213,7 +213,7 @@ pub fn stage(
         writeln!(out, "{text}").unwrap();
         lines.extend(text.split('\n').map(|_| (case, origin)));
     };
-    put(0, 0, "private mut __play_tick: u64 = 0;");
+    put(0, 0, "private resource __Play(tick: u64 = 0)");
     put(0, 0, "phase __PlayCheck after Update");
     let mut before: Option<String> = None;
     for (case, scenario) in scenarios.iter().enumerate() {
@@ -234,13 +234,13 @@ pub fn stage(
     put(
         0,
         0,
-        "system __PlayRun in __PlayCheck {\n    __play_tick += 1;",
+        "system __PlayRun in __PlayCheck {\n    __Play.tick += 1;",
     );
     for (case, scenario) in scenarios.iter().enumerate() {
         put(case, 0, &format!("    if __chosen(0u32) == {case}u32 {{"));
         for (index, expect) in scenario.expect.iter().enumerate() {
             let mut put = |text: &str| put(case, expect.line, text);
-            put(&format!("    if __play_tick == {} {{", expect.tick));
+            put(&format!("    if __Play.tick == {} {{", expect.tick));
             put(&format!("if {}", expect.condition));
             put(&format!(
                 "{{ println(\"@play {index} true\"); }} else {{ println(\"@play {index} false\");"
@@ -256,7 +256,7 @@ pub fn stage(
     let pictures: Vec<_> = (scenarios.iter().enumerate())
         .flat_map(|(case, scenario)| scenario.images.iter().map(move |image| (case, image.tick)))
         .filter(|(_, tick)| *tick > 0)
-        .map(|(case, tick)| format!("__chosen(0u32) == {case}u32 && __play_tick == {tick}"))
+        .map(|(case, tick)| format!("__chosen(0u32) == {case}u32 && __Play.tick == {tick}"))
         .collect();
     if !pictures.is_empty() && interface {
         put(0, 0, "    mut __shown = false;");

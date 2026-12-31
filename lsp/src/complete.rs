@@ -974,7 +974,6 @@ impl Collector<'_> {
         self.keyword("on", "on ${1:Event}(${2:event}) {\n\t$0\n}", 970);
         self.keyword("event", "event ${1:Name}($0)", 965);
         self.keyword("fn", "fn ${1:name}($2) {\n\t$0\n}", 960);
-        self.keyword("mut", "mut ${1:name} = ${2:0};", 955);
         self.keyword("const", "const ${1:NAME}: ${2:f32} = ${3:0};", 950);
         self.keyword(
             "resource",
@@ -1005,7 +1004,6 @@ impl Collector<'_> {
                 931,
             );
         }
-        self.keyword("bind", "bind ${1:name} = $0;", 930);
         self.keyword("phase", "phase ${1:Name} after ${2:Update}", 925);
         self.snippet(
             "system … every",
@@ -1028,13 +1026,6 @@ impl Collector<'_> {
             905,
         )
         .description = Some("runs per row".into());
-        self.snippet(
-            "bind … for (projection)",
-            k,
-            "bind ${1:View} for (${2:item}: ${3:Component}) {\n\t${4:field} = $0;\n}".into(),
-            900,
-        )
-        .description = Some("per-entity projection".into());
         self.snippet("entity", k, "${1:name} {\n\t$0\n}".into(), 895)
             .description = Some("static entity".into());
         // Handlers for each declared event, with an idiomatic binding name.

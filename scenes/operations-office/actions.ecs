@@ -17,9 +17,9 @@ fn runCommand(h: &mut Host, n: u32) {
     mut reply = "Unknown command. Try help.";
     if line == "help" { reply = "help   hostname   uptime   top   ping   diagnose   clear"; }
     if line == "hostname" { reply = "node-{n+1}.ops.local"; }
-    if line == "uptime" { reply = "{stepNo/4} s since startup"; }
+    if line == "uptime" { reply = "{Office.stepNo/4} s since startup"; }
     if line == "top" { reply = "CPU {h.cpu[0]}%    RAM {h.ram[0]}%    RX {h.net[0]} Mb/s"; }
-    if line == "ping" { reply = if incident { "edge   183 ms" } else { "edge   8 ms" }; }
+    if line == "ping" { reply = if Office.incident { "edge   183 ms" } else { "edge   8 ms" }; }
     if line == "diagnose" { h.load = 5; reply = "Running five diagnostic samples. See telemetry."; }
     h.history = "$ {line}\n{reply}\n\n{h.history}";
 }
@@ -106,7 +106,7 @@ on Activate(a) as ClickDesk {
     if let &f = a.target[FieldRef] { emit DeskAction {f.desk,f.kind,f.slotNo}; }
 }
 on EditRequested(a) as TypeDesk {
-    if !enter_released {
+    if !Visit.enter_released {
         if let &f = a.target[FieldRef] {
             let d = f.desk;
             if let q = d[Queue] { q.search = copy(a.value); }

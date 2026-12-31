@@ -46,8 +46,8 @@ prefab ProductionLine(const number: i32, const kind: i32, const recipe: Recipe) 
     Visible: {bind Asset.owned}
     // Take a pizza for the order in hand, or put it back.
     Interactable: {range: 2.1, cone: 55deg,
-        enabled: bind ticket.line == self && (ticket.step == Task.Serve || (ticket.step == Task.Order || ticket.step == Task.Dough) && Conveyor.stock > 0),
-        label: bind if ticket.step == Task.Serve { "Put back" } else { "Pick up" }}
+        enabled: bind Service.ticket.line == self && (Service.ticket.step == Task.Serve || (Service.ticket.step == Task.Order || Service.ticket.step == Task.Dough) && Conveyor.stock > 0),
+        label: bind if Service.ticket.step == Task.Serve { "Put back" } else { "Pick up" }}
     UsePin(height: 1.85) {}
     Belt(recipe: recipe,line: self) { position: {-7.22,0.38,0} }
     PickupStand(kind: kind,recipe: recipe) {}
@@ -113,7 +113,7 @@ prefab Outlet(const number: i32) : Spatial {
     Terminal { position: {-VENUES[number].west+0.64,1.77,0.95} rotation: {0,90deg,0} }
     // The frontage exists before purchase. The entrance stays clear on reset.
     Spatial { Visible: {bind !Branch.purchased} position: {0,0,entrance(number)}
-        Spatial { Lot Interactable: {range: 1.8, cone: 180deg, enabled: bind !Branch.purchased && !holding, label: "Buy"} position: {0,0,0.8} UsePin(height: 1.6) {} }
+        Spatial { Lot Interactable: {range: 1.8, cone: 180deg, enabled: bind !Branch.purchased && !Hands.holding, label: "Buy"} position: {0,0,0.8} UsePin(height: 1.6) {} }
         Cube { position: {3,1.98,0.23} scale: {3.36,1.67,0.12} color: #123631 }
         Text3d { value: "FOR SALE" size: 0.39 position: {3,2.4,0.31} color: #ffc96a }
         Text3d { value: "${VENUES[number].cost}" size: 0.38 position: {3,1.94,0.31} color: MILK }
@@ -181,7 +181,7 @@ prefab DiningTable(const number: i32, const seat: i32) : Booth {
     Asset: {Purchase.Table,seat,150,seat == 1 || seat == 2 && number >= 2}
     Persistent: {id: "shop-{number}-table-{seat}"}
     Visible: {bind Asset.owned}
-    Interactable: {range: 2.4, enabled: bind ticket.table == self && ticket.seated && ticket.step == Task.Serve, label: "Serve"}
+    Interactable: {range: 2.4, enabled: bind Service.ticket.table == self && Service.ticket.seated && Service.ticket.step == Task.Serve, label: "Serve"}
     UsePin(height: 1.85) {}
     Cube { position: {0,0.82,-0.65} scale: {0.5,0.3,0.05} color: JADE }
     Text3d { value: "T{seat}"
@@ -198,8 +198,8 @@ prefab Counter(const number: i32, const lane: i32) : Register {
     Persistent: {id: "shop-{number}-till-{lane}"}
     Visible: {bind Asset.owned}
     Interactable: {range: 2.4,
-        enabled: bind job == self && (ticket.step == Task.Order || ticket.step == Task.Serve && ticket.table == nobody),
-        label: bind if ticket.step == Task.Order { "Take order" } else { "Hand over" }}
+        enabled: bind Service.job == self && (Service.ticket.step == Task.Order || Service.ticket.step == Task.Serve && Service.ticket.table == nobody),
+        label: bind if Service.ticket.step == Task.Order { "Take order" } else { "Hand over" }}
     UsePin(height: 2.12) {}
     Spatial { position: {0,0.03,0} NavPath: {{0,1.2},{0,1.9},0.5,STREET} }
     Text3d { value: "{lane+1}"
@@ -210,11 +210,11 @@ prefab Counter(const number: i32, const lane: i32) : Register {
 // The player bakes one pizza at a time here.
 prefab Oven : Spatial {
     Station: {Task.Bake}
-    Interactable: {range: 2.1, enabled: bind nearby.number == 0 && (ticket.step == Task.Bake || ticket.step == Task.Ready || ticket.step == Task.Burnt),
-        label: bind if ticket.step == Task.Bake { "Into the oven" } else { if ticket.step == Task.Ready { "Take out" } else { "Discard" } }}
+    Interactable: {range: 2.1, enabled: bind Sales.nearby.number == 0 && (Service.ticket.step == Task.Bake || Service.ticket.step == Task.Ready || Service.ticket.step == Task.Burnt),
+        label: bind if Service.ticket.step == Task.Bake { "Into the oven" } else { if Service.ticket.step == Task.Ready { "Take out" } else { "Discard" } }}
     UsePin(height: 0.56) {}
-    BakedPie { Meal: {bind ticket.recipe} Visible: {bind ticket.step == Task.Cooking || ticket.step == Task.Ready} }
-    Cylinder { Visible: {bind ticket.step == Task.Burnt} position: {0,0.01,0} scale: {0.92,0.08,0.92} color: #482620 }
+    BakedPie { Meal: {bind Service.ticket.recipe} Visible: {bind Service.ticket.step == Task.Cooking || Service.ticket.step == Task.Ready} }
+    Cylinder { Visible: {bind Service.ticket.step == Task.Burnt} position: {0,0.01,0} scale: {0.92,0.08,0.92} color: #482620 }
 }
 
 prefab Pantry : Spatial {

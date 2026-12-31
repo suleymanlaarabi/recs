@@ -101,9 +101,9 @@ system Check in Startup {
     fixture.write(
         "bad_shift.ecs",
         r#"
-mut amount: u32 = 32;
+resource Var(amount: u32 = 32)
 system Trap in Startup {
-    let x: u32 = 1u32 << amount;
+    let x: u32 = 1u32 << Var.amount;
     println(x);
 }
 "#,
@@ -121,11 +121,7 @@ fn parallel_for_direct_indirect_conflict_and_compile_errors() {
         "game.ecs",
         r#"
 struct Pair(a: u32, b: u32, impulse: f32)
-mut srcA: Buffer<f32x8> = [];
-mut srcB: Buffer<f32x8> = [];
-mut dst: Buffer<f32x8> = [];
-mut vel: Buffer<f32> = [];
-mut pairs: Buffer<Pair> = [];
+resource Var(srcA: Buffer<f32x8> = [], srcB: Buffer<f32x8> = [], dst: Buffer<f32x8> = [], vel: Buffer<f32> = [], pairs: Buffer<Pair> = [])
 
 fn apply_pair(a: &mut f32, b: &mut f32, delta: f32) {
     a -= delta;
@@ -136,19 +132,19 @@ system Run in Startup {
     mut i: u32 = 0;
     while i < 256 {
         let f = i as f32;
-        srcA.push(f32x8(f));
-        srcB.push(f32x8(1));
-        dst.push(f32x8(0));
-        vel.push(0);
-        vel.push(0);
-        pairs.push(Pair {i * 2, i * 2 + 1, 0.5});
+        Var.srcA.push(f32x8(f));
+        Var.srcB.push(f32x8(1));
+        Var.dst.push(f32x8(0));
+        Var.vel.push(0);
+        Var.vel.push(0);
+        Var.pairs.push(Pair {i * 2, i * 2 + 1, 0.5});
         i += 1;
     }
 
     // 1. Direct indexed writes with outer local capture (zero claim overhead).
     let scale = f32x8(3);
     parallel for k in 0..256 {
-        dst[k] = fma(srcA[k], scale, srcB[k]);
+        Var.dst[k] = fma(Var.srcA[k], scale, Var.srcB[k]);
     }
 
     // 2. Indirect disjoint writes across multiple waves (graph coloring pattern).
@@ -156,8 +152,8 @@ system Run in Startup {
     while substep < 4 {
         let factor: f32 = 2;
         parallel for k in 0..256 {
-            let p = pairs[k];
-            apply_pair(&mut vel[p.a], &mut vel[p.b], p.impulse * factor);
+            let p = Var.pairs[k];
+            apply_pair(&mut Var.vel[p.a], &mut Var.vel[p.b], p.impulse * factor);
         }
         substep += 1;
     }
@@ -166,8 +162,8 @@ system Run in Startup {
     i = 0;
     while i < 256 {
         let expected = (i as f32) * 3 + 1;
-        if dst[i][0] != expected || dst[i][7] != expected { ok = false; }
-        if vel[i * 2] != -4 || vel[i * 2 + 1] != 4 { ok = false; }
+        if Var.dst[i][0] != expected || Var.dst[i][7] != expected { ok = false; }
+        if Var.vel[i * 2] != -4 || Var.vel[i * 2 + 1] != 4 { ok = false; }
         i += 1;
     }
     println(ok);
@@ -184,20 +180,19 @@ system Run in Startup {
         "conflict.ecs",
         r#"
 struct Pair(a: u32, b: u32)
-mut vel: Buffer<f32> = [];
-mut pairs: Buffer<Pair> = [];
+resource Var(vel: Buffer<f32> = [], pairs: Buffer<Pair> = [])
 
 system Run in Startup {
     mut i: u32 = 0;
     while i < 64 {
-        vel.push(0);
+        Var.vel.push(0);
         // Every iteration writes index 5 -> guaranteed conflict!
-        pairs.push(Pair {5, i});
+        Var.pairs.push(Pair {5, i});
         i += 1;
     }
     parallel for k in 0..64 {
-        let p = pairs[k];
-        vel[p.a] += 1;
+        let p = Var.pairs[k];
+        Var.vel[p.a] += 1;
     }
 }
 "#,
@@ -222,9 +217,9 @@ system S in Startup {
         (
             "bad_global.ecs",
             r#"
-mut g: u32 = 0;
+resource Var(g: u32 = 0)
 system S in Startup {
-    parallel for k in 0..10 { g += 1; }
+    parallel for k in 0..10 { Var.g += 1; }
 }
 "#,
             "E315",
@@ -232,9 +227,9 @@ system S in Startup {
         (
             "bad_push.ecs",
             r#"
-mut b: Buffer<u32> = [];
+resource Var(b: Buffer<u32> = [])
 system S in Startup {
-    parallel for k in 0..10 { b.push(k); }
+    parallel for k in 0..10 { Var.b.push(k); }
 }
 "#,
             "E315",
@@ -242,7 +237,7 @@ system S in Startup {
         (
             "bad_break.ecs",
             r#"
-mut b: Buffer<u32> = [];
+resource Var(b: Buffer<u32> = [])
 system S in Startup {
     parallel for k in 0..10 { break; }
 }
@@ -252,8 +247,8 @@ system S in Startup {
         (
             "bad_callee.ecs",
             r#"
-mut g: u32 = 0;
-fn touch() { g += 1; }
+resource Var(g: u32 = 0)
+fn touch() { Var.g += 1; }
 system S in Startup {
     parallel for k in 0..10 { touch(); }
 }
@@ -334,10 +329,10 @@ Thing(at: {15,0.52,0}, c: cylinder(0.5,1), n: 4) {}
 Thing(at: {15.1,1.55,0}, c: cylinder(0.5,1), n: 5) {}
 Thing(at: {21,0.52,0}, c: cuboid({1,1,1}), n: 6) {}
 Thing(at: {21.1,1.55,0}, c: cylinder(0.4,1), n: 7) {}
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system Report after Physics {
-    tick += 1;
-    if tick == 400 {
+    Var.tick += 1;
+    if Var.tick == 400 {
         for item: Tag, b: RigidBody { println("{item.n} {b.position.y} {length(b.velocity)+length(b.angular)}"); }
     }
 }
@@ -382,14 +377,14 @@ fn ray(name: string, o: Vec3, d: Vec3) {
     let h = raycast(o,d,100);
     println("{name} {h.distance} {h.normal.x} {h.normal.y} {h.normal.z}");
 }
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system Drive in Physics before StepPhysics {
-    tick += 1;
-    if tick > 60 && tick <= 200 { if let c = cart[Transform3d] { c.position.x += 0.02; } }
+    Var.tick += 1;
+    if Var.tick > 60 && Var.tick <= 200 { if let c = cart[Transform3d] { c.position.x += 0.02; } }
 }
 phase Late after Physics
 system Report in Late {
-    if tick == 100 {
+    if Var.tick == 100 {
         show("held",box);
         show("ghost",ghost);
         show("arm",rig.arm);
@@ -400,7 +395,7 @@ system Report in Late {
         ray("capsule-miss",{35,2.1,0},{1,0,0});
         if let c = shelf[Collider] { c.enabled = false; }
     }
-    if tick == 230 {
+    if Var.tick == 230 {
         show("fallen",box);
         show("cart",cart.hull);
         show("pushed",pushed);
@@ -447,20 +442,20 @@ fn show(name: string, id: entity) {
         println("{name} {b.position.x} {b.position.y-0.9} {if c.grounded { 1 } else { 0 }}");
     }
 }
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system Drive in Physics before StepPhysics {
-    tick += 1;
+    Var.tick += 1;
     walk(stairs,{4,0,0});
     walk(wall,{30,0,0});
     walk(steep,{2,0,0});
-    if tick == 30 { if let c = jumper[CharacterController] { c.jump = 6; } }
+    if Var.tick == 30 { if let c = jumper[CharacterController] { c.jump = 6; } }
 }
 phase Late after Physics
 system Report in Late {
-    if tick == 50 { show("air",jumper); }
-    if tick == 100 { show("stairs",stairs); }
-    if tick == 120 { show("landed",jumper); }
-    if tick == 200 { show("wall",wall); show("steep",steep); show("rider",rider); }
+    if Var.tick == 50 { show("air",jumper); }
+    if Var.tick == 100 { show("stairs",stairs); }
+    if Var.tick == 120 { show("landed",jumper); }
+    if Var.tick == 200 { show("wall",wall); show("steep",steep); show("rider",rider); }
 }
 "#,
         "201",

@@ -11,7 +11,7 @@ fn game(name: &str) -> PathBuf {
     std::fs::write(path.join(".gitignore"), "main").unwrap();
     std::fs::write(
         path.join("main.ecs"),
-        "use \"../libs/l.ecs\";\nmut a: u32 = 1;\nmut b: u32 = 1;\nmut c: u32 = 1;\n",
+        "use \"../libs/l.ecs\";\nresource A(a: u32 = 1)\nresource B(b: u32 = 1)\nresource C(c: u32 = 1)\n",
     )
     .unwrap();
     prepare(&path).unwrap();
@@ -52,7 +52,7 @@ fn an_accepted_draft_can_be_undone_and_redone_after_a_restart() {
         draft
             .write(
                 "main.ecs",
-                Some(&old.replace("mut a: u32 = ", &format!("mut a: u32 = {value}"))),
+                Some(&old.replace("a: u32 = ", &format!("a: u32 = {value}"))),
             )
             .unwrap();
         assert_eq!(read(&game), old);
@@ -74,7 +74,7 @@ fn an_accepted_draft_can_be_undone_and_redone_after_a_restart() {
     assert!(read(&game).contains("b: u32 = 9") && !history.can(true));
     history.step(false).unwrap();
     History::open(&game).step(false).unwrap();
-    assert!(read(&game).contains("a: u32 = 1;") && !game.join("decisions.md").exists());
+    assert!(read(&game).contains("a: u32 = 1)") && !game.join("decisions.md").exists());
     assert!(game.join("assets/a.bin").exists());
 }
 
@@ -83,20 +83,24 @@ fn the_work_of_the_user_wins() {
     let game = game("merge");
     let mut draft = Draft::start(&game).unwrap();
     assert_eq!(draft.merge().unwrap(), Merge::Clean);
-    set(&draft.root, "mut a: u32 = 1", "mut a: u32 = 2");
-    set(&game, "mut c: u32 = 1;", "mut c: u32 = 5;\nmut d: u32 = 7;");
+    set(&draft.root, "a: u32 = 1", "a: u32 = 2");
+    set(
+        &game,
+        "C(c: u32 = 1)",
+        "C(c: u32 = 5)\nresource D(d: u32 = 7)",
+    );
     let mut draft = Draft::resume(&game).unwrap().unwrap();
     assert_eq!(draft.merge().unwrap(), Merge::Merged);
     let text = read(&draft.root);
     assert!(
-        text.contains("a: u32 = 2") && text.contains("c: u32 = 5;\n\nmut d: u32 = 7;"),
+        text.contains("a: u32 = 2") && text.contains("c: u32 = 5)\n\nresource D(d: u32 = 7)"),
         "{text}"
     );
     assert_eq!(draft.merge().unwrap(), Merge::Clean);
-    set(&game, "mut a: u32 = 1", "mut a: u32 = 4");
+    set(&game, "a: u32 = 1", "a: u32 = 4");
     assert_eq!(
         draft.merge().unwrap(),
-        Merge::Conflict(vec!["main.a".into()])
+        Merge::Conflict(vec!["main.A".into()])
     );
 }
 
@@ -104,10 +108,10 @@ fn the_work_of_the_user_wins() {
 fn an_interrupted_copy_ends_at_the_next_start() {
     let game = game("crash");
     let draft = Draft::start(&game).unwrap();
-    set(&draft.root, "mut a: u32 = 1", "mut a: u32 = 2");
+    set(&draft.root, "a: u32 = 1", "a: u32 = 2");
     let id = draft.accept(note("x")).unwrap().unwrap();
     // The power was cut after the first files.
-    set(&game, "mut a: u32 = 2", "mut a: u32 = 0");
+    set(&game, "a: u32 = 2", "a: u32 = 0");
     std::fs::write(game.join(".forge/pending"), id.to_string()).unwrap();
     prepare(&game).unwrap();
     assert!(read(&game).contains("a: u32 = 2") && !game.join(".forge/pending").exists());

@@ -8,20 +8,20 @@ struct Stick(left: Action, right: Action, down: Action, up: Action)
 
 // The actions that the player gave another key.
 struct Rebound(action: Action, key: u16)
-mut rebound: Buffer<Rebound> = [];
+resource Bindings(rebound: Buffer<Rebound> = [])
 
 private fn current(a: Action) -> Action {
-    for r in rebound { if r.action == a { return Action {r.key}; } }
+    for r in Bindings.rebound { if r.action == a { return Action {r.key}; } }
     return a;
 }
 // The first key of an action, to show it to the player.
 fn key_of(a: Action) -> u16 { return current(a).key; }
 // Another key for an action. It replaces all the keys of the action.
 fn rebind(a: Action, key: u16) {
-    for &mut r in rebound { if r.action == a { r.key = key; return; } }
-    rebound.push(Rebound {a, key});
+    for &mut r in Bindings.rebound { if r.action == a { r.key = key; return; } }
+    Bindings.rebound.push(Rebound {a, key});
 }
-fn reset_keys() { rebound.clear(); }
+fn reset_keys() { Bindings.rebound.clear(); }
 // The key that goes down in this frame, or zero: for a screen that asks for a key.
 fn any_key() -> u16 {
     for key in 4..232 { if key_pressed(key as u16) { return key as u16; } }

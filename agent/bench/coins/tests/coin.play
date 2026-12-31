@@ -2,5 +2,5 @@ scenario "Reaching a coin gives a point"
 requirement "Coins increase the score"
 step 16ms
 input 5-40:Right
-at 60 expect score == 1
+at 60 expect Coins.score == 1
 end 60

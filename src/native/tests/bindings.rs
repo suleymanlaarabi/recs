@@ -21,8 +21,8 @@ const HOUSE: &str = r#"
     struct Door(open: bool = false, width: f32 = 1)
     struct Lamp(lit: bool = false, tint: i32 = 7)
     struct Seen(value: i32 = -1)
-    mut power: i32 = 0;
-    prefab Leaf : Spatial { Lamp: {lit: bind Door.open && power > 2} Seen: {bind if Lamp.lit { Lamp.tint } else { 0 }} }
+    resource Var(power: i32 = 0)
+    prefab Leaf : Spatial { Lamp: {lit: bind Door.open && Var.power > 2} Seen: {bind if Lamp.lit { Lamp.tint } else { 0 }} }
     prefab House : Spatial {
         Door: {}
         Visible: {bind Door.open}
@@ -38,20 +38,20 @@ fn a_bound_field_follows_its_ancestors_globals_and_own_components() {
         first : House {}
         second : House { Door: {open: true} }
         for i in 0..3 { House { position: {i, 0, 0} } }
-        lone : Spatial { Seen: bind Seen {power} }
-        mut tick: i32 = 0;
+        lone : Spatial { Seen: bind Seen {Var.power} }
+        resource Run(tick: i32 = 0)
         system Play {
-            tick += 1;
-            if tick == 1 { spawn House { Door: {open: true} }; spawn Leaf { (ChildOf, first) }; }
-            if tick == 3 { power = 3; }
-            if tick == 6 { if let d = first[Door] { d.open = true; } }
-            if tick == 9 { first.despawn(); }
+            Run.tick += 1;
+            if Run.tick == 1 { spawn House { Door: {open: true} }; spawn Leaf { (ChildOf, first) }; }
+            if Run.tick == 3 { Var.power = 3; }
+            if Run.tick == 6 { if let d = first[Door] { d.open = true; } }
+            if Run.tick == 9 { first.despawn(); }
             mut lit: i32 = 0;
             mut total: i32 = 0;
             mut shown: i32 = 0;
             for l: Lamp, s: Seen { if l.lit { lit += 1; } total += s.value; }
             for v: Visible { if v.shown { shown += 1; } }
-            println("{tick} {lit} {total} {shown} {power}");
+            println("{Run.tick} {lit} {total} {shown} {Var.power}");
         }
     "#
     );
@@ -91,15 +91,15 @@ fn a_binding_without_a_source_or_a_destination_is_reported() {
         "an enclosing one declares `Door`",
     );
     rejects(
-        "struct Need(value: i32)\nmut n: i32 = 0;\nSpatial { Need: {bind n} }",
+        "struct Need(value: i32)\nresource Var(n: i32 = 0)\nSpatial { Need: {bind Var.n} }",
         "missing initializer field",
     );
     rejects(
-        "mut on_air = true;\nwith Visible: {bind on_air} { Cube {} }",
+        "resource Var(on_air: bool = true)\nwith Visible: {bind Var.on_air} { Cube {} }",
         "a with default cannot be bound",
     );
     rejects(
-        "mut open = true;\ndoor : Cube { Visible: {bind open} }\nsystem Hide { if let v = door[Visible] { v.shown = false; } }",
+        "resource Var(open: bool = true)\ndoor : Cube { Visible: {bind Var.open} }\nsystem Hide { if let v = door[Visible] { v.shown = false; } }",
         "bound property",
     );
 }

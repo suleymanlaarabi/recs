@@ -81,12 +81,12 @@ for x in 0..6 {
     }
 }
 
-mut night = true;
+resource Sky(night: bool = true)
 system DayNight {
     if key_pressed(screen, Key.N) {
-        night = !night;
+        Sky.night = !Sky.night;
         if let source = sun[DirectionalLight] {
-            if night {
+            if Sky.night {
                 source.intensity = 0.0;
                 source.ambient = 0.065;
             } else {
@@ -95,7 +95,7 @@ system DayNight {
             }
         }
         if let window = screen[Window] {
-            if night { window.clear = #151929; }
+            if Sky.night { window.clear = #151929; }
             else { window.clear = #869ebd; }
         }
     }

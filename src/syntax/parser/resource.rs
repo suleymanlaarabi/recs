@@ -13,6 +13,8 @@ struct Member {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    /// Where the fields written with `bind` are named.
+    pub(super) bound: std::collections::HashSet<u32>,
     groups: Vec<Name>,
     members: Vec<Member>,
 }
@@ -35,7 +37,7 @@ impl<T: TokenStream> Parser<'_, T> {
             );
         }
         self.resources.groups.push(group);
-        let fields = self.fields(decl::FieldContext::Fields)?;
+        let fields = self.fields(decl::FieldContext::Resource)?;
         for field in self.ast.fields(fields).to_vec() {
             let first = match field.default {
                 Some(value) => value,
@@ -74,14 +76,23 @@ impl<T: TokenStream> Parser<'_, T> {
             let text = |name: Name| self.source.get(name.span.range()).unwrap_or("");
             let path = format!("{}.{}", text(group), text(field.name));
             self.ast.resources.push((id, path));
-            self.ast.declarations.push(Node {
-                span: field.name.span,
-                kind: Decl::Global {
+            let kind = if self.resources.bound.contains(&field.name.span.start) {
+                Decl::Derive {
+                    name: global,
+                    ty: Some(field.ty),
+                    value: first,
+                }
+            } else {
+                Decl::Global {
                     mutable: true,
                     name: global,
                     ty: Some(field.ty),
                     value: first,
-                },
+                }
+            };
+            self.ast.declarations.push(Node {
+                span: field.name.span,
+                kind,
             });
         }
         Ok(())
@@ -143,7 +154,9 @@ impl<T: TokenStream> Parser<'_, T> {
                     first,
                     ..
                 } = self.resources.members[index];
-                if owner.symbol != group.symbol {
+                // A bound field follows what it reads.
+                if owner.symbol != group.symbol || self.resources.bound.contains(&global.span.start)
+                {
                     continue;
                 }
                 let span = global.span;

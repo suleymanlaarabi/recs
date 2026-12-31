@@ -2,11 +2,11 @@
 use "./audio-scene.ecs";
 use engine;
 
-mut orbit: f32 = 0;
+resource Orbit(orbit: f32 = 0)
 
 system MoveListener {
-    orbit += 0.1;
+    Orbit.orbit += 0.1;
     if let pose = camera[Transform3d] {
-        pose.position.z = sin(orbit);
+        pose.position.z = sin(Orbit.orbit);
     }
 }

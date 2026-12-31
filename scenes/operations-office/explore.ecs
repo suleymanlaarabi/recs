@@ -1,13 +1,15 @@
 const WALK = "WASD    Walk      Shift    Sprint      Esc    Cursor";
-mut hint = WALK;
-mut captured = true;
-mut seated = false;
-mut saved = Transform3d {};
+resource Visit(
+    hint: string = WALK,
+    captured: bool = true,
+    seated: bool = false,
+    saved: Transform3d = Transform3d {},
+    enter_released: bool = true,
+)
 
-mut enter_released = true;
 fn route_ui(record: &UiDispatch) -> UiResponse {
     if record.stage == UiStage.Target {
-        if !enter_released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
+        if !Visit.enter_released && record.kind == UiInputKind.KeyDown && (record.code == 40 || record.code == 88) {
             if let &field = record.target[FieldRef] {
                 if field.kind == FieldId.Editor {
                     emit DeskAction {field.desk,FieldId.Submit,0};
@@ -15,8 +17,8 @@ fn route_ui(record: &UiDispatch) -> UiResponse {
                 }
             }
         }
-        if record.kind == UiInputKind.Down { enter_released = false; }
-        if enter_released && (record.kind == UiInputKind.Text || record.kind == UiInputKind.KeyDown || record.kind == UiInputKind.Composition) {
+        if record.kind == UiInputKind.Down { Visit.enter_released = false; }
+        if Visit.enter_released && (record.kind == UiInputKind.Text || record.kind == UiInputKind.KeyDown || record.kind == UiInputKind.Composition) {
             return UiResponse {true,true};
         }
     }
@@ -69,18 +71,18 @@ system Explore after LookAround {
         let input = window_input(office);
         let click = mouse_pressed(office,MouseButton.Left);
         if key_pressed(office,Key.Escape) {
-            enter_released = true;
-            captured = !captured;
-            if seated {
-                t.position = saved.position;
-                t.rotation = saved.rotation;
+            Visit.enter_released = true;
+            Visit.captured = !Visit.captured;
+            if Visit.seated {
+                t.position = Visit.saved.position;
+                t.rotation = Visit.saved.rotation;
                 lens.fov_y_degrees = 68;
-                seated = false;
+                Visit.seated = false;
             }
-            hint = if captured { WALK } else { "Click a screen    ·    Right click to walk" };
-        } else if !seated && input.focused {
-            if !captured {
-                if mouse_pressed(office,MouseButton.Right) { captured = true; enter_released = true; hint = WALK; }
+            Visit.hint = if Visit.captured { WALK } else { "Click a screen    ·    Right click to walk" };
+        } else if !Visit.seated && input.focused {
+            if !Visit.captured {
+                if mouse_pressed(office,MouseButton.Right) { Visit.captured = true; Visit.enter_released = true; Visit.hint = WALK; }
             } else {
                 let v = walk_input();
                 if dot(v,v) > 0 {
@@ -110,20 +112,20 @@ system Explore after LookAround {
                     }
                 }
                 if number > 0 {
-                    hint = "E    Sit at OPS-{number}      ·      Shift    Sprint";
+                    Visit.hint = "E    Sit at OPS-{number}      ·      Shift    Sprint";
                     if key_pressed(office,Key.E) || click {
-                        saved = copy(t);
+                        Visit.saved = copy(t);
                         t.position = target.position;
                         t.rotation = target.rotation;
                         lens.fov_y_degrees = 49;
-                        captured = false;
-                        seated = true;
-                        hint = "OPS-{number}      ·      Esc    Stand up";
+                        Visit.captured = false;
+                        Visit.seated = true;
+                        Visit.hint = "OPS-{number}      ·      Esc    Stand up";
                     }
-                } else { hint = WALK; }
+                } else { Visit.hint = WALK; }
             }
         }
     }
-    if let look = office.eye[FirstPerson] { look.enabled = captured; }
-    if let window = office[Window] { window.relative_mouse = captured; }
+    if let look = office.eye[FirstPerson] { look.enabled = Visit.captured; }
+    if let window = office[Window] { window.relative_mouse = Visit.captured; }
 }

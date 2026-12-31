@@ -57,35 +57,34 @@ fn pick(height: f32) -> Pick {
     return Pick {true, to_xz(ray.origin + ray.direction * ((height - ray.origin.y) / ray.direction.y))};
 }
 
-mut cursor = Vec2 {};
-mut buildable = false;
+resource Cursor(cursor: Vec2 = Vec2 {}, buildable: bool = false)
 system SelectTile after Controls {
-    if key_pressed(Key.Digit1) { choice = Kind.Archer; }
-    if key_pressed(Key.Digit2) { choice = Kind.Venom; }
-    if key_pressed(Key.Digit3) { choice = Kind.Frost; }
-    if key_pressed(Key.Digit4) { choice = Kind.Thunder; }
-    if key_pressed(Key.Digit5) { choice = Kind.Cannon; }
-    buildable = false;
+    if key_pressed(Key.Digit1) { Match.choice = Kind.Archer; }
+    if key_pressed(Key.Digit2) { Match.choice = Kind.Venom; }
+    if key_pressed(Key.Digit3) { Match.choice = Kind.Frost; }
+    if key_pressed(Key.Digit4) { Match.choice = Kind.Thunder; }
+    if key_pressed(Key.Digit5) { Match.choice = Kind.Cannon; }
+    Cursor.buildable = false;
     let ground = pick(0);
     if Game.Building && ground.ok {
         let x = floor(ground.point.x + 8);
         let z = floor(ground.point.y + 6);
         if x >= 0 && x < 16 && z >= 0 && z < 12 {
-            cursor = Vec2 {x - 7.5, z - 5.5};
-            let taken = any for t: Tower where distance(t.pos, cursor) < 0.5;
-            buildable = OPEN[z as u32 * 16 + x as u32] && !taken;
+            Cursor.cursor = Vec2 {x - 7.5, z - 5.5};
+            let taken = any for t: Tower where distance(t.pos, Cursor.cursor) < 0.5;
+            Cursor.buildable = OPEN[z as u32 * 16 + x as u32] && !taken;
         }
     }
     if mouse_pressed(screen, MouseButton.Left) {
-        if buildable && gold >= GUNS[choice].price {
-            gold -= GUNS[choice].price;
-            let tower = spawn Turret(kind: choice, p: cursor) {};
+        if Cursor.buildable && Match.gold >= GUNS[Match.choice].price {
+            Match.gold -= GUNS[Match.choice].price;
+            let tower = spawn Turret(kind: Match.choice, p: Cursor.cursor) {};
             tower.add(Play<Transform3d.scale.y, Construct>);
-            buildable = false;
+            Cursor.buildable = false;
         } else if Game.Playing || Game.Paused {
             let hit = pick(0.3);
-            selected = nobody;
-            if let id = first Foes where hit.ok && distance(path.pos, hit.point) < 0.65 by distance(path.pos, hit.point) { selected = id; }
+            Match.selected = nobody;
+            if let id = first Foes where hit.ok && distance(path.pos, hit.point) < 0.65 by distance(path.pos, hit.point) { Match.selected = id; }
         }
     }
 }

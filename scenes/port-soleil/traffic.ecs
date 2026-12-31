@@ -195,10 +195,13 @@ fn exit_clear(road: entity, size: f32) -> bool {
     return false;
 }
 
-mut traffic_clock: f64 = 0;
-mut cars_enabled = true;
-mut buses_enabled = true;
-mut fleet_pending = false;
+resource Traffic(
+    traffic_clock: f64 = 0,
+    cars_enabled: bool = true,
+    buses_enabled: bool = true,
+    fleet_pending: bool = false,
+    next_signal: f64 = 0,
+)
 
 query RoadFleet(id: entity, t: Travel, v: Driver, rear: Rear, lamps: Lamps,
                 pose: Transform3d, service: ?Service, !ParkingTrip)
@@ -228,12 +231,12 @@ fn live_leader(first: entity, limit: u32) -> entity {
     return road_end;
 }
 
-system SwitchRoadFleet when changed (cars_enabled, buses_enabled) after SwitchParkingFleet before Drive {
+on changed(Traffic.cars_enabled, Traffic.buses_enabled) as SwitchRoadFleet after SwitchParkingFleet before Drive {
     for _, &mut t, v, &mut rear, &mut lamps, &mut pose, &mut service in RoadFleet {
         if let bus = service {
-            if buses_enabled { continue; }
+            if Traffic.buses_enabled { continue; }
             bus = Service {bus.line};
-        } else if cars_enabled { continue; }
+        } else if Traffic.cars_enabled { continue; }
         if t.road == road_end { continue; }
         detach_driver(&mut t, &v, &mut rear);
         lamps = Lamps {};
@@ -252,20 +255,20 @@ system SwitchRoadFleet when changed (cars_enabled, buses_enabled) after SwitchPa
         let leader = if next == id { road_end } else { next };
         if leader != t.leader { t.leader = leader; }
     }
-    fleet_pending = cars_enabled || buses_enabled;
+    Traffic.fleet_pending = Traffic.cars_enabled || Traffic.buses_enabled;
 }
 
 // Rejoin behind the current queue on the original lane, outside the junction.
 // A full lane is retried while the rest of the city keeps moving.
-system RejoinFleet every 500ms when fleet_pending after SwitchRoadFleet before Drive {
+system RejoinFleet every 500ms when Traffic.fleet_pending after SwitchRoadFleet before Drive {
     mut pending = false;
     for id, &mut t, &mut v, &mut rear, lamps, &mut pose, service in RoadFleet {
         if t.road != road_end { continue; }
         mut line = 0;
         if let bus = service {
-            if !buses_enabled { continue; }
+            if !Traffic.buses_enabled { continue; }
             line = bus.line;
-        } else if !cars_enabled { continue; }
+        } else if !Traffic.cars_enabled { continue; }
         if let lane = t.home[RoadLane] {
             mut start: f32 = 15;
             if let back = lane.tail[Rear] { start = min(start, back.s - v.half - v.spacing); }
@@ -282,7 +285,7 @@ system RejoinFleet every 500ms when fleet_pending after SwitchRoadFleet before D
             pose.scale = Vec3 {1,1,1};
         }
     }
-    fleet_pending = pending;
+    Traffic.fleet_pending = pending;
 }
 // Sample pressure at 2 Hz. Keep the 12-second handover fixed so
 // extension never takes time from amber or the all-red interval.
@@ -319,15 +322,14 @@ fn update_signals(now: f64) {
     }
 }
 
-mut next_signal: f64 = 0;
 system Drive every DRIVE_PERIOD {
     let step = time.dt;
-    traffic_clock = time.elapsed.seconds();
-    let fraction = traffic_clock % 1;
-    if traffic_clock >= next_signal {
-        let second = traffic_clock - fraction;
+    Traffic.traffic_clock = time.elapsed.seconds();
+    let fraction = Traffic.traffic_clock % 1;
+    if Traffic.traffic_clock >= Traffic.next_signal {
+        let second = Traffic.traffic_clock - fraction;
         update_signals(second);
-        next_signal = second + 1;
+        Traffic.next_signal = second + 1;
     }
     for &mut t, v, &mut lamps, &mut service, trip, stage in Drivers {
         if t.road == road_end { continue; }
@@ -353,7 +355,7 @@ system Drive every DRIVE_PERIOD {
                 if lane.line == route && !b.served && t.s <= 16.01 {
                     gap = max(0, 16 - t.s);
                     if gap < 0.02 && t.speed < 0.15 {
-                        board(&mut b, lane.station, traffic_clock, v.seed, step);
+                        board(&mut b, lane.station, Traffic.traffic_clock, v.seed, step);
                         departing = b.wait > b.dwell - 0.9 || b.served;
                     }
                 }
@@ -417,8 +419,8 @@ system Drive every DRIVE_PERIOD {
                         alt += 1;
                     }
                 }
-                if ready && t.turn >= 0 && remaining < 6 { announce(lane.end, d, traffic_clock); }
-                let yield_left = t.turn < 0 && aspect < GREEN_END - 2 && oncoming(lane.end, d, traffic_clock);
+                if ready && t.turn >= 0 && remaining < 6 { announce(lane.end, d, Traffic.traffic_clock); }
+                let yield_left = t.turn < 0 && aspect < GREEN_END - 2 && oncoming(lane.end, d, Traffic.traffic_clock);
                 can_enter = green && ready && !yield_left && zebras_clear(lane.end, d, t.turn);
                 if !can_enter && remaining < gap {
                     gap = remaining;

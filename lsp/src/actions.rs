@@ -151,7 +151,8 @@ fn declare(ix: &Index, text: &str, reference: &Ref, name: &str) -> Vec<Fix> {
             declarations.push((format!("fn {name}({params}) {{\n}}"), DefKind::Function));
         }
         Want::Value if !starts_upper && is_global_context(ix, reference) => {
-            declarations.push((format!("mut {name} = 0;"), DefKind::Mut));
+            let group = name[..1].to_uppercase() + &name[1..];
+            declarations.push((format!("resource {group}(value: i32 = 0)"), DefKind::Mut));
         }
         _ => {}
     }

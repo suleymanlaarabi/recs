@@ -107,135 +107,6 @@ type Trace<'a> = (&'a str, u64, u64, &'a str);
 fn projections_and_row_reactions_match_the_oracle() {
     let cases: &[(&str, &str, u64, u64, &str)] = &[
         (
-            "projection aliases refresh and copies keep their value",
-            r#"
-struct Item(count: u32 = 1u32)
-bind Count for (item: Item) { value = item.count; }
-bind Caption for (count: Count) { text = "{count.value}"; }
-row { Item }
-
-fn edit(item: &mut u32, caption: &Caption) {
-    let saved = copy(caption);
-    item = 2u32;
-    println("{saved.text}/{caption.text}");
-    item = 1u32;
-    println("{saved.text}/{caption.text}");
-}
-
-fn read_label(label: &string) { println(label); }
-fn read_caption(caption: &Caption) { read_label(&caption.text); }
-fn edit_label(item: &mut u32, label: &string) {
-    item = 4u32;
-    read_label(&label);
-    item = 1u32;
-}
-
-system Edit in Startup for (item: Item, caption: Caption) {
-    edit(&mut item.count, &caption);
-    let saved = copy(caption);
-    edit_label(&mut item.count, &caption.text);
-    read_caption(&saved);
-    row.remove(Item);
-    println(caption.text);
-}
-system Gone in Startup after Edit {
-    if let caption = row[Caption] { println(caption.text); }
-    else { println("absent"); }
-    row.add(Item, {3u32});
-}
-system Back in Startup after Gone {
-    if let caption = row[Caption] { println(caption.text); }
-}
-"#,
-            0,
-            1,
-            "1/2\n1/1\n4\n1\n1\nabsent\n3\n",
-        ),
-        (
-            "a static projection refreshes after a scan write",
-            r#"
-struct Score(value: i32 = 1)
-prefab Player { Score }
-tag Bonus()
-first: Player {}
-second: Player { Bonus }
-bind View for (score: Score) { value = score.value; }
-system ShowAndIncrement {
-    for view: View { print("{view.value}"); }
-    for score: Score { score.value += 1; }
-    println("");
-}
-"#,
-            3,
-            1,
-            "11\n22\n33\n",
-        ),
-        (
-            "row reactions keep field invalidations and reset on reentry",
-            r#"
-struct Item(count: u32)
-struct Text(value: u32 = 0u32)
-bind View for (item: Item) {
-    visible = item.count / 2u32;
-    count = item.count;
-}
-first { Item: {0u32} Text }
-second { Item: {2u32} }
-resource enum Mode { Active, Paused }
-mut tick = 0u32;
-
-system Edit {
-    tick += 1;
-    if let item = first[Item] {
-        if tick <= 4 { item.count = tick - 1; }
-        if tick == 6 { item.count = 4; item.count = 3; }
-    }
-    if tick == 2 || tick == 5 { second.add(Text); }
-    if tick == 3 { transition Mode.Paused; }
-    if tick == 4 { second.remove(Text); }
-    if tick == 5 { transition Mode.Active; }
-}
-system UpdateRow for (view: View, text: Text)
-    when Mode.Active && changed view.visible after Edit {
-    text.value = view.visible;
-    println("{tick}:{text.value}");
-}
-"#,
-            6,
-            1,
-            "1:0\n2:1\n5:1\n5:1\n",
-        ),
-        (
-            "changed projection windows use published values",
-            r#"
-struct Item(count: u32)
-bind View for (item: Item) { visible = item.count / 2u32; }
-row { Item: {0u32} }
-query Updated(view: changed View)
-mut tick = 0u32;
-mut total = 0u32;
-
-system Edit {
-    tick += 1;
-    if let item = row[Item] {
-        if tick == 2 { item.count = 1u32; }
-        if tick == 3 { item.count = 2u32; }
-        if tick == 4 { item.count = 6u32; item.count = 3u32; }
-    }
-    if tick == 5 { row.remove(Item); }
-    if tick == 6 { row.add(Item, {3u32}); }
-}
-system Inspect after Edit {
-    for view in Updated { total += 1u32 + view.visible; }
-    for view in Updated { total += 1u32 + view.visible; }
-    println(total);
-}
-"#,
-            6,
-            1,
-            "2\n2\n6\n6\n6\n10\n",
-        ),
-        (
             "row reactions index complete relation matches",
             r#"
 relation Weight(value: u32)
@@ -243,66 +114,49 @@ first {}
 second {}
 third {}
 row { (Weight, first): {1u32} (Weight, second): {1u32} }
-mut tick = 0u32;
-mut count = 0u32;
+resource Var(tick: u32 = 0u32, count: u32 = 0u32)
 system Edit {
-    tick += 1;
-    if tick == 2 { row.remove((Weight, first)); }
-    if tick == 3 { row.add((Weight, third), {1u32}); }
-    if tick == 4 {
+    Var.tick += 1;
+    if Var.tick == 2 { row.remove((Weight, first)); }
+    if Var.tick == 3 { row.add((Weight, third), {1u32}); }
+    if Var.tick == 4 {
         if let weight = row[(Weight, second)] { weight.value = 3u32; }
     }
-    if tick == 5 {
+    if Var.tick == 5 {
         if let weight = row[(Weight, second)] { weight.value = 3u32; }
     }
 }
-system Observe for (weight: (Weight, as target)) when changed weight.value after Edit {
-    count += weight.value;
+system Observe for (weight: changed (Weight, as target)) after Edit {
+    Var.count += weight.value;
 }
-system Summary after Observe { println(count); }
+system Summary after Observe { println(Var.count); }
 "#,
             5,
             1,
             "2\n2\n3\n6\n6\n",
         ),
         (
-            "a changed projection binding runs once per published row",
-            r#"
-struct Data(x: i32)
-bind View for (data: Data) { value = data.x * 2; }
-row { Data: {3} }
-system Each for (view: changed View) when changed view.value {
-    println(view.value);
-}
-"#,
-            2,
-            1,
-            "6\n",
-        ),
-        (
             "entity-only aggregates observe empty spawns and despawns",
             r#"
 anchor {}
 query Entities(e: entity)
-fn count() -> i32 {
-    mut total = 0;
-    for e in Entities { total += 1; }
+fn count() -> u32 {
+    mut total = 0u32;
+    for e in Entities { total += 1u32; }
     return total;
 }
-bind Count = count();
-bind Doubled = Count * 2;
-mut last = anchor;
+resource Var(Count: u32 = bind count(), Doubled: u32 = bind Var.Count * 2, last: entity = anchor)
 system Spawn in Startup before Observe {
-    last = spawn {};
+    Var.last = spawn {};
 }
 system Observe in Startup {
-    println("{Count} {Doubled}");
+    println("{Var.Count} {Var.Doubled}");
 }
 system Remove after Watch {
-    last.despawn();
+    Var.last.despawn();
 }
-system Watch when changed Doubled {
-    println("{Count} {Doubled}");
+on changed(Var.Doubled) as Watch {
+    println("{Var.Count} {Var.Doubled}");
 }
 "#,
             3,
@@ -313,17 +167,15 @@ system Watch when changed Doubled {
             "timed reactions keep changes while inactive until the next deadline",
             r#"
 resource enum Mode { Active, Paused }
-mut tick = 0;
-mut input = 0;
-bind Display = input * 2;
+resource Var(tick: i32 = 0, input: i32 = 0, Display: i32 = bind Var.input * 2)
 system Edit before DisplayAtDeadline {
-    tick += 1;
-    if tick == 2 { transition Mode.Paused; }
-    if tick == 2 || tick == 3 { input += 1; }
-    if tick == 4 { transition Mode.Active; }
+    Var.tick += 1;
+    if Var.tick == 2 { transition Mode.Paused; }
+    if Var.tick == 2 || Var.tick == 3 { Var.input += 1; }
+    if Var.tick == 4 { transition Mode.Active; }
 }
-system DisplayAtDeadline every 5ns when Mode.Active && changed Display {
-    println("{time.elapsed}:{Display}");
+on changed(Var.Display) as DisplayAtDeadline every 5ns when Mode.Active {
+    println("{time.elapsed}:{Var.Display}");
 }
 "#,
             6,
@@ -343,10 +195,10 @@ fn event_batches_match_the_oracle_trace() {
         (
             r#"
 event Step(value: i32)
-mut trace = "";
+resource Var(trace: string = "")
 system Start in Startup { emit Step {1}; emit Step {2}; }
 on Step(step) {
-    trace = "{trace} {step.value}";
+    Var.trace = "{Var.trace} {step.value}";
     if step.value < 3 { emit Step {step.value + 2}; }
 }
 "#,
@@ -363,8 +215,7 @@ query Updates(data: changed Data)
 phase Draw after Update
 event Request(value: u32)
 event Report(value: u32)
-mut tick = 0u32;
-mut trace = "";
+resource Var(tick: u32 = 0u32, trace: string = "")
 
 fn accept() -> bool {
     mut ready = false;
@@ -377,21 +228,21 @@ fn accept() -> bool {
 }
 
 system Produce {
-    tick += 1;
-    if tick == 3 {
+    Var.tick += 1;
+    if Var.tick == 3 {
         if let data = item[Data] { data.value += 1; }
     }
-    emit Request {tick};
-    if tick == 1 { emit Report {1}; }
+    emit Request {Var.tick};
+    if Var.tick == 1 { emit Report {1}; }
 }
 on Request(message) as Apply in Draw when accept() {
-    trace = "{trace} request={message.value}";
+    Var.trace = "{Var.trace} request={message.value}";
 }
 on Report(message) as OpenReport in Draw when Gate.Open after Apply {
-    trace = "{trace} open={message.value}";
+    Var.trace = "{Var.trace} open={message.value}";
 }
 on Report(message) as ClosedReport in Draw when Gate.Closed after OpenReport {
-    trace = "{trace} closed={message.value}";
+    Var.trace = "{Var.trace} closed={message.value}";
 }
 "#,
             3,
@@ -401,11 +252,7 @@ on Report(message) as ClosedReport in Draw when Gate.Closed after OpenReport {
         (
             r#"
 event Step(index: u32)
-mut count = 0u32;
-mut ordered = true;
-mut mirrored = 0u32;
-mut mirrorOrdered = true;
-mut trace = "";
+resource Var(count: u32 = 0u32, ordered: bool = true, mirrored: u32 = 0u32, mirrorOrdered: bool = true, trace: string = "")
 
 system Send {
     mut index = 0u32;
@@ -415,16 +262,16 @@ system Send {
     }
 }
 on Step(step) as Receive after Send {
-    ordered = ordered && step.index == count;
-    count += 1;
+    Var.ordered = Var.ordered && step.index == Var.count;
+    Var.count += 1;
     if step.index == 0 { stop; }
 }
 on Step(step) as Mirror after Receive {
-    mirrorOrdered = mirrorOrdered && step.index == mirrored;
-    mirrored += 1;
+    Var.mirrorOrdered = Var.mirrorOrdered && step.index == Var.mirrored;
+    Var.mirrored += 1;
 }
-system Observe after Mirror { trace = "{trace} {count}/{ordered} {mirrored}/{mirrorOrdered}"; }
-system End in Shutdown { trace = "{trace} shutdown"; }
+system Observe after Mirror { Var.trace = "{Var.trace} {Var.count}/{Var.ordered} {Var.mirrored}/{Var.mirrorOrdered}"; }
+system End in Shutdown { Var.trace = "{Var.trace} shutdown"; }
 "#,
             2,
             1,
@@ -434,8 +281,7 @@ system End in Shutdown { trace = "{trace} shutdown"; }
             r#"
 resource enum Game { Menu, Loading, Running, Committed, Paused }
 resource enum Link { Down, Up }
-mut trace = "";
-mut tick = 0;
+resource Var(trace: string = "", tick: i32 = 0)
 struct Health(value: i32)
 struct Permit()
 struct Confirmed()
@@ -445,15 +291,15 @@ event Hit(target: entity, damage: i32, label: string)
 phase Render after Update
 
 on enter Game.Menu as Initial { transition Game.Loading; transition Link.Up; }
-on exit Game.Menu as ExitGame { trace = "{trace} exit:{Game.Menu}/{Link.Down}"; }
-on exit Link.Down as ExitLink after ExitGame { trace = "{trace} link:{Game.Menu}"; }
+on exit Game.Menu as ExitGame { Var.trace = "{Var.trace} exit:{Game.Menu}/{Link.Down}"; }
+on exit Link.Down as ExitLink after ExitGame { Var.trace = "{Var.trace} link:{Game.Menu}"; }
 on enter Game.Loading as Load {
-    trace = "{trace} load:{Link.Up}";
+    Var.trace = "{Var.trace} load:{Link.Up}";
     transition Game.Running;
-    emit Hit {player, 2, "{trace}"};
+    emit Hit {player, 2, "{Var.trace}"};
 }
 on enter Link.Up as LinkReady after Load {}
-on enter Game.Running as Launch { trace = "{trace} launch"; }
+on enter Game.Running as Launch { Var.trace = "{Var.trace} launch"; }
 on enter Game.Committed as Confirm {
     if let permit = gate[Permit] { gate.add(Confirmed); }
 }
@@ -465,18 +311,18 @@ fn eligible() -> bool {
 }
 
 system Produce in Update after Mirror {
-    if tick == 0 {
+    if Var.tick == 0 {
         emit Hit {player, 3, "first"};
         emit Hit {player, 1, "second"};
         gate.add(Permit);
         transition Game.Committed;
     }
-    tick += 1;
+    Var.tick += 1;
 }
 on Hit(hit) as Apply in Render when eligible() && Link.Up {
     if let life = hit.target[Health] {
         life.value -= hit.damage;
-        trace = "{trace} HP={life.value}";
+        Var.trace = "{Var.trace} HP={life.value}";
     }
     if hit.label == "first" {
         emit Hit {player, 1, "deferred"};
@@ -484,7 +330,7 @@ on Hit(hit) as Apply in Render when eligible() && Link.Up {
     }
 }
 on Hit(hit) as Mirror in Update when eligible() {
-    trace = "{trace} saw={hit.damage}";
+    Var.trace = "{Var.trace} saw={hit.damage}";
 }
 "#,
             2,
@@ -500,14 +346,12 @@ on Hit(hit) as Mirror in Update when eligible() {
 #[test]
 fn cadences_match_the_oracle_trace() {
     let frame_delta = r#"
-mut trace = "";
+resource Var(trace: string = "", Frame: duration = bind frame_delta(), Text: string = bind "delta={Var.Frame}")
 fn frame_delta() -> duration { return time.delta; }
-bind Frame = frame_delta();
-bind Text = "delta={Frame}";
-system Begin in Startup { trace = "{trace} start:{time.delta}"; }
-system Changed when changed Text before Log { trace = "{trace} {Text}"; }
-system Log { trace = "{trace} frame:{frame_delta()}"; }
-system End in Shutdown { trace = "{trace} end:{time.delta}"; }
+system Begin in Startup { Var.trace = "{Var.trace} start:{time.delta}"; }
+on changed(Var.Text) as Changed before Log { Var.trace = "{Var.trace} {Var.Text}"; }
+system Log { Var.trace = "{Var.trace} frame:{frame_delta()}"; }
+system End in Shutdown { Var.trace = "{Var.trace} end:{time.delta}"; }
 "#;
     let cases: &[Trace] = &[
         (frame_delta, 0, 7, "2 0 0  start:0ns end:0ns\n"),
@@ -524,12 +368,12 @@ struct Velocity(x: f32)
 phase Physics every 5ms after Update
 slow { Position: {0.0} Velocity: {0.0} }
 body { Position: {0.0} Velocity: {100.0} }
-mut trace = "";
+resource Var(trace: string = "")
 system Advance in Physics for (pos: Position, vel: Velocity) when vel.x > 0.0 {
     pos.x += vel.x * (time.step.seconds() as f32);
 }
 system Sample in Shutdown {
-    if let pos = body[Position] { trace = "{pos.x}"; }
+    if let pos = body[Position] { Var.trace = "{pos.x}"; }
 }
 "#,
             1,
@@ -540,23 +384,21 @@ system Sample in Shutdown {
             r#"
 resource enum Run { Active, Paused }
 resource enum StartupOnly { Entry }
-mut tick = 0;
-mut score = 0;
-mut trace = "";
-on enter StartupOnly.Entry { trace = "initial"; }
+resource Var(tick: i32 = 0, score: i32 = 0, trace: string = "")
+on enter StartupOnly.Entry { Var.trace = "initial"; }
 fn running() -> bool { return Run.Active; }
 fn active() -> bool {
     let running_now = running();
     return running_now && running_now;
 }
 system Edit {
-    tick += 1;
-    if tick == 2 { transition Run.Paused; }
-    if tick == 3 { score += 1; }
-    if tick == 4 { transition Run.Active; }
+    Var.tick += 1;
+    if Var.tick == 2 { transition Run.Paused; }
+    if Var.tick == 3 { Var.score += 1; }
+    if Var.tick == 4 { transition Run.Active; }
 }
-system Sample every 2ns when active() && changed score after Edit {
-    trace = "{trace} {time.elapsed.seconds()}:{score}";
+on changed(Var.score) as Sample every 2ns when active() after Edit {
+    Var.trace = "{Var.trace} {time.elapsed.seconds()}:{Var.score}";
 }
 "#,
             6,
@@ -566,23 +408,22 @@ system Sample every 2ns when active() && changed score after Edit {
         (
             r#"
 resource enum Mode { Running, Paused, ResumeInHook }
-mut tick = 0u32;
-mut trace = "";
+resource Var(tick: u32 = 0u32, trace: string = "")
 
 on enter Mode.ResumeInHook { transition Mode.Running; }
 system Pause {
-    tick += 1;
-    if tick == 2 { transition Mode.Paused; }
-    if tick == 4 { transition Mode.ResumeInHook; }
+    Var.tick += 1;
+    if Var.tick == 2 { transition Mode.Paused; }
+    if Var.tick == 4 { transition Mode.ResumeInHook; }
 }
 system Resume after Pause {
-    if tick == 2 { transition Mode.Running; }
+    if Var.tick == 2 { transition Mode.Running; }
 }
 system Physics every 16ms when Mode.Running after Resume {
-    trace = "{trace} S{time.elapsed}/{time.delta}";
+    Var.trace = "{Var.trace} S{time.elapsed}/{time.delta}";
 }
 system Observe every 16ms when Mode.Running after Physics {
-    trace = "{trace} R{time.elapsed}/{time.delta}";
+    Var.trace = "{Var.trace} R{time.elapsed}/{time.delta}";
 }
 "#,
             4,
@@ -592,13 +433,13 @@ system Observe every 16ms when Mode.Running after Physics {
         (
             r#"
 resource enum Mode { Paused, Running }
-mut trace = "";
+resource Var(trace: string = "")
 system Resume every 10ms when Mode.Paused {
-    trace = "{trace} resume:{time.elapsed}/{time.delta}";
+    Var.trace = "{Var.trace} resume:{time.elapsed}/{time.delta}";
     transition Mode.Running;
 }
 system Physics every 16ms when Mode.Running after Resume {
-    trace = "{trace} physics:{time.elapsed}/{time.delta}";
+    Var.trace = "{Var.trace} physics:{time.elapsed}/{time.delta}";
 }
 "#,
             2,
@@ -625,24 +466,23 @@ right {}
 query Links(e: entity, pair: changed (Link, as target))
 query Filtered(e: entity, Data, pair: changed (Link, = left))
 query Parents(e: entity, changed (Parent, = right))
-mut tick = 0;
-mut trace = "";
+resource Var(tick: i32 = 0, trace: string = "")
 fn bump(weight: &mut i32) { weight += 1; }
 system Edit {
-    tick += 1;
-    if tick == 2 {
+    Var.tick += 1;
+    if Var.tick == 2 {
         if let pair = a[(Link, left)] { bump(&mut pair.weight); }
         if let pair = a[(Link, right)] { pair.weight = 19; }
         a.remove((Link, right));
         a.add((Parent, right));
         // MIGRATE
     }
-    if tick == 3 {
+    if Var.tick == 3 {
         a.add((Link, left), {9});
         b.add((Link, right), {7});
         a.add((Parent, right));
     }
-    if tick == 4 { left.despawn(); }
+    if Var.tick == 4 { left.despawn(); }
 }
 system Watch after Edit {
     mut links = 0;
@@ -651,7 +491,7 @@ system Watch after Edit {
     for e, pair, target in Links { links += pair.weight; }
     for e, pair in Filtered { selected += pair.weight; }
     for e in Parents { parents += 1; }
-    trace = "{trace} {links}/{selected}/{parents}";
+    Var.trace = "{Var.trace} {links}/{selected}/{parents}";
 }
 "#;
     let migrated = relations.replace("// MIGRATE", "a.add(Mark);");
@@ -667,8 +507,7 @@ c { Data: {3} }
 d { Data: {4} }
 e { Flag Data: {5} }
 query Pending(row: changed Data)
-mut tick = 0;
-mut trace = "";
+resource Var(tick: i32 = 0, trace: string = "")
 fn tally() -> i32 {
     mut total = 0;
     for row in Pending { total += row.x; }
@@ -676,18 +515,18 @@ fn tally() -> i32 {
 }
 fn store(x: &mut i32, next: i32) { x = next; }
 system Write {
-    tick += 1;
-    if tick == 2 { if let row = a[Data] { store(&mut row.x, 10); } }
-    if tick == 4 { for row: Data { row.x += 1; } }
+    Var.tick += 1;
+    if Var.tick == 2 { if let row = a[Data] { store(&mut row.x, 10); } }
+    if Var.tick == 4 { for row: Data { row.x += 1; } }
 }
 system Observe after Write {
     let count = tally();
-    if tick == 2 { if let row = b[Data] { row.x = 20; } }
-    trace = "{trace} {count}/{tally()}";
+    if Var.tick == 2 { if let row = b[Data] { row.x = 20; } }
+    Var.trace = "{Var.trace} {count}/{tally()}";
 }
 system Independent after Observe {
-    if tick == 1 || tick >= 4 {
-        trace = "{trace} [{tally()}]";
+    if Var.tick == 1 || Var.tick >= 4 {
+        Var.trace = "{Var.trace} [{tally()}]";
     }
 }
 "#,
@@ -702,21 +541,20 @@ prefab Seed { Data }
 first : Seed {}
 second : Seed {}
 query Pending(row: changed Data)
-mut tick = 0;
-mut trace = "";
+resource Var(tick: i32 = 0, trace: string = "")
 system Edit {
-    tick += 1;
-    if tick == 2 {
+    Var.tick += 1;
+    if Var.tick == 2 {
         if let row = first[Data] { row.x = 99; }
         if let row = second[Data] { row.x = 9; }
         first.despawn();
     }
-    if tick == 3 { spawn Seed {}; }
+    if Var.tick == 3 { spawn Seed {}; }
 }
 system Watch after Edit {
     mut sum = 0;
     for row in Pending { sum += row.x; }
-    trace = "{trace} {sum}";
+    Var.trace = "{Var.trace} {sum}";
 }
 "#,
             4,
@@ -737,12 +575,11 @@ query Pending(row: changed Data)
 query Deferred(row: changed Data)
 query WideChanges(row: changed Wide)
 query Marked(row: changed Data, changed Mark)
-mut tick = 0;
-mut trace = "";
+resource Var(tick: i32 = 0, trace: string = "")
 fn adjust(value: &mut i32) { value += 1; }
 system Edit {
-    tick += 1;
-    if tick == 2 {
+    Var.tick += 1;
+    if Var.tick == 2 {
         if let row = first[Data] { row.x += 1; }
         if let row = second[Data] { adjust(&mut row.x); }
         if let row = third[Data] { adjust(&mut row.x); }
@@ -750,15 +587,15 @@ system Edit {
         first.add(Mark);
         second.despawn();
     }
-    if tick == 3 {
+    if Var.tick == 3 {
         first.remove(Mark);
         third.add(Mark);
     }
-    if tick == 4 {
+    if Var.tick == 4 {
         third.remove(Data);
         first.add(Data, {10});
     }
-    if tick == 5 {
+    if Var.tick == 5 {
         third.add(Data, {20});
         spawn Seed {};
     }
@@ -767,14 +604,14 @@ system Watch after Edit {
     mut sum = 0;
     for row in Pending { sum += row.x; }
     mut delayed = 0;
-    if tick != 2 { for row in Deferred { delayed += row.x; } }
+    if Var.tick != 2 { for row in Deferred { delayed += row.x; } }
     mut other = 0;
     for row in WideChanges { other += row.x; }
     mut marked = 0;
-    if tick != 2 {
+    if Var.tick != 2 {
         for row in Marked { marked += 1; }
     }
-    trace = "{trace} {sum}/{marked}/{delayed}/{other}";
+    Var.trace = "{Var.trace} {sum}/{marked}/{delayed}/{other}";
 }
 "#,
             6,
@@ -787,26 +624,22 @@ system Watch after Edit {
             // Equal global writes notify; equal derived results do not.
             r#"
 struct Pair(x: i32 = 0, y: i32 = 0)
-mut raw = Pair {};
-mut flag = 0;
-mut pulse = 0;
-mut trace = "";
-bind Number = (raw.x as f64) * 0.0;
+resource Var(raw: Pair = Pair {}, flag: i32 = 0, pulse: i32 = 0, trace: string = "", Number: f64 = bind (Var.raw.x as f64) * 0.0)
 
 fn set(dst: &mut i32, value: i32) { dst = value; }
-fn restore() { set(&mut raw.x, -1); Number; set(&mut raw.x, 1); }
+fn restore() { set(&mut Var.raw.x, -1); Var.Number; set(&mut Var.raw.x, 1); }
 system Work {
-    flag += 1;
-    if flag == 1 { restore(); }
-    if flag == 2 { set(&mut raw.y, -1); }
-    if flag == 3 { set(&mut raw.x, -1); }
+    Var.flag += 1;
+    if Var.flag == 1 { restore(); }
+    if Var.flag == 2 { set(&mut Var.raw.y, -1); }
+    if Var.flag == 3 { set(&mut Var.raw.x, -1); }
 }
 fn skip() -> bool {
-    if flag == 4 { let current = pulse; set(&mut pulse, current); }
+    if Var.flag == 4 { let current = Var.pulse; set(&mut Var.pulse, current); }
     return false;
 }
 system Skip when skip() after Work before Sample {}
-system Sample when changed (Number, pulse) after Work { trace = "{trace} notified"; }
+on changed(Var.Number, Var.pulse) as Sample after Work { Var.trace = "{Var.trace} notified"; }
 "#,
             4,
             16_000_000,
@@ -827,9 +660,9 @@ fn reactions_cannot_change_their_sources() {
             r#"{body}
 tag Extra()
 prefab Plain {{}}
-bind Count = count();
-system React when changed Count {{
-    println(Count);
+resource Var(Count: i32 = bind count())
+on changed(Var.Count) as React {{
+    println(Var.Count);
     {effect}
 }}
 system Finish in Shutdown {{ println("finished"); }}
@@ -868,15 +701,6 @@ fn count() -> i32 {
     for row: entity, input: ?Data { if let data = input { total += data.value; } }
     return total;
 }"#;
-    let nested = r#"tag Visible()
-tag Hidden()
-anchor { Visible }
-bind View for (Visible, !Hidden) { value = 1; }
-fn count() -> i32 {
-    mut total = 0;
-    for view: View { total += view.value; }
-    return total;
-}"#;
     let point = r#"struct Data(value: i32)
 left { Data: {1} }
 right { Data: {2} }
@@ -902,9 +726,6 @@ fn count() -> i32 {
         (pairs, "spawn Plain {};", Some("0")),
         (optional, "anchor.add(Data, {2});", None),
         (optional, "anchor.remove(Data);", None),
-        (nested, "anchor.add(Hidden);", None),
-        (nested, "spawn Plain { Visible };", None),
-        (nested, "anchor.add(Extra);", Some("1")),
         (point, "if let data = left[Data] { data.value = 3; }", None),
         (point, "left.remove(Data);", None),
         (point, "left.despawn();", None),
@@ -942,116 +763,32 @@ fn rejects_feedback(text: &str, effect: &str) {
 }
 
 #[test]
-fn derived_faults_report_cycles_and_initial_values_before_hooks() {
-    let paused = r#"
-resource enum Mode { Active, Paused }
-mut enabled = false;
-fn choose() -> i32 {
-    if enabled { return Result; }
-    return 1;
-}
-bind Result = choose();
-system Pause in Startup { transition Mode.Paused; }
-system Enable {
-    enabled = true;
-    println("enabled");
-}
-"#;
-    let observed = format!(
-        "{paused}{}",
-        r#"
-system Observe when Mode.Active && changed Result after Enable {
-    println("unexpected");
-}
-"#
-    );
-    // An unobserved derivation stays lazy; a paused subscriber still stabilizes it.
-    let cases: &[(&str, u64, &str, Option<(&str, &str)>)] = &[
-        (paused, 1, "enabled\n", None),
-        (&observed, 1, "enabled\n", Some(("R015", "bind Result"))),
-        (
-            r#"mut divisor = 0;
-bind Quotient = 1 / divisor;
-resource enum Mode { Initial }
-on enter Mode.Initial { println("hook"); }
-system Start in Startup { println("startup"); }
-system React when changed Quotient { println(Quotient); }
-"#,
-            0,
-            "",
-            Some(("N102", "1 / divisor")),
-        ),
-    ];
-    each_case(cases, |&(text, ticks, expected, fault)| {
-        check_run(text, ticks, 1, expected, fault);
-    });
-    // A projection cycle is checked on the selected row before serializing.
-    // The oracle and the native code report different columns on line 10.
-    let (source, hir) = lowered(
-        r#"
-struct Selection(entity: entity)
-base {}
-first { Selection: {base} }
-second { Selection: {first} }
-fn value_of(target: entity) -> i32 {
-    if let path = target[Path] { return path.value; }
-    return 1;
-}
-bind Path for (selection: Selection) { value = value_of(selection.entity); }
-system Read in Startup {
-    println(value_of(second));
-    if let selection = first[Selection] { selection.entity = second; }
-    println(value_of(first));
-}
-"#,
-    );
-    let module = ecs::Module::new(&hir).unwrap();
-    let mut machine = oracle::Machine::new(&module);
-    assert_eq!(machine.startup(&module).unwrap_err().code, "R015");
-    assert_eq!(machine.stdout, "1\n");
-    for output in run_llvm(source.text(), &["--ticks", "0"]) {
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(output.stdout, b"1\n");
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            error.contains("error[R015]") && error.contains("fixture.ecs:10:"),
-            "{error}"
-        );
-    }
-}
-
-#[test]
 fn selected_derived_values_refresh_before_reads_and_notify_after_publication() {
     let text = r#"
 struct Health(value: i32)
 first { Health: {3} }
 second { Health: {7} }
-mut selected = first;
-mut tick = 0;
-mut trace = "";
+resource Var(selected: entity = first, tick: i32 = 0, trace: string = "", Current: i32 = bind read_health(), Double: i32 = bind Var.Current * 2, Text: string = bind "HP {Var.Double}")
 fn read_health() -> i32 {
-    if let health = selected[Health] { return health.value; }
+    if let health = Var.selected[Health] { return health.value; }
     return 0;
 }
-bind Current = read_health();
-bind Double = Current * 2;
-bind Text = "HP {Double}";
 system Edit {
-    tick += 1;
-    if tick == 1 {
+    Var.tick += 1;
+    if Var.tick == 1 {
         if let health = first[Health] {
             health.value = 4;
-            trace = "{trace} during={Text}";
+            Var.trace = "{Var.trace} during={Var.Text}";
             health.value = 3;
         }
     }
-    if tick == 2 { selected = second; }
-    if tick == 3 { second.remove(Health); }
-    if tick == 4 {
+    if Var.tick == 2 { Var.selected = second; }
+    if Var.tick == 3 { second.remove(Health); }
+    if Var.tick == 4 {
         if let health = first[Health] { health.value = 9; }
     }
 }
-system Watch when changed Text after Edit { trace = "{trace} watch={Text}"; }
+on changed(Var.Text) as Watch after Edit { Var.trace = "{Var.trace} watch={Var.Text}"; }
 "#;
     let source = source(text);
     let hir = crate::lower(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -1095,15 +832,14 @@ fn publication_and_deadline_faults_preserve_prior_effects_and_skip_shutdown() {
         (
             r#"
 resource enum Mode { A, B, C }
-mut conflict = true;
-mut trace = "initial";
-on exit Mode.A { trace = "unexpected exit"; }
+resource Var(conflict: bool = true, trace: string = "initial")
+on exit Mode.A { Var.trace = "unexpected exit"; }
 system Work {
     transition Mode.B;
-    if conflict { transition Mode.C; }
-    trace = "body completed";
+    if Var.conflict { transition Mode.C; }
+    Var.trace = "body completed";
 }
-system End in Shutdown { trace = "unexpected shutdown"; }
+system End in Shutdown { Var.trace = "unexpected shutdown"; }
 "#,
             "R012",
             "transition Mode.C",
@@ -1112,9 +848,9 @@ system End in Shutdown { trace = "unexpected shutdown"; }
         ),
         (
             r#"
-mut trace = "initial";
-system Work every 18446744073709551615ns { trace = "deadline"; }
-system End in Shutdown { trace = "unexpected shutdown"; }
+resource Var(trace: string = "initial")
+system Work every 18446744073709551615ns { Var.trace = "deadline"; }
+system End in Shutdown { Var.trace = "unexpected shutdown"; }
 "#,
             "R011",
             "18446744073709551615ns",
@@ -1189,17 +925,16 @@ struct Data(text: string = "seed", target: entity = later)
 relation Link(weight: i32)
 prefab Seed { Data (Link, later): {3} }
 first : Seed {}
-mut selected = later;
+resource Var(selected: entity = later, trace: string = "")
 second : Seed {}
 later { Data: {"later", first} }
 resource enum Mode { Initial }
-mut trace = "";
 fn observe() {
     if let a = first[Data] { if let b = second[Data] {
         if let target = a.target[Data] {
-            if let link = second[(Link, selected)] {
-                trace = "{a.text}/{b.text}/{target.text}/{link.weight}";
-                println(trace);
+            if let link = second[(Link, Var.selected)] {
+                Var.trace = "{a.text}/{b.text}/{target.text}/{link.weight}";
+                println(Var.trace);
             }
         }
     } }

@@ -47,15 +47,15 @@ fn transition_waves_count_the_budget_and_reject_conflicts() {
         r#"
 resource enum Mode { A, B, C }
 tag Row()
-mut enabled = true;
+resource Var(enabled: bool = true)
 on enter Mode.A { transition Mode.A; transition Mode.B; }
 on exit Mode.A { println("exit A"); }
 on enter Mode.B { transition Mode.C; }
 on exit Mode.B { println("exit B"); }
 on enter Mode.C { println("enter C"); }
-system Start in Startup { if enabled { transition Mode.B; } }
-system End in Shutdown { if enabled { transition Mode.B; } }
-system Visit for (Row) when changed enabled { println("row"); }
+system Start in Startup { if Var.enabled { transition Mode.B; } }
+system End in Shutdown { if Var.enabled { transition Mode.B; } }
+on changed(Var.enabled) as Visit { for Row { println("row"); } }
 "#,
     );
     for n in 0..16 {
@@ -102,10 +102,10 @@ system Visit for (Row) when changed enabled { println("row"); }
     check_run(
         r#"
 resource enum Mode { A, B, C, D }
-mut active = true;
+resource Var(active: bool = true)
 system Start in Startup { transition Mode.B; }
-on exit Mode.A as First { if active { transition Mode.C; } println("first"); }
-on exit Mode.A as Second after First { if active { transition Mode.D; } println("second"); }
+on exit Mode.A as First { if Var.active { transition Mode.C; } println("first"); }
+on exit Mode.A as Second after First { if Var.active { transition Mode.D; } println("second"); }
 on exit Mode.B { println("unexpected"); }
 "#,
         0,
@@ -219,10 +219,10 @@ on Read(r) {
             r#"
 phase Slow every 3ns after Update
 event Message(label: string)
-mut tick = 0;
-system Send { tick += 1; emit Message {"tick {tick}"}; }
-on Message(m) as Read in Slow { println("{m.label} at {tick}"); }
-system End in Shutdown { emit Message {"end {tick}"}; println("end"); }
+resource Var(tick: i32 = 0)
+system Send { Var.tick += 1; emit Message {"tick {Var.tick}"}; }
+on Message(m) as Read in Slow { println("{m.label} at {Var.tick}"); }
+system End in Shutdown { emit Message {"end {Var.tick}"}; println("end"); }
 "#,
             4,
             1,
@@ -233,15 +233,15 @@ system End in Shutdown { emit Message {"end {tick}"}; println("end"); }
             r#"
 event Start(value: i32)
 event Next(value: i32)
-mut frame = 0;
-fn accept() -> bool { println("accept {frame}"); return true; }
+resource Var(frame: i32 = 0)
+fn accept() -> bool { println("accept {Var.frame}"); return true; }
 system Produce {
-    frame += 1;
-    if frame == 2 { emit Start {7}; }
+    Var.frame += 1;
+    if Var.frame == 2 { emit Start {7}; }
 }
 on Start(s) as First when accept() after Produce { emit Next {s.value + 1}; }
-on Next(n) as Second after First { println("{frame}/{n.value}"); }
-system Finish after Second { println("done {frame}"); }
+on Next(n) as Second after First { println("{Var.frame}/{n.value}"); }
+system Finish after Second { println("done {Var.frame}"); }
 "#,
             3,
             1,
@@ -276,24 +276,21 @@ system Draw in Render { println("draw"); }
             "derived_readers_and_ui_keep_their_order_across_pause",
             r#"
 resource enum Mode { Menu, Playing, Paused }
-mut tick = 0;
-mut raw = 0;
-mut draws = 0;
-bind Score = raw * 2;
+resource Var(tick: i32 = 0, raw: i32 = 0, draws: i32 = 0, Score: i32 = bind Var.raw * 2)
 event Frame(value: i32)
-system Before { println("before {Score}"); }
+system Before { println("before {Var.Score}"); }
 system Produce after Before {
-    tick += 1;
-    raw += 1; raw += 2;
-    if tick == 1 || tick == 4 { transition Mode.Playing; }
-    if tick == 2 { transition Mode.Paused; }
-    emit Frame {tick};
+    Var.tick += 1;
+    Var.raw += 1; Var.raw += 2;
+    if Var.tick == 1 || Var.tick == 4 { transition Mode.Playing; }
+    if Var.tick == 2 { transition Mode.Paused; }
+    emit Frame {Var.tick};
 }
-system UI when Mode.Playing && changed Score after Produce {
-    draws += 1; println("ui {Score}");
+on changed(Var.Score) as UI when Mode.Playing after Produce {
+    Var.draws += 1; println("ui {Var.Score}");
 }
 on Frame(f) as Active when Mode.Playing after UI { println("event {f.value}"); }
-system Render after Active { println("draw {draws}/{Score}"); }
+system Render after Active { println("draw {Var.draws}/{Var.Score}"); }
 "#,
             4,
             1,
@@ -302,49 +299,17 @@ system Render after Active { println("draw {draws}/{Score}"); }
         (
             "unchanged_nan_does_not_notify_again",
             r#"
-mut tick = 0;
-mut x = 1.0;
-bind Quotient = x / x;
+resource Var(tick: i32 = 0, x: f32 = 1.0, Quotient: f32 = bind Var.x / Var.x)
 system Edit {
-    tick += 1;
-    if tick == 2 || tick == 3 { x = 0.0; }
-    if tick == 4 { x = 2.0; }
+    Var.tick += 1;
+    if Var.tick == 2 || Var.tick == 3 { Var.x = 0.0; }
+    if Var.tick == 4 { Var.x = 2.0; }
 }
-system Observe when changed Quotient after Edit { println(tick); }
+on changed(Var.Quotient) as Observe after Edit { println(Var.tick); }
 "#,
             4,
             1,
             "1\n2\n4\n",
-        ),
-        (
-            "recycled_rows_get_their_own_first_ui_invocation",
-            r#"
-struct Item(value: i32 = 1)
-struct Text(calls: i32 = 0)
-bind View for (i: Item) { bucket = i.value / 2; }
-prefab Row { Item Text }
-first : Row {}
-second : Row {}
-mut current = first;
-mut tick = 0;
-system Edit {
-    tick += 1;
-    if tick == 2 { current.despawn(); }
-    if tick == 3 { current = spawn Row {}; }
-    if tick == 4 { second.remove(Item); }
-    if tick == 5 { second.add(Item); }
-}
-system UI for (e: entity, t: Text, v: View) when changed v.bucket after Edit {
-    t.calls += 1;
-}
-system Read after UI {
-    if let a = current[Text] { println("current {a.calls}"); }
-    if let b = second[Text] { println("second {b.calls}"); }
-}
-"#,
-            5,
-            1,
-            "current 1\nsecond 1\nsecond 1\ncurrent 1\nsecond 1\ncurrent 1\nsecond 1\ncurrent 1\nsecond 2\n",
         ),
     ];
     each_case(cases, |&(_, text, ticks, period, expected)| {

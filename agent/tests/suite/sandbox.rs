@@ -23,11 +23,11 @@ fn a_game_plays_with_images_and_reports_what_failed() {
     let root = game(
         "good",
         &format!(
-            "{WINDOW}mut score: u32 = 0;\nsystem Up {{ if key_pressed(Key.Space) {{ score += 1; }} }}\n"
+            "{WINDOW}resource Coins(score: u32 = 0)\nsystem Up {{ if key_pressed(Key.Space) {{ Coins.score += 1; }} }}\n"
         ),
-        "scenario \"s\"\nrequirement \"r\"\ninput 5:Space\nat 10 expect score == 1\nat 10 expect score == 7\nat 10 image \"A red ball\"\n",
+        "scenario \"s\"\nrequirement \"r\"\ninput 5:Space\nat 10 expect Coins.score == 1\nat 10 expect Coins.score == 7\nat 10 image \"A red ball\"\n",
     );
-    let played = play(&sandbox, &root, "t", &["score".into()], &GO).unwrap();
+    let played = play(&sandbox, &root, "t", &["Coins.score".into()], &GO).unwrap();
     assert!(
         !played.passed() && played.passing() == 1,
         "{}",
@@ -36,7 +36,7 @@ fn a_game_plays_with_images_and_reports_what_failed() {
     assert!(
         played
             .text()
-            .contains("FAIL at 10 expect score == 7   it was 1"),
+            .contains("FAIL at 10 expect Coins.score == 7   it was 1"),
         "{}",
         played.text()
     );
@@ -57,20 +57,27 @@ fn a_game_that_never_ends_or_fills_the_memory_is_stopped() {
         memory: 1024,
         ..Sandbox::new().unwrap()
     };
-    let scenario = "scenario \"s\"\nrequirement \"r\"\nat 10 expect n == 1\n";
+    let scenario = "scenario \"s\"\nrequirement \"r\"\nat 10 expect Var.n == 1\n";
     let games = [
         (
             "memory",
-            "mut list: Buffer<[u64; 64]> = [];\nsystem Fill { while true { list.push([1u64; 64]); n = 1; } }\n",
+            "resource Fill(list: Buffer<[u64; 64]> = [])\nsystem Grow { while true { Fill.list.push([1u64; 64]); Var.n = 1; } }\n",
         ),
-        ("endless", "system Turn { while true { n = 1 - n; } }\n"),
+        (
+            "endless",
+            "system Turn { while true { Var.n = 1 - Var.n; } }\n",
+        ),
     ];
     // Each one waits for its own limit.
     std::thread::scope(|scope| {
         for (name, code) in games {
             let sandbox = &sandbox;
             scope.spawn(move || {
-                let root = game(name, &format!("{WINDOW}mut n: u32 = 0;\n{code}"), scenario);
+                let root = game(
+                    name,
+                    &format!("{WINDOW}resource Var(n: u32 = 0)\n{code}"),
+                    scenario,
+                );
                 let world = forge::world::World::load(&root);
                 assert!(world.ok(), "{:?}", world.errors);
                 let start = Instant::now();

@@ -11,7 +11,7 @@ struct Walker(pace: f32, seed: u32, cadence: f32, leg: u32 = 0, s: f32 = 0, spee
 struct Ahead(next: entity = road_end, distance: f32 = 0)
 struct Sales(staff: [entity; 3] = [road_end; 3])
 struct WalkingSize(scale: Vec3)
-mut pedestrians_enabled = true;
+resource Crowd(pedestrians_enabled: bool = true)
 query OnFoot(id: entity, w: Walker, link: Ahead, c: Circuit of ChildOf, (ChildOf, as path))
 
 system OpenFootpaths in Startup after ConnectRoads {
@@ -150,11 +150,11 @@ fn advance_walker(w: &mut Walker, c: &Circuit, gap: f32, now: f64, dt: f32) {
     }
 }
 
-system SwitchPedestrians when changed pedestrians_enabled before Drive {
+on changed(Crowd.pedestrians_enabled) as SwitchPedestrians before Drive {
     for &mut w: Walker, &mut link: Ahead, size: WalkingSize, &mut p: Transform3d,
         &mut g: Gesture, c: Circuit of ChildOf {
-        p.scale = if pedestrians_enabled { size.scale } else { Vec3 {} };
-        if pedestrians_enabled { continue; }
+        p.scale = if Crowd.pedestrians_enabled { size.scale } else { Vec3 {} };
+        if Crowd.pedestrians_enabled { continue; }
         // Clear occupied crossings and cabins before pausing the walkers.
         if w.activity == Visit.Cross {
             let arm = WALK_LEGS[c.route][w.leg].point.arm;
@@ -168,7 +168,7 @@ system SwitchPedestrians when changed pedestrians_enabled before Drive {
     }
 }
 
-system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
+system WalkCity every DRIVE_PERIOD when Crowd.pedestrians_enabled after Drive {
     let dt = time.dt;
     for id, &mut w, link, c, path in OnFoot {
         let lap = WALK_LENGTHS[c.route].lap;
@@ -178,7 +178,7 @@ system WalkCity every DRIVE_PERIOD when pedestrians_enabled after Drive {
             if gap < 0 { gap += lap; }
         }
         let previous = w.activity;
-        advance_walker(&mut w,&c,gap,traffic_clock,dt);
+        advance_walker(&mut w,&c,gap,Traffic.traffic_clock,dt);
         if previous == w.activity { continue; }
         let act = w.activity;
         let pose = if act == Visit.Walk { previous } else { act };

@@ -132,7 +132,7 @@ system PlaceVehicles in Animate {
         glow.intensity = if lamps.brake { 0.85 } else { 0 };
         tint = if lamps.brake { #ff2415 } else { BRAKE_DIM };
     }
-    let flash = (traffic_clock % 0.76) < 0.38;
+    let flash = (Traffic.traffic_clock % 0.76) < 0.38;
     for side: Indicator, &mut glow: Bloom, &mut tint: Color, lamps: Lamps of ChildOf {
         let lit = flash && lamps.blink == side.side;
         glow.intensity = if lit { 1.1 } else { 0 };

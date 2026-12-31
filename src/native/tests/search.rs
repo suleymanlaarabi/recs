@@ -54,15 +54,15 @@ fn searches_run_on_the_right_of_logic_only_when_it_is_reached() {
     let text = format!(
         "{SHOPS}{}",
         r#"
-mut part = 0;
+resource Var(part: i32 = 0)
 fn none() -> bool { println("left"); return false; }
 fn crowded(min: u32) -> bool { return min == 0 || (count for q: Till where q.lane > 1) >= min; }
 system Show in Startup {
-    let far = part != 0 && any for q: Till where q.lane == 6 / part;
+    let far = Var.part != 0 && any for q: Till where q.lane == 6 / Var.part;
     println("{far} {crowded(0)} {crowded(4)} {crowded(5)}");
     if none() || !(any for Closed) || north == south { println("no"); } else { println("closed"); }
-    part = 2;
-    let near = part != 0 && any for q: Till where q.lane == 6 / part;
+    Var.part = 2;
+    let near = Var.part != 0 && any for q: Till where q.lane == 6 / Var.part;
     mut left = 3;
     while left > 0 && (north == south || any for q: Till where q.lane == left) { left -= 1; }
     println("{near} {left} {tan(0.5f32) > 0.546 && tan(0.5f32) < 0.547}");
@@ -106,29 +106,28 @@ struct Till(lane: i32)
 nobody {}
 north {}
 prefab Lane { Till: {0} }
-mut home = nobody;
-mut tick = 0;
+resource Var(home: entity = nobody, tick: i32 = 0)
 fn lanes() -> i32 {
     mut total = 0;
-    for q: Till, (In, = home) { total += q.lane; }
+    for q: Till, (In, = Var.home) { total += q.lane; }
     return total;
 }
 system Play {
-    tick += 1;
-    if tick == 1 {
-        home = spawn {};
-        for i in 1..5 { spawn Lane { Till: {i as i32} (In, home) (Knows, north): {i as i32} }; }
+    Var.tick += 1;
+    if Var.tick == 1 {
+        Var.home = spawn {};
+        for i in 1..5 { spawn Lane { Till: {i as i32} (In, Var.home) (Knows, north): {i as i32} }; }
         return;
     }
-    println("{lanes()} {count for (In, = home)}");
-    if tick == 2 {
-        let friend = home;
+    println("{lanes()} {count for (In, = Var.home)}");
+    if Var.tick == 2 {
+        let friend = Var.home;
         mut since = 0;
         for id: entity, k: (Knows, = north), (In, = friend) { since += k.since; }
         println("{since}");
-        if let id = first for id: entity, q: Till, (In, = home) by -q.lane { id.despawn(); }
+        if let id = first for id: entity, q: Till, (In, = Var.home) by -q.lane { id.despawn(); }
     }
-    if tick == 3 { home.despawn(); }
+    if Var.tick == 3 { Var.home.despawn(); }
 }
 "#;
     agrees(text, 4, "10 4\n10\n6 3\n0 0\n");
@@ -197,8 +196,8 @@ fn refused_searches_say_what_to_write() {
         "if let value",
     );
     refused(
-        "mut p = north;\nquery Near(id: entity, (In, = p))",
-        "E303",
+        "resource Var(p: entity = north)\nquery Near(id: entity, (In, = Var.p))",
+        "E209",
         "",
     );
     refused(&show("println(any Tills by 3);"), "E201", "remove by");

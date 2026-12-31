@@ -182,10 +182,13 @@ fn stages(
     stop: &AtomicBool,
 ) -> Result<Vec<Played>, String> {
     let entry = root.join(crate::world::ENTRY);
-    // `game.lives` is `lives` for the compiler.
+    // `coins.Coin` is `Coin` for the compiler, and `Coins.score` stays whole.
     let names: Vec<_> = state
         .iter()
-        .map(|name| name.rsplit('.').next().unwrap_or(name))
+        .map(|name| match name.split_once('.') {
+            Some((module, rest)) if root.join(format!("{module}.ecs")).exists() => rest,
+            _ => name,
+        })
         .collect();
     let names = names.join(",");
     let mut args = vec!["play", text(&entry)?];

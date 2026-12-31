@@ -7,22 +7,21 @@ fn a_buffer_sorts_and_holds_a_heap() {
 use std;
 struct Who(rank: u32, at: u32)
 struct Item(cost: f32, who: Who)
-mut list: Buffer<Item> = [];
-mut nums: Buffer<i32> = [];
+resource Var(list: Buffer<Item> = [], nums: Buffer<i32> = [])
 fn order(l: &mut Buffer<Item>) { sort<Item.who.rank>(&mut l); }
 fn show(l: &Buffer<Item>) { for v in l { print("{v.cost}/{v.who.rank}/{v.who.at} "); } println(""); }
 system Run in Startup {
-    for i in 0..9 { list.push(Item {(hash(i as u32) % 7) as f32, {hash(i as u32) % 5, i as u32}}); }
-    show(&list);
-    sort<Item.cost>(&mut list); show(&list);
-    sort_down<Item.cost>(&mut list); show(&list);
-    order(&mut list); show(&list);
-    sort<i32>(&mut nums); println(nums.count);
-    for i in 0..12 { nums.push((hash(i as u32) % 20) as i32 - 10); }
-    sort<i32>(&mut nums); for v in nums { print("{v} "); } println("");
-    list.clear();
-    for i in 0..9 { push_min<Item.cost>(&mut list, Item {(hash(i as u32) % 7) as f32, {0, i as u32}}); }
-    while list.count > 0 { print("{pop_min<Item.cost>(&mut list).cost} "); }
+    for i in 0..9 { Var.list.push(Item {(hash(i as u32) % 7) as f32, {hash(i as u32) % 5, i as u32}}); }
+    show(&Var.list);
+    sort<Item.cost>(&mut Var.list); show(&Var.list);
+    sort_down<Item.cost>(&mut Var.list); show(&Var.list);
+    order(&mut Var.list); show(&Var.list);
+    sort<i32>(&mut Var.nums); println(Var.nums.count);
+    for i in 0..12 { Var.nums.push((hash(i as u32) % 20) as i32 - 10); }
+    sort<i32>(&mut Var.nums); for v in Var.nums { print("{v} "); } println("");
+    Var.list.clear();
+    for i in 0..9 { push_min<Item.cost>(&mut Var.list, Item {(hash(i as u32) % 7) as f32, {0, i as u32}}); }
+    while Var.list.count > 0 { print("{pop_min<Item.cost>(&mut Var.list).cost} "); }
     mut big: Buffer<u32> = [];
     for i in 0..3000 { big.push(hash(i as u32) % 900); }
     sort<u32>(&mut big);
@@ -85,7 +84,7 @@ system Run in Startup {
         "no function lerp takes bool",
     );
     refused(
-        "use engine; use std; mut v = 1.0f32; track A -> f32 { 2s: v }",
+        "use engine; use std; resource Var(v: f32 = 1.0f32) track A -> f32 { 2s: Var.v }",
         "E3",
         "",
     );

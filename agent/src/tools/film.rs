@@ -78,9 +78,9 @@ pub fn numbers(world: &World) -> String {
 const READABLE: [&str; 7] = ["u32", "i32", "f32", "f64", "u64", "i64", "bool"];
 
 /// What can be read at any moment: plain variables, states, and how many
-/// entities each query holds.
-fn values(world: &World) -> (Vec<String>, Vec<String>) {
-    let (mut plain, mut counts) = (Vec::new(), Vec::new());
+/// entities each query holds. The variables, the states among them, the counts.
+fn values(world: &World) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (mut plain, mut states, mut counts) = (Vec::new(), Vec::new(), Vec::new());
     for (_, module) in world.own() {
         for decl in &world.decls[module.items.clone()] {
             let (item, code) = (&decl.item, squeeze(&module.text[decl.item.span.clone()]));
@@ -112,7 +112,7 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
                         .split_once('{')
                         .and_then(|(_, rest)| rest.split_once('}'))
                         .map_or("", |(inside, _)| inside);
-                    plain.extend(
+                    states.extend(
                         inside
                             .split(',')
                             .map(str::trim)
@@ -133,8 +133,9 @@ fn values(world: &World) -> (Vec<String>, Vec<String>) {
         }
     }
     plain.truncate(24);
+    states.truncate(24);
     counts.truncate(8);
-    (plain, counts)
+    (plain, states, counts)
 }
 
 /// What a run starts from and what its player does.
@@ -162,19 +163,18 @@ pub fn head(Start { given, input }: Start) -> String {
 fn turns(
     sandbox: &Sandbox,
     root: &Path,
-    plain: &[String],
+    states: &[String],
     start: Start,
     ticks: u64,
     pictures: usize,
     stop: &AtomicBool,
 ) -> Result<Vec<u64>, String> {
-    let states: Vec<_> = plain.iter().filter(|name| name.contains('.')).collect();
     let probes: Vec<_> = (1..=PROBES).map(|n| (ticks * n / PROBES).max(1)).collect();
     let mut out = BTreeSet::from([AFTER.min(ticks), ticks]);
     if !states.is_empty() {
         let mut text = head(start);
         for tick in &probes {
-            for name in &states {
+            for name in states {
                 text += &format!("at {tick} expect {name}\n");
             }
         }
@@ -215,18 +215,19 @@ pub fn film(
     stop: &AtomicBool,
 ) -> Result<Film, String> {
     let ticks = ticks.clamp(60, LONGEST);
-    let (plain, counts) = values(world);
-    let all: Vec<_> = plain.iter().chain(&counts).cloned().collect();
-    let shown = turns(sandbox, root, &plain, start, ticks, size.pictures, stop)?;
+    let (plain, states, counts) = values(world);
+    let kept: Vec<_> = states.iter().chain(&plain).cloned().collect();
+    let all: Vec<_> = kept.iter().chain(&counts).cloned().collect();
+    let shown = turns(sandbox, root, &states, start, ticks, size.pictures, stop)?;
     let moments: Vec<_> = (1..=MOMENTS).map(|n| ticks * n / MOMENTS).collect();
     let mut last = String::new();
     // A query without a count costs the counts, not the run.
-    for names in [&all, &plain] {
+    for names in [&all, &kept] {
         let mut text = head(start);
         for tick in &moments {
             for name in names {
                 // A false comparison shows its left side.
-                let check = if name.contains('.') && !name.ends_with(".count") {
+                let check = if states.contains(name) {
                     name.clone()
                 } else {
                     format!("{name} != {name}")

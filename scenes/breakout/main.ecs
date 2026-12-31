@@ -22,7 +22,7 @@ tag RoundPiece()
 
 resource enum Round { Ready, Playing, Finished }
 
-mut message = "";
+resource Hud(message: string = "")
 
 prefab BrickTile(x: f32, y: f32, paint: Color) : Cube {
     Position: {x, y}
@@ -71,7 +71,7 @@ screen : Window {
         header : Row {
             align: Center justify: SpaceBetween
             Heading { value: "Brick Breaker" color: #eaf5ff }
-            Text { value: bind message color: #eaf5ff }
+            Text { value: bind Hud.message color: #eaf5ff }
         }
         Text {
             position: Absolute left: 24 bottom: 14
@@ -92,7 +92,7 @@ phase Physics every 8ms after Update
 on enter Round.Ready {
     for id: entity, RoundPiece { id.despawn(); }
     spawn Arena {};
-    message = "Space to launch";
+    Hud.message = "Space to launch";
 }
 
 on enter Round.Playing {
@@ -100,7 +100,7 @@ on enter Round.Playing {
         vel.x = 2.8;
         vel.y = 7.6;
     }
-    message = "";
+    Hud.message = "";
 }
 
 on exit Round.Playing {
@@ -186,20 +186,20 @@ system BreakBricks in Physics for (ball: Position, vel: Velocity, Ball)
 
 system Win in Physics when Round.Playing after BreakBricks {
     if Bricks.count == 0 {
-        message = "Wall cleared! Space to play again";
+        Hud.message = "Wall cleared! Space to play again";
         transition Round.Finished;
     }
 }
 
 system Lose in Physics for (ball: Position, Ball) when Round.Playing after Win {
     if ball.y < -4.65 {
-        message = "Ball lost. Space to try again";
+        Hud.message = "Ball lost. Space to try again";
         transition Round.Finished;
     }
 }
 
-system Draw in Physics for (pos: Position, mesh: Transform3d, Velocity)
-    when changed pos after Aim after Lose {
+system Draw in Physics for (pos: changed Position, mesh: Transform3d, Velocity)
+    after Aim after Lose {
     mesh.position.x = pos.x;
     mesh.position.y = pos.y;
 }

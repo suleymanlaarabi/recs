@@ -22,28 +22,32 @@ inline const fn tableX(table: i32) -> f32 { return -3.1 - ((table-1)%5) as f32 *
 inline const fn rowZ(table: i32) -> f32 { return (max(0,table-1)/5) as f32 * 4.5; }
 fn hired(id: entity) -> bool { return id[Asset].owned ?? false; }
 
-// The register the player works for, and its ticket.
-mut job: entity = nobody;
-mut ticket = Till {0};
-bind holding = job != nobody && match ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false };
-bind byHand = nearby.number == 0 && ticket.step == Task.Dough && ticket.recipe != Recipe.Royal;
+resource Service(
+    // The register the player works for, and its ticket.
+    job: entity = nobody,
+    ticket: Till = Till {0},
+)
+resource Hands(
+    holding: bool = bind Service.job != nobody && match Service.ticket.step { Sauce | Cheese | Pepperoni | Bake | Serve => true, _ => false },
+    byHand: bool = bind Sales.nearby.number == 0 && Service.ticket.step == Task.Dough && Service.ticket.recipe != Recipe.Royal,
+)
 system FollowTicket after FindShop before FocusInteraction {
-    let step = job[Till].step ?? Task.Wait;
+    let step = Service.job[Till].step ?? Task.Wait;
     if step == Task.Wait || step == Task.Order {
-        if let id = first for id: entity, q: Till, a: Asset, (ChildOf,= shop)
-            where inside && a.owned && q.step == Task.Order && !hired(q.server)
-            by distance(offset,counter(q.lane)) { job = id; }
-        else { job = nobody; }
+        if let id = first for id: entity, q: Till, a: Asset, (ChildOf,= Sales.shop)
+            where Here.inside && a.owned && q.step == Task.Order && !hired(q.server)
+            by distance(Sales.offset,counter(q.lane)) { Service.job = id; }
+        else { Service.job = nobody; }
     }
-    if let &mut q = job[Till] {
+    if let &mut q = Service.job[Till] {
         let baked = time.elapsed-q.loaded;
         if q.step == Task.Cooking && baked >= 4s { q.step = Task.Ready; }
         if q.step == Task.Ready && baked >= 12s { q.step = Task.Burnt; }
-        ticket = copy(q);
-    } else { ticket = Till {0}; }
+        Service.ticket = copy(q);
+    } else { Service.ticket = Till {0}; }
 }
 on Interact(e) as Work {
-    if let &mut q = job[Till] {
+    if let &mut q = Service.job[Till] {
         if let s = e.target[Station] {
             q.step = match q.step {
                 Dough => Task.Sauce, Sauce => Task.Cheese,
@@ -51,7 +55,7 @@ on Interact(e) as Work {
                 Pepperoni => Task.Bake, Bake => Task.Cooking, Ready => Task.Serve, _ => Task.Dough
             };
             if s.step == Task.Bake && q.step == Task.Cooking { q.loaded = time.elapsed; }
-            if q.step == Task.Dough && let &mut b = shop[Branch] { b.chain = 0; }
+            if q.step == Task.Dough && let &mut b = Sales.shop[Branch] { b.chain = 0; }
         } else if let &mut line = e.target[Conveyor] {
             if q.step == Task.Serve {
                 line.stock += 1;
@@ -63,10 +67,10 @@ on Interact(e) as Work {
                 q.premium = line.reward;
                 q.step = Task.Serve;
             }
-        } else if e.target == job && q.step == Task.Order {
+        } else if e.target == Service.job && q.step == Task.Order {
             q.step = Task.Dough;
             q.started = time.elapsed;
-        } else if e.target == job || e.target == q.table { emit Served {job,nobody}; }
+        } else if e.target == Service.job || e.target == q.table { emit Served {Service.job,nobody}; }
     }
 }
 
@@ -115,14 +119,14 @@ on Served(e) {
             m.xp += learned;
             if levelOf(m) > rank { emit Built {place+Vec3 {0,1.9,0}}; }
         }
-        receipt = (base+tip)*Progress.multiplier;
-        if Progress.awards[4] { receipt += receipt/4; }
+        Sales.receipt = (base+tip)*Progress.multiplier;
+        if Progress.awards[4] { Sales.receipt += Sales.receipt/4; }
         // A manager with plans keeps a third for the shop.
-        let share = if b.managed && b.wanted > 0 { receipt/3 } else { 0i64 };
+        let share = if b.managed && b.wanted > 0 { Sales.receipt/3 } else { 0i64 };
         b.budget += share;
-        receipt -= share;
-        Progress.cash += receipt;
-        paidAt = time.elapsed;
+        Sales.receipt -= share;
+        Progress.cash += Sales.receipt;
+        Sales.paidAt = time.elapsed;
         if let &mut t = q.table[Dining] { t.eating = true; t.recipe = q.recipe; }
         q = Till {lane: q.lane, server: q.server, ticket: q.ticket+1, called: q.called};
     }

@@ -32,7 +32,7 @@ fn demand(z: Zone, eco: bool) -> u32 {
 fn roomName(i: u32) -> string {
     return match i { 0 => "Reception", 1 => "Studio", 2 => "Meeting room", _ => "Cafeteria" };
 }
-system RunServices in OfficeClock when stepNo%4 == 0 after TickOffice {
+system RunServices in OfficeClock when Office.stepNo%4 == 0 after TickOffice {
     for &mut v: Depot, &mut w: Worker {
         mut i: u32 = 0;
         while i < 3 {

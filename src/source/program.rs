@@ -428,11 +428,11 @@ mod tests {
         let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
         write(
             "a.ecs",
-            "private struct Cell(open: f32)\nprivate mut open: Buffer<Cell> = [];\nprivate fn step() -> u32 { open.push(Cell {open: 2}); return open.count; }\nfn from_a() -> u32 { return step(); }",
+            "private struct Cell(open: f32)\nprivate resource Var(open: Buffer<Cell> = [])\nprivate fn step() -> u32 { Var.open.push(Cell {open: 2}); return Var.open.count; }\nfn from_a() -> u32 { return step(); }",
         );
         write(
             "b.ecs",
-            "private tag Cell()\nprivate mut open = 5u32;\n// The dot before a name.\nprivate fn step() -> u32 { open += 1; return open; }\nthing { Cell }\nstruct Door(open: bool = true)\nfn from_b() -> u32 { return step(); }",
+            "private tag Cell()\nprivate resource Own(open: u32 = 5u32)\n// The dot before a name.\nprivate fn step() -> u32 { Own.open += 1; return Own.open; }\nthing { Cell }\nstruct Door(open: bool = true)\nfn from_b() -> u32 { return step(); }",
         );
         let check = |text: &str| {
             write(
@@ -449,7 +449,7 @@ mod tests {
         for wrong in [
             "system R { step(); }",
             "x { Cell }",
-            "system R { println(open); }",
+            "system R { println(Var.open); }",
         ] {
             let shown = check(wrong).unwrap_err();
             assert!(

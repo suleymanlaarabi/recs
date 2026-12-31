@@ -28,132 +28,134 @@ struct __InspAt(slot: u32)
 struct __InspIn(slot: u32)
 
 __insp_none {}
-mut __insp_open: bool = true;
-mut __insp_over: bool = false;
-mut __insp_hold: bool = false;
-mut __insp_drag: __InspDrag = __InspDrag.None;
-mut __insp_x: f32 = 16;
-mut __insp_y: f32 = 16;
-mut __insp_w: f32 = 760;
-mut __insp_h: f32 = 560;
-mut __insp_grab: Vec2 = Vec2 {0, 0};
-// The pointer at the last tick. The panel mutes the motion that the game reads.
-mut __insp_last: Vec2 = Vec2 {0, 0};
-mut __insp_next: duration = 0s;
-mut __insp_thumb: u32 = 0u32;
-mut __insp_grip: u32 = 0u32;
-// The bar being dragged. The pointer may leave it meanwhile.
-mut __insp_held: u32 = 0u32;
-mut __insp_moved: f64 = 0;
-mut __insp_base: f64 = 0;
-mut __insp_writing: bool = false;
+resource __Inspector(
+    open: bool = true,
+    over: bool = false,
+    hold: bool = false,
+    drag: __InspDrag = __InspDrag.None,
+    x: f32 = 16,
+    y: f32 = 16,
+    w: f32 = 760,
+    h: f32 = 560,
+    grab: Vec2 = Vec2 {0, 0},
+    // The pointer at the last tick. The panel mutes the motion that the game reads.
+    last: Vec2 = Vec2 {0, 0},
+    next: duration = 0s,
+    thumb: u32 = 0u32,
+    grip: u32 = 0u32,
+    // The bar being dragged. The pointer may leave it meanwhile.
+    held: u32 = 0u32,
+    moved: f64 = 0,
+    base: f64 = 0,
+    writing: bool = false,
+    search: string = "",
+    kind: u32 = 0u32,
+    first: u32 = 0u32,
+    total: u32 = 0u32,
+    ids: [entity; 40] = [__insp_none; 40],
+    shown: u32 = 0u32,
+    wanted: entity = __insp_none,
+    pick: bool = false,
+    sel: entity = __insp_none,
+    aim: __InspAim = __InspAim.None,
+    aim_key: u32 = 0u32,
+    aim_item: u32 = 0u32,
+    aimed: entity = __insp_none,
+    hit: entity = __insp_none,
+    wait: bool = false,
+    miss: bool = false,
+    // The list on the right: the items of one field, a page at a time.
+    list_key: u32 = 0u32,
+    back: __InspMode = __InspMode.Browse,
+    from: u32 = 0u32,
+    size: u32 = 0u32,
+    span: u32 = 1u32,
+    grows: bool = false,
+    at: u32 = 0u32,
+    // Ticks that keep a list at its top or bottom, or the chosen lines in sight.
+    jump: u32 = 0u32,
+    jump_to: f32 = 0,
+    reveal: u32 = 0u32,
+    mode: __InspMode = __InspMode.Browse,
+    draft: u32 = 0u32,
+    op: __InspOp = __InspOp.None,
+    key: u32 = 0u32,
+    item: u32 = 0u32,
+    text: string = "",
+    typed: bool = false,
+    editing: bool = false,
+    ok: bool = true,
+    sure: u32 = 4294967295u32,
+    sure_until: duration = 0s,
+    count: u32 = 0u32,
+    cell_at: u32 = 0u32,
+    title: string = "",
+    rows: Buffer<entity> = [],
+    cells: Buffer<entity> = [],
+    lines: Buffer<entity> = [],
+)
 
-mut __insp_query: string = "";
-mut __insp_kind: u32 = 0u32;
-mut __insp_first: u32 = 0u32;
-mut __insp_total: u32 = 0u32;
-mut __insp_ids: [entity; 40] = [__insp_none; 40];
-mut __insp_shown: u32 = 0u32;
-mut __insp_wanted: entity = __insp_none;
-mut __insp_pick: bool = false;
-mut __insp_sel: entity = __insp_none;
 
-mut __insp_aim: __InspAim = __InspAim.None;
-mut __insp_aim_key: u32 = 0u32;
-mut __insp_aim_item: u32 = 0u32;
-mut __insp_aimed: entity = __insp_none;
-mut __insp_hit: entity = __insp_none;
-mut __insp_wait: bool = false;
-mut __insp_miss: bool = false;
 
-// The list on the right: the items of one field, a page at a time.
-mut __insp_list_key: u32 = 0u32;
-mut __insp_back: __InspMode = __InspMode.Browse;
-mut __insp_from: u32 = 0u32;
-mut __insp_size: u32 = 0u32;
-mut __insp_span: u32 = 1u32;
-mut __insp_grows: bool = false;
-mut __insp_at: u32 = 0u32;
-// Ticks that keep a list at its top or bottom, or the chosen lines in sight.
-mut __insp_jump: u32 = 0u32;
-mut __insp_jump_to: f32 = 0;
-mut __insp_reveal: u32 = 0u32;
 
-mut __insp_mode: __InspMode = __InspMode.Browse;
-mut __insp_draft: u32 = 0u32;
-mut __insp_op: __InspOp = __InspOp.None;
-mut __insp_key: u32 = 0u32;
-mut __insp_item: u32 = 0u32;
-mut __insp_text: string = "";
-mut __insp_typed: bool = false;
-mut __insp_editing: bool = false;
-mut __insp_ok: bool = true;
-mut __insp_sure: u32 = 4294967295u32;
-mut __insp_sure_until: duration = 0s;
-mut __insp_count: u32 = 0u32;
-mut __insp_cell_at: u32 = 0u32;
-mut __insp_title: string = "";
-mut __insp_rows: Buffer<entity> = [];
-mut __insp_cells: Buffer<entity> = [];
-mut __insp_lines: Buffer<entity> = [];
 
 // A click that the pointer did not make, such as Space on the last button, is
 // left out: the game owns the keyboard.
-fn __insp_touch() -> bool { return __insp_over; }
+fn __insp_touch() -> bool { return __Inspector.over; }
 
-fn __insp_refresh() { __insp_next = 0s; }
+fn __insp_refresh() { __Inspector.next = 0s; }
 
 fn __insp_request(op: __InspOp, key: u32, item: u32) {
-    __insp_op = op;
-    __insp_key = key;
-    __insp_item = item;
+    __Inspector.op = op;
+    __Inspector.key = key;
+    __Inspector.item = item;
     __insp_refresh();
 }
 
 fn __insp_leave() {
-    __insp_mode = __InspMode.Browse;
-    __insp_editing = false;
+    __Inspector.mode = __InspMode.Browse;
+    __Inspector.editing = false;
     __insp_refresh();
 }
 
 fn __insp_drafting() -> bool {
-    return __insp_mode == __InspMode.Fill || (__insp_mode == __InspMode.Items && __insp_back == __InspMode.Fill);
+    return __Inspector.mode == __InspMode.Fill || (__Inspector.mode == __InspMode.Items && __Inspector.back == __InspMode.Fill);
 }
 
 fn __insp_open_list(key: u32) {
-    __insp_back = __insp_mode;
-    __insp_mode = __InspMode.Items;
-    __insp_list_key = key;
+    __Inspector.back = __Inspector.mode;
+    __Inspector.mode = __InspMode.Items;
+    __Inspector.list_key = key;
     __insp_turn_to(0u32, 0);
 }
 
 fn __insp_turn_to(item: u32, edge: f32) {
-    __insp_editing = false;
-    __insp_from = item;
-    __insp_jump = 4u32;
-    __insp_jump_to = edge;
+    __Inspector.editing = false;
+    __Inspector.from = item;
+    __Inspector.jump = 4u32;
+    __Inspector.jump_to = edge;
     __insp_refresh();
 }
 
 fn __insp_aim_for(aim: __InspAim, key: u32, item: u32) {
-    if __insp_aim == aim && __insp_aim_key == key && __insp_aim_item == item { __insp_aim = __InspAim.None; }
-    else { __insp_aim = aim; __insp_aim_key = key; __insp_aim_item = item; }
-    __insp_miss = false;
+    if __Inspector.aim == aim && __Inspector.aim_key == key && __Inspector.aim_item == item { __Inspector.aim = __InspAim.None; }
+    else { __Inspector.aim = aim; __Inspector.aim_key = key; __Inspector.aim_item = item; }
+    __Inspector.miss = false;
     __insp_refresh();
 }
 
 // Uses the entity that a click found, here or in the game.
 fn __insp_choose(id: entity) {
-    if __insp_aim == __InspAim.Target {
-        __insp_aimed = id;
-        __insp_request(__InspOp.Set, __insp_aim_key, __insp_aim_item);
+    if __Inspector.aim == __InspAim.Target {
+        __Inspector.aimed = id;
+        __insp_request(__InspOp.Set, __Inspector.aim_key, __Inspector.aim_item);
     } else {
         __insp_leave();
-        __insp_wanted = id;
-        __insp_pick = true;
+        __Inspector.wanted = id;
+        __Inspector.pick = true;
     }
-    __insp_aim = __InspAim.None;
-    __insp_miss = false;
+    __Inspector.aim = __InspAim.None;
+    __Inspector.miss = false;
 }
 
 fn __insp_pixels(v: f32) -> UiLength { return UiLength {v, UiUnit.Pixels}; }
@@ -185,10 +187,10 @@ prefab __InspArea(area: u32) : Row {
             position: Absolute left: 1 width: 6 radius: 3
             top: bind __insp_pixels(__InspThumb.top)
             height: bind __insp_pixels(__InspThumb.size)
-            background: bind if __insp_thumb == __InspThumb.area + 1u32 { #7f94a1 } else { #42525d }
+            background: bind if __Inspector.thumb == __InspThumb.area + 1u32 { #7f94a1 } else { #42525d }
             UiHover: {background: #7f94a1} UiPressed: {background: #9fb1bc}
-            on HoverEnter { if let &t = self[__InspThumb] { __insp_thumb = t.area + 1u32; } }
-            on HoverLeave { if let &t = self[__InspThumb] { if __insp_thumb == t.area + 1u32 { __insp_thumb = 0u32; } } }
+            on HoverEnter { if let &t = self[__InspThumb] { __Inspector.thumb = t.area + 1u32; } }
+            on HoverLeave { if let &t = self[__InspThumb] { if __Inspector.thumb == t.area + 1u32 { __Inspector.thumb = 0u32; } } }
         }
     }
 }
@@ -209,12 +211,12 @@ prefab __InspPick(list: u32, slot: u32) : Button {
     on Activate {
         if __insp_touch() {
             if list == 0u32 {
-                if __insp_aim != __InspAim.Target { __insp_leave(); }
-                __insp_kind = slot;
-                __insp_first = 0u32;
+                if __Inspector.aim != __InspAim.Target { __insp_leave(); }
+                __Inspector.kind = slot;
+                __Inspector.first = 0u32;
                 __insp_refresh();
             }
-            else if slot < __insp_shown { __insp_choose(__insp_ids[slot]); }
+            else if slot < __Inspector.shown { __insp_choose(__Inspector.ids[slot]); }
         }
     }
 }
@@ -229,7 +231,7 @@ prefab __InspBox(slot: u32) : Row {
         __InspIn: {slot: slot}
         accessible_name: "Drag to change"
         variant: Quiet density: Compact width: 22 shrink: 0 height: 100% padding: 0 radius: 0 direction: Row align: Center justify: Center
-        background: bind if __insp_grip == __InspCell.slot + 1u32 { #2a3841 } else { #182026 }
+        background: bind if __Inspector.grip == __InspCell.slot + 1u32 { #2a3841 } else { #182026 }
         shown: bind __InspCell.number
         Text { value: bind __InspCell.axis size: 12 weight: 700 color: bind __InspCell.hue hit: None shown: bind __InspCell.axis != "" }
         Icon { name: ChevronsLeftRight size: 14 color: #8fa3af hit: None shown: bind __InspCell.axis == "" }
@@ -241,17 +243,17 @@ prefab __InspBox(slot: u32) : Row {
         value: bind __InspCell.value
         grow: 1 basis: 0 min_width: 0 height: 100% size: 13 padding: {0, 7} density: Compact
         background: #00000000 radius: 0 border: {0, #00000000}
-        on HoverEnter { __insp_writing = true; }
-        on HoverLeave { __insp_writing = false; }
+        on HoverEnter { __Inspector.writing = true; }
+        on HoverLeave { __Inspector.writing = false; }
         on EditRequested(e) {
             if let &at = self[__InspIn] {
-                if let &mut c = __insp_cells[at.slot][__InspCell] {
+                if let &mut c = __Inspector.cells[at.slot][__InspCell] {
                     c.value = copy(e.value);
                     c.bad = false;
-                    __insp_text = copy(e.value);
-                    __insp_key = c.key;
-                    __insp_item = c.item;
-                    __insp_editing = true;
+                    __Inspector.text = copy(e.value);
+                    __Inspector.key = c.key;
+                    __Inspector.item = c.item;
+                    __Inspector.editing = true;
                 }
             }
         }
@@ -296,8 +298,8 @@ prefab __InspRow(slot: u32) : Row {
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
-                    __insp_sure = f.key;
-                    __insp_sure_until = time.elapsed + 3s;
+                    __Inspector.sure = f.key;
+                    __Inspector.sure_until = time.elapsed + 3s;
                     __insp_refresh();
                 }
             }
@@ -320,7 +322,7 @@ prefab __InspRow(slot: u32) : Row {
         label: bind __InspField.name
         variant: Quiet density: Compact background: #00000000 text_align: Start weight: 400 height: 26
         width: 34% shrink: 0 padding: {0, 0, 0, 8} size: 13 wrap: NoWrap max_lines: 1 ellipsis: true
-        color: bind if __InspField.grip && __insp_grip == __InspField.slot * 4u32 + 1u32 { #8be3cf } else { #a9b9c3 }
+        color: bind if __InspField.grip && __Inspector.grip == __InspField.slot * 4u32 + 1u32 { #8be3cf } else { #a9b9c3 }
         shown: bind __insp_named(__InspField.kind)
         on HoverEnter { __insp_hover_row(self, true); }
         on HoverLeave { __insp_hover_row(self, false); }
@@ -352,8 +354,8 @@ prefab __InspRow(slot: u32) : Row {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
                     __insp_leave();
-                    __insp_wanted = f.target;
-                    __insp_pick = true;
+                    __Inspector.wanted = f.target;
+                    __Inspector.pick = true;
                 }
             }
         }
@@ -361,7 +363,7 @@ prefab __InspRow(slot: u32) : Row {
     Node { grow: 1 basis: 0 shown: bind __InspField.kind == __InspKind.Point || __InspField.kind == __InspKind.Item }
     __InspTool(slot: slot, icon: Crosshair, name: "Choose another entity") {
         shown: bind __InspField.kind == __InspKind.Point
-        color: bind if __insp_aim == __InspAim.Target && __insp_aim_key == __InspField.key && __insp_aim_item == __InspField.item { #8be3cf } else { #9fb1bc }
+        color: bind if __Inspector.aim == __InspAim.Target && __Inspector.aim_key == __InspField.key && __Inspector.aim_item == __InspField.item { #8be3cf } else { #9fb1bc }
         on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_aim_for(__InspAim.Target, f.key, f.item); } } }
     }
     Button {
@@ -397,7 +399,7 @@ prefab __InspRow(slot: u32) : Row {
     }
     __InspTool(slot: slot, icon: Trash, name: "Remove item") {
         shown: bind __InspField.drop
-        on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Drop, __insp_list_key, f.item); } } }
+        on Activate { if __insp_touch() { if let &f = __insp_row(self)[__InspField] { __insp_request(__InspOp.Drop, __Inspector.list_key, f.item); } } }
     }
     Button {
         __InspAt: {slot: slot}
@@ -409,8 +411,8 @@ prefab __InspRow(slot: u32) : Row {
         on Activate {
             if __insp_touch() {
                 if let &f = __insp_row(self)[__InspField] {
-                    __insp_draft = f.key;
-                    __insp_mode = __InspMode.Fill;
+                    __Inspector.draft = f.key;
+                    __Inspector.mode = __InspMode.Fill;
                     __insp_begin(f.key);
                     __insp_refresh();
                 }
@@ -420,18 +422,18 @@ prefab __InspRow(slot: u32) : Row {
 }
 
 fn __insp_row(id: entity) -> entity {
-    if let &at = id[__InspAt] { return __insp_rows[at.slot]; }
+    if let &at = id[__InspAt] { return __Inspector.rows[at.slot]; }
     return __insp_none;
 }
 
 fn __insp_fold(kind: u32) {
-    __insp_shut[kind] = !__insp_shut[kind];
+    __InspectorShut.kinds[kind] = !__InspectorShut.kinds[kind];
     __insp_refresh();
 }
 
 fn __insp_hover(cell: u32, inside: bool) {
-    if !inside { if __insp_grip == cell + 1u32 { __insp_grip = 0u32; } return; }
-    if let &c = __insp_cells[cell][__InspCell] { if c.number { __insp_grip = cell + 1u32; } }
+    if !inside { if __Inspector.grip == cell + 1u32 { __Inspector.grip = 0u32; } return; }
+    if let &c = __Inspector.cells[cell][__InspCell] { if c.number { __Inspector.grip = cell + 1u32; } }
 }
 
 fn __insp_hover_row(id: entity, inside: bool) {
@@ -442,27 +444,27 @@ __insp_root : Root {
     (ChildOf, @SCREEN@)
     background: #00000000 z_index: 1000
     // The interface of the game does not get the click that selects.
-    hit: bind if __insp_aim != __InspAim.None { UiHit.Both } else { UiHit.Children }
+    hit: bind if __Inspector.aim != __InspAim.None { UiHit.Both } else { UiHit.Children }
     theme: UiDark
     Column {
         position: Absolute overflow: Hidden
-        left: bind __insp_pixels(__insp_x) top: bind __insp_pixels(__insp_y)
-        width: bind __insp_pixels(__insp_w) height: bind __insp_pixels(__insp_h)
+        left: bind __insp_pixels(__Inspector.x) top: bind __insp_pixels(__Inspector.y)
+        width: bind __insp_pixels(__Inspector.w) height: bind __insp_pixels(__Inspector.h)
         background: #141b20 radius: 12 border: {1, #3a4a55}
-        shown: bind __insp_open
+        shown: bind __Inspector.open
         Row {
             height: 40 shrink: 0 padding: {0, 8, 0, 14} gap: 10 align: Center background: #1b252b
             Icon { name: Search size: 16 color: #58c9b0 hit: None }
-            Text { value: "Inspector" grow: 1 weight: 700 size: 14 color: #f0f5f7 hit: None }
+            Text { value: "__Inspector" grow: 1 weight: 700 size: 14 color: #f0f5f7 hit: None }
             IconButton {
                 icon: Crosshair accessible_name: "Select in the game" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                color: bind if __insp_aim == __InspAim.Select { #8be3cf } else { #c5d1d8 }
+                color: bind if __Inspector.aim == __InspAim.Select { #8be3cf } else { #c5d1d8 }
                 on Activate { if __insp_touch() { __insp_aim_for(__InspAim.Select, 0u32, 0u32); } }
             }
             Text { value: "F1" size: 11 weight: 700 color: #8fa3af background: #0f1518 radius: 4 padding: {2, 6} hit: None }
             IconButton {
                 icon: X accessible_name: "Hide the inspector" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                on Activate { if __insp_touch() { __insp_open = false; } }
+                on Activate { if __insp_touch() { __Inspector.open = false; } }
             }
         }
         Row {
@@ -473,15 +475,15 @@ __insp_root : Root {
                     height: 30 shrink: 0 align: Center radius: 6 background: #0c1114 border: {1, #35434d} padding: {0, 0, 0, 8}
                     Icon { name: Search size: 14 color: #7d909c hit: None }
                     TextInput {
-                        value: bind __insp_query accessible_name: "Filter the components"
+                        value: bind __Inspector.search accessible_name: "Filter the components"
                         grow: 1 basis: 0 height: 100% size: 13 padding: {0, 8} density: Compact background: #00000000 border: {0, #00000000}
-                        on HoverEnter { __insp_writing = true; }
-                        on HoverLeave { __insp_writing = false; }
-                        on EditRequested(e) { __insp_query = copy(e.value); __insp_refresh(); }
+                        on HoverEnter { __Inspector.writing = true; }
+                        on HoverLeave { __Inspector.writing = false; }
+                        on EditRequested(e) { __Inspector.search = copy(e.value); __insp_refresh(); }
                     }
                     Row {
                         position: Absolute left: 30 top: 0 height: 28 align: Center hit: None
-                        shown: bind __insp_query == ""
+                        shown: bind __Inspector.search == ""
                         Text { value: "Filter components" size: 13 color: #5f717d hit: None }
                     }
                 }
@@ -492,20 +494,20 @@ __insp_root : Root {
                     height: 26 shrink: 0 align: Center gap: 4 padding: {0, 0, 0, 8}
                     Text { value: "ENTITIES" size: 11 weight: 700 color: #7d909c grow: 1 }
                     Text {
-                        value: bind if __insp_total == 0u32 { "none" } else { "{__insp_first + 1u32}–{__insp_first + __insp_shown} of {__insp_total}" }
+                        value: bind if __Inspector.total == 0u32 { "none" } else { "{__Inspector.first + 1u32}–{__Inspector.first + __Inspector.shown} of {__Inspector.total}" }
                         size: 12 color: #a9b9c3
                     }
                     IconButton {
                         icon: ChevronLeft accessible_name: "Previous entities" variant: Quiet density: Compact width: 24 height: 24 padding: 4 radius: 6
-                        shown: bind __insp_total > __INSP_PAGE
-                        disabled: bind __insp_first == 0u32
-                        on Activate { if __insp_touch() && __insp_first > 0u32 { __insp_first -= min(__insp_first, __INSP_PAGE); __insp_refresh(); } }
+                        shown: bind __Inspector.total > __INSP_PAGE
+                        disabled: bind __Inspector.first == 0u32
+                        on Activate { if __insp_touch() && __Inspector.first > 0u32 { __Inspector.first -= min(__Inspector.first, __INSP_PAGE); __insp_refresh(); } }
                     }
                     IconButton {
                         icon: ChevronRight accessible_name: "Next entities" variant: Quiet density: Compact width: 24 height: 24 padding: 4 radius: 6
-                        shown: bind __insp_total > __INSP_PAGE
-                        disabled: bind __insp_first + __INSP_PAGE >= __insp_total
-                        on Activate { if __insp_touch() && __insp_first + __INSP_PAGE < __insp_total { __insp_first += __INSP_PAGE; __insp_refresh(); } }
+                        shown: bind __Inspector.total > __INSP_PAGE
+                        disabled: bind __Inspector.first + __INSP_PAGE >= __Inspector.total
+                        on Activate { if __insp_touch() && __Inspector.first + __INSP_PAGE < __Inspector.total { __Inspector.first += __INSP_PAGE; __insp_refresh(); } }
                     }
                 }
                 __InspArea(area: 1u32) {
@@ -516,49 +518,49 @@ __insp_root : Root {
                 grow: 1 basis: 0 min_width: 0 gap: 8 padding: {10, 6, 10, 12}
                 Row {
                     height: 30 shrink: 0 gap: 8 align: Center padding: {0, 12, 0, 0}
-                    shown: bind __insp_sel != __insp_none
-                    Text { value: bind __insp_title grow: 1 basis: 0 weight: 700 size: 15 color: #f0f5f7 wrap: NoWrap max_lines: 1 ellipsis: true }
+                    shown: bind __Inspector.sel != __insp_none
+                    Text { value: bind __Inspector.title grow: 1 basis: 0 weight: 700 size: 15 color: #f0f5f7 wrap: NoWrap max_lines: 1 ellipsis: true }
                     IconButton {
                         icon: ChevronLeft accessible_name: "Previous items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                        shown: bind __insp_mode == __InspMode.Items && __insp_size > __insp_span
-                        disabled: bind __insp_from == 0u32
-                        on Activate { if __insp_touch() && __insp_from > 0u32 { __insp_turn_to(__insp_from - min(__insp_from, __insp_span), 0); } }
+                        shown: bind __Inspector.mode == __InspMode.Items && __Inspector.size > __Inspector.span
+                        disabled: bind __Inspector.from == 0u32
+                        on Activate { if __insp_touch() && __Inspector.from > 0u32 { __insp_turn_to(__Inspector.from - min(__Inspector.from, __Inspector.span), 0); } }
                     }
                     IconButton {
                         icon: ChevronRight accessible_name: "Next items" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
-                        shown: bind __insp_mode == __InspMode.Items && __insp_size > __insp_span
-                        disabled: bind __insp_from + __insp_span >= __insp_size
-                        on Activate { if __insp_touch() && __insp_from + __insp_span < __insp_size { __insp_turn_to(__insp_from + __insp_span, 0); } }
+                        shown: bind __Inspector.mode == __InspMode.Items && __Inspector.size > __Inspector.span
+                        disabled: bind __Inspector.from + __Inspector.span >= __Inspector.size
+                        on Activate { if __insp_touch() && __Inspector.from + __Inspector.span < __Inspector.size { __insp_turn_to(__Inspector.from + __Inspector.span, 0); } }
                     }
                     Button {
-                        label: bind if __insp_mode == __InspMode.Items { "Back" } else { "Cancel" } variant: Quiet density: Compact height: 28 size: 13 padding: {0, 12} radius: 6
-                        shown: bind __insp_mode != __InspMode.Browse
+                        label: bind if __Inspector.mode == __InspMode.Items { "Back" } else { "Cancel" } variant: Quiet density: Compact height: 28 size: 13 padding: {0, 12} radius: 6
+                        shown: bind __Inspector.mode != __InspMode.Browse
                         on Activate {
                             if __insp_touch() {
-                                let back = if __insp_mode == __InspMode.Items { __insp_back } else { __InspMode.Browse };
+                                let back = if __Inspector.mode == __InspMode.Items { __Inspector.back } else { __InspMode.Browse };
                                 __insp_leave();
-                                __insp_mode = back;
+                                __Inspector.mode = back;
                             }
                         }
                     }
                     Button {
                         variant: Primary density: Compact height: 28 padding: {0, 12} radius: 6 direction: Row align: Center gap: 6
                         accessible_name: "Add a component"
-                        shown: bind __insp_mode != __InspMode.Choose && (__insp_mode != __InspMode.Items || __insp_grows)
-                        Icon { name: bind if __insp_mode == __InspMode.Fill { IconName.Check } else { IconName.Plus } size: 14 hit: None color: #0d211c }
-                        Text { value: bind if __insp_mode == __InspMode.Fill { "Add to entity" } else if __insp_mode == __InspMode.Items { "Add item" } else { "Add component" } size: 13 weight: 700 color: #0d211c hit: None }
+                        shown: bind __Inspector.mode != __InspMode.Choose && (__Inspector.mode != __InspMode.Items || __Inspector.grows)
+                        Icon { name: bind if __Inspector.mode == __InspMode.Fill { IconName.Check } else { IconName.Plus } size: 14 hit: None color: #0d211c }
+                        Text { value: bind if __Inspector.mode == __InspMode.Fill { "Add to entity" } else if __Inspector.mode == __InspMode.Items { "Add item" } else { "Add component" } size: 13 weight: 700 color: #0d211c hit: None }
                         on Activate {
                             if __insp_touch() {
-                                if __insp_mode == __InspMode.Fill { __insp_request(__InspOp.Add, __insp_draft, 0u32); }
-                                else if __insp_mode == __InspMode.Items { __insp_request(__InspOp.Push, __insp_list_key, 0u32); }
-                                else { __insp_mode = __InspMode.Choose; __insp_refresh(); }
+                                if __Inspector.mode == __InspMode.Fill { __insp_request(__InspOp.Add, __Inspector.draft, 0u32); }
+                                else if __Inspector.mode == __InspMode.Items { __insp_request(__InspOp.Push, __Inspector.list_key, 0u32); }
+                                else { __Inspector.mode = __InspMode.Choose; __insp_refresh(); }
                             }
                         }
                     }
                 }
                 Column {
                     grow: 1 basis: 0 align: Center justify: Center gap: 10
-                    shown: bind __insp_sel == __insp_none
+                    shown: bind __Inspector.sel == __insp_none
                     Icon { name: Hand size: 32 color: #4d606c }
                     Text { value: "Choose a component, then an entity" size: 14 color: #8fa3af }
                     Button {
@@ -570,12 +572,12 @@ __insp_root : Root {
                     }
                 }
                 __InspArea(area: 2u32) {
-                    shown: bind __insp_sel != __insp_none
+                    shown: bind __Inspector.sel != __insp_none
                     for i in 0..72 { __InspRow(slot: i) {} }
                 }
                 Text {
                     value: bind __insp_hint() size: 12 shrink: 0 height: 18 color: #7d909c wrap: NoWrap max_lines: 1 ellipsis: true
-                    shown: bind __insp_sel != __insp_none || __insp_aim != __InspAim.None
+                    shown: bind __Inspector.sel != __insp_none || __Inspector.aim != __InspAim.None
                 }
             }
         }
@@ -586,129 +588,129 @@ __insp_root : Root {
 }
 
 fn __insp_hint() -> string {
-    if __insp_miss { return "Nothing listed there. Click something else, Escape cancels"; }
-    if __insp_aim == __InspAim.Select { return "Click something in the game, Escape cancels"; }
-    if __insp_aim == __InspAim.Target { return "Click the entity in the game or in the list, Escape cancels"; }
-    if __insp_editing { return "Enter applies, Escape cancels"; }
-    if __insp_mode == __InspMode.Choose { return "Choose the component to add"; }
-    if __insp_mode == __InspMode.Fill { return "Fill in the fields, then add the component"; }
+    if __Inspector.miss { return "Nothing listed there. Click something else, Escape cancels"; }
+    if __Inspector.aim == __InspAim.Select { return "Click something in the game, Escape cancels"; }
+    if __Inspector.aim == __InspAim.Target { return "Click the entity in the game or in the list, Escape cancels"; }
+    if __Inspector.editing { return "Enter applies, Escape cancels"; }
+    if __Inspector.mode == __InspMode.Choose { return "Choose the component to add"; }
+    if __Inspector.mode == __InspMode.Fill { return "Fill in the fields, then add the component"; }
     return "Drag a handle to change a number. Shift: larger steps, Ctrl: smaller";
 }
 
 system __InspBuild in Startup {
     mut n = 0u32;
-    while n < __INSP_ROWS { __insp_rows.push(__insp_none); n += 1u32; }
+    while n < __INSP_ROWS { __Inspector.rows.push(__insp_none); n += 1u32; }
     n = 0u32;
-    while n < __INSP_ROWS * 4u32 { __insp_cells.push(__insp_none); n += 1u32; }
+    while n < __INSP_ROWS * 4u32 { __Inspector.cells.push(__insp_none); n += 1u32; }
     n = 0u32;
-    while n < @KINDS@u32 + __INSP_PAGE { __insp_lines.push(__insp_none); n += 1u32; }
-    for id: entity, &f: __InspField { __insp_rows[f.slot] = id; }
-    for id: entity, &c: __InspCell { __insp_cells[c.slot] = id; }
-    for id: entity, &l: __InspLine { __insp_lines[l.list * @KINDS@u32 + l.slot] = id; }
+    while n < @KINDS@u32 + __INSP_PAGE { __Inspector.lines.push(__insp_none); n += 1u32; }
+    for id: entity, &f: __InspField { __Inspector.rows[f.slot] = id; }
+    for id: entity, &c: __InspCell { __Inspector.cells[c.slot] = id; }
+    for id: entity, &l: __InspLine { __Inspector.lines[l.list * @KINDS@u32 + l.slot] = id; }
 }
 
 // Ahead of the systems that read the input of the same tick.
 phase __InspInput before Update
 system __InspPointer in __InspInput {
-    if key_pressed(@SCREEN@, Key.F1 | 32768u16) { __insp_open = !__insp_open; __insp_editing = false; }
+    if key_pressed(@SCREEN@, Key.F1 | 32768u16) { __Inspector.open = !__Inspector.open; __Inspector.editing = false; }
     let at = window_input(@SCREEN@);
     let size = window_size(@SCREEN@);
     let pressed = mouse_pressed(@SCREEN@, MouseButton.Left | 32768u16);
     let down = mouse_down(@SCREEN@, MouseButton.Left | 32768u16);
     if size.height > 0u32 {
-        let w = clamp(__insp_w, 520, max(520, size.width as f32 - 16));
-        let h = clamp(__insp_h, 300, max(300, size.height as f32 - 32));
-        if w != __insp_w { __insp_w = w; }
-        if h != __insp_h { __insp_h = h; }
+        let w = clamp(__Inspector.w, 520, max(520, size.width as f32 - 16));
+        let h = clamp(__Inspector.h, 300, max(300, size.height as f32 - 32));
+        if w != __Inspector.w { __Inspector.w = w; }
+        if h != __Inspector.h { __Inspector.h = h; }
     }
-    let step = Vec2 {at.x - __insp_last.x, at.y - __insp_last.y};
-    __insp_last = Vec2 {at.x, at.y};
-    let x = at.x - __insp_x;
-    let y = at.y - __insp_y;
-    let over = __insp_open && x >= 0 && y >= 0 && x < __insp_w && y < __insp_h;
+    let step = Vec2 {at.x - __Inspector.last.x, at.y - __Inspector.last.y};
+    __Inspector.last = Vec2 {at.x, at.y};
+    let x = at.x - __Inspector.x;
+    let y = at.y - __Inspector.y;
+    let over = __Inspector.open && x >= 0 && y >= 0 && x < __Inspector.w && y < __Inspector.h;
     if pressed {
-        __insp_hold = over;
-        __insp_moved = 0;
+        __Inspector.hold = over;
+        __Inspector.moved = 0;
         if over {
-            __insp_grab = Vec2 {x, y};
-            if x > __insp_w - __INSP_GRIP && y > __insp_h - __INSP_GRIP {
-                __insp_drag = __InspDrag.Size;
-                __insp_grab = Vec2 {__insp_w - x, __insp_h - y};
+            __Inspector.grab = Vec2 {x, y};
+            if x > __Inspector.w - __INSP_GRIP && y > __Inspector.h - __INSP_GRIP {
+                __Inspector.drag = __InspDrag.Size;
+                __Inspector.grab = Vec2 {__Inspector.w - x, __Inspector.h - y};
             }
-            else if __insp_thumb > 0u32 { __insp_drag = __InspDrag.Scroll; __insp_held = __insp_thumb; }
-            else if __insp_grip > 0u32 { __insp_take(); }
-            else if y < __INSP_BAR && x < __insp_w - 110 { __insp_drag = __InspDrag.Move; }
-        } else if __insp_open {
+            else if __Inspector.thumb > 0u32 { __Inspector.drag = __InspDrag.Scroll; __Inspector.held = __Inspector.thumb; }
+            else if __Inspector.grip > 0u32 { __insp_take(); }
+            else if y < __INSP_BAR && x < __Inspector.w - 110 { __Inspector.drag = __InspDrag.Move; }
+        } else if __Inspector.open {
             __ui_blur();
-            if __insp_aim != __InspAim.None && !__insp_wait {
+            if __Inspector.aim != __InspAim.None && !__Inspector.wait {
                 __ui_aim(@SCREEN@, at.x, at.y);
-                __insp_wait = true;
-                __insp_hold = true;
+                __Inspector.wait = true;
+                __Inspector.hold = true;
             }
         }
     }
-    if !down { __insp_hold = false; __insp_drag = __InspDrag.None; }
-    match __insp_drag {
+    if !down { __Inspector.hold = false; __Inspector.drag = __InspDrag.None; }
+    match __Inspector.drag {
         Move => {
-            __insp_x = clamp(at.x - __insp_grab.x, 80 - __insp_w, max(0, size.width as f32 - 80));
-            __insp_y = clamp(at.y - __insp_grab.y, 0, max(0, size.height as f32 - __INSP_BAR));
+            __Inspector.x = clamp(at.x - __Inspector.grab.x, 80 - __Inspector.w, max(0, size.width as f32 - 80));
+            __Inspector.y = clamp(at.y - __Inspector.grab.y, 0, max(0, size.height as f32 - __INSP_BAR));
         }
         Size => {
-            __insp_w = max(520, x + __insp_grab.x);
-            __insp_h = max(300, y + __insp_grab.y);
+            __Inspector.w = max(520, x + __Inspector.grab.x);
+            __Inspector.h = max(300, y + __Inspector.grab.y);
         }
         Value => {
             if step.x != 0 {
                 mut speed = 1.0;
                 if key_down(@SCREEN@, Key.LeftShift | 32768u16) { speed = 10.0; }
                 else if key_down(@SCREEN@, Key.LeftCtrl | 32768u16) { speed = 0.1; }
-                __insp_moved += step.x as f64 * speed;
-                __insp_typed = false;
-                __insp_request(__InspOp.Set, __insp_key, __insp_item);
+                __Inspector.moved += step.x as f64 * speed;
+                __Inspector.typed = false;
+                __insp_request(__InspOp.Set, __Inspector.key, __Inspector.item);
             }
         }
         _ => {}
     }
     __insp_scroll(step.y);
     // A drag that starts in the game keeps going under the panel.
-    let kept = __insp_hold || (over && (pressed || !down)) || (__insp_open && __insp_aim != __InspAim.None);
-    if kept != __insp_over { __insp_over = kept; }
+    let kept = __Inspector.hold || (over && (pressed || !down)) || (__Inspector.open && __Inspector.aim != __InspAim.None);
+    if kept != __Inspector.over { __Inspector.over = kept; }
     // The order of `ui_show_cursor`.
     mut cursor = 0u8;
-    if __insp_drag == __InspDrag.Value { cursor = 1u8; }
-    else if __insp_drag == __InspDrag.Size { cursor = 2u8; }
-    else if __insp_drag == __InspDrag.Move { cursor = 3u8; }
-    else if !over { if __insp_aim != __InspAim.None { cursor = 5u8; } }
-    else if x > __insp_w - __INSP_GRIP && y > __insp_h - __INSP_GRIP { cursor = 2u8; }
-    else if __insp_grip > 0u32 { cursor = 1u8; }
-    else if __insp_writing { cursor = 4u8; }
-    __ui_inspect(__insp_open, kept, cursor);
-    if __insp_aim != __InspAim.None && (!__insp_open || key_pressed(@SCREEN@, Key.Escape | 32768u16)) {
-        __insp_aim = __InspAim.None;
-        __insp_wait = false;
-        __insp_miss = false;
+    if __Inspector.drag == __InspDrag.Value { cursor = 1u8; }
+    else if __Inspector.drag == __InspDrag.Size { cursor = 2u8; }
+    else if __Inspector.drag == __InspDrag.Move { cursor = 3u8; }
+    else if !over { if __Inspector.aim != __InspAim.None { cursor = 5u8; } }
+    else if x > __Inspector.w - __INSP_GRIP && y > __Inspector.h - __INSP_GRIP { cursor = 2u8; }
+    else if __Inspector.grip > 0u32 { cursor = 1u8; }
+    else if __Inspector.writing { cursor = 4u8; }
+    __ui_inspect(__Inspector.open, kept, cursor);
+    if __Inspector.aim != __InspAim.None && (!__Inspector.open || key_pressed(@SCREEN@, Key.Escape | 32768u16)) {
+        __Inspector.aim = __InspAim.None;
+        __Inspector.wait = false;
+        __Inspector.miss = false;
     }
-    if __insp_editing {
-        if key_pressed(@SCREEN@, Key.Escape | 32768u16) { __insp_editing = false; __ui_blur(); __insp_refresh(); }
+    if __Inspector.editing {
+        if key_pressed(@SCREEN@, Key.Escape | 32768u16) { __Inspector.editing = false; __ui_blur(); __insp_refresh(); }
         else if key_pressed(@SCREEN@, Key.Enter | 32768u16) || key_pressed(@SCREEN@, Key.NumpadEnter | 32768u16) {
-            __insp_typed = true;
-            __insp_request(__InspOp.Set, __insp_key, __insp_item);
+            __Inspector.typed = true;
+            __insp_request(__InspOp.Set, __Inspector.key, __Inspector.item);
         }
-        else if pressed { __insp_typed = true; __insp_request(__InspOp.Set, __insp_key, __insp_item); }
+        else if pressed { __Inspector.typed = true; __insp_request(__InspOp.Set, __Inspector.key, __Inspector.item); }
     }
-    if __insp_sure != 4294967295u32 && time.elapsed > __insp_sure_until { __insp_sure = 4294967295u32; __insp_refresh(); }
+    if __Inspector.sure != 4294967295u32 && time.elapsed > __Inspector.sure_until { __Inspector.sure = 4294967295u32; __insp_refresh(); }
 }
 
 // The number under the pointer follows it from here.
 fn __insp_take() {
-    if let &c = __insp_cells[__insp_grip - 1u32][__InspCell] {
+    if let &c = __Inspector.cells[__Inspector.grip - 1u32][__InspCell] {
         let base = __ui_number(&c.value);
         if base == base {
-            __insp_base = base;
-            __insp_key = c.key;
-            __insp_item = c.item;
-            __insp_editing = false;
-            __insp_drag = __InspDrag.Value;
+            __Inspector.base = base;
+            __Inspector.key = c.key;
+            __Inspector.item = c.item;
+            __Inspector.editing = false;
+            __Inspector.drag = __InspDrag.Value;
         }
     }
 }
@@ -722,22 +724,22 @@ fn __insp_scroll(dy: f32) {
         let inner = max(l.extent_height, 1);
         port[v.area] = l.height;
         full[v.area] = inner;
-        if __insp_drag == __InspDrag.Scroll && __insp_held == v.area + 1u32 && dy != 0 && inner > l.height {
+        if __Inspector.drag == __InspDrag.Scroll && __Inspector.held == v.area + 1u32 && dy != 0 && inner > l.height {
             let bar = max(24, l.height * l.height / inner);
             s.offset_y = clamp(from + dy * (inner - l.height) / max(1, l.height - bar), 0, inner - l.height);
         }
         if inner > l.height {
-            if v.area == 2u32 && __insp_jump > 0u32 { s.offset_y = (inner - l.height) * __insp_jump_to; }
-            if v.area < 2u32 && __insp_reveal > 0u32 {
-                let line = if v.area == 0u32 { __insp_kind } else { __insp_line_of() };
+            if v.area == 2u32 && __Inspector.jump > 0u32 { s.offset_y = (inner - l.height) * __Inspector.jump_to; }
+            if v.area < 2u32 && __Inspector.reveal > 0u32 {
+                let line = if v.area == 0u32 { __Inspector.kind } else { __insp_line_of() };
                 let top = line as f32 * 30;
                 if top < from || top + 30 > from + l.height { s.offset_y = clamp(top - l.height * 0.5, 0, inner - l.height); }
             }
         }
         offset[v.area] = from;
     }
-    if __insp_jump > 0u32 { __insp_jump -= 1u32; }
-    if __insp_reveal > 0u32 { __insp_reveal -= 1u32; }
+    if __Inspector.jump > 0u32 { __Inspector.jump -= 1u32; }
+    if __Inspector.reveal > 0u32 { __Inspector.reveal -= 1u32; }
     for &mut t: __InspThumb {
         let height = port[t.area];
         let inner = full[t.area];
@@ -754,7 +756,7 @@ fn __insp_scroll(dy: f32) {
 
 fn __insp_line_of() -> u32 {
     mut n = 0u32;
-    while n < __insp_shown { if __insp_ids[n] == __insp_sel { return n; } n += 1u32; }
+    while n < __Inspector.shown { if __Inspector.ids[n] == __Inspector.sel { return n; } n += 1u32; }
     return 0u32;
 }
 
@@ -764,63 +766,63 @@ fn __insp_resolve() {
     while true {
         let slot = __ui_aimed(depth);
         if slot == 4294967295u32 { break; }
-        if __insp_seek(slot) { __insp_choose(__insp_hit); return; }
+        if __insp_seek(slot) { __insp_choose(__Inspector.hit); return; }
         depth += 1u32;
     }
-    __insp_miss = true;
+    __Inspector.miss = true;
 }
 
 system __InspRun in Update {
-    if __insp_wait && __ui_aimed(0u32) != 4294967294u32 { __insp_wait = false; __insp_resolve(); }
-    if __insp_pick { __insp_pick = false; __insp_find(); __insp_reveal = 12u32; }
-    if __insp_op != __InspOp.None {
-        __insp_ok = true;
+    if __Inspector.wait && __ui_aimed(0u32) != 4294967294u32 { __Inspector.wait = false; __insp_resolve(); }
+    if __Inspector.pick { __Inspector.pick = false; __insp_find(); __Inspector.reveal = 12u32; }
+    if __Inspector.op != __InspOp.None {
+        __Inspector.ok = true;
         __insp_apply();
-        if __insp_op == __InspOp.Remove || __insp_op == __InspOp.Add { __insp_leave(); }
+        if __Inspector.op == __InspOp.Remove || __Inspector.op == __InspOp.Add { __insp_leave(); }
         // The new item is at the end of the last page.
-        else if __insp_op == __InspOp.Push { __insp_turn_to(1073741824u32, 1); }
-        else if __insp_op == __InspOp.Drop { __insp_editing = false; }
-        else if !__insp_typed { }
-        else if __insp_ok { __insp_editing = false; __ui_blur(); }
+        else if __Inspector.op == __InspOp.Push { __insp_turn_to(1073741824u32, 1); }
+        else if __Inspector.op == __InspOp.Drop { __Inspector.editing = false; }
+        else if !__Inspector.typed { }
+        else if __Inspector.ok { __Inspector.editing = false; __ui_blur(); }
         else { __insp_reject(); }
-        __insp_op = __InspOp.None;
-        __insp_typed = false;
+        __Inspector.op = __InspOp.None;
+        __Inspector.typed = false;
         __insp_refresh();
-    } else if __insp_open && time.elapsed >= __insp_next {
-        __insp_next = time.elapsed + 100ms;
+    } else if __Inspector.open && time.elapsed >= __Inspector.next {
+        __Inspector.next = time.elapsed + 100ms;
         __insp_kinds();
-        __insp_shown = 0u32;
+        __Inspector.shown = 0u32;
         __insp_list();
-        mut n = __insp_shown;
+        mut n = __Inspector.shown;
         while n < __INSP_PAGE { __insp_line(1u32, n, "", "", false, false, false); n += 1u32; }
-        __insp_count = 0u32;
-        __insp_cell_at = 4u32;
-        if __insp_mode == __InspMode.Browse { __insp_details(); }
-        else if __insp_mode == __InspMode.Choose { __insp_choices(); }
-        else if __insp_mode == __InspMode.Items { __insp_items(); __insp_at = 0u32; }
+        __Inspector.count = 0u32;
+        __Inspector.cell_at = 4u32;
+        if __Inspector.mode == __InspMode.Browse { __insp_details(); }
+        else if __Inspector.mode == __InspMode.Choose { __insp_choices(); }
+        else if __Inspector.mode == __InspMode.Items { __insp_items(); __Inspector.at = 0u32; }
         else { __insp_filling(); }
         __insp_close_row();
         __insp_head();
-        n = __insp_count;
+        n = __Inspector.count;
         while n < __INSP_ROWS { __insp_store(n, __InspKind.Empty, 0u32, "", "", __insp_none); n += 1u32; }
     }
 }
 
 fn __insp_head() {
-    let name = __insp_label(__insp_sel);
-    mut title = "Entity #{__ui_index(__insp_sel)}";
-    if name != "" { title = "{name}  #{__ui_index(__insp_sel)}"; }
-    if __insp_mode == __InspMode.Items { title = "{__insp_list_name()}: {__insp_size} items"; }
-    else if __insp_mode == __InspMode.Choose && __insp_count == 0u32 { title = "{title} has every component"; }
-    else if __insp_mode == __InspMode.Browse && __insp_count == 0u32 { title = "{title} has nothing to show"; }
-    else if __insp_count > __INSP_ROWS { title = "{title}: first {__INSP_ROWS} of {__insp_count} rows"; }
-    if title != __insp_title { __insp_title = title; }
+    let name = __insp_label(__Inspector.sel);
+    mut title = "Entity #{__ui_index(__Inspector.sel)}";
+    if name != "" { title = "{name}  #{__ui_index(__Inspector.sel)}"; }
+    if __Inspector.mode == __InspMode.Items { title = "{__insp_list_name()}: {__Inspector.size} items"; }
+    else if __Inspector.mode == __InspMode.Choose && __Inspector.count == 0u32 { title = "{title} has every component"; }
+    else if __Inspector.mode == __InspMode.Browse && __Inspector.count == 0u32 { title = "{title} has nothing to show"; }
+    else if __Inspector.count > __INSP_ROWS { title = "{title}: first {__INSP_ROWS} of {__Inspector.count} rows"; }
+    if title != __Inspector.title { __Inspector.title = title; }
 }
 
 fn __insp_reject() {
     mut n = 0u32;
     while n < __INSP_ROWS * 4u32 {
-        if let &mut c = __insp_cells[n][__InspCell] { if c.shown && c.key == __insp_key && c.item == __insp_item { c.bad = true; } }
+        if let &mut c = __Inspector.cells[n][__InspCell] { if c.shown && c.key == __Inspector.key && c.item == __Inspector.item { c.bad = true; } }
         n += 1u32;
     }
 }
@@ -834,22 +836,22 @@ fn __insp_called(id: entity) -> string {
 
 // The items to show, once their number is known.
 fn __insp_page(size: u32, span: u32, grows: bool) -> u32 {
-    if __insp_size != size { __insp_size = size; }
-    if __insp_span != span { __insp_span = span; }
-    if __insp_grows != grows { __insp_grows = grows; }
-    if size == 0u32 { __insp_from = 0u32; }
-    else if __insp_from >= size { __insp_from = (size - 1u32) / span * span; }
-    return min(size, __insp_from + span);
+    if __Inspector.size != size { __Inspector.size = size; }
+    if __Inspector.span != span { __Inspector.span = span; }
+    if __Inspector.grows != grows { __Inspector.grows = grows; }
+    if size == 0u32 { __Inspector.from = 0u32; }
+    else if __Inspector.from >= size { __Inspector.from = (size - 1u32) / span * span; }
+    return min(size, __Inspector.from + span);
 }
 
 // The last row can remove its item.
 fn __insp_droppable() {
-    if __insp_count > __INSP_ROWS { return; }
-    if let &mut f = __insp_rows[__insp_count - 1u32][__InspField] { f.drop = true; }
+    if __Inspector.count > __INSP_ROWS { return; }
+    if let &mut f = __Inspector.rows[__Inspector.count - 1u32][__InspField] { f.drop = true; }
 }
 
 fn __insp_line(list: u32, slot: u32, text: string, note: string, mark: bool, shown: bool, active: bool) {
-    if let &mut l = __insp_lines[list * @KINDS@u32 + slot][__InspLine] {
+    if let &mut l = __Inspector.lines[list * @KINDS@u32 + slot][__InspLine] {
         if l.text != text { l.text = text; }
         if l.note != note { l.note = note; }
         if l.mark != mark { l.mark = mark; }
@@ -859,51 +861,51 @@ fn __insp_line(list: u32, slot: u32, text: string, note: string, mark: bool, sho
 }
 
 fn __insp_type(slot: u32, name: string, count: u32, mark: bool) {
-    let shown = __ui_match(&name, &__insp_query);
-    __insp_line(0u32, slot, name, "{count}", mark, shown, __insp_kind == slot);
+    let shown = __ui_match(&name, &__Inspector.search);
+    __insp_line(0u32, slot, name, "{count}", mark, shown, __Inspector.kind == slot);
 }
 
 fn __insp_entity(id: entity) {
-    __insp_ids[__insp_shown] = id;
+    __Inspector.ids[__Inspector.shown] = id;
     let name = __insp_label(id);
     mut note = "";
     mut text = "#{__ui_index(id)}";
     if name != "" { note = text; text = name; }
-    __insp_line(1u32, __insp_shown, text, note, false, true, id == __insp_sel);
-    __insp_shown += 1u32;
+    __insp_line(1u32, __Inspector.shown, text, note, false, true, id == __Inspector.sel);
+    __Inspector.shown += 1u32;
 }
 
 fn __insp_put(kind: __InspKind, key: u32, name: string, value: string) { __insp_place(kind, key, name, value, __insp_none); }
 
 fn __insp_place(kind: __InspKind, key: u32, name: string, value: string, target: entity) {
     __insp_close_row();
-    if __insp_count < __INSP_ROWS { __insp_store(__insp_count, kind, key, name, value, target); }
-    __insp_count += 1u32;
-    __insp_cell_at = 0u32;
+    if __Inspector.count < __INSP_ROWS { __insp_store(__Inspector.count, kind, key, name, value, target); }
+    __Inspector.count += 1u32;
+    __Inspector.cell_at = 0u32;
 }
 
 // Hides the cells that the last row does not use.
 fn __insp_close_row() {
-    if __insp_count == 0u32 || __insp_count > __INSP_ROWS { return; }
-    let row = __insp_count - 1u32;
+    if __Inspector.count == 0u32 || __Inspector.count > __INSP_ROWS { return; }
+    let row = __Inspector.count - 1u32;
     mut lone = false;
-    if __insp_cell_at == 1u32 { if let &c = __insp_cells[row * 4u32][__InspCell] { lone = c.number; } }
-    if let &mut f = __insp_rows[row][__InspField] { if f.grip != lone { f.grip = lone; } }
-    while __insp_cell_at < 4u32 {
-        if let &mut c = __insp_cells[row * 4u32 + __insp_cell_at][__InspCell] { if c.shown { c.shown = false; } }
-        __insp_cell_at += 1u32;
+    if __Inspector.cell_at == 1u32 { if let &c = __Inspector.cells[row * 4u32][__InspCell] { lone = c.number; } }
+    if let &mut f = __Inspector.rows[row][__InspField] { if f.grip != lone { f.grip = lone; } }
+    while __Inspector.cell_at < 4u32 {
+        if let &mut c = __Inspector.cells[row * 4u32 + __Inspector.cell_at][__InspCell] { if c.shown { c.shown = false; } }
+        __Inspector.cell_at += 1u32;
     }
 }
 
 fn __insp_cell(key: u32, axis: string, hue: UiPaint, value: string, number: bool) {
-    let at = __insp_cell_at;
-    __insp_cell_at += 1u32;
-    if __insp_count > __INSP_ROWS || at > 3u32 { return; }
-    if let &mut c = __insp_cells[(__insp_count - 1u32) * 4u32 + at][__InspCell] {
+    let at = __Inspector.cell_at;
+    __Inspector.cell_at += 1u32;
+    if __Inspector.count > __INSP_ROWS || at > 3u32 { return; }
+    if let &mut c = __Inspector.cells[(__Inspector.count - 1u32) * 4u32 + at][__InspCell] {
         // The text being typed stays in its cell.
-        if __insp_editing && key == __insp_key && __insp_at == __insp_item && c.key == key && c.item == __insp_at { return; }
+        if __Inspector.editing && key == __Inspector.key && __Inspector.at == __Inspector.item && c.key == key && c.item == __Inspector.at { return; }
         if c.key != key { c.key = key; }
-        if c.item != __insp_at { c.item = __insp_at; }
+        if c.item != __Inspector.at { c.item = __Inspector.at; }
         if c.axis != axis { c.axis = axis; }
         if c.hue != hue { c.hue = hue; }
         if c.value != value { c.value = value; }
@@ -914,8 +916,8 @@ fn __insp_cell(key: u32, axis: string, hue: UiPaint, value: string, number: bool
 }
 
 fn __insp_tint(paint: UiPaint) {
-    if __insp_count > __INSP_ROWS { return; }
-    if let &mut f = __insp_rows[__insp_count - 1u32][__InspField] {
+    if __Inspector.count > __INSP_ROWS { return; }
+    if let &mut f = __Inspector.rows[__Inspector.count - 1u32][__InspField] {
         if f.tint != paint { f.tint = paint; }
         if !f.tinted { f.tinted = true; }
     }
@@ -923,12 +925,12 @@ fn __insp_tint(paint: UiPaint) {
 
 fn __insp_store(slot: u32, kind: __InspKind, key: u32, name: string, value: string, target: entity) {
     let title = kind == __InspKind.Header || kind == __InspKind.Frozen;
-    let shut = title && __insp_shut[key >> 12u32];
-    let sure = kind == __InspKind.Header && key == __insp_sure;
-    if let &mut f = __insp_rows[slot][__InspField] {
+    let shut = title && __InspectorShut.kinds[key >> 12u32];
+    let sure = kind == __InspKind.Header && key == __Inspector.sure;
+    if let &mut f = __Inspector.rows[slot][__InspField] {
         if f.kind != kind { f.kind = kind; }
         if f.key != key { f.key = key; }
-        if f.item != __insp_at { f.item = __insp_at; }
+        if f.item != __Inspector.at { f.item = __Inspector.at; }
         if f.name != name { f.name = name; }
         if f.value != value { f.value = value; }
         if f.target != target { f.target = target; }
@@ -943,14 +945,14 @@ fn __insp_store(slot: u32, kind: __InspKind, key: u32, name: string, value: stri
 // of the drag, or `step` when that is more. A typed one is refused outside the bounds of
 // the field, a dragged one stops there.
 fn __insp_number(low: f64, high: f64, whole: bool, step: f64) -> f64 {
-    if !__insp_typed {
-        let v = clamp(__insp_base + __insp_moved * max(abs(__insp_base) * 0.01, step), low, high);
+    if !__Inspector.typed {
+        let v = clamp(__Inspector.base + __Inspector.moved * max(abs(__Inspector.base) * 0.01, step), low, high);
         if whole { return floor(v + 0.5); }
         return floor(v * 10000 + 0.5) / 10000;
     }
-    let v = __ui_number(&__insp_text);
+    let v = __ui_number(&__Inspector.text);
     if v >= low && v <= high && (!whole || floor(v) == v) { return v; }
-    __insp_ok = false;
+    __Inspector.ok = false;
     return 0;
 }
 
@@ -981,7 +983,7 @@ fn __insp_round(v: f32) -> f32 { return floor(v * 100 + 0.5) / 100; }
 fn __insp_turn(q: Quat, axis: u32) -> Quat {
     mut a = __insp_angles(q);
     let v = __insp_number(-360, 360, false, 0.5) as f32;
-    if !__insp_ok { return q; }
+    if !__Inspector.ok { return q; }
     if axis == 0u32 { a.x = v; } else if axis == 1u32 { a.y = v; } else { a.z = v; }
     let half = 0.008726646f32;
     let x = sin_cos(a.x * half);

@@ -33,18 +33,18 @@ fn motion_contact_life_routes_and_boards_work_together() {
     )
     .unwrap();
     for line in [
-        "touches: 0 1 1",
-        "parted: 0 1 1",
-        "wounds: 1 2 2 3",
-        "caught: 0 0 0 1 1",
-        "kills: 0 0 0 1 1",
-        "reached: 0 1 1",
-        "ended: 0 0 1 1",
-        "steps: always 7",
-        "joined: always 3",
-        "linked: always 34",
-        "gap: always 2",
-        "arrivals: 1 1 2 3",
+        "Tally.touches: 0 1 1",
+        "Tally.parted: 0 1 1",
+        "Tally.wounds: 1 2 2 3",
+        "Tally.caught: 0 0 0 1 1",
+        "Tally.kills: 0 0 0 1 1",
+        "Tally.reached: 0 1 1",
+        "Tally.ended: 0 0 1 1",
+        "Tally.steps: always 7",
+        "Tally.joined: always 3",
+        "Tally.linked: always 34",
+        "Tally.gap: always 2",
+        "Tally.arrivals: 1 1 2 3",
     ] {
         assert!(run.text.contains(line), "{line} is not in\n{}", run.text);
     }

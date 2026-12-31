@@ -315,7 +315,7 @@ impl<'a, 's> Walk<'a, 's> {
                 schedule,
                 body,
             } => self.handler(id, trigger, name, schedule, body, sp(node.span)),
-            Decl::Derive { name, value } => {
+            Decl::Derive { name, value, .. } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 self.expr(value, Ctx::value(Type::Error));
@@ -356,7 +356,10 @@ impl<'a, 's> Walk<'a, 's> {
                 if let Some(value) = param.default {
                     self.expr_record(value, Ctx::value(expect), self.ix.record(expect));
                 }
-                self.scope.push(self.ix.def(id).params[position]);
+                // A prefab with a parse error has no parameters of its own.
+                if let Some(&local) = self.ix.def(id).params.get(position) {
+                    self.scope.push(local);
+                }
             }
         } else if self.at_line_start(name.span.start) {
             self.note(name, |_| Role::DeclStart);

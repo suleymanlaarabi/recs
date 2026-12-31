@@ -13,7 +13,7 @@ prefab Employee(const number: i32, const lane: i32) : Person(look: uniform(profi
     ServicePose: {task: bind Server.task, reach: bind Server.reach}
     Navigator: {goal: counter(lane), speed: bind speedOf(Member,profile(Branch.number,Server.lane)) as f32*0.1}
     // Look at an employee to meet them: 1, 2 and 3 spend a waiting point.
-    Interactable: {range: 2.6, cone: 24deg, enabled: bind Asset.owned && !holding && !shopping, keys: TRAIN_KEYS}
+    Interactable: {range: 2.6, cone: 24deg, enabled: bind Asset.owned && !Hands.holding && !Shop.shopping, keys: TRAIN_KEYS}
     Parcel { Visible: {bind Server.task == Task.Serve && Server.boxed} position: bind trayPosition(Server.reach) scale: 0.72 }
     BakedPie { Meal: {bind Server.recipe} Visible: {bind Server.task == Task.Serve && !Server.boxed} position: bind trayPosition(Server.reach) scale: 0.8 }
     // The tag above the cap turns gold while a point waits.

@@ -1,7 +1,7 @@
 # Language redesign, steps 1 to 4
 
-Status: proposal. Nothing here is implemented, compiled or measured. Each step
-is a breaking change: all `.ecs` files, the RFC, the LSP, the grammar and the
+Status: steps 1 and 2 are implemented for the language and the `.ecs`
+programs. Steps 3 and 4 are not. Each step is a breaking change: all `.ecs` files, the RFC, the LSP, the grammar and the
 skill change with it, and the old form is removed.
 
 ## Principles
@@ -194,3 +194,17 @@ and the syntax part of 2 should give identical native code.
 | 3 | one `transition`, native queue | breakout and pizza runs with `--input` |
 | 4a | annotations, field loop, inference | one compile test per feature |
 | 4b | persistence and tracks in `std` | the persistence example, port-soleil |
+
+## Handoff (2026-12-31)
+
+- **Done**: steps 1 and 2 everywhere: compiler, `.ecs` programs, the generated
+  code of `--inspect` and `recs play`, the film of Forge, its cards and prompt,
+  the skill, the docs and every Rust test.
+- **Verified**: compiler, CLI, LSP and Forge tests pass; `recs check` of every
+  program as before (3 miss a dependency); CPU time of pyramid, port-soleil,
+  pizza and tower-defense within noise.
+- **Known**: a bound field settles after `Update`, where the removed projections
+  refreshed on read. A query declaration cannot target `Match.entity` (E209).
+  Forge addresses a resource, not its fields.
+- **Next**: step 3.
+- The baseline compiler and timing scripts are in `~/.cache/recs-refonte/`.

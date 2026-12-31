@@ -162,18 +162,18 @@ a { Persistent: {id: "a"} Chest: {} Mood }
 b { Persistent: {id: "b"} Chest: {} }
 c { Persistent: {id: "c"} Chest: {} Mood }
 d { Persistent: {id: "d"} Chest: {} }
-mut n = 0;
+resource Var(n: i32 = 0)
 system Init in Startup { save.create("s"); }
 system Churn {
-    n += 1;
-    spawn { Chest: {n, "x{n}"} };
-    for id: entity, c: Chest, !Persistent { if c.coins < n-3 { id.despawn(); } }
-    if n == 3 { a.add(Extra); c.add(Mood, {99}); d.despawn(); b.add(Chest, {500, "swapped"}); }
-    if n > 4 {
+    Var.n += 1;
+    spawn { Chest: {Var.n, "x{Var.n}"} };
+    for id: entity, c: Chest, !Persistent { if c.coins < Var.n-3 { id.despawn(); } }
+    if Var.n == 3 { a.add(Extra); c.add(Mood, {99}); d.despawn(); b.add(Chest, {500, "swapped"}); }
+    if Var.n > 4 {
         if let &mut c = a[Chest] { c.coins += 1; }
-        if let &mut c = c[Chest] { c.name = "c{n}"; }
+        if let &mut c = c[Chest] { c.name = "c{Var.n}"; }
     }
-    if n == 7 { save.commit(); }
+    if Var.n == 7 { save.commit(); }
 }
 "#;
     assert_eq!(game.run(save), "");
@@ -203,7 +203,7 @@ struct Work(job: Job = Job.Cook)
 save Career { persist Hire; persist Work; persist Employee; }
 prefab Base : Spatial { Work: {Job.Waiter} }
 prefab Employee(size: f32 = 1.0) : Base { Hire Cube { scale: size } }
-mut n = 0;
+resource Var(n: i32 = 0)
 fn show(label: string) {
     mut hires = 0; mut parts = 0;
     for h: Hire, w: Work { hires += h.face*10+h.tray[1]+w.job as i32; }
@@ -216,13 +216,13 @@ on SaveLoaded { show("loaded"); }
 on SaveClosed { show("closed"); }
 on SaveFailed(e) { println(e.message); }
 system Go {
-    n += 1;
-    if n == 3 && save.count == 1 {
+    Var.n += 1;
+    if Var.n == 3 && save.count == 1 {
         for &mut h: Hire { h.tray[1] = 5; }
         spawn Employee { Hire: {face: 20} Work: {Job.Cook} };
     }
-    if n == 5 { save.commit(); }
-    if n == 8 { save.close(); }
+    if Var.n == 5 { save.commit(); }
+    if Var.n == 8 { save.close(); }
 }
 "#;
     assert_eq!(game.ticks(code, "12"), "closed 0 0\n");
@@ -286,10 +286,9 @@ nowhere {}
 prefab CordItem { Cord: {} }
 prefab PinItem { Pin: {} }
 save Design { width: u32 = 0, persist Cord; persist Pin; persist CordItem; persist PinItem; }
-mut tick: u32 = 0;
-mut picked: entity = nowhere;
+resource Var(tick: u32 = 0, picked: entity = nowhere)
 fn show() {
-    print("{tick}:");
+    print("{Var.tick}:");
     for c: Cord {
         print(" cord {c.size} [");
         for b in c.bends { print("{b.x} "); }
@@ -306,27 +305,27 @@ fn cord(size: f32, to: entity) -> Cord {
     return c;
 }
 system Play {
-    tick += 1;
-    if tick == 1 { if save.exists("a") { save.load("a"); } else { save.create("a"); } }
-    if tick == 3 { show(); }
+    Var.tick += 1;
+    if Var.tick == 1 { if save.exists("a") { save.load("a"); } else { save.create("a"); } }
+    if Var.tick == 3 { show(); }
     if FIRST {
-        if tick == 3 {
+        if Var.tick == 3 {
             let pin = spawn PinItem { Pin: {5} };
-            picked = spawn CordItem { Cord: cord(3, pin) };
-            spawn CordItem { Cord: cord(4, picked) };
+            Var.picked = spawn CordItem { Cord: cord(3, pin) };
+            spawn CordItem { Cord: cord(4, Var.picked) };
             save.mark();
         }
-        if tick == 5 {
-            if let &mut c = picked[Cord] { c.size = 9; c.bends.push(Spot {7, 7}); }
+        if Var.tick == 5 {
+            if let &mut c = Var.picked[Cord] { c.size = 9; c.bends.push(Spot {7, 7}); }
             save.mark();
         }
-        if tick == 7 { for id: entity, Pin { id.despawn(); } save.mark(); }
-        if tick == 9 { show(); save.undo(); }
-        if tick == 12 { show(); save.undo(); }
-        if tick == 15 { show(); if let c = picked[Cord] { println("same {c.size}"); } save.undo(); }
-        if tick == 18 { show(); save.redo(); }
-        if tick == 21 { show(); save.redo(); }
-        if tick == 24 { show(); save.commit(); }
+        if Var.tick == 7 { for id: entity, Pin { id.despawn(); } save.mark(); }
+        if Var.tick == 9 { show(); save.undo(); }
+        if Var.tick == 12 { show(); save.undo(); }
+        if Var.tick == 15 { show(); if let c = Var.picked[Cord] { println("same {c.size}"); } save.undo(); }
+        if Var.tick == 18 { show(); save.redo(); }
+        if Var.tick == 21 { show(); save.redo(); }
+        if Var.tick == 24 { show(); save.commit(); }
     }
 }
 on SaveFailed(e) { println("failed {e.message}"); }

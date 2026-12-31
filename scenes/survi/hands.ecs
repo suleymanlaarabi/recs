@@ -29,7 +29,7 @@ on enter Game.Playing as Remonter { for id:entity,(SousLame,as lame) { id.remove
 
 private tag Inverse()
 
-system Derniere when actif after Convergence { if Nuit.temps>=MINUIT-61 { let existe = any for Inverse; if !existe { spawn Aiguille(longueur:PORTEE, metal:#e1f6ff) { RoundPiece Inverse Balancier:{360deg/ARGENT,MINUIT-60} position:{0,0.6,0} Presage(teinte:#759dc5,pas:360deg/ARGENT) {position:{0,-0.44,0} Bloom:{color:#b0dfff,intensity:0.52}} }; sonPassage(); burst(Vec3 {0,1,0},#8ceaff); spawn Spatial {RoundPiece position:{0,5,0} ParticleEmitter:{color:#b6ecff,lifetime:4,rise:-1.6,size:0.11,end_size:0.01,spread:6} };  } } }
+system Derniere when Veille.actif after Convergence { if Nuit.temps>=MINUIT-61 { let existe = any for Inverse; if !existe { spawn Aiguille(longueur:PORTEE, metal:#e1f6ff) { RoundPiece Inverse Balancier:{360deg/ARGENT,MINUIT-60} position:{0,0.6,0} Presage(teinte:#759dc5,pas:360deg/ARGENT) {position:{0,-0.44,0} Bloom:{color:#b0dfff,intensity:0.52}} }; sonPassage(); burst(Vec3 {0,1,0},#8ceaff); spawn Spatial {RoundPiece position:{0,5,0} ParticleEmitter:{color:#b6ecff,lifetime:4,rise:-1.6,size:0.11,end_size:0.01,spread:6} };  } } }
 
 private fn passage(id:entity,p:Vec3,lame:entity,d:Vec3) {
  let r = p.x*d.x+p.z*d.z;
@@ -40,7 +40,7 @@ private fn passage(id:entity,p:Vec3,lame:entity,d:Vec3) {
  if touche && !dedans { id.remove((SousLame,lame)); }
 }
 
-system Balayer for (id:entity,b:Balancier,t:Transform3d) when actif after Derniere {
+system Balayer for (id:entity,b:Balancier,t:Transform3d) when Veille.actif after Derniere {
  if Nuit.temps<b.depart { t.scale=Vec3 {1,1,1}*clamp(1+Nuit.temps-b.depart,0.01,1); return; } t.scale=Vec3 {1,1,1}; let a = (Nuit.temps-b.depart)*b.sens;
  t.rotation = rotation_y(a);
  let d = Vec3 {-sin(a),0,-cos(a)};

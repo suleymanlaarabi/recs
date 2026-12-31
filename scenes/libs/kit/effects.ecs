@@ -42,18 +42,18 @@ on Pulse(p) as KitPulsed {
 }
 
 private tag Stacked<K>()
-private mut kit_crowded<K>: Buffer<entity> = [];
+private resource Crowding<K>(targets: Buffer<entity>)
 system KitStacks<K> {
     for id: entity, s: Stacks<K>, !Stacked<K> {
         id.add(Stacked<K>);
         for (Affects, as target) from id {
             if (count for Stacks<K>, (Affects, = target)) <= s.most { continue; }
             mut known = false;
-            for other in kit_crowded<K> { if other == target { known = true; } }
-            if !known { kit_crowded<K>.push(target); }
+            for other in Crowding<K>.targets { if other == target { known = true; } }
+            if !known { Crowding<K>.targets.push(target); }
         }
     }
-    for target in kit_crowded<K> {
+    for target in Crowding<K>.targets {
         for id: entity, s: Stacks<K>, (Affects, = target) {
             let left = kit_left(id);
             mut better: u32 = 0;
@@ -66,6 +66,6 @@ system KitStacks<K> {
             if better >= s.most { id.despawn(); }
         }
     }
-    if kit_crowded<K>.count > 0 { kit_crowded<K>.clear(); }
+    if Crowding<K>.targets.count > 0 { Crowding<K>.targets.clear(); }
 }
 private fn kit_left(effect: entity) -> duration { return effect[Lasts].left ?? 1000000s; }

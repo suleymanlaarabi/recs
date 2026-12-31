@@ -177,16 +177,15 @@ struct Label(text: string = "default")
 struct Outer(number: i32, label: Label)
 struct Empty()
 struct Padding(small: u8, wide: i64, last: Empty)
-mut log: i64 = 0;
-mut text: string = "";
+resource Var(log: i64 = 0, text: string = "")
 const defaultLabel = Label {};
 const padding = Padding {1u8, 6i64, Empty {}};
 fn mark(value: i32) -> i32 {
-    log = log * 10 + (value as i64);
+    Var.log = Var.log * 10 + (value as i64);
     return value;
 }
 fn bump() -> i64 {
-    log = 10;
+    Var.log = 10;
     return 2;
 }
 fn factorial(n: i32) -> i32 {
@@ -203,9 +202,9 @@ fn packed() -> Outer {
 }
 fn tail(value: string) {}
 system Prepare in Startup {
-    log = 3;
-    log += bump();
-    let previous = log;
+    Var.log = 3;
+    Var.log += bump();
+    let previous = Var.log;
     let sum = use_args(mark(1), mark(2)) + mark(3);
     let skipped = false && mark(9) == 0;
     let taken = false || (mark(4) == 4 && mark(5) == 5);
@@ -217,19 +216,19 @@ system Prepare in Startup {
     let copyText = "{first}{""}";
     let same = first == copyText;
     let returned = packed().label.text;
-    let order = log;
+    let order = Var.log;
     mut remaining = 3;
     while remaining > 0 {
         let loopText = "loop{remaining}";
         remaining -= min(remaining, 1);
         if remaining == 2 { continue; }
         if remaining == 0 { break; }
-        if loopText == "loop2" { log = 42; }
+        if loopText == "loop2" { Var.log = 42; }
     }
     let zero = Empty {};
     let other = Empty {};
     if zero == other && defaultLabel.text == "default" && same {
-        text = "{previous}:{sum}:{factorial(6)}:{skipped}:{taken}:{first}:{returned}:{item.label.text}:{padding.wide}:{order}:{log}";
+        Var.text = "{previous}:{sum}:{factorial(6)}:{skipped}:{taken}:{first}:{returned}:{item.label.text}:{padding.wide}:{order}:{Var.log}";
     }
 }
 "#;
@@ -271,24 +270,20 @@ int main(void) {
 fn dynamic_arithmetic_and_cast_faults_match_oracle_locations() {
     let source = source(
         r#"
-mut mode: i32 = 0;
-mut a: i64 = 0;
-mut b: i64 = 0;
-mut x: f64 = 0.0;
-mut actual: i64 = 0;
+resource Var(mode: i32 = 0, a: i64 = 0, b: i64 = 0, x: f64 = 0.0, actual: i64 = 0)
 fn calculate(mode: i32, a: i64, b: i64, x: f64) -> i64 {
-    if mode == 0 { return a / b; }
-    if mode == 1 { return a % b; }
-    if mode == 2 { return a + b; }
-    if mode == 3 { return -(a); }
-    if mode == 4 { return (a as i8) as i64; }
-    if mode == 5 { return (x as i8) as i64; }
-    if mode == 6 { return ((b as u16) * (a as u16)) as i64; }
-    if mode == 7 { return ((a as duration) + (b as duration)) as i64; }
-    if mode == 8 { return ((x as u64) % 10u64) as i64; }
-    return a - b;
+    if Var.mode == 0 { return Var.a / Var.b; }
+    if Var.mode == 1 { return Var.a % Var.b; }
+    if Var.mode == 2 { return Var.a + Var.b; }
+    if Var.mode == 3 { return -(Var.a); }
+    if Var.mode == 4 { return (Var.a as i8) as i64; }
+    if Var.mode == 5 { return (Var.x as i8) as i64; }
+    if Var.mode == 6 { return ((Var.b as u16) * (Var.a as u16)) as i64; }
+    if Var.mode == 7 { return ((Var.a as duration) + (Var.b as duration)) as i64; }
+    if Var.mode == 8 { return ((Var.x as u64) % 10u64) as i64; }
+    return Var.a - Var.b;
 }
-system Test in Startup { actual = calculate(mode, a, b, x); }
+system Test in Startup { Var.actual = calculate(Var.mode, Var.a, Var.b, Var.x); }
 "#,
     );
     let hir = crate::lower(&source).unwrap();
@@ -389,14 +384,12 @@ fn strings_hold_variants_durations_and_handles_like_print_does() {
     let text = r#"
 enum Team { Red, Blue }
 a {}
-mut team: Team = Team.Red;
-mut wait: duration = 5ms;
-mut held: entity = a;
-fn line(team: Team, wait: duration, held: entity) -> string { return "{team} {wait} {held}"; }
+resource Var(team: Team = Team.Red, wait: duration = 5ms, held: entity = a)
+fn line(team: Team, wait: duration, held: entity) -> string { return "{Var.team} {Var.wait} {Var.held}"; }
 system Show in Startup {
-    team = Team.Blue;
-    println(line(team, wait, held));
-    println("{team} {wait} {held}");
+    Var.team = Team.Blue;
+    println(line(Var.team, Var.wait, Var.held));
+    println("{Var.team} {Var.wait} {Var.held}");
 }
 "#;
     for output in run_llvm(text, &["--ticks", "0"]) {
@@ -412,18 +405,15 @@ system Show in Startup {
 #[test]
 fn string_formatting_matches_prepared_values_and_runtime_inputs() {
     let text = r#"
-mut wide: f64 = 0.0;
-mut narrow: f32 = 0.0f32;
-mut nanos: duration = 0ns;
-mut line: string = "";
+resource Var(wide: f64 = 0.0, narrow: f32 = 0.0f32, nanos: duration = 0ns, line: string = "")
 const prepared = "{-9223372036854775808i64}:{18446744073709551615u64}:{true}:{8ms}";
 fn format(wide: f64, narrow: f32, nanos: duration) -> string {
-    return "{prepared}:{wide}:{narrow}:{nanos.seconds()}:{nanos}:a\0é:{sqrt(min(wide, -0.0))}:{max(narrow, -0.0f32)}:{narrow % 3.0f32}";
+    return "{prepared}:{Var.wide}:{Var.narrow}:{Var.nanos.seconds()}:{Var.nanos}:a\0é:{sqrt(min(Var.wide, -0.0))}:{max(Var.narrow, -0.0f32)}:{Var.narrow % 3.0f32}";
 }
 system Format in Startup {
-    line = format(wide, narrow, nanos);
+    Var.line = format(Var.wide, Var.narrow, Var.nanos);
     if "a\0é" == "a\0A" {
-        line = "incorrect equality";
+        Var.line = "incorrect equality";
     }
 }
 "#.replace("\\0", "\0");
@@ -550,9 +540,7 @@ last : Seed {}
 alone { Active }
 query Scan(e: entity, d: Data, opt: ?Text)
 resource enum Mode { Ready }
-mut snapshot: string = "";
-mut total: f64 = 0.0;
-mut initial: string = "";
+resource Var(snapshot: string = "", total: f64 = 0.0, initial: string = "")
 fn add(x: &mut f64, y: &i32) { x += y as f64; }
 fn reborrow(d: &mut Data) { add(&mut d.x, &d.y); }
 fn find(wanted: entity) -> string {
@@ -565,41 +553,41 @@ fn find(wanted: entity) -> string {
     return "absent";
 }
 fn unreachable_scan(target: entity) {
-    if let item = target[Data] { snapshot = "dead{item.x}"; }
+    if let item = target[Data] { Var.snapshot = "dead{item.x}"; }
 }
 fn observe(value: string) -> string { return value; }
 fn change(value: &mut string) -> string { value = "changed"; return "append"; }
 on enter Mode.Ready {
-    if let d = first[Data] { initial = find(d.target); }
+    if let d = first[Data] { Var.initial = find(d.target); }
     let other = find(last);
-    initial = "{initial}:{other}";
+    Var.initial = "{Var.initial}:{other}";
 }
 system Start in Startup {
     if let d = first[Data] {
         reborrow(&mut d);
-        if d.target == later { total = 1.0; }
+        if d.target == later { Var.total = 1.0; }
     } else { unreachable_scan(first); }
     for e, d, opt in Scan {
-        if let checked = e[Data] { total += checked.x; }
+        if let checked = e[Data] { Var.total += checked.x; }
         if let t = opt {
             if e == first { t.value = "owned{d.x}"; }
         }
     }
-    for Active, !Data { total += 10.0; }
+    for Active, !Data { Var.total += 10.0; }
     for d: Missing { unreachable_scan(first); }
     if let missing = first[Missing] { unreachable_scan(first); }
-    for d: Data, !Active { total += d.x; }
+    for d: Data, !Active { Var.total += d.x; }
     if let d = first[Data] {
         let previous = copy(d);
         d.x = d.x + 1.0;
-        total += previous.x + d.x;
+        Var.total += previous.x + d.x;
     }
     mut local = observe("old");
     let captured = "{local}{change(&mut local)}";
     let firstText = find(first);
     let lastText = find(last);
     let absent = find(later);
-    snapshot = "{initial}:{firstText}:{lastText}:{absent}:{total}:{captured}:{local}";
+    Var.snapshot = "{Var.initial}:{firstText}:{lastText}:{absent}:{Var.total}:{captured}:{local}";
 }
 "#,
     );
@@ -660,11 +648,10 @@ threeMore {}
 fourMore {}
 fiveMore {}
 irregularLast { Other }
-mut selected: entity = first;
-mut result: i32 = 0;
+resource Var(selected: entity = first, result: i32 = 0)
 system Start in Startup {
-    if let d = selected[Data] { result = d.x; }
-    if let d = selected[Other] { result += 100; }
+    if let d = Var.selected[Data] { Var.result = d.x; }
+    if let d = Var.selected[Other] { Var.result += 100; }
 }
 "#,
     );
@@ -820,18 +807,19 @@ fn local_transforms_propagate_once_per_changed_branch() {
             branch { leaf : Cube { position: {1, 0, 0} } }
         }
         other : Sphere { position: {-3, 0, 0} }
-        mut tick = 0;
+        resource Var(tick: i32 = 0)
         system Move {
-            tick += 1;
-            if tick == 2 {
+            Var.tick += 1;
+            if Var.tick == 2 {
                 if let t = root[Transform3d] { t.position.x += 3; }
             }
-            if tick == 3 {
+            if Var.tick == 3 {
                 if let t = root.branch.leaf[Transform3d] { t.position.x += 1; }
             }
         }
     "#;
-    let reparent = "system Edit after Move { if tick == 4 { root.branch.add((ChildOf, other)); } }";
+    let reparent =
+        "system Edit after Move { if Var.tick == 4 { root.branch.add((ChildOf, other)); } }";
     for (extra, expected) in [
         ("", "0 2 2\n3 5 2\n1 5 4\n0 5 4\n0 5 4\n"),
         (reparent, "5 2 2\n3 5 2\n1 5 4\n5 -1 0\n0 -1 0\n"),
@@ -869,16 +857,16 @@ fn hidden_branches_draw_nothing_and_keep_their_poses() {
             branch { leaf : Cube { position: {1, 0, 0} } PointLight {} }
         }
         other : Sphere { position: {-3, 0, 0} }
-        mut tick = 0;
+        resource Var(tick: i32 = 0)
         system Toggle {
-            tick += 1;
-            if tick == 2 { if let v = root[Visible] { v.shown = true; } }
-            if tick == 3 { if let t = root[Transform3d] { t.position.x = 4; } }
-            if tick == 4 { if let v = root[Visible] { v.shown = false; } }
+            Var.tick += 1;
+            if Var.tick == 2 { if let v = root[Visible] { v.shown = true; } }
+            if Var.tick == 3 { if let t = root[Transform3d] { t.position.x = 4; } }
+            if Var.tick == 4 { if let v = root[Visible] { v.shown = false; } }
         }
     "#;
     // Adding or removing the component relinks the tree at runtime.
-    let removed = "system Edit after Toggle { if tick == 4 { root.remove(Visible); } }";
+    let removed = "system Edit after Toggle { if Var.tick == 4 { root.remove(Visible); } }";
     for (extra, expected) in [
         (
             "",
@@ -914,12 +902,12 @@ fn text_places_one_instance_per_visible_glyph() {
         root : Spatial {
             sign : Text3d { value: "I é\nII" size: 2 color: #ff0000 }
         }
-        mut tick = 0;
+        resource Var(tick: i32 = 0)
         system Edit {
-            tick += 1;
-            if tick == 2 { if let t = root[Transform3d] { t.position.x = 10; } }
-            if tick == 3 { if let t = root.sign[Text3d] { t.value = "{tick}"; } }
-            if tick == 4 { if let t = root.sign[Text3d] { t.value = ""; } }
+            Var.tick += 1;
+            if Var.tick == 2 { if let t = root[Transform3d] { t.position.x = 10; } }
+            if Var.tick == 3 { if let t = root.sign[Text3d] { t.value = "{Var.tick}"; } }
+            if Var.tick == 4 { if let t = root.sign[Text3d] { t.value = ""; } }
         }
     "#;
     let output = engine_probe(input, false, Optimization::O3, 4, |code| {

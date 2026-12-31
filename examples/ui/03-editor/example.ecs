@@ -11,30 +11,34 @@ for i in 0..50000 {
     _ { Item: {"Supply {i}", i} InInventory }
 }
 
-mut selected = none;
-mut category = none;
-mut filter_text = "";
-mut descending = false;
-mut renaming = false;
-mut draft = "";
-mut tab: u32 = 0;
-mut serial: u32 = 0;
+resource Editor(
+    selected: entity = none,
+    category: entity = none,
+    filter_text: string = "",
+    descending: bool = false,
+    renaming: bool = false,
+    draft: string = "",
+    tab: u32 = 0,
+    serial: u32 = 0,
+)
 
 fn selected_name() {
-    if let item = selected[Item] { return copy(item.name); }
+    if let item = Editor.selected[Item] { return copy(item.name); }
     return "Select an item";
 }
 fn selected_count() {
-    if let item = selected[Item] { return "{item.count} units"; }
+    if let item = Editor.selected[Item] { return "{item.count} units"; }
     return "";
 }
 fn no_selection() {
-    if let item = selected[Item] { return false; }
+    if let item = Editor.selected[Item] { return false; }
     return true;
 }
-bind name_text = selected_name();
-bind stock_text = selected_count();
-bind empty = no_selection();
+resource View(
+    name_text: string = bind selected_name(),
+    stock_text: string = bind selected_count(),
+    empty: bool = bind no_selection(),
+)
 
 app : Window {
     size: {1220, 800}
@@ -48,15 +52,15 @@ app : Window {
             Heading { value: "Inventory" grow: 1 }
             TextInput {
                 width: 280 accessible_name: "Filter by name"
-                value: bind filter_text
-                on EditRequested(action) { filter_text = copy(action.value); }
+                value: bind Editor.filter_text
+                on EditRequested(action) { Editor.filter_text = copy(action.value); }
             }
             Button {
                 label: "Add item" variant: Primary
                 on Activate {
-                    serial += 1;
-                    selected = spawn { Item: {"Added item {serial}", 1} InInventory };
-                    filter_text = "";
+                    Editor.serial += 1;
+                    Editor.selected = spawn { Item: {"Added item {Editor.serial}", 1} InInventory };
+                    Editor.filter_text = "";
                 }
             }
         }
@@ -67,10 +71,10 @@ app : Window {
                 width: 180 shrink: 0
                 Heading { value: "Categories" level: Section }
                 TreeView {
-                    selected: bind category
+                    selected: bind Editor.category
                     on TreeSelectionRequested(action) {
-                        category = action.item;
-                        if let next = category[Category] { filter_text = copy(next.filter); }
+                        Editor.category = action.item;
+                        if let next = Editor.category[Category] { Editor.filter_text = copy(next.filter); }
                     }
 
                     TreeItem {
@@ -90,17 +94,17 @@ app : Window {
                         grow: 1 basis: 0
                         accessible_name: "Inventory items"
                         row_height: 40
-                        filter: bind filter_text descending: bind descending
-                        selected: bind selected
-                        on SelectionRequested(action) { selected = action.source; }
+                        filter: bind Editor.filter_text descending: bind Editor.descending
+                        selected: bind Editor.selected
+                        on SelectionRequested(action) { Editor.selected = action.source; }
 
                         header {
                             Row {
                                 height: 40 align: Center gap: 8 padding: {0, 12}
                                 Button {
                                     grow: 1 basis: 0 variant: Quiet text_align: Start padding: {8, 0}
-                                    label: bind if descending { "Name ↓" } else { "Name ↑" }
-                                    on Activate { descending = !descending; }
+                                    label: bind if Editor.descending { "Name ↓" } else { "Name ↑" }
+                                    on Activate { Editor.descending = !Editor.descending; }
                                 }
                                 Text { value: "Quantity" width: 96 }
                             }
@@ -118,7 +122,7 @@ app : Window {
                                                     if let destination = to.source[Item] {
                                                         destination.count += source.count;
                                                         source.count = 0;
-                                                        selected = to.source;
+                                                        Editor.selected = to.source;
                                                     }
                                                 }
                                             }
@@ -133,29 +137,29 @@ app : Window {
                 second {
                     Panel {
                         grow: 1
-                        Heading { value: bind name_text level: Section }
+                        Heading { value: bind View.name_text level: Section }
                         Text {
                             value: "Choose a row in the table." tone: Muted
-                            shown: bind empty
+                            shown: bind View.empty
                         }
-                        Tabs(bind: tab) {
-                            shown: bind !empty
+                        Tabs(bind: Editor.tab) {
+                            shown: bind !View.empty
                             Tab {
                                 label: "Details"
-                                Text { value: bind stock_text tone: Muted }
+                                Text { value: bind View.stock_text tone: Muted }
                                 Row {
                                     gap: 8
                                     Button {
-                                        label: "Rename" variant: Secondary disabled: bind empty
+                                        label: "Rename" variant: Secondary disabled: bind View.empty
                                         grow: 1 basis: 0
-                                        on Activate { draft = copy(name_text); renaming = true; }
+                                        on Activate { Editor.draft = copy(View.name_text); Editor.renaming = true; }
                                     }
                                     Button {
-                                        label: "Delete" variant: Danger disabled: bind empty
+                                        label: "Delete" variant: Danger disabled: bind View.empty
                                         grow: 1 basis: 0
                                         on Activate {
-                                            if let item = selected[Item] { selected.despawn(); }
-                                            selected = none;
+                                            if let item = Editor.selected[Item] { Editor.selected.despawn(); }
+                                            Editor.selected = none;
                                         }
                                     }
                                 }
@@ -166,12 +170,12 @@ app : Window {
                                 Row {
                                     gap: 8
                                     Button {
-                                        label: "− 1" disabled: bind empty
-                                        on Activate { if let item = selected[Item] { if item.count > 0 { item.count -= 1; } } }
+                                        label: "− 1" disabled: bind View.empty
+                                        on Activate { if let item = Editor.selected[Item] { if item.count > 0 { item.count -= 1; } } }
                                     }
                                     Button {
-                                        label: "+ 1" disabled: bind empty
-                                        on Activate { if let item = selected[Item] { item.count += 1; } }
+                                        label: "+ 1" disabled: bind View.empty
+                                        on Activate { if let item = Editor.selected[Item] { item.count += 1; } }
                                     }
                                 }
                             }
@@ -182,25 +186,25 @@ app : Window {
         }
 
         Modal {
-            title: "Rename item" open: bind renaming
-            on DismissRequested { renaming = false; }
+            title: "Rename item" open: bind Editor.renaming
+            on DismissRequested { Editor.renaming = false; }
 
             Field {
                 label: "Item name"
-                error: bind if draft == "" { "Enter an item name." } else { "" }
+                error: bind if Editor.draft == "" { "Enter an item name." } else { "" }
                 TextInput {
-                    value: bind draft
-                    on EditRequested(action) { draft = copy(action.value); }
+                    value: bind Editor.draft
+                    on EditRequested(action) { Editor.draft = copy(action.value); }
                 }
             }
 
             actions {
-                Button { label: "Cancel" on Activate { renaming = false; } }
+                Button { label: "Cancel" on Activate { Editor.renaming = false; } }
                 Button {
-                    label: "Save" variant: Primary disabled: bind draft == ""
+                    label: "Save" variant: Primary disabled: bind Editor.draft == ""
                     on Activate {
-                        if let item = selected[Item] { item.name = copy(draft); }
-                        renaming = false;
+                        if let item = Editor.selected[Item] { item.name = copy(Editor.draft); }
+                        Editor.renaming = false;
                     }
                 }
             }

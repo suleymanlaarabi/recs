@@ -42,12 +42,12 @@ inline fn door_open(t: f32) -> f32 { return pulse(0.25,1.04,2.36,3.01,t); }
 
 // One manoeuvre at a time in the shared aisle. Each visitor owns a
 // separate bay and releases the aisle for the entire shopping trip.
-system SwitchParkingFleet when changed cars_enabled before Drive {
-    for &mut p: Transform3d, Parked { p.scale = if cars_enabled { Vec3 {1,1,1} } else { Vec3 {} }; }
+on changed(Traffic.cars_enabled) as SwitchParkingFleet before Drive {
+    for &mut p: Transform3d, Parked { p.scale = if Traffic.cars_enabled { Vec3 {1,1,1} } else { Vec3 {} }; }
     for id: entity, trip: ParkingTrip, &mut t: Travel, v: Driver, &mut rear: Rear,
         &mut lamps: Lamps, &mut door: Signal, &mut p: Transform3d {
-        p.scale = if cars_enabled { Vec3 {1,1,1} } else { Vec3 {} };
-        if cars_enabled { continue; }
+        p.scale = if Traffic.cars_enabled { Vec3 {1,1,1} } else { Vec3 {} };
+        if Traffic.cars_enabled { continue; }
         if let lot = trip.shop[ParkingLot] { lot.busy = road_end; }
         detach_driver(&mut t, &v, &mut rear);
         transition id -> Parking.Ready;
@@ -61,7 +61,7 @@ on exit Parking.Merge(id) {
     if let trip = id[ParkingTrip] && let lot = trip.shop[ParkingLot] && let lane = lot.road[RoadLane] { lane.pending = 0; }
 }
 
-system ManageParking every DRIVE_PERIOD when cars_enabled after Drive {
+system ManageParking every DRIVE_PERIOD when Traffic.cars_enabled after Drive {
     for id, trip, stage, &mut t, &mut lamps, &mut door in ParkingCars {
         if let lot = trip.shop[ParkingLot] {
             let age = stage.age.seconds() as f32;
@@ -188,7 +188,7 @@ fn parking_pose(stage: Parking, side: f32, t: f32) -> DrivePose {
     return DrivePose {side*5.9,14.85,nose};
 }
 
-system PlaceParking in Animate when cars_enabled after PlaceVehicles {
+system PlaceParking in Animate when Traffic.cars_enabled after PlaceVehicles {
     for trip: ParkingTrip, stage: Parking, &mut p: Transform3d {
         if stage == Parking.Road { continue; }
         let age = stage.age.seconds() as f32;
@@ -205,7 +205,7 @@ system PlaceVisitors in Animate after PlacePedestrians {
         if let stage = lot.cars[v.bay][Parking] {
             let age = stage.age.seconds() as f32;
             let t = min(age,VISIT_TIME-age);
-            if !pedestrians_enabled || !cars_enabled || stage != Parking.Shop || t < 0.94 {
+            if !Crowd.pedestrians_enabled || !Traffic.cars_enabled || stage != Parking.Shop || t < 0.94 {
                 p.scale = Vec3 {};
                 g.refresh = false;
                 continue;

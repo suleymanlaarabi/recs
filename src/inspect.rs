@@ -102,7 +102,8 @@ impl<'a> Printer<'a> {
                     .unwrap();
                 }
             }
-            Some(Decl::Global { ty, .. }) => {
+            // A bound field of a resource is read like the others.
+            Some(Decl::Global { ty, .. } | Decl::Derive { ty, .. }) => {
                 let value = match ty {
                     Some(ty) => self.value(*ty, name, 0),
                     None => format!("{{{name}}}"),

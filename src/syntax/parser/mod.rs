@@ -220,8 +220,6 @@ struct Parser<'a, T> {
     /// The private names of each file, by their text.
     privates: HashMap<&'a str, Vec<private::Private>>,
     names: names::Names<'a>,
-    /// The condition being read belongs to a system that runs per row.
-    watches_row: bool,
     machines: machine::Machines,
     resources: resource::Resources,
     scenes: scene::Scenes,
@@ -262,7 +260,6 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             readers: Vec::new(),
             privates: HashMap::default(),
             names: Default::default(),
-            watches_row: false,
             machines: Default::default(),
             resources: Default::default(),
             scenes: scene::Scenes::default(),

@@ -1,10 +1,12 @@
 use "./kit.ecs";
 
-// World wind is sampled once, including the slow change of bearing.
-mut wind_speed: f32 = 6;
-mut wind_heading: f32 = 54deg;
-// Plume drift, filtered over the lifetime of a plume.
-mut breeze = Vec2 {0.6, 0.4};
+resource Wind(
+    // World wind is sampled once, including the slow change of bearing.
+    wind_speed: f32 = 6,
+    wind_heading: f32 = 54deg,
+    // Plume drift, filtered over the lifetime of a plume.
+    breeze: Vec2 = Vec2 {0.6, 0.4},
+)
 struct WindDriven(exposure: f32 = 1)
 private query Plumes(source: ParticleEmitter, draft: WindDriven)
 
@@ -29,14 +31,14 @@ private system PrimeChimneys in Startup {
 }
 
 private system SeaBreeze every 100ms {
-    wind_heading = 54deg + 32deg * sin(time_fraction(137) * 360deg);
-    wind_speed = 6 + 4.1 * sin(time_fraction(39) * 360deg)
+    Wind.wind_heading = 54deg + 32deg * sin(time_fraction(137) * 360deg);
+    Wind.wind_speed = 6 + 4.1 * sin(time_fraction(39) * 360deg)
                    + 1.4 * sin(time_fraction(6.7) * 360deg);
-    let bearing = sin_cos(wind_heading);
-    breeze += (Vec2 {bearing.s, bearing.c} * wind_speed * 0.13 - breeze) * 0.043;
+    let bearing = sin_cos(Wind.wind_heading);
+    Wind.breeze += (Vec2 {bearing.s, bearing.c} * Wind.wind_speed * 0.13 - Wind.breeze) * 0.043;
     for &mut source, draft in Plumes {
-        source.drift_x = breeze.x * draft.exposure;
-        source.drift_z = breeze.y * draft.exposure;
+        source.drift_x = Wind.breeze.x * draft.exposure;
+        source.drift_z = Wind.breeze.y * draft.exposure;
     }
 }
 
@@ -45,14 +47,14 @@ struct Rotor(gain: f32, response: f32)
 private query Rotors(spin: Spin, drive: Rotor)
 private tag Nacelle()
 private query Nacelles(p: Transform3d, Nacelle)
-private mut bearing_angle: f32 = 54deg;
+private resource WindCache(bearing_angle: f32 = 54deg)
 private system SpinRotors in Animate {
     let dt = time.dt;
-    bearing_angle += (wind_heading - bearing_angle) * min(1, dt * 0.4);
-    let yaw = rotation_y(bearing_angle + 180deg);
+    WindCache.bearing_angle += (Wind.wind_heading - WindCache.bearing_angle) * min(1, dt * 0.4);
+    let yaw = rotation_y(WindCache.bearing_angle + 180deg);
     for &mut p in Nacelles { p.rotation = yaw; }
     for &mut spin, drive in Rotors {
-        let target = clamp(wind_speed - 1.6, 0, 9) * drive.gain;
+        let target = clamp(Wind.wind_speed - 1.6, 0, 9) * drive.gain;
         spin.rate += (target - spin.rate) * min(1, dt * drive.response);
     }
 }

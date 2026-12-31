@@ -99,13 +99,13 @@ fn a_buffer_index_out_of_range_stops_a_checked_program() {
         "mut b: Buffer<u32> = []; b.push(1); b.remove(1);",
         "mut b: Buffer<u32> = []; b.swap_remove(0);",
         "mut b: Buffer<u32> = []; b.insert(1, 4);",
-        "g.push(1); g.push(2); for v in g { print(\"{v}\"); empty(); }",
-        "h.push(1); h.push(2); for v in h { print(\"{v}\"); shorten_h(); }",
+        "Var.g.push(1); Var.g.push(2); for v in Var.g { print(\"{v}\"); empty(); }",
+        "Var.h.push(1); Var.h.push(2); for v in Var.h { print(\"{v}\"); shorten_h(); }",
     ] {
         fs::write(
             fixture.0.join("index.ecs"),
             format!(
-                "mut g: Buffer<u32> = [];\nmut h: Buffer<u32> = [];\nfn empty() {{ g.clear(); }}\nfn shorten(b: &mut Buffer<u32>) {{ b.clear(); }}\nfn shorten_h() {{ shorten(&mut h); }}\nsystem s in Startup {{ {text} }}\n"
+                "resource Var(g: Buffer<u32> = [], h: Buffer<u32> = [])\nfn empty() {{ Var.g.clear(); }}\nfn shorten(b: &mut Buffer<u32>) {{ b.clear(); }}\nfn shorten_h() {{ shorten(&mut Var.h); }}\nsystem s in Startup {{ {text} }}\n"
             ),
         )
         .unwrap();
@@ -303,45 +303,45 @@ system build in Startup {{
         let steps = [
             // Single points through a function, a reference and a path.
             ("points", "system edit { if let &mut m = clay[MeshData] {
-                if tick == 1 { sheet(&mut m); }
-                if tick == 2 { bump(&mut m, 2000, 0.6); }
-                if tick == 3 { m.points[4000].y = 0.4; }
-                if tick == 4 { raise(&mut m.points[4001]); } } }"),
+                if Var.tick == 1 { sheet(&mut m); }
+                if Var.tick == 2 { bump(&mut m, 2000, 0.6); }
+                if Var.tick == 3 { m.points[4000].y = 0.4; }
+                if Var.tick == 4 { raise(&mut m.points[4001]); } } }"),
             ("parallel", "system edit { if let &mut m = clay[MeshData] {
-                if tick == 1 { sheet(&mut m); }
-                if tick == 3 { parallel for i in 0..m.points.count {
+                if Var.tick == 1 { sheet(&mut m); }
+                if Var.tick == 3 { parallel for i in 0..m.points.count {
                     if i == 2000 { m.points[i].y = 0.6; }
                     if i == 4000 || i == 4001 { m.points[i].y = 0.4; } } } } }"),
             // Faces come back, points come and go.
             ("faces", "system edit { if let &mut m = clay[MeshData] {
-                if tick == 1 { cube(&mut m, 0.5); }
-                if tick == 2 { m.faces.clear(); }
-                if tick == 3 { m.points.clear(); sheet(&mut m); bump(&mut m, 2000, 0.6); }
-                if tick == 4 { m.points.truncate(6400); m.points.push(Vec3 {0, 9, 0}); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); }
-                if tick == 5 { m.points.truncate(6400); } } }"),
+                if Var.tick == 1 { cube(&mut m, 0.5); }
+                if Var.tick == 2 { m.faces.clear(); }
+                if Var.tick == 3 { m.points.clear(); sheet(&mut m); bump(&mut m, 2000, 0.6); }
+                if Var.tick == 4 { m.points.truncate(6400); m.points.push(Vec3 {0, 9, 0}); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); }
+                if Var.tick == 5 { m.points.truncate(6400); } } }"),
             // The copy replaces a mesh the renderer already knows.
             ("copy", "other { MeshData: {} }
               system edit {
-                if let &mut m = other[MeshData] { if tick == 1 { sheet(&mut m); bump(&mut m, 2000, 0.6); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } }
-                if let &mut m = clay[MeshData] { if tick == 1 { sheet(&mut m); } }
-                if tick == 3 { if let m = other[MeshData] { clay.add(MeshData, copy(m)); } } }"),
+                if let &mut m = other[MeshData] { if Var.tick == 1 { sheet(&mut m); bump(&mut m, 2000, 0.6); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } }
+                if let &mut m = clay[MeshData] { if Var.tick == 1 { sheet(&mut m); } }
+                if Var.tick == 3 { if let m = other[MeshData] { clay.add(MeshData, copy(m)); } } }"),
             // Given normals, then none again.
             ("normals", "system edit { if let &mut m = clay[MeshData] {
-                if tick == 1 { sheet(&mut m); mut i: u32 = 0; while i < m.points.count { m.normals.push(Vec3 {1, 0, 0}); m.colors.push(#ff0000); i += 1; } }
-                if tick == 2 { bump(&mut m, 2000, 0.6); }
-                if tick == 3 { m.normals.clear(); }
-                if tick == 4 { m.colors.clear(); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } } }"),
+                if Var.tick == 1 { sheet(&mut m); mut i: u32 = 0; while i < m.points.count { m.normals.push(Vec3 {1, 0, 0}); m.colors.push(#ff0000); i += 1; } }
+                if Var.tick == 2 { bump(&mut m, 2000, 0.6); }
+                if Var.tick == 3 { m.normals.clear(); }
+                if Var.tick == 4 { m.colors.clear(); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } } }"),
             // The entity moves and changes its style.
-            ("style", "system edit { if let &mut m = clay[MeshData] { if tick == 1 { sheet(&mut m); bump(&mut m, 2000, 0.6); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } }
-                if let &mut c = clay[Color] { if tick == 2 { c = #ff0000; } if tick == 4 { c = #4080c0; } }
-                if let &mut p = clay[Transform3d] { if tick == 3 { p.position.y = 3; } if tick == 5 { p.position.y = 0.8; } } }"),
+            ("style", "system edit { if let &mut m = clay[MeshData] { if Var.tick == 1 { sheet(&mut m); bump(&mut m, 2000, 0.6); bump(&mut m, 4000, 0.4); bump(&mut m, 4001, 0.4); } }
+                if let &mut c = clay[Color] { if Var.tick == 2 { c = #ff0000; } if Var.tick == 4 { c = #4080c0; } }
+                if let &mut p = clay[Transform3d] { if Var.tick == 3 { p.position.y = 3; } if Var.tick == 5 { p.position.y = 0.8; } } }"),
         ];
         for (name, step) in steps {
             let source = format!(
                 "{base}
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 fn raise(p: &mut Vec3) {{ p.y += 0.4; }}
-system count {{ tick += 1; }}
+system count {{ Var.tick += 1; }}
 {}",
                 step.replacen("system edit", "system edit after count", 1)
             );
@@ -402,8 +402,8 @@ mirror : DynamicMesh { position: {-2, 0, 1} rotation: {0, 30deg, 5deg} scale: {-
 mixed : DynamicMesh {}
 empty : DynamicMesh {}
 box : Cube {}
-mut seed: u32 = 7;
-fn random() -> f32 { seed = seed * 16807 % 65537; return seed as f32 / 65537; }
+resource Var(seed: u32 = 7, wrong: u32 = 0, hits: u32 = 0, nears: u32 = 0, rays: Buffer<f32> = [])
+fn random() -> f32 { Var.seed = Var.seed * 16807 % 65537; return Var.seed as f32 / 65537; }
 fn fill(m: &mut MeshData, step: u32) {
     mut z: u32 = 0;
     while z < N {
@@ -435,9 +435,6 @@ system build in Startup {
 fn world(pose: Transform3d, p: Vec3) -> Vec3 {
     return pose.position + pose.rotation * Vec3 {p.x * pose.scale.x, p.y * pose.scale.y, p.z * pose.scale.z};
 }
-mut wrong: u32 = 0;
-mut hits: u32 = 0;
-mut nears: u32 = 0;
 fn check_hit(id: entity, ray: Ray3d) {
     let found = mesh_hit(id, ray);
     mut best: f32 = 1000000;
@@ -462,15 +459,15 @@ fn check_hit(id: entity, ray: Ray3d) {
             i += 1;
         }
     }
-    if found.hit { hits += 1; }
+    if found.hit { Var.hits += 1; }
     if found.hit != (best < 1000000) || (found.hit && abs(found.distance - best) > 0.001) {
-        wrong += 1;
+        Var.wrong += 1;
         println("hit {found.hit} {found.distance} instead of {best}");
     }
     if found.hit {
         let pose = world_pose(id);
-        if distance(world(copy(pose), found.local), found.position) > 0.001 { wrong += 1; println("local"); }
-        if dot(found.normal, ray.direction) >= 0 || abs(length(found.normal) - 1) > 0.001 { wrong += 1; println("normal"); }
+        if distance(world(copy(pose), found.local), found.position) > 0.001 { Var.wrong += 1; println("local"); }
+        if dot(found.normal, ray.direction) >= 0 || abs(length(found.normal) - 1) > 0.001 { Var.wrong += 1; println("normal"); }
     }
 }
 fn check_near(id: entity, at: Vec3, radius: f32) {
@@ -482,14 +479,14 @@ fn check_near(id: entity, at: Vec3, radius: f32) {
         while i < m.points.count {
             let away = distance(world(copy(pose), m.points[i]), at);
             if next < near.points.count && near.points[next] == i {
-                if away > radius + 0.0001 || abs(near.distances[next] - away) > 0.0001 { wrong += 1; println("near {i} {away}"); }
+                if away > radius + 0.0001 || abs(near.distances[next] - away) > 0.0001 { Var.wrong += 1; println("near {i} {away}"); }
                 next += 1;
-            } else if away < radius - 0.0001 { wrong += 1; println("missed {i} {away}"); }
+            } else if away < radius - 0.0001 { Var.wrong += 1; println("missed {i} {away}"); }
             i += 1;
         }
     }
-    nears += next;
-    if next != near.points.count || next != near.distances.count { wrong += 1; println("order"); }
+    Var.nears += next;
+    if next != near.points.count || next != near.distances.count { Var.wrong += 1; println("order"); }
 }
 fn check(id: entity) {
     let pose = world_pose(id);
@@ -503,7 +500,6 @@ fn check(id: entity) {
     }
 }
 fn span(id: entity) { let b = mesh_bounds(id); println("{b.min.x} {b.min.y} {b.min.z} {b.max.x} {b.max.y} {b.max.z}"); }
-mut rays: Buffer<f32> = [];
 system test {
     check(flat); check(mirror); check(mixed); check(empty); check(box);
     if let &mut m = mixed[MeshData] { m.points[1830].y += 3; }
@@ -515,19 +511,19 @@ system test {
     mut lost: u32 = 0;
     while x < 58 {
         if !mesh_hit(mirror, Ray3d {world(world_pose(mirror), Vec3 {x as f32 * 0.1 - 3, 9, x as f32 * 0.1 - 3}), world_pose(mirror).rotation * Vec3 {0, -1, 0}}).hit { lost += 1; }
-        rays.push(0);
+        Var.rays.push(0);
         x += 1;
     }
     if let &mut m = mirror[MeshData] { m.points[0].y = 1; }
-    parallel for i in 0..rays.count {
-        rays[i] = mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -2, 0}}).distance;
+    parallel for i in 0..Var.rays.count {
+        Var.rays[i] = mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -2, 0}}).distance;
     }
     mut i: u32 = 0;
-    while i < rays.count {
-        if rays[i] != mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -1, 0}}).distance || rays[i] == 0 { wrong += 1; }
+    while i < Var.rays.count {
+        if Var.rays[i] != mesh_hit(mirror, Ray3d {Vec3 {i as f32 * 0.02 - 2, 9, 1}, Vec3 {0, -1, 0}}).distance || Var.rays[i] == 0 { Var.wrong += 1; }
         i += 1;
     }
-    println("wrong {wrong} lost {lost} some {hits > 80 && nears > 1000}");
+    println("wrong {Var.wrong} lost {lost} some {Var.hits > 80 && Var.nears > 1000}");
     span(mixed); span(empty); span(box);
 }
 "#;
@@ -589,16 +585,16 @@ fn instances_render_like_copies() {
         let edited = format!(
             "{instances}
 other : DynamicMesh {{ Visible: {{shown: false}} }}
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system edit {{
-    tick += 1;
-    if let &mut m = other[MeshData] {{ if tick == 1 {{ cube(&mut m, 2); }} }}
+    Var.tick += 1;
+    if let &mut m = other[MeshData] {{ if Var.tick == 1 {{ cube(&mut m, 2); }} }}
     if let &mut m = m0[MeshData] {{
-        if tick == 1 {{ sheet(&mut m); }}
-        if tick == 3 {{ bump(&mut m, 2000, 0.6); cube(&mut m, 0.6); }}
+        if Var.tick == 1 {{ sheet(&mut m); }}
+        if Var.tick == 3 {{ bump(&mut m, 2000, 0.6); cube(&mut m, 0.6); }}
     }}
-    if tick == 2 {{ m1.add((ShapeOf, other)); m3.add((ShapeOf, other)); }}
-    if tick == 4 {{ m1.add((ShapeOf, m0)); m3.add((ShapeOf, m0)); }}
+    if Var.tick == 2 {{ m1.add((ShapeOf, other)); m3.add((ShapeOf, other)); }}
+    if Var.tick == 4 {{ m1.add((ShapeOf, m0)); m3.add((ShapeOf, m0)); }}
 }}"
         );
         assert!(
@@ -678,9 +674,9 @@ system build in Startup {{ if let &mut m = clay[MeshData] {{ bar(&mut m, {bend},
         format!(
             "{base}
 {entity}
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system build in Startup {{ if let &mut m = clay[MeshData] {{ bar(&mut m, false, 0, true); }} }}
-system pose {{ tick += 1; if let &mut p = actor[MeshPose] {{ {system} }} }}"
+system pose {{ Var.tick += 1; if let &mut p = actor[MeshPose] {{ {system} }} }}"
         )
     };
     let own = format!("clay : DynamicMesh {{ {place} MeshPose: {{}} }}");
@@ -701,7 +697,7 @@ actor : MeshInstance {{ (ShapeOf, clay) {place} MeshPose: {{}} }}"
                  p.bones.push(Transform3d {position: {-0.5, 0.2, 0}, rotation: rotation_euler(0, 0, 40deg)});";
     // Nothing to bend: exactly the shape as written.
     assert!(rest == shot(&fixture.0, "own-empty", &own(""), "4").unwrap());
-    let still = "if tick == 1 { p.bones.push(Transform3d {position: {0.5, 0, 0}}); p.bones.push(Transform3d {position: {-0.5, 0, 0}}); p.sliders.push(0); }";
+    let still = "if Var.tick == 1 { p.bones.push(Transform3d {position: {0.5, 0, 0}}); p.bones.push(Transform3d {position: {-0.5, 0, 0}}); p.sliders.push(0); }";
     let near = |name: &str, expected: &[u8], source: &str| {
         let actual = shot(&fixture.0, name, source, "4").unwrap();
         let away = difference(expected, &actual);
@@ -714,7 +710,7 @@ actor : MeshInstance {{ (ShapeOf, clay) {place} MeshPose: {{}} }}"
     let both = shot(&fixture.0, "cpu-both", &written(true, "0.4"), "4").unwrap();
     assert!(difference(&rest, &slid) > 0.3 && difference(&rest, &bent) > 1.0);
     let slide = "p.sliders.push(9); p.sliders.push(9); p.sliders.push(0.8);";
-    let first = |text: &str| format!("if tick == 1 {{ {text} }}");
+    let first = |text: &str| format!("if Var.tick == 1 {{ {text} }}");
     near("slid", &slid, &own(&first(slide)));
     near("bent", &bent, &own(&first(bones)));
     let all = near("both", &both, &own(&first(&format!("{bones}{slide}"))));
@@ -739,12 +735,12 @@ system build in Startup {{
     assert!(all == twins, "an instance bends like the mesh");
     // The pose comes later, changes in a parallel loop, or goes away.
     let late = format!(
-        "if tick == 1 {{ {bones} {slide} p.sliders[2] = 0; }}
-         if tick == 3 {{ parallel for i in 0..p.sliders.count {{ if i == 2 {{ p.sliders[i] = 0.8; }} }} }}"
+        "if Var.tick == 1 {{ {bones} {slide} p.sliders[2] = 0; }}
+         if Var.tick == 3 {{ parallel for i in 0..p.sliders.count {{ if i == 2 {{ p.sliders[i] = 0.8; }} }} }}"
     );
     assert!(all == near("late", &both, &own(&late)));
     let gone = format!(
-        "if tick == 1 {{ {bones} {slide} }} if tick == 3 {{ p.bones.clear(); p.sliders.clear(); }}"
+        "if Var.tick == 1 {{ {bones} {slide} }} if Var.tick == 3 {{ p.bones.clear(); p.sliders.clear(); }}"
     );
     assert!(rest == shot(&fixture.0, "gone", &own(&gone), "4").unwrap());
 }
@@ -757,11 +753,11 @@ fn levels_and_blocks_keep_the_image() {
         format!(
             "{SCENE}{SUN}{WRITER}
 clay : DynamicMesh {{ position: {position} scale: {scale} color: #c08040 }}
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system edit {{
-    tick += 1;
+    Var.tick += 1;
     if let &mut m = clay[MeshData] {{
-        if tick == 1 {{ sheet(&mut m); mut i: u32 = 0; while i < m.points.count {{
+        if Var.tick == 1 {{ sheet(&mut m); mut i: u32 = 0; while i < m.points.count {{
             m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3); i += 1; }} }}
         {edit}
     }}
@@ -769,7 +765,7 @@ system edit {{
         )
     };
     // Writing on every tick keeps the mesh from its rest.
-    let busy = "m.points[0].x = if tick % 2 == 0 { -2 } else { -2.01 };";
+    let busy = "m.points[0].x = if Var.tick % 2 == 0 { -2 } else { -2.01 };";
     for (name, position, scale, most) in [
         ("far", "{0, 1, -45}", "{2, 2, 2}", 0.03),
         ("near", "{0, 1, 4}", "{4, 1, 4}", 0.0),
@@ -796,8 +792,8 @@ system edit {{
             "{name}: {away}"
         );
         // An edit after the rest shows at once.
-        let late = "if tick == 88 { parallel for i in 0..m.points.count { m.points[i].y = 0; } }
-                    if tick == 89 { parallel for i in 0..m.points.count { m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3); } }";
+        let late = "if Var.tick == 88 { parallel for i in 0..m.points.count { m.points[i].y = 0; } }
+                    if Var.tick == 89 { parallel for i in 0..m.points.count { m.points[i].y = 0.3 * sin(m.points[i].x * 4) * cos(m.points[i].z * 3); } }";
         assert!(
             expected
                 == shot(

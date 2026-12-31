@@ -7,12 +7,12 @@ profile Bindings { keys: Buffer<Rebound> = [] }
 system LoadBindings in Startup { restore_keys(); }
 on ProfileChanged { restore_keys(); }
 private fn restore_keys() {
-    rebound.clear();
-    rebound.append(&Bindings.keys);
+    Bindings.rebound.clear();
+    Bindings.rebound.append(&Bindings.keys);
 }
 // Call this once the player is done.
 fn keep_keys() {
     Bindings.keys.clear();
-    Bindings.keys.append(&rebound);
+    Bindings.keys.append(&Bindings.rebound);
     profile.flush();
 }

@@ -20,9 +20,7 @@ The kernel keeps storage, queries, relations, events, systems, phases, cadences,
 
 Each of these was on the list to go. Removing it gave longer programs and no concept less.
 
-- `mut` variables: one value of one module needs no group. They have the cost and the storage of the fields of a `resource`.
 - `X of Rel`, `(Rel, = e)`, `from e`, `first`, `any` and `count` in a query: each asks a different question, and each has its own access path. One spelling with a source per term would hide which one runs.
-- `when changed` on a system: a reaction is a system with a condition, so it keeps its phase and its order. `on changed` would be a second way to write it.
 - `tag X()`: every declaration of data has its parentheses, `struct`, `event`, `relation` and `tag`.
 - Parameters of a prefab, `expose` and `surface`: they run or are checked where a record cannot be.
 

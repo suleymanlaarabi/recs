@@ -179,33 +179,32 @@ fn marks(
 
 const MODULE: &str = r#"use ui;
 @TAGS@
-private mut __ctl_pick: bool = false;
-private mut __ctl_wait: bool = false;
+private resource __Ctl(pick: bool = false, wait: bool = false)
 phase __CtlInput before Update
 system __CtlPoll in __CtlInput {
     let request = __ui_command();
-    if request == 1u32 { __ctl_pick = true; }
-    if request == 2u32 || (__ctl_pick && key_pressed(@SCREEN@, Key.Escape | 32768u16)) {
+    if request == 1u32 { __Ctl.pick = true; }
+    if request == 2u32 || (__Ctl.pick && key_pressed(@SCREEN@, Key.Escape | 32768u16)) {
         __ui_inspect(false, false, 0u8);
         println("@control unpicked");
-        __ctl_pick = false;
+        __Ctl.pick = false;
     }
-    if __ctl_pick {
+    if __Ctl.pick {
         // The click selects and does not reach the game.
         __ui_inspect(true, true, 5u8);
         if mouse_pressed(@SCREEN@, MouseButton.Left | 32768u16) {
             let at = window_input(@SCREEN@);
             __ui_aim(@SCREEN@, at.x, at.y);
-            __ctl_wait = true;
-            __ctl_pick = false;
+            __Ctl.wait = true;
+            __Ctl.pick = false;
         }
     }
 }
 fn __ctl_describe(__slot: u32) {
 @FIND@}
 system __CtlFind in Update {
-    if __ctl_wait && __ui_aimed(0u32) != 4294967294u32 {
-        __ctl_wait = false;
+    if __Ctl.wait && __ui_aimed(0u32) != 4294967294u32 {
+        __Ctl.wait = false;
         __ui_inspect(false, false, 0u8);
         mut depth = 0u32;
         while true {

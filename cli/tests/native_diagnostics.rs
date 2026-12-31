@@ -131,28 +131,27 @@ sensor { RigidBody: {kind: BodyType.Static, position: {10,0,0}} Collider: {half:
 probe { RigidBody: {kind: BodyType.Kinematic, position: {9.9,0,0}} Collider: sphere(0.5) }
 ground { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}} }
 ball { Charge RigidBody: {position: {0,0.499,0}} Collider: sphere(0.5) }
-mut step: u32 = 0;
-mut stays: u32 = 0;
+resource Var(step: u32 = 0, stays: u32 = 0)
 system Drive in Physics before StepPhysics {
-    step += 1;
-    if step == 2 { if let b = probe[RigidBody] { b.position.x = 10.1; } }
-    if step == 5 { sensor.despawn(); }
-    if step == 90 { if let b = ball[RigidBody] { b.velocity.y = -5; } }
-    if step == 100 { if let b = ball[RigidBody] { b.position.y = 3; } }
-    if step == 110 { if let b = ball[RigidBody] { b.position.y = 0.499; } }
-    if step == 120 { ball.despawn(); }
+    Var.step += 1;
+    if Var.step == 2 { if let b = probe[RigidBody] { b.position.x = 10.1; } }
+    if Var.step == 5 { sensor.despawn(); }
+    if Var.step == 90 { if let b = ball[RigidBody] { b.velocity.y = -5; } }
+    if Var.step == 100 { if let b = ball[RigidBody] { b.position.y = 3; } }
+    if Var.step == 110 { if let b = ball[RigidBody] { b.position.y = 0.499; } }
+    if Var.step == 120 { ball.despawn(); }
 }
-on CollisionStarted(hit) as AllStarts in Physics after SyncPhysics { println("all {step}"); }
+on CollisionStarted(hit) as AllStarts in Physics after SyncPhysics { println("all {Var.step}"); }
 on CollisionStarted(charge: Charge, other: RigidBody) as Start in Physics after AllStarts {
-    if charge == ball && other == ground { println("start {step}"); }
+    if charge == ball && other == ground { println("start {Var.step}"); }
 }
 on CollisionStayed(hit, charge: Charge, other: RigidBody) as Stay in Physics after Start {
-    stays += 1;
-    if hit.speed > 3 { println("fast {step}"); }
-    if step >= 70 && step < 90 { println("asleep"); }
+    Var.stays += 1;
+    if hit.speed > 3 { println("fast {Var.step}"); }
+    if Var.step >= 70 && Var.step < 90 { println("asleep"); }
 }
-on CollisionEnded(hit) as EndContact in Physics after Stay { println("end {step}"); }
-system Report in Shutdown { println("stays {stays}"); }
+on CollisionEnded(hit) as EndContact in Physics after Stay { println("end {Var.step}"); }
+system Report in Shutdown { println("stays {Var.stays}"); }
 "#,
     )
     .unwrap();
@@ -185,13 +184,13 @@ fn sliding_box_refreshes_corner_offsets_and_depth() {
 use "../libs/physique/physique.ecs";
 floorBody { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}, sensor: true} }
 slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
-mut frames: u32 = 0;
+resource Var(frames: u32 = 0)
 system CheckContacts in Physics after PublishPhysics {
-    let m = phyManifolds[0];
-    let dt = frames as f32 * time.step.seconds() as f32;
+    let m = Solver.manifolds[0];
+    let dt = Var.frames as f32 * time.step.seconds() as f32;
     if m.count == 4 && abs(m.points[0].depth - (0.001 + dt * 0.25)) < 0.00001
         && abs(m.points[0].p.x - (-0.5 + dt * 0.5)) < 0.00001 { println("ok"); }
-    frames += 1;
+    Var.frames += 1;
 }
 "#).unwrap();
     assert_eq!(
@@ -238,19 +237,19 @@ use "../libs/picking/picking.ecs";
 ball : PhysicsBall(at: {0,0,-6}, radius: 1, kind: BodyType.Static) { Pickable }
 nearBox : Cube { Pickable position: {0,0,-2} RenderLayers: {2} }
 for i in 0..30 { Cube { Pickable position: {i as f32 + 3,0,-2} } }
-mut frame: u32 = 0;
+resource Var(frame: u32 = 0)
 system Check {
-    frame += 1;
+    Var.frame += 1;
     let h = raycast(Vec3 {},Vec3 {0,0,-2},20);
     let far = raycastLayers(Vec3 {},Vec3 {0,0,-1},0,20,1);
-    println("{frame} {pickLeaves.count} {phyLeaves.count} {h.target == nearBox} {h.distance} {far.target == ball} {far.distance} {h.normal.z}");
-    if frame == 1 { nearBox.remove(Pickable); }
-    if frame == 2 { nearBox.add(Pickable); }
-    if frame == 3 {
+    println("{Var.frame} {Picking.pickLeaves.count} {Broadphase.leaves.count} {h.target == nearBox} {h.distance} {far.target == ball} {far.distance} {h.normal.z}");
+    if Var.frame == 1 { nearBox.remove(Pickable); }
+    if Var.frame == 2 { nearBox.add(Pickable); }
+    if Var.frame == 3 {
         if let t = nearBox[Transform3d] { t.position.x = 9; }
         ball.remove(RigidBody);
     }
-    if frame == 4 { ball.despawn(); }
+    if Var.frame == 4 { ball.despawn(); }
 }
 "#,
     )
@@ -281,22 +280,15 @@ targetBox : Cube {
     position: {0,0,-5}
     on PointerClick(e) { println("clicked {e.distance}"); }
 }
-mut entered: u32 = 0;
-mut left: u32 = 0;
-mut downs: u32 = 0;
-mut ups: u32 = 0;
-mut starts: u32 = 0;
-mut drags: u32 = 0;
-mut ends: u32 = 0;
-mut cancels: u32 = 0;
-on PointerEnter(e) { entered += 1; }
-on PointerLeave(e) { left += 1; }
-on PointerDown(e) { downs += 1; }
-on PointerUp(e) { ups += 1; }
-on PointerDragStart(e) { starts += 1; }
-on PointerDrag(e) { drags += 1; }
-on PointerDragEnd(e) { ends += 1; }
-on PointerCancel(e) { cancels += 1; }
+resource Var(entered: u32 = 0, left: u32 = 0, downs: u32 = 0, ups: u32 = 0, starts: u32 = 0, drags: u32 = 0, ends: u32 = 0, cancels: u32 = 0)
+on PointerEnter(e) { Var.entered += 1; }
+on PointerLeave(e) { Var.left += 1; }
+on PointerDown(e) { Var.downs += 1; }
+on PointerUp(e) { Var.ups += 1; }
+on PointerDragStart(e) { Var.starts += 1; }
+on PointerDrag(e) { Var.drags += 1; }
+on PointerDragEnd(e) { Var.ends += 1; }
+on PointerCancel(e) { Var.cancels += 1; }
 system Check in Picking after IndexPicks {
     let center = Vec2 {600,200};
     let size = WindowSize {400,200,800,400};
@@ -311,7 +303,7 @@ system Check in Picking after IndexPicks {
     pointerStep(noPick,noPick,miss,center,false,false,0,false,&mut s);
 }
 system Report in Shutdown {
-    println("{entered} {left} {downs} {ups} {starts} {drags} {ends} {cancels}");
+    println("{Var.entered} {Var.left} {Var.downs} {Var.ups} {Var.starts} {Var.drags} {Var.ends} {Var.cancels}");
 }
 "#,
     )
@@ -350,24 +342,23 @@ prefab Brick(at: Vec3, paint: Color = #110000) : Cube {
     }
 }
 first : Brick(at: {}) {}
-mut second: entity = noPick;
-mut frame: u32 = 0;
+resource Var(second: entity = noPick, frame: u32 = 0)
 system Create in Startup {
     let tint = Color {34,0,0};
-    second = spawn Brick(at: {1,0,0}, paint: tint) {};
+    Var.second = spawn Brick(at: {1,0,0}, paint: tint) {};
 }
 system Check in Picking {
-    if frame == 0 {
+    if Var.frame == 0 {
         emit PointerClick {first,noPick,noPick,Vec2 {},1,Vec3 {},Vec3 {},0};
         emit PointerEnter {first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
-        emit PointerEnter {second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
+        emit PointerEnter {Var.second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
     } else {
         if let a = first[Color] { println("{a.r}"); }
-        if let b = second[Color] { println("{b.r}"); }
-        emit PointerLeave {second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
+        if let b = Var.second[Color] { println("{b.r}"); }
+        emit PointerLeave {Var.second,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
         emit PointerLeave {first,noPick,noPick,Vec2 {},0,Vec3 {},Vec3 {},0};
     }
-    frame += 1;
+    Var.frame += 1;
 }
 "#,
     )

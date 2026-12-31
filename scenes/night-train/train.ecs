@@ -13,10 +13,12 @@ const DRIVER: f32 = 0.86;
 const CRANK: f32 = 0.34;
 const ROD: f32 = 3.3;
 
-// Meters run by the locomotive since the origin of the line.
-mut run: f32 = 172;
-mut speed: f32 = CRUISE;
-mut standing: f32 = 0;
+resource Ride(
+    // Meters run by the locomotive since the origin of the line.
+    run: f32 = 172,
+    speed: f32 = CRUISE,
+    standing: f32 = 0,
+)
 
 struct Vehicle(back: f32, half: f32)
 struct Roller(radius: f32)
@@ -237,41 +239,41 @@ for i in 0..COACHES {
 }
 
 fn train_yaw(back: f32) -> f32 {
-    let way = line_point(run - back + 6) - line_point(run - back - 6);
+    let way = line_point(Ride.run - back + 6) - line_point(Ride.run - back - 6);
     return atan2(way.x, way.z);
 }
 
 // Cruise, brake for the station, wait, leave.
 system Drive {
     let dt = min(0.1, time.dt);
-    if standing > 0 {
-        standing -= dt;
-        if standing <= 0 { run += 0.3; }
+    if Ride.standing > 0 {
+        Ride.standing -= dt;
+        if Ride.standing <= 0 { Ride.run += 0.3; }
     } else {
-        let ahead = STOP_AT - run;
+        let ahead = STOP_AT - Ride.run;
         mut goal: f32 = CRUISE;
         if ahead > 0 { goal = min(goal, sqrt(2 * BRAKING * ahead) + 0.05); }
-        speed = min(goal, speed + 0.7 * dt);
-        run += speed * dt;
-        if ahead > 0 && ahead < 0.15 { speed = 0; standing = 12; }
-        if run >= LINE_LENGTH { run -= LINE_LENGTH; }
+        Ride.speed = min(goal, Ride.speed + 0.7 * dt);
+        Ride.run += Ride.speed * dt;
+        if ahead > 0 && ahead < 0.15 { Ride.speed = 0; Ride.standing = 12; }
+        if Ride.run >= LINE_LENGTH { Ride.run -= LINE_LENGTH; }
     }
 }
 
 system MoveTrain after Drive {
     for &mut t: Transform3d, v: Vehicle {
-        let front = line_point(run - v.back + v.half);
-        let rear = line_point(run - v.back - v.half);
+        let front = line_point(Ride.run - v.back + v.half);
+        let rear = line_point(Ride.run - v.back - v.half);
         t.position = (front + rear) * 0.5;
         t.rotation = rotation_y(atan2(front.x - rear.x, front.z - rear.z));
     }
 }
 
 system TurnWheels after Drive {
-    for &mut t: Transform3d, r: Roller { t.rotation = rotation_euler(wrap_angle(run / r.radius), 0, 0); }
+    for &mut t: Transform3d, r: Roller { t.rotation = rotation_euler(wrap_angle(Ride.run / r.radius), 0, 0); }
     // The two sides of a locomotive are a quarter turn apart.
     for &mut t: Transform3d, r: Rod {
-        let turn = run / DRIVER + (if r.side > 0 { 90deg } else { 0deg });
+        let turn = Ride.run / DRIVER + (if r.side > 0 { 90deg } else { 0deg });
         let y = -CRANK * sin(turn);
         let z = CRANK * cos(turn);
         if r.driving {
@@ -285,7 +287,7 @@ system TurnWheels after Drive {
         }
     }
     for &mut t: Transform3d, c: Crosshead {
-        let turn = run / DRIVER + (if c.side > 0 { 90deg } else { 0deg });
+        let turn = Ride.run / DRIVER + (if c.side > 0 { 90deg } else { 0deg });
         let y = CRANK * sin(turn);
         t.position.z = -0.15 + CRANK * cos(turn) + sqrt(ROD * ROD - y * y);
     }
@@ -300,16 +302,16 @@ system Flicker every 60ms {
 system Steam every 50ms after MoveTrain {
     if let &t = locomotive[Transform3d] {
         let forward = t.rotation * Vec3 {0, 0, 1};
-        let push = 0.35 + 0.65 * speed / CRUISE;
+        let push = 0.35 + 0.65 * Ride.speed / CRUISE;
         emit SpawnParticleBurst {ParticleBurst {position: t.position + t.rotation * Vec3 {0, 4.5, 5.1}, count: 3,
-            velocity: forward * (speed * 0.35) + Vec3 {0.7, 3.4 * push, 0.3}, acceleration: {0, -0.35, 0}, spread: 0.45,
+            velocity: forward * (Ride.speed * 0.35) + Vec3 {0.7, 3.4 * push, 0.3}, acceleration: {0, -0.35, 0}, spread: 0.45,
             lifetime: 5.5, size: 0.7, end_size: 5.5, opacity: 0.3 * push, color: #b9c4d8}};
-        if speed > 1 {
+        if Ride.speed > 1 {
             mut side: f32 = -1;
             while side < 2 {
                 emit SpawnParticleBurst {ParticleBurst {position: t.position + t.rotation * Vec3 {side * 1.4, 0.3, 5.6}, count: 3,
-                    velocity: forward * (speed * 0.5) + t.rotation * Vec3 {side * 1.8, 1.5, 0}, acceleration: {0, -1.6, 0}, spread: 0.8,
-                    lifetime: 1.5, size: 0.25, end_size: 1.6, opacity: 0.22 * speed / CRUISE, color: #dbe6f5}};
+                    velocity: forward * (Ride.speed * 0.5) + t.rotation * Vec3 {side * 1.8, 1.5, 0}, acceleration: {0, -1.6, 0}, spread: 0.8,
+                    lifetime: 1.5, size: 0.25, end_size: 1.6, opacity: 0.22 * Ride.speed / CRUISE, color: #dbe6f5}};
                 side += 2;
             }
         }

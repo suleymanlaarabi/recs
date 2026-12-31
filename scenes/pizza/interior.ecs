@@ -70,7 +70,7 @@ inline const fn benchLabel(step: Task) -> string {
 }
 prefab PrepStep(const step: Task) : Spatial {
     Station: {step}
-    Interactable: {range: 2.1, enabled: bind nearby.number == 0 && ticket.step == Station.step && (ticket.step != Task.Dough || byHand),
+    Interactable: {range: 2.1, enabled: bind Sales.nearby.number == 0 && Service.ticket.step == Station.step && (Service.ticket.step != Task.Dough || Hands.byHand),
         label: benchLabel(step)}
     UsePin(height: 1.85) {}
 }
@@ -242,28 +242,30 @@ inline const fn layered(layer: Task, step: Task, recipe: Recipe) -> bool {
         _ => (step == Task.Bake || step == Task.Serve) && salami(recipe)
     };
 }
-bind boxed = ticket.step == Task.Serve && ticket.table == nobody;
-bind plated = ticket.step == Task.Serve && ticket.table != nobody;
+resource Serving(
+    boxed: bool = bind Service.ticket.step == Task.Serve && Service.ticket.table == nobody,
+    plated: bool = bind Service.ticket.step == Task.Serve && Service.ticket.table != nobody,
+)
 prefab KitchenHands : Spatial {
-    Visible: {bind holding}
+    Visible: {bind Hands.holding}
     position: {0,-0.35,-0.72}
     rotation: {0.19,0,0}
     for s in [-1,1] {
         Cube { position: {s*0.34,-0.11,0.23} rotation: {12deg,s*14deg,0} scale: {0.15,0.14,0.46} color: MILK NoShadowCast }
         Sphere { position: {s*0.291,-0.06,0.09} scale: {0.16,0.16,0.22} color: #f5ac74 NoShadowCast }
     }
-    Carton { Visible: {bind boxed} scale: 0.64
+    Carton { Visible: {bind Serving.boxed} scale: 0.64
         for r in [Recipe.Classic,Recipe.Pepperoni,Recipe.Royal,Recipe.Pesto,Recipe.Olive,Recipe.Diavola,Recipe.Truffle] {
-            Crest(recipe: r) { LidMark: {r} Visible: {bind LidMark.recipe == ticket.recipe} position: {0,0.143,0} rotation: {-90deg,0,0} scale: 0.72 }
+            Crest(recipe: r) { LidMark: {r} Visible: {bind LidMark.recipe == Service.ticket.recipe} position: {0,0.143,0} rotation: {-90deg,0,0} scale: 0.72 }
         }
     }
-    Cylinder { Visible: {bind !boxed && layered(Layer.step,ticket.step,ticket.recipe)} Layer: {Task.Sauce} scale: {0.61,0.045,0.61} color: #f4bf79 NoShadowCast }
-    Cylinder { Visible: {bind !boxed && layered(Layer.step,ticket.step,ticket.recipe)} Layer: {Task.Cheese} position: {0,0.029,0} scale: {0.53,0.02,0.53} color: RED NoShadowCast }
-    Cylinder { Visible: {bind !boxed && layered(Layer.step,ticket.step,ticket.recipe)} Layer: {Task.Bake} position: {0,0.043,0} scale: {0.48,0.016,0.48} color: #ffdd6b NoShadowCast }
+    Cylinder { Visible: {bind !Serving.boxed && layered(Layer.step,Service.ticket.step,Service.ticket.recipe)} Layer: {Task.Sauce} scale: {0.61,0.045,0.61} color: #f4bf79 NoShadowCast }
+    Cylinder { Visible: {bind !Serving.boxed && layered(Layer.step,Service.ticket.step,Service.ticket.recipe)} Layer: {Task.Cheese} position: {0,0.029,0} scale: {0.53,0.02,0.53} color: RED NoShadowCast }
+    Cylinder { Visible: {bind !Serving.boxed && layered(Layer.step,Service.ticket.step,Service.ticket.recipe)} Layer: {Task.Bake} position: {0,0.043,0} scale: {0.48,0.016,0.48} color: #ffdd6b NoShadowCast }
     for i in 0..6 {
-        Sphere { Visible: {bind plated && special(ticket.recipe)} color: bind (TOPPING)[ticket.recipe] scale: {0.07,0.03,0.055} position: {0.11*cos(i*60deg),0.076,0.11*sin(i*60deg)} NoShadowCast }
-        Sphere { Visible: {bind plated && basil(ticket.recipe)} scale: {0.088,0.023,0.044} position: {0.146*cos(i*60deg),0.061,0.146*sin(i*60deg)} rotation: {0,-i*60deg,0} color: #359040 NoShadowCast }
-        Cylinder { Visible: {bind !boxed && layered(Layer.step,ticket.step,ticket.recipe)} Layer: {Task.Pepperoni} position: {0.16*cos(i*60deg),0.058,0.16*sin(i*60deg)} scale: {0.089,0.012,0.089} color: #b42c19 NoShadowCast }
+        Sphere { Visible: {bind Serving.plated && special(Service.ticket.recipe)} color: bind (TOPPING)[Service.ticket.recipe] scale: {0.07,0.03,0.055} position: {0.11*cos(i*60deg),0.076,0.11*sin(i*60deg)} NoShadowCast }
+        Sphere { Visible: {bind Serving.plated && basil(Service.ticket.recipe)} scale: {0.088,0.023,0.044} position: {0.146*cos(i*60deg),0.061,0.146*sin(i*60deg)} rotation: {0,-i*60deg,0} color: #359040 NoShadowCast }
+        Cylinder { Visible: {bind !Serving.boxed && layered(Layer.step,Service.ticket.step,Service.ticket.recipe)} Layer: {Task.Pepperoni} position: {0.16*cos(i*60deg),0.058,0.16*sin(i*60deg)} scale: {0.089,0.012,0.089} color: #b42c19 NoShadowCast }
     }
 }
 

@@ -15,7 +15,7 @@ prefab Director(const number: i32) : Person(look: suited(number)) {
     Visible: {bind Asset.owned}
     ServicePose: {task: Task.Serve}
     Navigator: {speed: 1.5, goal: {0.9,1.25}}
-    Interactable: {range: 3.6, cone: 24deg, enabled: bind Asset.owned && !holding && !shopping, keys: [0,0,0,0]}
+    Interactable: {range: 3.6, cone: 24deg, enabled: bind Asset.owned && !Hands.holding && !Shop.shopping, keys: [0,0,0,0]}
     Spatial { position: trayPosition(0) rotation: {-24deg,0,0}
         Cube { scale: {0.27,0.02,0.36} color: OAK }
         Cube { position: {0,0.014,-0.012} scale: {0.23,0.014,0.29} color: MILK }
@@ -49,7 +49,7 @@ system Manage every 1s after Serve {
             b.plan = id;
         }
         if b.wanted == 0 { Progress.cash += b.budget; b.budget = 0; }
-        else if b.budget >= b.wanted && !(shopping && home == shop) {
+        else if b.budget >= b.wanted && !(Shop.shopping && home == Sales.shop) {
             b.budget -= b.wanted;
             emit Install {b.plan};
         }

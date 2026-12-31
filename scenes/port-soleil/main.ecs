@@ -19,12 +19,19 @@ use "./cinema.ecs";
 use "./landmarks.ecs";
 use "./scene_settings.ecs";
 
-mut entity_count: u32 = 0;
+resource Port(
+    entity_count: u32 = 0,
+    fps: u32 = 0,
+    frames: u32 = 0,
+    window: f64 = 0,
+    night: bool = false,
+    ui_drag: bool = false,
+)
 
 query Entities()
 
 system UpdateEntityCount in Startup {
-    entity_count = Entities.count;
+    Port.entity_count = Entities.count;
 }
 
 camera : Camera3d {
@@ -33,17 +40,14 @@ camera : Camera3d {
 }
 
 
-mut fps: u32 = 0;
-mut frames: u32 = 0;
-mut window: f64 = 0;
 
 system CountFps {
-    frames += 1u32;
-    window += time.delta.seconds();
-    if window >= 0.5 {
-        fps = (frames as f64 / window) as u32;
-        frames = 0u32;
-        window = 0;
+    Port.frames += 1u32;
+    Port.window += time.delta.seconds();
+    if Port.window >= 0.5 {
+        Port.fps = (Port.frames as f64 / Port.window) as u32;
+        Port.frames = 0u32;
+        Port.window = 0;
     }
 }
 
@@ -60,9 +64,9 @@ screen : Window {
 sun : DirectionalLight {
     rotation: {-44deg, -52deg, 0}
     intensity: 1.12
-    shadows: bind shadows_enabled
+    shadows: bind SceneOptions.shadows_enabled
     shadow_distance: 160
-    ContactShadow: {radius: 1.2, strength: bind if shadows_enabled { 1 } else { 0 }}
+    ContactShadow: {radius: 1.2, strength: bind if SceneOptions.shadows_enabled { 1 } else { 0 }}
 }
 
 // One city of Port Soleil, placed at `origin`.
@@ -387,7 +391,6 @@ for x in 0..CITY_GRID_SIDE {
     }
 }
 
-mut night = false;
 
 inline fn shift_down() -> bool {
     return key_down(Key.LeftShift) || key_down(Key.RightShift);
@@ -395,38 +398,37 @@ inline fn shift_down() -> bool {
 
 system ToggleNight {
     if key_pressed(screen, Key.N) && !shift_down() {
-        night = !night;
+        Port.night = !Port.night;
     }
 }
 
 fn light_room(id: entity, bright: Color, dim: Color, glow: f32, start: duration) {
-    id.add(Tween<Bloom.intensity>, {to: if night { glow } else { 0 }, over: 380ms, ease: Ease.Out, delay: start});
-    id.add(Tween<Color>, {to: if night { bright } else { dim }, over: 380ms, ease: Ease.Out, delay: start});
+    id.add(Tween<Bloom.intensity>, {to: if Port.night { glow } else { 0 }, over: 380ms, ease: Ease.Out, delay: start});
+    id.add(Tween<Color>, {to: if Port.night { bright } else { dim }, over: 380ms, ease: Ease.Out, delay: start});
 }
-system DayNight when changed night after ToggleNight {
-    sun.add(Tween<DirectionalLight.intensity>, {to: if night { 0 } else { 1.12 }, over: 2s, ease: Ease.InOut});
-    sun.add(Tween<DirectionalLight.ambient>, {to: if night { 0.065 } else { 0.25 }, over: 2200ms, ease: Ease.InOut});
-    screen.add(Tween<Window.clear>, {to: if night { #1c233b } else { #afdbea }, over: 2200ms, ease: Ease.InOut});
+on changed(Port.night) as DayNight after ToggleNight {
+    sun.add(Tween<DirectionalLight.intensity>, {to: if Port.night { 0 } else { 1.12 }, over: 2s, ease: Ease.InOut});
+    sun.add(Tween<DirectionalLight.ambient>, {to: if Port.night { 0.065 } else { 0.25 }, over: 2200ms, ease: Ease.InOut});
+    screen.add(Tween<Window.clear>, {to: if Port.night { #1c233b } else { #afdbea }, over: 2200ms, ease: Ease.InOut});
 
     // Stagger the windows without consuming simulation RNG.
     mut offset = 0ms;
     for id: entity, Occupied {
-        light_room(id, #ffcd89, #387699, 0.48, if night { 650ms + offset } else { offset });
+        light_room(id, #ffcd89, #387699, 0.48, if Port.night { 650ms + offset } else { offset });
         offset += 431ms;
         if offset >= 1300ms { offset -= 1300ms; }
     }
-    let warmup = if night { 850ms } else { 250ms };
+    let warmup = if Port.night { 850ms } else { 250ms };
     for id: entity, StreetLight {
-        id.add(Tween<PointLight.intensity>, {to: if night { 1.25 } else { 0 }, over: 640ms, ease: Ease.InOut, delay: warmup});
+        id.add(Tween<PointLight.intensity>, {to: if Port.night { 1.25 } else { 0 }, over: 640ms, ease: Ease.InOut, delay: warmup});
     }
     for id: entity, StreetBulb { light_room(id, #ffce75, #e4e6d9, 0.62, warmup); }
 }
 
-mut ui_drag = false;
 fn route_ui(record: &UiDispatch) -> UiResponse {
     if record.stage == UiStage.Target {
-        if record.kind == UiInputKind.Down { ui_drag = true; }
-        if record.kind == UiInputKind.Up || record.kind == UiInputKind.Cancel { ui_drag = false; }
+        if record.kind == UiInputKind.Down { Port.ui_drag = true; }
+        if record.kind == UiInputKind.Up || record.kind == UiInputKind.Cancel { Port.ui_drag = false; }
     }
     return UiResponse {};
 }
@@ -436,7 +438,7 @@ system GuardLook before LookAround {
     if mouse_pressed(screen, MouseButton.Left) {
         let input = window_input(screen);
         if let look = camera[FirstPerson] {
-            look.enabled = !ui_drag && !beach_view && !over_settings(input.x, input.y);
+            look.enabled = !Port.ui_drag && !Cinema.beach_view && !over_settings(input.x, input.y);
         }
     }
 }

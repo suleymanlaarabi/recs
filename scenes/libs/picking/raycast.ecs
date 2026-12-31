@@ -38,24 +38,24 @@ private inline fn pickRange(o: f32, d: f32, lo: f32x4, hi: f32x4) -> RayRange {
     return RayRange {min(a,b),max(a,b)};
 }
 private struct RayVisit(node: u32, distance: f32)
-private mut pickStack: Buffer<RayVisit> = [];
+private resource Raycast(pickStack: Buffer<RayVisit> = [])
 
 fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: u64) -> RayHit {
     mut hit = RayHit {noPick,limit};
     if dot(direction,direction) == 0 || start > limit || layers == 0 { return hit; }
     let d = normalize(direction);
-    pickStack.clear();
-    if spatialRoots[BODY_TREE] != PHY_END { pickStack.push(RayVisit {spatialRoots[BODY_TREE],start}); }
-    if spatialRoots[PICK_TREE] != PHY_END { pickStack.push(RayVisit {spatialRoots[PICK_TREE],start}); }
-    while pickStack.count > 0 {
-        let last = pickStack.count-1;
-        let visit = pickStack[last];
-        pickStack.truncate(last);
+    Raycast.pickStack.clear();
+    if SpatialIndex.spatialRoots[BODY_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.spatialRoots[BODY_TREE],start}); }
+    if SpatialIndex.spatialRoots[PICK_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.spatialRoots[PICK_TREE],start}); }
+    while Raycast.pickStack.count > 0 {
+        let last = Raycast.pickStack.count-1;
+        let visit = Raycast.pickStack[last];
+        Raycast.pickStack.truncate(last);
         if visit.distance > hit.distance { continue; }
         let node = visit.node;
-        let count = phyTree[node].count;
+        let count = SpatialIndex.tree[node].count;
         if count == 0 {
-            let id = spatialOwner[node];
+            let id = SpatialIndex.spatialOwner[node];
             let i = PickTargets.index(id);
             if i == PHY_END { continue; }
             let leaf = PickTargets.leaf[i];
@@ -66,7 +66,7 @@ fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: 
             if let t = id[Transform3d] { intersect(id,copy(t),origin,d,start,&mut hit); }
             continue;
         }
-        let b = phyBranches[node];
+        let b = SpatialIndex.branches[node];
         let x = pickRange(origin.x,d.x,b.lx,b.hx);
         let y = pickRange(origin.y,d.y,b.ly,b.hy);
         let z = pickRange(origin.z,d.z,b.lz,b.hz);
@@ -79,13 +79,13 @@ fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: 
             if lo[lane] <= hi[lane] {
                 let next = RayVisit {b.child[lane],lo[lane]};
                 if next.distance <= nearest.distance {
-                    if nearest.node != PHY_END { pickStack.push(nearest); }
+                    if nearest.node != PHY_END { Raycast.pickStack.push(nearest); }
                     nearest = next;
-                } else { pickStack.push(next); }
+                } else { Raycast.pickStack.push(next); }
             }
             lane += 1;
         }
-        if nearest.node != PHY_END { pickStack.push(nearest); }
+        if nearest.node != PHY_END { Raycast.pickStack.push(nearest); }
     }
     return hit;
 }

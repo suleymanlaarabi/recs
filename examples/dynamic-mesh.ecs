@@ -17,9 +17,7 @@ DirectionalLight { rotation: {-40deg, 40deg, 0} shadows: true }
 clay : DynamicMesh { color: #d8a080 }
 tip : Sphere { NoShadowCast Visible: {} scale: 0.12 color: #ffffff }
 
-mut radius: f32 = 0.9;
-mut yaw: f32 = 0;
-mut pitch: f32 = 0.73;
+resource Brush(radius: f32 = 0.9, yaw: f32 = 0, pitch: f32 = 0.73)
 
 fn height(x: f32, z: f32) -> f32 { return 0.25 * sin(x * 1.3) * cos(z * 1.1); }
 
@@ -49,27 +47,27 @@ system build in Startup {
 system turn {
     let input = window_input(window);
     let seconds = time.dt;
-    if key_down(Key.Q) { radius = max(radius - seconds, 0.2); }
-    if key_down(Key.E) { radius = min(radius + seconds, 3); }
+    if key_down(Key.Q) { Brush.radius = max(Brush.radius - seconds, 0.2); }
+    if key_down(Key.E) { Brush.radius = min(Brush.radius + seconds, 3); }
     if mouse_down(window, MouseButton.Right) {
-        yaw -= input.dx * 0.006;
-        pitch = clamp(pitch + input.dy * 0.006, 0.15, 1.5);
+        Brush.yaw -= input.dx * 0.006;
+        Brush.pitch = clamp(Brush.pitch + input.dy * 0.006, 0.15, 1.5);
     }
     if let &mut t = window.camera[Transform3d] {
-        let flat = cos(pitch) * 12;
-        t.position = Vec3 {sin(yaw) * flat, sin(pitch) * 12, cos(yaw) * flat};
+        let flat = cos(Brush.pitch) * 12;
+        t.position = Vec3 {sin(Brush.yaw) * flat, sin(Brush.pitch) * 12, cos(Brush.yaw) * flat};
         t.rotation = look_at(copy(t.position), Vec3 {}, Vec3 {0, 1, 0});
     }
 }
 
 // Move the points under the brush along the surface it touches.
 fn press(hit: MeshHit, amount: f32, flatten: bool) {
-    let brush = mesh_near(clay, copy(hit.position), radius);
+    let brush = mesh_near(clay, copy(hit.position), Brush.radius);
     if let &mut m = clay[MeshData] {
         mut n: u32 = 0;
         while n < brush.points.count {
             let i = brush.points[n];
-            let near = 1 - brush.distances[n] / radius;
+            let near = 1 - brush.distances[n] / Brush.radius;
             let soft = near * near * (3 - 2 * near);
             let step = if flatten { dot(hit.local - m.points[i], hit.local_normal) * 0.2 } else { amount };
             m.points[i] = m.points[i] + hit.local_normal * (step * soft);

@@ -60,9 +60,9 @@ Pair { position: {0, 0, 2} }
 ";
 const SPAWNED: &str = "
 tag Turn() query turns(t: Transform3d, Turn)
-mut n: u32 = 0;
+resource Var(n: u32 = 0)
 system more {
-    if n < 12 { spawn Thing { Turn position: {n as f32 - 6, 0, n as f32 * -0.5} }; n += 1; }
+    if Var.n < 12 { spawn Thing { Turn position: {Var.n as f32 - 6, 0, Var.n as f32 * -0.5} }; Var.n += 1; }
     for &mut t in turns { t.rotation = rotation_euler(0, t.position.x, 0); }
 }
 ";
@@ -119,9 +119,8 @@ use \"./libs/picking/picking.ecs\";
 mesh Sign { Cube { position: {0, 3, 0} scale: {2, 1, 0.2} } Cube { position: {0, 3.3, 0} scale: {1, 0.2, 0.4} } }
 camera : Camera3d { position: {0, 3, 10} look_at: {0, 3, 0} }
 screen : Window { size: {400, 300} (View, camera) }
-mut clicks: u32 = 0;
-mut reach: f32 = 0;
-Sign { Pickable on PointerClick(e) { clicks += 1; reach = e.distance; } }
+resource Var(clicks: u32 = 0, reach: f32 = 0)
+Sign { Pickable on PointerClick(e) { Var.clicks += 1; Var.reach = e.distance; } }
 ",
     )
     .unwrap();
@@ -136,13 +135,13 @@ Sign { Pickable on PointerClick(e) { clicks += 1; reach = e.distance; } }
             "--input",
             "4:MouseLeft@200,150 10:MouseLeft@200,228",
             "--state",
-            "clicks,reach",
+            "Var.clicks,Var.reach",
         ],
     );
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "clicks = 1\nreach = 9.8\n"
+        "Var.clicks = 1\nVar.reach = 9.8\n"
     );
 }

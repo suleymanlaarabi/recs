@@ -1,27 +1,21 @@
 struct Item(name: string, count: u32)
 struct Text(value: string = "")
 
-bind ItemView for (item: Item) {
-    label = "{item.name} ×{item.count}";
-    empty = item.count == 0u32;
-}
-
 apples { Item: {"Apples", 2u32} Text }
 pears { Item: {"Pears", 0u32} }
 
-mut frame = 0u32;
+resource Clock(frame: u32 = 0u32)
 
 system Restock {
-    frame += 1u32;
-    if frame == 2u32 {
+    Clock.frame += 1u32;
+    if Clock.frame == 2u32 {
         if let item = pears[Item] { item.count = 4u32; }
         pears.add(Text);
     }
 }
 
-system UpdateText for (view: ItemView, text: Text)
-    when changed view.label after Restock {
-    text.value = view.label;
+system UpdateText for (item: changed Item, text: Text) after Restock {
+    text.value = "{item.name} ×{item.count}";
 }
 
 system Render after UpdateText {

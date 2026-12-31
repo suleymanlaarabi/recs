@@ -6,7 +6,7 @@ An `enum` on an entity is its stage, with data for each one. Use it instead of a
 ```ecs
 enum Visit { Coming, Waiting(seat: u32), Leaving }
 tag Guest()
-mut served: u32 = 0;
+resource Till(served: u32 = 0)
 prefab Visitor : Sphere { Guest Visit: Visit.Coming {} }
 system Arrive for (id: entity, t: Transform3d, v: Visit) {
     match v {
@@ -15,7 +15,7 @@ system Arrive for (id: entity, t: Transform3d, v: Visit) {
         Leaving => { t.position.x -= time.dt; },
     }
 }
-on enter Visit.Leaving(id) { served += 1; }
+on enter Visit.Leaving(id) { Till.served += 1; }
 ```
 
 - `if let w = id[Visit.Waiting] { ... }` reads the data of a stage. `v.age` is the time in the stage.

@@ -17,7 +17,7 @@ system Act {
     if key_pressed(Key.M) && craftable(lamp, melt) { emit Craft {lamp, melt}; }
     if key_pressed(Key.O) { emit Give {lamp, oil, 2}; }
 }
-system Show for (s: Stat<Reach>) when changed s.now { println("{s.now} {held(lamp, glass)}"); }
+system Show for (s: changed Stat<Reach>) { println("{s.now} {held(lamp, glass)}"); }
 on Refused(r) as Lacking { println("{r.lack}"); }
 ```
 

@@ -38,12 +38,12 @@ prefab Lighthouse(const offset: f32) : Spatial {
 tag Lens()
 tag Beam()
 track IgniteLens -> f32 { 0ms: 0.25, 220ms: 2.6 ease Out, 700ms: 2 ease InOut }
-system LightBeacons when changed night after DayNight {
+on changed(Port.night) as LightBeacons after DayNight {
     for id: entity, Beam {
-        id.add(Tween<SpotLight.intensity>, {to: if night { 5 } else { 0 }, over: 920ms, ease: Ease.InOut});
+        id.add(Tween<SpotLight.intensity>, {to: if Port.night { 5 } else { 0 }, over: 920ms, ease: Ease.InOut});
     }
     for id: entity, Lens {
-        if night { id.add(Play<Bloom.intensity, IgniteLens>); }
+        if Port.night { id.add(Play<Bloom.intensity, IgniteLens>); }
         else { id.add(Tween<Bloom.intensity>, {to: 0.25, over: 580ms, ease: Ease.Out}); }
     }
 }

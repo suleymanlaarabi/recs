@@ -8,24 +8,22 @@ tag Hidden()
 prefab Row { Live }
 seed: Row {}
 excluded: Row { Hidden }
-mut ticks = 0;
-mut initial = -1i8;
+resource Var(ticks: i32 = 0, initial: i8 = -1i8, Total: i8 = bind count())
 fn count() -> i8 {
-    mut result = initial;
+    mut result = Var.initial;
     for e: entity, Live, !Hidden { result += 1; }
     return result;
 }
-bind Total = count();
 query Visible(e: entity, Live, !Hidden)
 system Show {
-    if ticks == 0 { println(Visible.nth(0) == seed); }
-    println("{Total} {Visible.count}");
+    if Var.ticks == 0 { println(Visible.nth(0) == seed); }
+    println("{Var.Total} {Visible.count}");
 }
 system Change after Show {
-    if ticks == 0 { spawn Row {}; excluded.remove(Hidden); }
-    if ticks == 1 { seed.despawn(); }
-    if ticks == 2 { initial = 126i8; }
-    ticks += 1;
+    if Var.ticks == 0 { spawn Row {}; excluded.remove(Hidden); }
+    if Var.ticks == 1 { seed.despawn(); }
+    if Var.ticks == 2 { Var.initial = 126i8; }
+    Var.ticks += 1;
 }
 "#;
     let source = source(text);
@@ -92,15 +90,15 @@ const D = nested(10);
 const E = [swap(true, false), swap(false, true), swap(true, true)];
 const F = [kind(5), kind(3)];
 const G = wave(17);
-mut one: u32 = 1;
+resource Var(one: u32 = 1)
 system Show {
     println("{A} {B.p.x} {B.p.y} {B.p.n} {B.k} {D} {G}");
-    let q = edit(one as f32 * 1.25);
-    println("{fib(one * 12)} {q.p.x} {q.p.y} {q.p.n} {q.k} {nested(one * 10)} {wave(one * 17)}");
+    let q = edit(Var.one as f32 * 1.25);
+    println("{fib(Var.one * 12)} {q.p.x} {q.p.y} {q.p.n} {q.k} {nested(Var.one * 10)} {wave(Var.one * 17)}");
     mut i: u32 = 0;
-    while i < 6 { println("{C[i] == choose((i * one) as i32)}"); i += 1; }
-    println("{E[0] == swap(one == 1, one == 2)} {E[1] == swap(one == 2, one == 1)} {E[2] == swap(one == 1, one == 1)}");
-    println("{F[0]} {F[1]} {kind(one * 5)} {kind(one * 3)}");
+    while i < 6 { println("{C[i] == choose((i * Var.one) as i32)}"); i += 1; }
+    println("{E[0] == swap(Var.one == 1, Var.one == 2)} {E[1] == swap(Var.one == 2, Var.one == 1)} {E[2] == swap(Var.one == 1, Var.one == 1)}");
+    println("{F[0]} {F[1]} {kind(Var.one * 5)} {kind(Var.one * 3)}");
 }
 "#;
     for output in run_llvm(source, &["--ticks", "1"]) {
@@ -124,13 +122,12 @@ tag Row()
 first { Row }
 second { Row }
 query Rows(id: entity, Row)
-mut calls = 0;
-mut sample = -1.5;
-fn next() -> i32 { calls += 1; return -calls; }
+resource Var(calls: i32 = 0, sample: f32 = -1.5)
+fn next() -> i32 { Var.calls += 1; return -Var.calls; }
 system Show {
-    let choice = if calls == 0 { abs(next()) } else { 12 };
-    let text = if choice == 1 { "chosen {picked}" } else { "wrong {calls}" };
-    println("{text} {calls} {floor(sample)} {fract(sample as f32)} {hash(0)} {rand01(0)}");
+    let choice = if Var.calls == 0 { abs(next()) } else { 12 };
+    let text = if choice == 1 { "chosen {picked}" } else { "wrong {Var.calls}" };
+    println("{text} {Var.calls} {floor(Var.sample)} {fract(Var.sample as f32)} {hash(0)} {rand01(0)}");
     for i, id in Rows {
         if i == 0 { continue; }
         println("{i} {id == second}");
@@ -192,15 +189,15 @@ struct Count(n: i32)
 struct Delta(n: i32)
 struct Limit(n: i32)
 subject { Count: {2} Delta: {3} }
-mut calls = 0;
-fn pick() -> entity { calls += 1; return subject; }
+resource Var(calls: i32 = 0)
+fn pick() -> entity { Var.calls += 1; return subject; }
 system Step {
     if let &mut a, &b, limit = pick()[Count, Delta, Limit] {
         a.n += b.n;
-        println("{calls} {a.n} {limit.n}");
+        println("{Var.calls} {a.n} {limit.n}");
         subject.remove(Limit);
     } else {
-        println("missing {calls}");
+        println("missing {Var.calls}");
         subject.add(Limit, {8});
     }
 }
@@ -230,12 +227,12 @@ root : Spatial {
     cart : Spatial { Moving Cube { position: {2,0,0} } }
     for i in 0..80 { Cube { position: {i as f32,0,0} } }
 }
-mut step = 0;
+resource Var(step: i32 = 0)
 system Motion {
-    step += 1;
+    Var.step += 1;
     for &mut p: Transform3d, Moving {
         p.position.x += 1;
-        if step == 3 { p.scale.x = 0; }
+        if Var.step == 3 { p.scale.x = 0; }
     }
 }
 "#,
@@ -260,10 +257,8 @@ system Motion {
 #[test]
 fn a_derive_can_be_the_last_function_beside_a_buffer() {
     let text = r#"
-mut night: u32 = 1;
-mut rows: Buffer<u32> = [];
-bind Goal = night * 10;
-system Go { rows.push(1); if rows.count > 0u32 { println("{rows[0] + Goal}"); } }
+resource Var(night: u32 = 1, rows: Buffer<u32> = [], Goal: u32 = bind Var.night * 10)
+system Go { Var.rows.push(1); if Var.rows.count > 0u32 { println("{Var.rows[0] + Var.Goal}"); } }
 "#;
     for output in run_llvm(text, &["--ticks", "1"]) {
         assert_eq!(success(output), b"11\n");
@@ -298,15 +293,15 @@ fn dense_lookup_rejects_recycled_entity_generations() {
 struct Data(x: u32)
 first { Data: {5} }
 query Rows(id: entity, d: Data) { local score: u32 = 1; }
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system Test {
-    if tick == 0 { first.despawn(); }
-    if tick == 1 { spawn { Data: {8} }; }
-    if tick == 2 {
+    if Var.tick == 0 { first.despawn(); }
+    if Var.tick == 1 { spawn { Data: {8} }; }
+    if Var.tick == 2 {
         let row = Rows.index(first);
         println("{row} {Rows.count}");
     }
-    tick += 1;
+    Var.tick += 1;
 }
 "#;
     for output in run_llvm(text, &["--ticks", "3"]) {
@@ -320,8 +315,7 @@ fn baked_spawns_preserve_payload_order_and_parent_lifetime() {
 use engine;
 struct Item(value: u32)
 anchor: Spatial {}
-mut parent = anchor;
-mut frame = 0u32;
+resource Var(parent: entity = anchor, frame: u32 = 0u32)
 
 prefab Part(value: u32) : Spatial { Item: {value} }
 prefab Batch : Spatial {
@@ -330,7 +324,7 @@ prefab Batch : Spatial {
     }
 }
 
-system Build in Startup { parent = spawn Batch {}; }
+system Build in Startup { Var.parent = spawn Batch {}; }
 
 system Inspect before Reset {
     mut index = 0u32;
@@ -343,14 +337,14 @@ system Inspect before Reset {
 }
 
 system Reset {
-    if frame == 0u32 {
+    if Var.frame == 0u32 {
         for child: entity, (ChildOf, as target) {
-            if target == parent { child.despawn(); }
+            if target == Var.parent { child.despawn(); }
         }
-        parent.despawn();
-        parent = spawn Batch {};
+        Var.parent.despawn();
+        Var.parent = spawn Batch {};
     }
-    frame += 1u32;
+    Var.frame += 1u32;
 }
 "#;
     assert!(unoptimized(&source(text)).contains("@recs_spawn_"));
@@ -362,18 +356,17 @@ system Reset {
 #[test]
 fn parallel_ranges_join_before_publication() {
     let text = r#"
-mut xs: Buffer<f32> = [];
-mut ys: Buffer<f32> = [];
+resource Var(xs: Buffer<f32> = [], ys: Buffer<f32> = [])
 system Init in Startup {
     mut n = 0;
-    while n < 4096 { xs.push(0); ys.push(0); n += 1; }
+    while n < 4096 { Var.xs.push(0); Var.ys.push(0); n += 1; }
 }
-system X { parallel for i in 0..xs.count { xs[i] += 1; } }
-system Y { parallel for i in 0..ys.count { ys[i] += 2; } }
+system X { parallel for i in 0..Var.xs.count { Var.xs[i] += 1; } }
+system Y { parallel for i in 0..Var.ys.count { Var.ys[i] += 2; } }
 system Show in Shutdown {
     mut sum: f32 = 0;
     mut i = 0u32;
-    while i < xs.count { sum += xs[i] + ys[i]; i += 1; }
+    while i < Var.xs.count { sum += Var.xs[i] + Var.ys[i]; i += 1; }
     println(sum);
 }
 "#;
@@ -414,7 +407,7 @@ struct Id(n: u32)
 struct Heat(v: u32)
 struct Load(v: u32)
 tag Hot()
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 system Seed in Startup {
     mut i: u32 = 0;
     while i < 200u32 {
@@ -423,22 +416,22 @@ system Seed in Startup {
     }
 }
 system Edit {
-    tick += 1u32;
-    for id: Id, heat: Heat { if tick % 3u32 == 0u32 || id.n % 67u32 == tick { heat.v += 1u32; } }
-    for id: Id, load: Load { if id.n % 5u32 == tick % 5u32 { load.v += 1u32; } }
+    Var.tick += 1u32;
+    for id: Id, heat: Heat { if Var.tick % 3u32 == 0u32 || id.n % 67u32 == Var.tick { heat.v += 1u32; } }
+    for id: Id, load: Load { if id.n % 5u32 == Var.tick % 5u32 { load.v += 1u32; } }
 }
 system Move after Edit {
-    for e: entity, id: Id, !Hot { if (id.n + tick) % 7u32 == 0u32 { e.add(Hot); } }
-    for e: entity, id: Id, Hot { if (id.n + tick) % 4u32 == 0u32 { e.remove(Hot); } }
-    for e: entity, id: Id { if id.n % 41u32 == tick { e.despawn(); } }
-    if tick % 2u32 == 0u32 { spawn { Id: {n: 200u32 + tick} Heat: {v: 0u32} Load: {v: 0u32} }; }
+    for e: entity, id: Id, !Hot { if (id.n + Var.tick) % 7u32 == 0u32 { e.add(Hot); } }
+    for e: entity, id: Id, Hot { if (id.n + Var.tick) % 4u32 == 0u32 { e.remove(Hot); } }
+    for e: entity, id: Id { if id.n % 41u32 == Var.tick { e.despawn(); } }
+    if Var.tick % 2u32 == 0u32 { spawn { Id: {n: 200u32 + Var.tick} Heat: {v: 0u32} Load: {v: 0u32} }; }
 }
 system Always after Move {
     mut n: u32 = 0; mut sum: u32 = 0;
     for id: Id, changed Heat { n += 1u32; sum += id.n; }
     println("heat {n} {sum}");
 }
-system Late when tick % 4u32 == 0u32 after Move {
+system Late when Var.tick % 4u32 == 0u32 after Move {
     mut n: u32 = 0; mut sum: u32 = 0;
     for id: Id, changed Heat, Hot { n += 1u32; sum += id.n; }
     println("hot {n} {sum}");
@@ -525,19 +518,19 @@ struct B(v: f64)
 struct Tint(r: u32)
 tag Hot()
 tag Cold()
-mut tick: u32 = 0;
+resource Var(tick: u32 = 0)
 fn draw(e: entity, n: u32) -> bool {
-    if let id = e[Id] { return (id.n * 7919u32 + tick * 104729u32) / 16u32 % n == 0u32; }
+    if let id = e[Id] { return (id.n * 7919u32 + Var.tick * 104729u32) / 16u32 % n == 0u32; }
     return false;
 }
 system Seed in Startup {
     mut i: u32 = 0;
     while i < 500u32 { spawn { Id: {n: i} A: {i, 2u32, 3u32} B: {v: 0.5} }; i += 1u32; }
 }
-system Edit { for id: Id, a: A { if id.n % 3u32 == tick % 3u32 { a.x += 1u32; } } }
+system Edit { for id: Id, a: A { if id.n % 3u32 == Var.tick % 3u32 { a.x += 1u32; } } }
 system Move after Edit {
-    tick += 1u32;
-    let k = tick % 5u32;
+    Var.tick += 1u32;
+    let k = Var.tick % 5u32;
     if k == 0u32 { for e: entity, !Hot { e.add(Hot); } }
     if k == 1u32 { for e: entity, Hot { if draw(e, 2u32) { e.remove(Hot); } } }
     if k == 2u32 { for e: entity, id: Id { if !draw(e, 3u32) { e.add(Tint, {id.n}); } } }
@@ -551,7 +544,7 @@ system Out after Move {
     for id: Id, t: Tint { h = (h + id.n * 7u32 + t.r) % 65521u32; n += 1u32; }
     for id: Id, changed A { h = (h + id.n * id.n) % 65521u32; n += 1u32; }
     for id: Id, changed Tint, !Cold { h = (h + id.n * id.n) % 65521u32; n += 1u32; }
-    println("{tick} {n} {h}");
+    println("{Var.tick} {n} {h}");
 }
 "#;
     let source = source(text);
@@ -586,13 +579,13 @@ system Hold in Startup { for id: entity, Still { if let &mut h = holder[Held] { 
 on Kick(e) { kick(e.target); }
 system Kicks for (&mut t: Transform3d, Kicked) { t.position.x = 10000; }
 prefab Late() : Cube { position: {1000, 0, 0} }
-mut tick = 0;
+resource Var(tick: i32 = 0)
 system Move {
-    tick += 1;
-    if tick == 2 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 10; } }
-    if tick == 3 { EXTRA }
-    if tick == 4 { if let h = holder[Held] { emit Kick {h.list[1]}; } }
-    if tick == 5 { if let &m, &mut t = far[Moving, Transform3d] { t.position.x = 200; } }
+    Var.tick += 1;
+    if Var.tick == 2 { if let &m, &mut t = root[Moving, Transform3d] { t.position.x = 10; } }
+    if Var.tick == 3 { EXTRA }
+    if Var.tick == 4 { if let h = holder[Held] { emit Kick {h.list[1]}; } }
+    if Var.tick == 5 { if let &m, &mut t = far[Moving, Transform3d] { t.position.x = 200; } }
 }
 "#;
     for (extra, expected) in [

@@ -17,7 +17,7 @@ resource enum Game { Menu, Playing }
 prefab Monster { Health: {50} Enemy }
 player { Health: {100u32} }
 query Movable(pos: Position, vel: Velocity, !Enemy)
-mut score: u32 = 0;
+resource Match(score: u32 = 0)
 fn capped(hp: u32, damage: u32) -> u32 {
     return min(hp, damage);
 }
@@ -182,7 +182,7 @@ fn completion_follows_role_expected_type_and_incomplete_code() {
         (
             "u32 argument",
             "system A {\n    emit Hit {player, §\n}\n",
-            &["score"],
+            &["Match.score"],
         ),
         ("keyword at eof", "s§", &["system"]),
         ("tag keyword at eof", "t§", &["tag"]),
@@ -359,7 +359,7 @@ fn line_index_round_trips_utf16_and_tracks_incremental_edits() {
 
 #[test]
 fn hover_rename_and_definitions_resolve_source_declarations() {
-    let text = "// Health of an entity.\nstruct Health(value: u32 = 100)\nmut ratio = 1.5f32;\nsystem A { ratio += 1.0; }\n";
+    let text = "// Health of an entity.\nstruct Health(value: u32 = 100)\nresource Stats(ratio: f32 = 1.5)\nsystem A { Stats.ratio += 1.0; }\n";
     let ix = index::build(None, text, None);
     let declaration = hover::hover(&ix, text, text.find("Health(").unwrap() as u32).unwrap();
     assert!(
@@ -370,7 +370,7 @@ fn hover_rename_and_definitions_resolve_source_declarations() {
     assert!(declaration.markdown.contains("Health of an entity."));
     let global = hover::hover(&ix, text, text.rfind("ratio").unwrap() as u32).unwrap();
     assert!(
-        global.markdown.contains("mut ratio: f32"),
+        global.markdown.contains("ratio: f32"),
         "{}",
         global.markdown
     );

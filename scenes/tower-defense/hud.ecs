@@ -3,7 +3,7 @@ fn instruction() -> string {
     if Game.Defeat { return "The keep has fallen    /    Space to retry"; }
     if Game.Paused { return "Paused    /    Click an enemy to inspect    /    Space to resume"; }
     if Game.Playing { return "Click an enemy to inspect    /    Space to pause"; }
-    if gold < GUNS[choice].price { return "Not enough gold    /    Space to start wave"; }
+    if Match.gold < GUNS[Match.choice].price { return "Not enough gold    /    Space to start wave"; }
     return "Click grass to build    /    Space to start wave";
 }
 struct Inspection(visible: bool = false, name: string = "", health: string = "", armor: string = "",
@@ -27,17 +27,19 @@ fn inspect(id: entity) -> Inspection {
     }
     return info;
 }
-bind details = inspect(selected);
+resource Inspector(
+    details: Inspection = bind inspect(Match.selected),
+)
 
 prefab Offer(const kind: Kind, label: string) : Row {
     padding: {8, 12} radius: 8
-    background: bind if choice == kind { #425773 } else { #17263c }
+    background: bind if Match.choice == kind { #425773 } else { #17263c }
     Text { value: label color: GUNS[kind].tint size: 16 weight: 700 }
 }
 track Inspect -> f32 { 0ms: -194, 240ms: 16 ease Out }
 track BreachFlash -> UiPaint { 0ms: #ff524aff, 110ms: #ff524aff, 550ms: #fff2caff ease Out }
-system InspectSelection when changed selected after SelectTile {
-    if selected != nobody { screen.hud.inspector.add(Play<UiPosition.right.value, Inspect>); }
+on changed(Match.selected) as InspectSelection after SelectTile {
+    if Match.selected != nobody { screen.hud.inspector.add(Play<UiPosition.right.value, Inspect>); }
 }
 
 prefab Dashboard : Root {
@@ -45,26 +47,26 @@ prefab Dashboard : Root {
     header : Row { justify: SpaceBetween align: Center
         Heading { value: "BRIAR KEEP" color: #fff2ca }
         counters : Row { gap: 30
-            Text { value: bind "Wave {wave} / 10" color: #fff2ca size: 22 }
-            Text { value: bind "Gold {gold}" color: #fff2ca size: 22 }
-            life : Text { value: bind "Lives {lives}" color: #fff2ca size: 22 }
+            Text { value: bind "Wave {Match.wave} / 10" color: #fff2ca size: 22 }
+            Text { value: bind "Gold {Match.gold}" color: #fff2ca size: 22 }
+            life : Text { value: bind "Lives {Match.lives}" color: #fff2ca size: 22 }
         }
     }
     inspector : Column {
         position: Absolute right: 16 top: 26% width: 194
         background: #101a2df5 radius: 12 padding: 16 gap: 7
-        shown: bind details.visible
+        shown: bind Inspector.details.visible
         Text { value: "ECS INSPECTOR" color: #99b4cf weight: 700 }
-        Text { value: bind details.name color: #fff2ca size: 22 weight: 700 }
-        Text { value: bind details.health color: #ffffff }
+        Text { value: bind Inspector.details.name color: #fff2ca size: 22 weight: 700 }
+        Text { value: bind Inspector.details.health color: #ffffff }
         Text { value: "Enemy" color: #dee9fe }
         Text { value: "PathFollower" color: #dee9fe }
-        Text { value: bind details.armor color: #dee9fe }
-        Text { value: bind details.regen color: #dee9fe }
-        Text { value: bind details.immune color: #dee9fe }
-        Text { value: bind details.poison color: #adff34 }
-        Text { value: bind details.slow color: #49e1ff }
-        Text { value: bind details.stun color: #ffca24 }
+        Text { value: bind Inspector.details.armor color: #dee9fe }
+        Text { value: bind Inspector.details.regen color: #dee9fe }
+        Text { value: bind Inspector.details.immune color: #dee9fe }
+        Text { value: bind Inspector.details.poison color: #adff34 }
+        Text { value: bind Inspector.details.slow color: #49e1ff }
+        Text { value: bind Inspector.details.stun color: #ffca24 }
     }
     Column {
         position: Absolute bottom: 14 left: 0 width: 100% align: Center gap: 8

@@ -101,7 +101,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "`on exit Game.Playing { ... }` runs when the variant stops being active. `on exit Slowed(id)` runs when an entity loses a component or leaves a query."
         }
         "bind" => {
-            "Follows other values: `width: bind health.value` in a scene, `bind alive = health > 0;` for the whole program, or `bind View for (item: Item) { label = ...; }` for each entity.\n\nPure, read-only and recomputed on demand. Unchanged results do not wake subscribers."
+            "Follows other values: `width: bind health.value` in a scene, or a field of a resource: `resource Hud(alive: bool = bind health() > 0)`.\n\nPure, read-only and recomputed on demand. Unchanged results do not wake subscribers."
         }
         "as" => {
             "`value as Type` converts numbers with a range check; float to integer truncates toward zero.\n\nIn a handler header, `as Name` names the handler for ordering."
@@ -121,7 +121,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
         "before" => "`before X` orders this work before the system, handler or phase `X`.",
         "after" => "`after X` orders this work after the system, handler or phase `X`.",
         "changed" => {
-            "`changed` observes changes.\n\nIn a query term, `pos: changed Position` keeps changed rows. In a system condition, `when changed score` or `when changed (a, b.c)` reacts to published changes."
+            "`changed` observes changes.\n\nIn a query term, `pos: changed Position` keeps changed rows. `on changed(Match.score)` or `on changed(a, b.c)` runs once at the start, then after a published change."
         }
         "if" => {
             "`if condition { ... } else { ... }`. Conditions must be `bool`.\n\n`if let alias = entity[Component] { ... }` runs only when the component is present."

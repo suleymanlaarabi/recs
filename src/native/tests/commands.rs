@@ -11,46 +11,43 @@ tag Absent()
 prefab Seed { Data Text }
 first : Seed {}
 second : Seed {}
-mut saved: entity = first;
-mut replacement: entity = first;
-mut trace: string = "";
-mut total: i32 = 0;
-fn mark(n: i32) -> i32 { trace = "{trace}{n}"; return n; }
+resource Var(saved: entity = first, replacement: entity = first, trace: string = "", total: i32 = 0)
+fn mark(n: i32) -> i32 { Var.trace = "{Var.trace}{n}"; return n; }
 fn create(n: i32) -> entity {
     let e = spawn Seed { Active Text: {"value{mark(n)}"} Data: {mark(n + 1)} };
-    if let d = e[Data] { trace = "{trace}early"; }
+    if let d = e[Data] { Var.trace = "{Var.trace}early"; }
     return e;
 }
 system Queue in Startup {
-    saved = create(1);
-    saved.add(Data, {7});
-    saved.add(Text, {"new{total + 3}"});
-    saved.remove(Absent);
+    Var.saved = create(1);
+    Var.saved.add(Data, {7});
+    Var.saved.add(Text, {"new{Var.total + 3}"});
+    Var.saved.remove(Absent);
     for e: entity, d: Data {
-        total += d.value;
+        Var.total += d.value;
         e.despawn();
         if e == first { continue; }
         break;
     }
     first.despawn();
-    for d: Data { total += d.value; }
+    for d: Data { Var.total += d.value; }
 }
 system Observe in Startup after Queue {
-    if let d = saved[Data] { trace = "{trace}new{d.value}"; }
-    if let d = first[Data] { trace = "{trace}stale"; }
-    for t: Text, Active { trace = "{trace}:{t.value}"; }
-    replacement = spawn Seed {};
-    if replacement == first || replacement == second { trace = "{trace}alias"; }
-    saved.despawn();
+    if let d = Var.saved[Data] { Var.trace = "{Var.trace}new{d.value}"; }
+    if let d = first[Data] { Var.trace = "{Var.trace}stale"; }
+    for t: Text, Active { Var.trace = "{Var.trace}:{t.value}"; }
+    Var.replacement = spawn Seed {};
+    if Var.replacement == first || Var.replacement == second { Var.trace = "{Var.trace}alias"; }
+    Var.saved.despawn();
 }
 system Verify in Startup after Observe {
     for e: entity, d: Data, t: ?Text {
-        if e == replacement {
-            total += d.value;
-            if let text = t { trace = "{trace}:{text.value}"; }
+        if e == Var.replacement {
+            Var.total += d.value;
+            if let text = t { Var.trace = "{Var.trace}:{text.value}"; }
         }
     }
-    if let d = saved[Data] { trace = "{trace}stale"; }
+    if let d = Var.saved[Data] { Var.trace = "{Var.trace}stale"; }
 }
 "#,
     );
@@ -115,32 +112,29 @@ struct Text(value: string = "default")
 tag Added()
 prefab Seed { Data Text }
 first : Seed {}
-mut high: entity = first;
-mut live: entity = first;
-mut lastGeneration: entity = first;
-mut trace: i32 = 0;
-fn fault_target() -> entity { trace = trace * 10 + 1; return high; }
-fn payload() -> Text { trace = trace * 10 + 2; return Text {"owned{trace}"}; }
+resource Var(high: entity = first, live: entity = first, lastGeneration: entity = first, trace: i32 = 0)
+fn fault_target() -> entity { Var.trace = Var.trace * 10 + 1; return Var.high; }
+fn payload() -> Text { Var.trace = Var.trace * 10 + 2; return Text {"owned{Var.trace}"}; }
 system Release in Startup {
-    high.despawn();
-    high.despawn();
+    Var.high.despawn();
+    Var.high.despawn();
 }
 system Reuse in Startup after Release {
-    lastGeneration = spawn Seed {};
+    Var.lastGeneration = spawn Seed {};
 }
 system Retire in Startup after Reuse {
-    lastGeneration.despawn();
-    lastGeneration.despawn();
+    Var.lastGeneration.despawn();
+    Var.lastGeneration.despawn();
 }
 system Fault in Startup after Retire {
-    live = spawn Seed { Text: {"first{trace}"} };
-    live.add(Added);
-    trace = 3;
+    Var.live = spawn Seed { Text: {"first{Var.trace}"} };
+    Var.live.add(Added);
+    Var.trace = 3;
     fault_target().add(Text, payload());
-    spawn Seed { Text: {"unapplied{trace}"} };
+    spawn Seed { Text: {"unapplied{Var.trace}"} };
 }
 system Read in Startup after Fault {
-    if let t = live[Text] { if t.value == "read" { trace += 1; } }
+    if let t = Var.live[Text] { if t.value == "read" { Var.trace += 1; } }
 }
 "#,
     );
@@ -233,24 +227,22 @@ tag Published()
 prefab Seed { Data }
 placeholder {}
 resource enum Mode { First, Last }
-mut previous: entity = placeholder;
-mut latest: entity = placeholder;
-mut answer: i32 = 0;
+resource Var(previous: entity = placeholder, latest: entity = placeholder, answer: i32 = 0)
 fn make() -> entity { let e = spawn Seed {}; e.add(Published); return e; }
-fn skip() -> bool { latest = make(); return false; }
-on enter Mode.First as Initial { previous = make(); }
+fn skip() -> bool { Var.latest = make(); return false; }
+on enter Mode.First as Initial { Var.previous = make(); }
 on enter Mode.First as CheckInitial after Initial {
-    for e: entity, d: Data, Published { if e == previous { answer += d.value; } }
+    for e: entity, d: Data, Published { if e == Var.previous { Var.answer += d.value; } }
 }
-on exit Mode.First { previous.despawn(); }
+on exit Mode.First { Var.previous.despawn(); }
 on enter Mode.Last {
-    if let d = previous[Data] { answer += 100; }
-    else { answer += 1; }
+    if let d = Var.previous[Data] { Var.answer += 100; }
+    else { Var.answer += 1; }
 }
 system Start in Startup { transition Mode.Last; }
-system Skip in Startup when skip() after Start { answer += 100; }
+system Skip in Startup when skip() after Start { Var.answer += 100; }
 system Read in Startup after Skip {
-    for e: entity, d: Data, Published { if e == latest { answer += d.value; } }
+    for e: entity, d: Data, Published { if e == Var.latest { Var.answer += d.value; } }
 }
 "#,
     );
@@ -315,8 +307,7 @@ first : Seed {}
 middle : Seed {}
 last : Seed {}
 known : Marked {}
-mut recycled: entity = first;
-mut total: i32 = 0;
+resource Var(recycled: entity = first, total: i32 = 0)
 query Named(e: entity, d: Data, t: ?Text, A, !Excluded)
 
 fn queue(e: entity, value: &mut Data) {
@@ -347,7 +338,7 @@ system Prepare in Startup {
     known.remove(A);
     known.add(A);
     known.add(Excluded);
-    for e, d, t in Named { total += d.value; }
+    for e, d, t in Named { Var.total += d.value; }
 
     mut i = 0;
     while i < 80 {
@@ -364,8 +355,8 @@ system Prepare in Startup {
 
 system Migrate in Startup after Prepare {
     for e, d, t in Named {
-        if let text = t { total += 1; }
-        total += d.value;
+        if let text = t { Var.total += 1; }
+        Var.total += d.value;
         if d.value % 7 == 0 { e.despawn(); }
         else {
             e.remove(A);
@@ -378,15 +369,15 @@ system Migrate in Startup after Prepare {
 }
 
 system Recycle in Startup after Migrate {
-    recycled = spawn Marked { Data: {101} Text: {Label {"reused{total}"}} };
+    Var.recycled = spawn Marked { Data: {101} Text: {Label {"reused{Var.total}"}} };
 }
 
 system Read in Startup after Recycle {
-    for e, d, t in Named { total += read(e) - d.value; }
-    for e: entity, d: Data, A, B, !Excluded { total += d.value; }
-    for e: entity, d: Data, !Excluded { total += d.value; }
-    if let old = known[Data] { total += 1000; }
-    if let t = recycled[Text] { if t.label.value != "" { total += 1; } }
+    for e, d, t in Named { Var.total += read(e) - d.value; }
+    for e: entity, d: Data, A, B, !Excluded { Var.total += d.value; }
+    for e: entity, d: Data, !Excluded { Var.total += d.value; }
+    if let old = known[Data] { Var.total += 1000; }
+    if let t = Var.recycled[Text] { if t.label.value != "" { Var.total += 1; } }
 }
 "#,
     );
@@ -433,7 +424,7 @@ system Read in Startup after Recycle {
         expected.push('\n');
     }
     let observed = format!(
-        "{}\nsystem Report in Shutdown {{ println(total); }}",
+        "{}\nsystem Report in Shutdown {{ println(Var.total); }}",
         source.text()
     );
     for output in run_llvm(&observed, &["--ticks", "0"]) {

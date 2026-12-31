@@ -384,6 +384,13 @@ impl<T: TokenStream> Parser<'_, T> {
                 };
                 return self.scene_spawn(start, prefab);
             }
+            Kind::Changed if self.synthetic.is_none() => {
+                return self.error(
+                    "E205",
+                    "a change starts a handler, it is not a condition",
+                    "write on changed(Match.score) when Game.Playing { }",
+                );
+            }
             Kind::Changed if context.changed => {
                 self.bump();
                 Expr::Changed(self.change_sources()?)
@@ -618,7 +625,7 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    fn change_sources(&mut self) -> Parsed<List<ExprId>> {
+    pub(super) fn change_sources(&mut self) -> Parsed<List<ExprId>> {
         if self.eat(Kind::LParen) {
             self.separated(
                 ListEnd::Token(Kind::RParen),
@@ -645,12 +652,16 @@ impl<T: TokenStream> Parser<'_, T> {
             base = self.expression_node(start, Expr::Member { base, field });
         }
         // The number of elements is a value of its own: equal means no change.
-        if !self.partial && !self.watches_row && last.is_some_and(|field| self.is(field, "count")) {
+        if !self.partial && last.is_some_and(|field| self.is(field, "count")) {
             let span = self.span_from(start);
             let name = self.fresh(span);
             self.ast.declarations.push(Node {
                 span,
-                kind: Decl::Derive { name, value: base },
+                kind: Decl::Derive {
+                    name,
+                    ty: None,
+                    value: base,
+                },
             });
             return Ok(self.expression_node(start, Expr::Name(name)));
         }

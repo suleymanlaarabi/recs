@@ -1,13 +1,13 @@
 struct P(x: f32, y: f32, z: f32)
 struct Link(to: entity)
-mut ids: Buffer<entity> = [];
+resource Bench(ids: Buffer<entity> = [])
 system Seed in Startup {
     mut i: u32 = 0;
-    while i < 2097152u32 { let e = spawn { P: {1.0, 2.0, 3.0} }; ids.push(e); i += 1u32; }
+    while i < 2097152u32 { let e = spawn { P: {1.0, 2.0, 3.0} }; Bench.ids.push(e); i += 1u32; }
     mut j: u32 = 0;
     mut x: u32 = 1;
     while j < 2097152u32 {
-        spawn { Link: {to: ids[x]} };
+        spawn { Link: {to: Bench.ids[x]} };
         x = (x * 1021u32 + 12345u32) % 2097152u32;
         j += 1u32;
     }

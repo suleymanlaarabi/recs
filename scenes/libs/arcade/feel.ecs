@@ -9,10 +9,10 @@ use std;
 struct Rig(show: Vec2 = Vec2 {}, offset: Vec3 = Vec3 {0, 9, 7}, ahead: Vec3 = Vec3 {}, behind: bool = false, stiffness: f32 = 6)
 tag Followed()
 private struct RigPlace(at: Vec3 = Vec3 {}, yaw: f32 = 0, ready: bool = false)
-private mut rig_shake: f32 = 0;
+private resource Shake(rig_shake: f32 = 0)
 
 // Shake the camera: 0.2 for a hit, 1 for an explosion.
-fn shake(strength: f32) { rig_shake = max(rig_shake, strength); }
+fn shake(strength: f32) { Shake.rig_shake = max(Shake.rig_shake, strength); }
 
 private system PlaceRig for (id: entity, Rig, !RigPlace) { id.add(RigPlace); }
 system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
@@ -36,12 +36,12 @@ system MoveRig for (t: Transform3d, r: Rig, p: RigPlace) after Update {
     p.yaw += wrap_angle(yaw - p.yaw) * part;
     let turn = rotation_y(p.yaw);
     let now = time.elapsed.seconds() as f32;
-    let push = rig_shake * rig_shake * 0.5;
+    let push = Shake.rig_shake * Shake.rig_shake * 0.5;
     let eye = p.at + turn * offset;
     let seen = if r.show.x > 0 { copy(p.at) } else { p.at + turn * r.ahead };
     t.rotation = look_at(eye, seen, Vec3 {0, 1, 0});
     t.position = eye + Vec3 {sin(now * 71) * push, sin(now * 83 + 1) * push, 0};
-    rig_shake = max(rig_shake - time.dt * 2, 0);
+    Shake.rig_shake = max(Shake.rig_shake - time.dt * 2, 0);
 }
 
 // Sparks in all directions.

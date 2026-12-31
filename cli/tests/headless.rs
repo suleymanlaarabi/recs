@@ -19,7 +19,7 @@ struct Inner(lit: bool = true, label: string = "a")
 struct Seen(presses: u32 = 0, held: u32 = 0, clicks: u32 = 0, turn: f32 = 0, inner: Inner = Inner {}, list: [u32; 2] = [1, 2])
 tag Marked()
 resource enum Mode { Idle, Active }
-mut activated: u32 = 0;
+resource Var(activated: u32 = 0)
 probe { Seen: {} Marked }
 prefab Extra { Marked }
 for i in 0..30 { Extra {} }
@@ -29,7 +29,7 @@ screen : Window {
     Root {
         background: #00000000
         Button { label: "Go" position: Absolute left: 0 top: 0 width: 100 height: 50
-                 on Activate(e) { activated += 1; } }
+                 on Activate(e) { Var.activated += 1; } }
     }
 }
 system Read {
@@ -71,7 +71,7 @@ fn scripted_input_reaches_gameplay_and_ui_and_state_is_printed() {
             "--input",
             script,
             "--state",
-            "Mode,Seen,Marked,activated",
+            "Mode,Seen,Marked,Var.activated",
         ],
     );
     let errors = String::from_utf8_lossy(&result.stderr);
@@ -95,8 +95,8 @@ struct Hue(h: f32 = 0)
 struct Lamp(power: f32 = 0, n: i32 = 0, hue: Hue = Hue {}, size: f32 = 0)
 fn lerp(a: Hue, b: Hue, t: f32) -> Hue { return Hue {a.h + (b.h - a.h) * t}; }
 track Pop -> f32 { 0ms: 1, 40ms: 3, 80ms: 1 }
-mut calls = 0;
-fn next() -> f32 { calls += 1; return 8; }
+resource Var(calls: i32 = 0)
+fn next() -> f32 { Var.calls += 1; return 8; }
 lamp { Lamp }
 struct Dial(n: u32 = 10, wait: duration = 1s)
 dial { Dial }
@@ -113,7 +113,7 @@ on Settled<Lamp.n>(e) { print("back "); }
 on Settled<Lamp.hue>(e) { print("hue "); }
 on Settled<Dial.wait>(e) { if let d = dial[Dial] { let seconds: f64 = d.wait / 1s; print("{d.n} {seconds} "); } }
 system Show after Animation {
-    if let l = lamp[Lamp] { println("{l.power} {l.n} {l.hue.h} {l.size} {calls}"); }
+    if let l = lamp[Lamp] { println("{l.power} {l.n} {l.hue.h} {l.size} {Var.calls}"); }
 }
 "#;
 
@@ -429,18 +429,15 @@ fn slider_fields_and_choices_answer() {
     let fixture = fixture("fields");
     let game = r#"
 use ui;
-mut level: f32 = 0;
-mut answers: u32 = 0;
-mut pick: u32 = 0;
-mut color: u32 = 0;
-prefab Pick(const n: u32) : Button { label: "Pick" width: 60 selected: bind pick == n on Activate { pick = n; } }
-prefab Dye(const n: u32) : Swatch { accessible_name: "Color" background: [#ff0000, #0000ff][n] selected: bind color == n on Activate { color = n; } }
+resource Var(level: f32 = 0, answers: u32 = 0, pick: u32 = 0, color: u32 = 0)
+prefab Pick(const n: u32) : Button { label: "Pick" width: 60 selected: bind Var.pick == n on Activate { Var.pick = n; } }
+prefab Dye(const n: u32) : Swatch { accessible_name: "Color" background: [#ff0000, #0000ff][n] selected: bind Var.color == n on Activate { Var.color = n; } }
 prefab Amount : SliderField { min: 0 max: 1 step: 0.25 }
 app : Window {
     size: {320, 200}
     Root {
         theme: UiLight
-        Amount { label: "Amount" text: bind "{level}" value: bind level on SliderRequested(e) { level = e.value; answers += 1; } }
+        Amount { label: "Amount" text: bind "{Var.level}" value: bind Var.level on SliderRequested(e) { Var.level = e.value; Var.answers += 1; } }
         Row { position: Absolute top: 60 left: 0 for n in 0..2 { Pick(n: n) {} } }
         Row { position: Absolute top: 120 left: 0 for n in 0..2 { Dye(n: n) {} } }
     }
@@ -457,7 +454,7 @@ app : Window {
             "--input",
             script,
             "--state",
-            "level,answers,pick,color",
+            "Var.level,Var.answers,Var.pick,Var.color",
             "--screenshot",
             "fields.png",
         ],
@@ -467,7 +464,7 @@ app : Window {
     // The press and the release each ask, as for a plain slider.
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "level = 1.5\nanswers = 4\npick = 1\ncolor = 1\n"
+        "Var.level = 1.5\nVar.answers = 4\nVar.pick = 1\nVar.color = 1\n"
     );
     // The chosen button takes the accent of the theme, the other one does not.
     let pixels = png::pixels(&fs::read(fixture.0.join("fields.png")).unwrap());
@@ -482,23 +479,21 @@ fn tabs_show_one_page_and_never_cut_a_label() {
     let game = r#"
 use ui;
 enum Page { First, Second, Third }
-mut page: Page = Page.First;
-mut row: u32 = 0;
-mut asked: u32 = 0;
+resource Var(page: Page = Page.First, row: u32 = 0, asked: u32 = 0)
 prefab Fill(const color: Color) : Node { height: 20 background: color }
 app : Window {
     size: {320, 240}
     Root {
         theme: UiLight
-        Tabs(bind: page) {
+        Tabs(bind: Var.page) {
             fitted: true
             Tab { label: "First" icon: Shirt Fill(color: #ff0000) {} }
             Tab { label: "Second" Fill(color: #00ff00) {} }
             Tab { label: "Third" Fill(color: #0000ff) {} }
-            on TabRequested { asked += 1; }
+            on TabRequested { Var.asked += 1; }
         }
         // Too narrow for its tabs: the last one goes to a second line.
-        Tabs(bind: row) {
+        Tabs(bind: Var.row) {
             variant: Segmented width: 170 position: Absolute top: 100 left: 0
             Tab { label: "First" }
             Tab { label: "Second" }
@@ -518,7 +513,7 @@ app : Window {
             "--input",
             script,
             "--state",
-            "page,row,asked",
+            "Var.page,Var.row,Var.asked",
             "--screenshot",
             "tabs.png",
         ],
@@ -527,7 +522,7 @@ app : Window {
     assert!(result.status.success(), "{errors}");
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "page = Second\nrow = 2\nasked = 2\n"
+        "Var.page = Second\nVar.row = 2\nVar.asked = 2\n"
     );
     let pixels = png::pixels(&fs::read(fixture.0.join("tabs.png")).unwrap());
     let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 3..][..3];
@@ -570,28 +565,24 @@ struct Line(thick: f32 = 4, kind: Kind = Kind.Plain)
 struct Cord(size: f32 = 3, both: bool = true, line: Line = Line {}, name: string = "rope", bends: Buffer<Vec2>)
 struct Top(cover: f32 = 0.5)
 cordA { Cord: {} }
-mut picked: entity = cordA;
-mut figure: [f32; 3] = [1, 2, 3];
-mut top: Top = Top {};
-mut count: u32 = 4;
-mut color: Color = #102030;
+resource Var(picked: entity = cordA, top: Top = Top {}, count: u32 = 4, color: Color = #102030, t: u32 = 0)
+resource Art(figure: [f32; 3] = [1, 2, 3])
 prefab Setting : SliderField { min: 0 max: 2 }
-prefab Trait(const n: u32) : Column { s : SliderField(bind: figure[n]) { label: "t" } }
+prefab Trait(const n: u32) : Column { s : SliderField(bind: Art.figure[n]) { label: "t" } }
 app : Window { root : Root {
-  a : SliderField(bind: picked[Cord].size) { label: "size" unit: "mm" on SliderRequested(e) { if e.value > 4 { println("too {e.value}"); } } }
-  b : Switch(bind: picked[Cord].both) { label: "both" }
-  k : Select(bind: picked[Cord].line.kind) {}
-  s : TextInput(bind: picked[Cord].name) {}
-  c : Setting(bind: top.cover) { label: "cover" }
-  i : SliderField(bind: count) { label: "count" min: 0 max: 9 step: 1 }
-  r : SliderField(bind: color.r) { label: "red" min: 0 max: 255 step: 1 }
-  for n in 0..3 { SliderField(bind: figure[n]) { label: "f{n}" } }
+  a : SliderField(bind: Var.picked[Cord].size) { label: "size" unit: "mm" on SliderRequested(e) { if e.value > 4 { println("too {e.value}"); } } }
+  b : Switch(bind: Var.picked[Cord].both) { label: "both" }
+  k : Select(bind: Var.picked[Cord].line.kind) {}
+  s : TextInput(bind: Var.picked[Cord].name) {}
+  c : Setting(bind: Var.top.cover) { label: "cover" }
+  i : SliderField(bind: Var.count) { label: "count" min: 0 max: 9 step: 1 }
+  r : SliderField(bind: Var.color.r) { label: "red" min: 0 max: 255 step: 1 }
+  for n in 0..3 { SliderField(bind: Art.figure[n]) { label: "f{n}" } }
   for n in 0..3 { Trait(n: n) {} }
 } }
-mut t: u32 = 0;
 system Go {
-    t += 1;
-    if t == 2 {
+    Var.t += 1;
+    if Var.t == 2 {
         emit SliderRequested {app.root.a, 8.25};
         emit ToggleRequested {app.root.b, false};
         emit OptionRequested {app.root.k, 2};
@@ -601,15 +592,15 @@ system Go {
         emit SliderRequested {app.root.r, 200};
         for id: entity, p: __UiPlace { emit SliderRequested {id, p.first as f32 + 10}; }
     }
-    if t == 5 {
+    if Var.t == 5 {
         mut shown = "";
         for r: __UiRange, u: __UiUnit { shown = "{shown}{r.value}{u.unit} "; }
         println(shown);
         if let c = cordA[Cord] { println("{c.size} {c.both} {c.line.kind} {c.name}"); }
-        println("{top.cover} {count} {color.r} {figure[0]} {figure[2]}");
+        println("{Var.top.cover} {Var.count} {Var.color.r} {Art.figure[0]} {Art.figure[2]}");
         cordA.despawn();
     }
-    if t == 7 {
+    if Var.t == 7 {
         mut off: u32 = 0;
         for c: UiControl { if c.disabled { off += 1; } }
         println("0 off {off}");

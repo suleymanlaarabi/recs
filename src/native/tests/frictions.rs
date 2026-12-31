@@ -21,7 +21,7 @@ struct Look(hem: Hem, size: i32 = 1, label: string = "x", at: [i32; 2] = [0, 0])
 struct Plain(a: i32, b: i32, c: i32 = 9)
 const BASE = Plain {1, 2, 3};
 const NEXT = Plain {..BASE, b: 20};
-mut kept = Look {{1.0, "k"}, 5, "tag", [7, 8]};
+resource Var(kept: Look = Look {{1.0, "k"}, 5, "tag", [7, 8]})
 a { Plain: {..BASE, a: 100} }
 fn next(p: &mut Plain) { p.a += 1; }
 fn wide(p: Plain) -> Plain { return {..p, a: p.a * 2}; }
@@ -30,18 +30,18 @@ system Show in Startup {
     next(&mut p);
     let q = Plain {..p, c: p.c + 1};
     println("{q.a} {q.b} {q.c} {wide(q).a}");
-    let look = Look {..copy(kept), size: kept.size + 1};
-    kept.label = "changed";
-    println("{look.size} {look.label} {look.hem.name} {look.at[1]} {kept.label}");
+    let look = Look {..copy(Var.kept), size: Var.kept.size + 1};
+    Var.kept.label = "changed";
+    println("{look.size} {look.label} {look.hem.name} {look.at[1]} {Var.kept.label}");
     if let &mut p = a[Plain] { p = Plain {..p, b: p.a}; println("{p.a} {p.b} {p.c}"); }
-    kept = Look {..copy(look), label: "last"};
-    println("{kept.label} {kept.hem.name}");
+    Var.kept = Look {..copy(look), label: "last"};
+    println("{Var.kept.label} {Var.kept.hem.name}");
 }
 "#;
     agrees(text, 1, "2 20 4 4\n6 tag k 8 changed\n100 100 3\nlast k\n");
     let show = |body: &str| {
         format!(
-            "struct P(a: i32, b: i32)\nstruct N(s: string)\nstruct T(s: N, b: i32)\nfn made() -> P {{ return P {{1, 2}}; }}\nmut t = T {{{{\"a\"}}, 1}};\nsystem S {{ {body} }}"
+            "struct P(a: i32, b: i32)\nstruct N(s: string)\nstruct T(s: N, b: i32)\nfn made() -> P {{ return P {{1, 2}}; }}\nresource Var(t: T = T {{{{\"a\"}}, 1}})\nsystem S {{ {body} }}"
         )
     };
     refused(
@@ -54,7 +54,7 @@ system Show in Startup {
         "E206",
         "{..value, field: x}",
     );
-    refused(&show("let p = P {..t, a: 1};"), "E305", "P");
+    refused(&show("let p = P {..Var.t, a: 1};"), "E305", "P");
     let borrowed =
         "struct N(s: string)\nstruct T(s: N, b: i32)\nfn f(t: &T) -> T { return T {..t, b: 2}; }";
     refused(borrowed, "E306", "use copy");

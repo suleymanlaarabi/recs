@@ -199,15 +199,15 @@ fn scalar_lifecycle_and_failures() {
         let text = r#"
 struct Empty()
 struct Padding(small: u8, wide: i64, last: Empty, label: string)
-mut count: i32 = 19;
+resource Var(count: i32 = 19)
 fn twice(n: i32) -> i32 { return n * 2; }
-system Start in Startup { println(count); }
-system Tick { count += 1; println(twice(count)); }
-system End in Shutdown { println(count); }
+system Start in Startup { println(Var.count); }
+system Tick { Var.count += 1; println(twice(Var.count)); }
+system End in Shutdown { println(Var.count); }
 "#;
         for overflow in [false, true] {
             let text = if overflow {
-                text.replace("19;", "2147483647;")
+                text.replace("19)", "2147483647)")
             } else {
                 text.to_owned()
             };
@@ -236,18 +236,17 @@ struct Position(x: f64, y: f64)
 struct Velocity(x: f64)
 one { Position: {1.0, 7.0} Velocity: {1.5} }
 two { Position: {2.0, 9.0} }
-mut label = "initial";
-mut calls: i32 = 0;
-fn effect() -> bool { calls += 1; return true; }
+resource Var(label: string = "initial", calls: i32 = 0)
+fn effect() -> bool { Var.calls += 1; return true; }
 system Move { for p: Position, v: Velocity { p.x += v.x; } }
 system Report after Move {
     mut total = 0.0;
     for p: Position { total += p.x; }
     let updated = total > 5.0 && effect();
-    label = if updated { "changed {calls}" } else { "same" };
-    println("{label}: {total}");
+    Var.label = if updated { "changed {Var.calls}" } else { "same" };
+    println("{Var.label}: {total}");
 }
-system Finish in Shutdown { println(calls); }
+system Finish in Shutdown { println(Var.calls); }
 "#;
     for opt in LEVELS {
         let run = run(text, opt);
@@ -264,12 +263,16 @@ system Finish in Shutdown { println(calls); }
 fn numeric_guards() {
     for opt in LEVELS {
         for (setup, expression, code) in [
-            ("mut x: i32 = 0;", "7 / x", "N102"),
-            ("mut x: i32 = -2147483648;", "x % -1", "N101"),
-            ("mut x: i32 = -2147483648;", "abs(x)", "N101"),
-            ("mut x: i32 = 128;", "x as i8", "N103"),
-            ("mut x: f64 = 0.0;", "(x / x) as i32", "N103"),
-            ("mut x: f64 = 0.0;", "(1.0 / x) as u64", "N103"),
+            ("resource Var(x: i32 = 0)", "7 / Var.x", "N102"),
+            ("resource Var(x: i32 = -2147483648)", "Var.x % -1", "N101"),
+            ("resource Var(x: i32 = -2147483648)", "abs(Var.x)", "N101"),
+            ("resource Var(x: i32 = 128)", "Var.x as i8", "N103"),
+            (
+                "resource Var(x: f64 = 0.0)",
+                "(Var.x / Var.x) as i32",
+                "N103",
+            ),
+            ("resource Var(x: f64 = 0.0)", "(1.0 / Var.x) as u64", "N103"),
         ] {
             let text = format!(
                 "{setup}\nsystem Start in Startup {{ println({expression}); }}\nsystem End in Shutdown {{ println(0); }}"

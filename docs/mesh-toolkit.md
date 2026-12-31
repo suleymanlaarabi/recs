@@ -27,7 +27,7 @@ path.swap_remove(at);                    // constant time
 - `push` to the buffer inside its loop is a compile error.
 - `append`, `insert` and `remove` are moves of memory. `append` of a buffer to itself doubles it.
 - A function can borrow a buffer: `fn smooth(points: &mut Buffer<Vec3>)`.
-- Buffers of one block keep no memory between calls. A hot path keeps a global and calls `clear()`, as today.
+- Buffers of one block keep no memory between calls. A hot path keeps a resource field and calls `clear()`, as today.
 - Measured on 200,000 elements of a component buffer: 49 us with `for &mut x in b.v`, 82 us with `while`.
 - The studio lost 119 lines. The same scripted session gives the same image, and its cuts take 134 ms instead of 230 ms.
 
@@ -144,7 +144,7 @@ on SaveRestored { touch_all(); }               // also after redo
 
 - `save.mark()`, `undo()`, `redo()`, and `save.undo_count`, `save.redo_count` for buttons. Marks without a change since the last one add nothing.
 - A step holds only the fields that changed. Together they stay under 16 MiB. `save.forget()` drops them.
-- A buffer cannot be watched by `when changed`: a program counts its edits, as `charm_edits` in the studio.
+- A buffer cannot be watched by `on changed`: a program counts its edits in a resource field.
 - Save fields accept records with text and buffers, at any depth of records. `Piece` then holds its own `Curve`s and the flat list of points with `piece` and `edge` numbers disappears.
 - `save.copy(id)` duplicates the active slot. With `save.at(i)` and `load`, a list of designs needs no other API.
 

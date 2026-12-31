@@ -25,11 +25,11 @@ on Hit(e) as Damage in Battle after Attack {
     }
 }
 on EnemyKilled(e) as Reward in Battle after Damage {
-    gold += 6;
+    Match.gold += 6;
     e.target.despawn();
 }
 on EnemyEscaped(e) as Breach in Movement after Advance {
     screen.hud.header.counters.life.add(Play<UiForeground.color, BreachFlash>);
-    lives -= min(lives, 1u32);
+    Match.lives -= min(Match.lives, 1u32);
     e.target.despawn();
 }

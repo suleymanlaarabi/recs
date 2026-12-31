@@ -32,7 +32,7 @@ Before any code, write one line per need: which entity, component or relation, a
 
 | Need | In RECS | Never |
 | --- | --- | --- |
-| Something exists, stands somewhere, has a state: a foe, a stop of a road, a tile, a slot, an order | An entity | A row of a global `Buffer` or parallel arrays |
+| Something exists, stands somewhere, has a state: a foe, a stop of a road, a tile, a slot, an order | An entity | A row of a `Buffer` or parallel arrays |
 | A behavior | One small component and one system. Combine them: `Health`, `Regen`, `Grace` | One big component with switches and unused fields |
 | "Belongs to", "targets", "stands on", "comes after", "touches" | A relation, `exclusive` when there is one: `(On, tile)`. Its pairs leave with either entity | A handle in a field, checked by hand for a dead entity |
 | Everything linked to one entity | `for id: entity, (On, = tile)` visits only its pairs | A scan with `if x.owner != id { continue; }` |
@@ -41,11 +41,11 @@ Before any code, write one line per need: which entity, component or relation, a
 | One stage among several | `enum` with fields | A struct with fields that mean something in one stage |
 | Every so often | `every 500ms`, or a `phase` | A clock counted by hand |
 | The same behavior for several components or fields | A generic: `struct Tween<F>(to: F.Type, over: duration)` and `system Tweens<F> for (&mut v: F, &mut t: Tween<F>)`, used as `Tween<Transform3d.position>` | One copy for each |
-| It happened | An event, handled by who cares | A global that others poll |
-| A value that follows from others | `bind`, `bind`, `when changed` | Computing it again each tick |
+| It happened | An event, handled by who cares | A variable that others poll |
+| A value that follows from others | a `bind` field, `on changed` | Computing it again each tick |
 | The nearest, the first, any | `first Q where ... by key`, `any`, `count` | A loop with `mut best` |
 | Who touches whom, who is near | `Touch` of `kit`, `physique`, `spatial` | Two nested loops over all entities |
-| One fact of the whole game: the score | A global | |
+| One fact of the whole game: the score | A field of a `resource` | |
 
 A `Buffer` is right for work inside one system, such as an open list or cells of space. It stays `private` to its brick, is filled from entities, and no caller sees it. A `fn` is right for pure math.
 
@@ -64,7 +64,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 3. Read the PNG, fix, repeat. Do not open a real window unless the user asks.
 
 - `--input` steps are `TICK:ACTION` or `FIRST-LAST:ACTION`, separated by spaces. Ticks start at 1. Actions: a key (`Space`, `Left`, `A`, `LeftShift`), `MouseLeft`/`MouseMiddle`/`MouseRight` with an optional `@X,Y`, `Move@X,Y`, `Look@DX,DY` (each tick), `Wheel@DY` (each tick). Positions are logical window pixels. They reach gameplay and UI alike.
-- `--state A,B` prints components, tags, states and globals at `Shutdown`: at most 20 rows and the total per component. Name only what you need. Prefer it to a screenshot for positions, scores and counts.
+- `--state A,B` prints components, tags, states and resource fields (`Match.score`) at `Shutdown`: at most 20 rows and the total per component. Name only what you need. Prefer it to a screenshot for positions, scores and counts.
 - `--screenshot` draws only the frame after the last tick. Change `--ticks` to see another moment. The same command always replays the same run.
 - After any geometry change: `recs surfaces game.ecs [--ticks N] [--near X,Z]`, and fix every visible conflict you introduced. Search the printed `position:` and `scale:` in the source. For parts unlocked during play, run it on a temporary module that imports the game and unlocks them.
 - Keep a behavior with a scenario: `recs play game.ecs tests/name.play`. `agent/cards/scenarios.md` shows the format. The other files of `agent/cards/` are short compiled examples, one per subject.
@@ -77,7 +77,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 
 ## Syntax traps
 
-- `let` is constant, `mut` is variable. There is no `let mut`.
+- `let` is constant, `mut` is variable, both inside a body only. There is no `let mut` and no global variable: write `resource Match(score: u32 = 0)` and `Match.score`.
 - Untyped literals are `i32`/`f64` and nothing converts implicitly: `mut t: f32 = 0;`, `x as f32`, `Foes.count > 0u32`.
 - Scene entries have no commas; record initializers do. Relation pairs come before properties.
 - System clauses keep this order: `system Name in Phase for (...) every D when Cond after X before Y`.
@@ -88,7 +88,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 - `time.dt` is the `f32` step of this system. `Look {..base, hem: 3}` keeps the other fields. A loop index beside a float converts (`i * 0.5`), but `i / 8` divides integers. `PI` and `TAU` exist.
 - `enum Trip { Home, Waiting(till: entity), Eating(table: entity) }`: `transition id -> Trip.Waiting {till};`, `match trip { Waiting(w) => ... }`, `if let w = id[Trip.Waiting]`, `trip.age`, `on exit Trip.Eating(id, e) { free the table }`, `after 12s in Trip.Eating(id, e) { ... }`. The change comes at the end of the system.
 - `use std;`: `id.add(Slowed, {0.5}); id.add(Expires<Slowed>, {2200ms});` removes `Slowed` at its end, then `on Expired<Slowed>(e)`. `id[Expires<Slowed>].left ?? 0ns` is the time left. The tag `Paused` stops the ends and the motions of an entity.
-- Lists: `when changed cords` and `when changed cords.count` watch a global `Buffer`, and a `bind` can read it. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, `push_min<Step.cost>(&mut open, Step {cost, cell})`, `let step = pop_min<Step.cost>(&mut open);`.
+- Lists: `on changed(Level.cords)` and `on changed(Level.cords.count)` watch a `Buffer` field of a resource, and a `bind` can read it. With `use std;`: `sort<Item.cost>(&mut list)`, `sort_down<Item.score>(&mut list)`, `push_min<Step.cost>(&mut open, Step {cost, cell})`, `let step = pop_min<Step.cost>(&mut open);`.
 - A motion that repeats, with `use std;`: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth, 12.4s: 5.2 }`, then `Lift(t)`. Never add and subtract `smoothstep`s.
 - In a library, write `private` before everything that other files must not use.
 - UI: `shown: bind cond` hides a node and frees its place.
@@ -126,7 +126,7 @@ Library modules live in `scenes/libs/` and resolve through the nearest `recs.tom
 ## Rules
 
 1. An object of 30 fixed primitives is one `mesh` (see meshes.md). Build static scenes at compile time with prefabs, `for` and `const`. `spawn` is for runtime entities, tagged with an owner for cleanup.
-2. Simulate in components, then sync `Transform3d` and `Color` in one system with `when changed`. Filter with the tightest component or tag, above all when writing `Transform3d`.
+2. Simulate in components, then sync `Transform3d` and `Color` in one system over `changed` terms. Filter with the tightest component or tag, above all when writing `Transform3d`.
 3. Input, camera and presentation run in `Update`, physics in a fixed-step `phase`, AI and spawning `every 100ms` or more. Latch `key_pressed` in `Update` before a fixed step reads it.
 4. Order every producer and consumer with `after` or `before`. Guard work done only for handlers with `Event.subscribed`.
 5. Tags are for stable membership. Flags that flip often are `bool` or `enum` fields.

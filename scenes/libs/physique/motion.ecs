@@ -74,40 +74,42 @@ prefab Character(at: Vec3, radius: f32 = 0.3, height: f32 = 1.8) : Spatial {
     expose Collider.mask
 }
 
-// Solid bodies near a character, gathered once per step.
-private mut phyNear: Buffer<entity> = [];
+private resource MotionCache(
+    // Solid bodies near a character, gathered once per step.
+    near: Buffer<entity> = [],
+)
 private fn gather(id: entity, box: PhyBox, own: Collider, push: f32) {
-    phyNear.clear();
-    mut node = spatialRoots[BODY_TREE];
+    MotionCache.near.clear();
+    mut node = SpatialIndex.spatialRoots[BODY_TREE];
     mut lane: u32 = 0;
     while node != PHY_END {
-        if phyTree[node].count > 0 {
+        if SpatialIndex.tree[node].count > 0 {
             let gaps = phyGaps(node,box);
-            while lane < phyTree[node].count && gaps[lane] > 0 { lane += 1; }
-            if lane < phyTree[node].count {
-                node = phyBranches[node].child[lane];
+            while lane < SpatialIndex.tree[node].count && gaps[lane] > 0 { lane += 1; }
+            if lane < SpatialIndex.tree[node].count {
+                node = SpatialIndex.branches[node].child[lane];
                 lane = 0;
                 continue;
             }
         } else {
-            let other = spatialOwner[node];
+            let other = SpatialIndex.spatialOwner[node];
             if other != id {
                 if let &c, &b = other[Collider, RigidBody] {
                     if !c.sensor && c.enabled && (c.layer & own.mask) != 0 && (own.layer & c.mask) != 0
-                        && (b.kind != BodyType.Dynamic || b.mass >= push) { phyNear.push(other); }
+                        && (b.kind != BodyType.Dynamic || b.mass >= push) { MotionCache.near.push(other); }
                 }
             }
         }
-        lane = phyTree[node].lane+1;
-        node = phyTree[node].parent;
+        lane = SpatialIndex.tree[node].lane+1;
+        node = SpatialIndex.tree[node].parent;
     }
 }
 private struct Ground(height: f32 = -1e30, id: entity = noGround)
 // The highest surface under a point that is flat enough to stand on.
 private fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut Ground) {
     mut k: u32 = 0;
-    while k < phyNear.count {
-        let id = phyNear[k];
+    while k < MotionCache.near.count {
+        let id = MotionCache.near[k];
         k += 1;
         if let &c, &b = id[Collider, RigidBody] {
             let q = phyUnit(b.rotation);
@@ -134,7 +136,7 @@ private fn phyWalk(id: entity, dt: f32) {
         move = Vec3 {move.x*dt,0,move.z*dt};
         if c.jump > 0 && c.grounded { c.fall = c.jump; c.grounded = false; }
         if c.jump != 0 { c.jump = 0; }
-        if !c.grounded { c.fall += gravity.y*c.gravity_scale*dt; }
+        if !c.grounded { c.fall += Physics.gravity.y*c.gravity_scale*dt; }
         let drop = c.fall*dt;
         let margin = Vec3 {abs(move.x)+radius,abs(drop)+c.step+0.05,abs(move.z)+radius};
         gather(id,PhyBox {p-half-margin,p+half+margin},copy(own),c.push);
@@ -153,8 +155,8 @@ private fn phyWalk(id: entity, dt: f32) {
                 turn += 1;
                 mut pushed = false;
                 mut k: u32 = 0;
-                while k < phyNear.count {
-                    let other = phyNear[k];
+                while k < MotionCache.near.count {
+                    let other = MotionCache.near[k];
                     k += 1;
                     if let &oc, &ob = other[Collider, RigidBody] {
                         let body = Proxy {p: p+Vec3 {0,lift*0.5,0}, c: copy(trunk)};
@@ -208,7 +210,7 @@ private fn phyWalk(id: entity, dt: f32) {
 private query Walkers(id: entity, CharacterController, RigidBody, Collider)
 // Runs between two steps, when every body holds its published pose.
 fn phyDrive() {
-    let dt = PHY_PERIOD.seconds() as f32*clamp(physicsSpeed,0.1,1);
+    let dt = PHY_PERIOD.seconds() as f32*clamp(Physics.physicsSpeed,0.1,1);
     for &mut b: RigidBody, to: MoveTo { aim(&mut b,to.position,phyUnit(to.rotation),dt); }
     for id, &mut b, _ in PhyAttached {
         if b.kind != BodyType.Kinematic { continue; }

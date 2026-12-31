@@ -36,7 +36,7 @@ on enter Game.Playing as Appel {
 }
 
 on Arrival(a) as Processionnel {
-    if !actif || !a.stream.has(Procession) { return; }
+    if !Veille.actif || !a.stream.has(Procession) { return; }
     let p = world_pose(sonneur).position;
     let groupe = a.index;
     let signe: f32 = if groupe % 2u32 == 0u32 { 1 } else { -1 };
@@ -52,7 +52,7 @@ on Arrival(a) as Processionnel {
     if let &mut flot = a.stream[Stream] { flot.gap = 1s * attente; flot.wait = flot.gap; }
 }
 
-system Convergence for (e: Ennemi, t: Transform3d, Poursuite) when actif after Anticiper {
+system Convergence for (e: Ennemi, t: Transform3d, Poursuite) when Veille.actif after Anticiper {
     let delta = world_pose(sonneur).position - t.position;
     let vise = delta + Piste.allure * clamp((length(delta) - 1) * 0.105, 0, 1.35);
     if length(delta) > 0.42 {
@@ -62,7 +62,7 @@ system Convergence for (e: Ennemi, t: Transform3d, Poursuite) when actif after A
 }
 
 // Whatever touches the sonneur wounds; the grace time of kit spaces the wounds
-system Morsure when actif {
+system Morsure when Veille.actif {
     for foe: entity, Ennemi, (Touching, = sonneur) { emit Harm {sonneur, 1}; }
 }
 
@@ -85,7 +85,7 @@ fn surDisque(p: Vec3) -> bool { return length(Vec3 {p.x,0,p.z}) <= RAYON - 0.5; 
 // Vitesse récente du sonneur, pour viser devant lui
 resource Piste(allure: Vec3 = Vec3 {}, precedente: Vec3 = DEPART)
 
-system Anticiper when actif after Marcheur {
+system Anticiper when Veille.actif after Marcheur {
     let p = world_pose(sonneur).position;
     let pas = p - Piste.precedente;
     Piste.allure = if length(pas) > 0.001 { normalize(pas) * min(6, length(pas) / time.dt) } else { Vec3 {} };

@@ -11,8 +11,10 @@ const MINUIT: f32 = 300;
 
 resource Nuit(temps: f32 = 0)
 
-bind actif = Game.Playing && Mode.Marche;
-bind reste = whole(max(0, MINUIT - Nuit.temps));
+resource Veille(
+    actif: bool = bind Game.Playing && Mode.Marche,
+    reste: u32 = bind whole(max(0, MINUIT - Nuit.temps)),
+)
 
 // Start again from any module: the owner of the state changes it.
 fn restart() { transition Game.Playing; }
@@ -38,11 +40,11 @@ system Commandes {
     }
 }
 
-system Temps when actif after Commandes { Nuit.temps += time.dt; }
+system Temps when Veille.actif after Commandes { Nuit.temps += time.dt; }
 
 event MinuitSonne()
 
-system Verdict when actif after Temps {
+system Verdict when Veille.actif after Temps {
     if Nuit.temps < MINUIT { return; }
     for id: entity, t: Transform3d, Ennemi { burst(t.position, #b6bcff); id.despawn_tree(); }
     emit MinuitSonne;
@@ -50,4 +52,4 @@ system Verdict when actif after Temps {
     finish();
 }
 
-system Habillage in Startup { skin = Skin {panel:#171529f5, ink:#fff1cd, soft:#eac691, accent:#5effe1, edge:#c58a45, line:1, radius:6, veil:#100f2199}; }
+system Habillage in Startup { Panels.skin = Skin {panel:#171529f5, ink:#fff1cd, soft:#eac691, accent:#5effe1, edge:#c58a45, line:1, radius:6, veil:#100f2199}; }

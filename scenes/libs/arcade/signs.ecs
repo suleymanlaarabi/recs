@@ -39,13 +39,13 @@ prefab News : Column { NewsBox position: Absolute left: 0 right: 0 top: 90 align
 private tag NewsBox()
 private prefab Line(icon: IconName, text: string) : Row {
     Leaving: {2.4}
-    background: bind skin.panel radius: bind skin.radius padding: {8, 14} gap: 8 align: Center hit: None
-    Icon { name: icon width: 22 height: 22 color: bind skin.accent }
-    Text { value: text size: 18 weight: 700 color: bind skin.ink }
+    background: bind Panels.skin.panel radius: bind Panels.skin.radius padding: {8, 14} gap: 8 align: Center hit: None
+    Icon { name: icon width: 22 height: 22 color: bind Panels.skin.accent }
+    Text { value: text size: 18 weight: 700 color: bind Panels.skin.ink }
 }
 private prefab Headline(text: string) : Text {
     Leaving: {2.8}
-    value: text size: 46 weight: 700 color: bind skin.accent background: bind skin.panel radius: bind skin.radius padding: {8, 28} hit: None
+    value: text size: 46 weight: 700 color: bind Panels.skin.accent background: bind Panels.skin.panel radius: bind Panels.skin.radius padding: {8, 28} hit: None
 }
 on Said(s) as ShowNews {
     for box: entity, NewsBox {

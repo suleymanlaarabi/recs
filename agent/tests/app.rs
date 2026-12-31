@@ -245,7 +245,7 @@ fn a_user_builds_plays_and_tunes_a_game() {
         Hold(gates[2].clone()),
         Say(good()),
         Call("view", json!({"names": ["coins"]})),
-        edit("on Collected(e) as Score { score += missing; }"),
+        edit("on Collected(e) as Score { Coins.score += missing; }"),
         think(
             "**Correcting the name**\n\nThe component does not exist yet, so I declare it first.",
         ),
@@ -456,7 +456,7 @@ fn a_crash_becomes_a_request_and_a_long_plan_waits() {
     let code = std::fs::read_to_string(game.join("coins.ecs")).unwrap();
     std::fs::write(
         game.join("coins.ecs"),
-        code + "system Bad when score == 0 { score -= 1; }\n",
+        code + "system Bad when Coins.score == 0 { Coins.score -= 1; }\n",
     )
     .unwrap();
     let mut long = good();

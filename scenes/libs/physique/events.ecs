@@ -5,26 +5,25 @@ const PHY_TRACK = CollisionStarted.subscribed || CollisionStayed.subscribed || C
 
 // A candidate owns its history until separation, including while asleep.
 struct PhyHistory(a: entity, b: entity, normal: Vec3, speed: f32, touching: bool = false)
-mut phyHistory: Buffer<PhyHistory> = [];
+resource ContactEvents(history: Buffer<PhyHistory> = [], notifications: Buffer<PhyNotification> = [])
 struct PhyNotification(contact: PhyHistory, slot: u32, i: u32, j: u32, started: bool)
-mut phyNotifications: Buffer<PhyNotification> = [];
-private mut ended: Buffer<PhyHistory> = [];
+private resource ContactEventsCache(ended: Buffer<PhyHistory> = [])
 
 fn phyEnd(slot: u32) {
-    if !phyHistory[slot].touching { return; }
-    if CollisionEnded.subscribed { ended.push(phyHistory[slot]); }
-    phyHistory[slot].touching = false;
+    if !ContactEvents.history[slot].touching { return; }
+    if CollisionEnded.subscribed { ContactEventsCache.ended.push(ContactEvents.history[slot]); }
+    ContactEvents.history[slot].touching = false;
 }
 
 // Dense rows are stale after a departure. The repeated step reports
 // the same contacts again, including those that had just started.
 fn phyForgetPairs() {
     mut k: u32 = 0;
-    while k < phyNotifications.count {
-        if phyNotifications[k].started { phyHistory[phyNotifications[k].slot].touching = false; }
+    while k < ContactEvents.notifications.count {
+        if ContactEvents.notifications[k].started { ContactEvents.history[ContactEvents.notifications[k].slot].touching = false; }
         k += 1;
     }
-    phyNotifications.clear();
+    ContactEvents.notifications.clear();
 }
 
 private inline fn pairAwake(i: u32, j: u32) -> bool {
@@ -38,24 +37,24 @@ private inline fn pairAwake(i: u32, j: u32) -> bool {
 // Island sleep is final only after every support has been visited.
 fn phyFinishPairs() {
     mut k: u32 = 0;
-    while k < ended.count {
-        let p = ended[k];
+    while k < ContactEventsCache.ended.count {
+        let p = ContactEventsCache.ended[k];
         emit CollisionEnded {p.a,p.b,p.normal,p.speed};
         k += 1;
     }
-    ended.clear();
+    ContactEventsCache.ended.clear();
     k = 0;
-    while k < phyNotifications.count {
-        let item = phyNotifications[k];
+    while k < ContactEvents.notifications.count {
+        let item = ContactEvents.notifications[k];
         let p = item.contact;
         if item.started { emit CollisionStarted {p.a,p.b,p.normal,p.speed}; }
         if CollisionStayed.subscribed {
-            if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { phyIdle = false; }
+            if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { Physics.idle = false; }
             if !item.started && pairAwake(item.i,item.j) {
                 emit CollisionStayed {p.a,p.b,p.normal,p.speed};
             }
         }
         k += 1;
     }
-    phyNotifications.clear();
+    ContactEvents.notifications.clear();
 }

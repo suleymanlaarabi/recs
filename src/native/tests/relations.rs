@@ -17,16 +17,14 @@ prefab Seed { (Link, later): {3, Label {}} }
 first : Seed {}
 later { Number }
 isolated {}
-mut saved: entity = first;
-mut recycled: entity = first;
-mut observed = 0;
+resource Var(saved: entity = first, recycled: entity = first, observed: i32 = 0)
 on enter Mode.Initial {
-    if let link = first[(Link, later)] { observed = link.weight; }
+    if let link = first[(Link, later)] { Var.observed = link.weight; }
 }
 system Batch in Startup {
     let root = spawn Seed { (Link, first): {5, Label {}} };
-    saved = root;
-    if let early = root[(Link, later)] { observed += early.weight * 10000; }
+    Var.saved = root;
+    if let early = root[(Link, later)] { Var.observed += early.weight * 10000; }
     first.add((Parent, later));
     first.add((Parent, root));
     root.add(Number, {9});
@@ -38,7 +36,7 @@ system Batch in Startup {
             program,
             r#"
     let e{index} = spawn {{ (Link, later): {{3, Label {{}}}} }};
-    e{index}.add((Link, root), {{{index}, Label {{"edge{index}-{{observed}}"}}}});
+    e{index}.add((Link, root), {{{index}, Label {{"edge{index}-{{Var.observed}}"}}}});
     root.add((Link, e{index}));
     e{index}.add((Parent, root));
     e{index}.remove((Link, later));
@@ -59,30 +57,30 @@ system Batch in Startup {
 query Fixed(d: (Link, = later))
 query Fanout(e: entity, d: (Link, as target))
 system Read in Startup after Batch {
-    for d in Fixed { observed += d.weight; }
+    for d in Fixed { Var.observed += d.weight; }
     for e, d, target in Fanout {
-        if let same = e[(Link, target)] { observed += same.weight; }
-        if let number = e[Number] { observed += number.value; }
-        if let number = target[Number] { observed += number.value; }
+        if let same = e[(Link, target)] { Var.observed += same.weight; }
+        if let number = e[Number] { Var.observed += number.value; }
+        if let number = target[Number] { Var.observed += number.value; }
     }
     for n: Number, Marked, d: (Link, as near), ?(Parent, as parent), ! (Link, = isolated) {
-        if let to = parent { if to == isolated { observed += 10000; } }
-        if near == first { observed += n.value + d.weight; }
+        if let to = parent { if to == isolated { Var.observed += 10000; } }
+        if near == first { Var.observed += n.value + d.weight; }
     }
-    saved.despawn();
+    Var.saved.despawn();
 }
 system Recycle in Startup after Read {
-    recycled = spawn Seed {};
-    first.remove((Link, saved));
-    first.remove((Parent, saved));
-    first.add((Link, recycled), {31, Label {"new{observed}"}});
+    Var.recycled = spawn Seed {};
+    first.remove((Link, Var.saved));
+    first.remove((Parent, Var.saved));
+    first.add((Link, Var.recycled), {31, Label {"new{Var.observed}"}});
 }
 system Verify in Startup after Recycle {
     for a: (Link, as x), b: ?(Link, as y) {
-        if let alternate = b { observed += a.weight + alternate.weight; }
-        if let other = y { if x == other { observed += 1; } }
+        if let alternate = b { Var.observed += a.weight + alternate.weight; }
+        if let other = y { if x == other { Var.observed += 1; } }
     }
-    if let dangling = first[(Link, saved)] { observed += dangling.weight * 10000; }
+    if let dangling = first[(Link, Var.saved)] { Var.observed += dangling.weight * 10000; }
 }
 "#,
     );
@@ -253,14 +251,14 @@ r2 { Room (Owned, b) }
 p1 { Part: {10} (Under, r1) }
 p2 { Part: {20} (Under, r2) }
 p3 { Part: {30} (Under, a) }
-mut n = 0;
+resource Var(n: i32 = 0)
 system Go {
-    n += 1;
+    Var.n += 1;
     for p: Part, s: Shop of Under of Under { println("up {p.k} {s.n}"); }
     for p: Part, s: Shop of Owned of Under { println("owner {p.k} {s.n}"); }
     for &p: Part, &s: Shop of Under { println("read {p.k} {s.n}"); }
     for &mut s: Shop of Under of Under, p: Part { s.n += p.k; }
-    if n == 1 { r1.add((Under, b)); }
+    if Var.n == 1 { r1.add((Under, b)); }
 }
 "#,
         2,
@@ -299,17 +297,15 @@ relation T(w: i32 = 0)
 s { A: {0} (T, p): {10} (T, q): {20} }
 p { A: {1} B: {1} }
 q { A: {2} B: {2} }
-mut rows = 0;
-mut same = 0;
-mut pairs = 0;
+resource Var(rows: i32 = 0, same: i32 = 0, pairs: i32 = 0)
 system S {
     for id: entity, a: A of T, b: B of T, w: (T, as t) {
-        rows += 1;
-        if a.v == b.v && w.w == a.v * 10 && (t == p) == (a.v == 1) { same += 1; }
+        Var.rows += 1;
+        if a.v == b.v && w.w == a.v * 10 && (t == p) == (a.v == 1) { Var.same += 1; }
     }
-    for (T, as t), b: B of T { rows += 1; if (t == q) == (b.v == 2) { same += 1; } }
-    for id: entity, (T, as t), (T, as u) { pairs += 1; }
-    println("{rows} {same} {pairs}");
+    for (T, as t), b: B of T { Var.rows += 1; if (t == q) == (b.v == 2) { Var.same += 1; } }
+    for id: entity, (T, as t), (T, as u) { Var.pairs += 1; }
+    println("{Var.rows} {Var.same} {Var.pairs}");
 }
 "#,
         1,

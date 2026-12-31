@@ -5,14 +5,14 @@ words: input, key, keyboard, keys, press, move, axis, arrows, jump, mouse, click
 use input;
 const CALL = Action {Key.Space, Key.Enter};
 tag Ship()
-mut calls: u32 = 0;
+resource Radio(calls: u32 = 0)
 screen : Window { cam : Camera3d { position: {0, 9, 6} look_at: {0, 0, 0} } }
 ship : Cube { Ship }
 system Steer for (t: Transform3d, Ship) {
     let way = axis(ARROWS_OR_WASD);
     t.position += Vec3 {way.x, 0, -way.y} * (5 * time.dt);
 }
-system Answer { if pressed(CALL) || mouse_pressed(screen, MouseButton.Left) { calls += 1; } }
+system Answer { if pressed(CALL) || mouse_pressed(screen, MouseButton.Left) { Radio.calls += 1; } }
 ```
 
 - `axis(stick)` gives a `Vec2` at most one long, `y` up: the screen forward is `-z`.

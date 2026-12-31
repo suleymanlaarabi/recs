@@ -32,7 +32,7 @@ system ReadKeys for (i: Intent, Player) when Game.Playing {
 }
 system Steer in Sim for (b: Body, i: Intent) { b.vel = i.dir * b.speed; }
 system Integrate in Sim for (b: Body) after Steer { b.pos += b.vel * (time.step.seconds() as f32); }
-system SyncPose in Sim for (b: Body, t: Transform3d) when changed b after Integrate {
+system SyncPose in Sim for (b: changed Body, t: Transform3d) after Integrate {
     t.position = from_xz(b.pos, t.position.y);
     if dot(b.vel, b.vel) > 0.01 { t.rotation = rotation_y(heading(b.vel)); }
 }

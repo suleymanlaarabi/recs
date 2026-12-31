@@ -18,13 +18,13 @@ use engine;
 struct Body(speed: f32 = 1)
 private struct Hidden(left: f32 = 1)
 private tag Secret()
-mut presses: u32 = 0;
+resource Var(presses: u32 = 0)
 mesh_a : Cube { position: {0, 0, 0} Body: {} Hidden Secret }
 screen : Window {
     size: {320, 200} clear: #ff0000
     camera : Camera3d { position: {0, 0, 5} }
 }
-system Press { if key_pressed(Key.Space) { presses += 1; } }
+system Press { if key_pressed(Key.Space) { Var.presses += 1; } }
 "#;
 
 fn fixture(name: &str, game: &str) -> Fixture {
@@ -58,13 +58,13 @@ fn a_scenario_passes_fails_or_proves_nothing() {
         recs(&folder, &["play", "game.ecs", "t.play"])
     };
     let good = play(
-        "scenario \"s\"\ngiven presses = 4;\ninput 3:Space\nat 6 expect presses == 5\nend 8\n",
+        "scenario \"s\"\ngiven Var.presses = 4;\ninput 3:Space\nat 6 expect Var.presses == 5\nend 8\n",
     );
     assert!(good.status.success(), "{}", text(&good));
-    let bad = play("scenario \"s\"\nat 6 expect presses == 5\nend 8\n");
+    let bad = play("scenario \"s\"\nat 6 expect Var.presses == 5\nend 8\n");
     assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
     // It would pass without the player.
-    let idle = play("scenario \"s\"\ninput 3:Space\nat 6 expect presses < 5\nend 8\n");
+    let idle = play("scenario \"s\"\ninput 3:Space\nat 6 expect Var.presses < 5\nend 8\n");
     assert_eq!(idle.status.code(), Some(1), "{}", text(&idle));
     let wrong = play("scenario \"s\"\nat 6 expect pressed == 5\nend 8\n");
     assert!(
@@ -76,14 +76,14 @@ fn a_scenario_passes_fails_or_proves_nothing() {
     for (name, code) in [
         (
             "four",
-            "scenario \"s\"\ngiven presses = 4;\nat 6 expect presses == 4\n",
+            "scenario \"s\"\ngiven Var.presses = 4;\nat 6 expect Var.presses == 4\n",
         ),
         ("stale", "scenario \"s\"\nat 6 expect pressed == 5\n"),
         (
             "nine",
-            "scenario \"s\"\ngiven presses = 9;\ninput 3:Space\nat 6 expect presses == 10\nat 7 image \"red\"\n",
+            "scenario \"s\"\ngiven Var.presses = 9;\ninput 3:Space\nat 6 expect Var.presses == 10\nat 7 image \"red\"\n",
         ),
-        ("false", "scenario \"s\"\nat 6 expect presses == 1\n"),
+        ("false", "scenario \"s\"\nat 6 expect Var.presses == 1\n"),
     ] {
         fs::write(folder.0.join(format!("{name}.play")), code).unwrap();
     }
@@ -141,7 +141,7 @@ fn surfaces_and_errors_are_data() {
 
     fs::write(
         folder.0.join("bad.ecs"),
-        "mut n: u32 = 0;\nsystem S { m = 1; }\n",
+        "resource Var(n: u32 = 0)\nsystem S { m = 1; }\n",
     )
     .unwrap();
     let output = recs(&folder, &["check", "bad.ecs", "--json"]);
@@ -175,26 +175,25 @@ tag Heat()
 tag Run()
 resource Match(score: u32 = 5)
 relation Needs(count: u32 = 1)
-mut ticks: u32 = 0;
-mut beats: u32 = 0;
+resource Var(ticks: u32 = 0, beats: u32 = 0)
 hall { Room place.Room: {4} Sum<Heat> }
 nail {}
 wood {}
 desk { (Needs, nail): {3} (Needs, wood): {2} }
 lamp { (Needs, wood): {9} }
-system Beat every 100ms { beats += 1; }
+system Beat every 100ms { Var.beats += 1; }
 system Play after Beat {
-    ticks += 1;
-    if ticks == 1 { spawn { Run }; Match.score = 9; }
-    if ticks == 10 { time.scale = 0; }
-    if ticks == 20 { Match.reset(); for id: entity, Run { id.despawn(); } time.scale = 1; }
+    Var.ticks += 1;
+    if Var.ticks == 1 { spawn { Run }; Match.score = 9; }
+    if Var.ticks == 10 { time.scale = 0; }
+    if Var.ticks == 20 { Match.reset(); for id: entity, Run { id.despawn(); } time.scale = 1; }
 }
 system End in Shutdown {
     mut need: u32 = 0;
     for n: (Needs, as kind) from desk { need += n.count; }
     mut size: f32 = 0;
     for r: place.Room { size += twice(&r); }
-    println(\"{Match.score} {count for Run} {beats} {need} {size} {hall[Sum<Heat>].now ?? 0} {desk[(Needs, nail)].count ?? 0u32} {lamp.has((Needs, nail))}\");
+    println(\"{Match.score} {count for Run} {Var.beats} {need} {size} {hall[Sum<Heat>].now ?? 0} {desk[(Needs, nail)].count ?? 0u32} {lamp.has((Needs, nail))}\");
 }
 ",
     )

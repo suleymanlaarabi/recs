@@ -1,17 +1,16 @@
 use ui;
 
-mut light = false;
-mut player_name = "Avery";
-mut volume: f32 = 65;
-mut applied_volume: f32 = 65;
-bind appearance = if light { UiLight } else { UiDark };
+resource Form(light: bool = false, player_name: string = "Avery", volume: f32 = 65, applied_volume: f32 = 65)
+resource Theme(
+    appearance: UiTheme = bind if Form.light { UiLight } else { UiDark },
+)
 
 app : Window {
     size: {760, 560}
     title: "Settings"
 
     Root {
-        theme: bind appearance
+        theme: bind Theme.appearance
         padding: 24
         gap: 16
 
@@ -22,29 +21,29 @@ app : Window {
 
             Switch {
                 label: "Light mode"
-                checked: bind light
-                on ToggleRequested(action) { light = action.checked; }
+                checked: bind Form.light
+                on ToggleRequested(action) { Form.light = action.checked; }
             }
 
             name_field : Field {
                 label: "Player name"
                 description: "Shown in multiplayer."
-                error: bind if player_name == "" { "Enter a player name." } else { "" }
+                error: bind if Form.player_name == "" { "Enter a player name." } else { "" }
 
                 TextInput {
-                    value: bind player_name
-                    on EditRequested(action) { player_name = copy(action.value); }
+                    value: bind Form.player_name
+                    on EditRequested(action) { Form.player_name = copy(action.value); }
                 }
             }
 
             Field {
                 label: "Music volume"
-                description: bind "{volume}%"
+                description: bind "{Form.volume}%"
 
                 Slider {
-                    value: bind volume
+                    value: bind Form.volume
                     min: 0 max: 100 step: 1
-                    on SliderRequested(action) { volume = action.value; }
+                    on SliderRequested(action) { Form.volume = action.value; }
                 }
             }
 
@@ -52,11 +51,11 @@ app : Window {
                 Button {
                     label: "Apply"
                     variant: Primary
-                    disabled: bind player_name == ""
-                    on Activate { applied_volume = volume; }
+                    disabled: bind Form.player_name == ""
+                    on Activate { Form.applied_volume = Form.volume; }
                 }
             }
         }
-        Text { value: bind "Applied volume: {applied_volume}%" tone: Muted }
+        Text { value: bind "Applied volume: {Form.applied_volume}%" tone: Muted }
     }
 }

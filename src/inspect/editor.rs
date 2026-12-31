@@ -161,7 +161,11 @@ impl<'a> Writer<'a> {
         self.lists(&mut out, &kinds, &listed);
         self.labels(&mut out, &kinds, &listed);
         let count = kinds.len();
-        writeln!(out, "mut __insp_shut: [bool; {count}] = [false; {count}];").unwrap();
+        writeln!(
+            out,
+            "resource __InspectorShut(kinds: [bool; {count}] = [false; {count}])"
+        )
+        .unwrap();
         self.details(&mut out, &kinds);
         self.items(&mut out, &kinds);
         self.edits(&mut out, &kinds);
@@ -457,22 +461,24 @@ impl<'a> Writer<'a> {
             )
             .unwrap();
         }
-        out.push_str("}\nfn __insp_list() {\n    match __insp_kind {\n");
+        out.push_str("}\nfn __insp_list() {\n    match __Inspector.kind {\n");
         for (slot, &k) in listed.iter().enumerate() {
             write!(out, "        {slot} => {{
-            __insp_total = __InspHave{k}.count;
+            __Inspector.total = __InspHave{k}.count;
             for __i, __id in __InspHave{k} {{
-                if __i >= __insp_first {{ if __insp_shown == __INSP_PAGE {{ break; }} __insp_entity(__id); }}
+                if __i >= __Inspector.first {{ if __Inspector.shown == __INSP_PAGE {{ break; }} __insp_entity(__id); }}
             }}
         }}
 ").unwrap();
         }
         // The selection and the answer of a click only ever hold rows of these
         // queries. The compiler relies on that to know what an edit can reach.
-        out.push_str("        _ => {}\n    }\n}\nfn __insp_find() {\n    match __insp_kind {\n");
+        out.push_str(
+            "        _ => {}\n    }\n}\nfn __insp_find() {\n    match __Inspector.kind {\n",
+        );
         let find = |slot: usize, k: usize| {
             format!(
-                "for __i, __id in __InspHave{k} {{ if __id == __insp_wanted {{ __insp_sel = __id; __insp_kind = {slot}u32; __insp_first = __i as u32 / __INSP_PAGE * __INSP_PAGE; break; }} }}"
+                "for __i, __id in __InspHave{k} {{ if __id == __Inspector.wanted {{ __Inspector.sel = __id; __Inspector.kind = {slot}u32; __Inspector.first = __i as u32 / __INSP_PAGE * __INSP_PAGE; break; }} }}"
             )
         };
         for (slot, &k) in listed.iter().enumerate() {
@@ -482,11 +488,15 @@ impl<'a> Writer<'a> {
         // A link can lead to an entity of another list.
         for (slot, &k) in listed.iter().enumerate() {
             let find = find(slot, k);
-            writeln!(out, "    if __insp_sel != __insp_wanted {{ {find} }}").unwrap();
+            writeln!(
+                out,
+                "    if __Inspector.sel != __Inspector.wanted {{ {find} }}"
+            )
+            .unwrap();
         }
         out.push_str("}\nfn __insp_seek(slot: u32) -> bool {\n");
         for &k in listed {
-            writeln!(out, "    for __id in __InspHave{k} {{ if __ui_index(__id) == slot {{ __insp_hit = __id; return true; }} }}").unwrap();
+            writeln!(out, "    for __id in __InspHave{k} {{ if __ui_index(__id) == slot {{ __Inspector.hit = __id; return true; }} }}").unwrap();
         }
         out.push_str("    return false;\n}\n");
     }
@@ -638,7 +648,7 @@ impl<'a> Writer<'a> {
                 ""
             };
             let field = key(k, list.leaf + 1);
-            writeln!(out, "fn __insp_many{field}(__c: &{}) {{\n    let __n = __insp_page({count}, max(1u32, __INSP_ROWS / {}u32), {});\n    mut __i = __insp_from;\n    while __i < __n {{\n    __insp_at = __i;", kind.name, rows + usize::from(rows > 1), list.blank.is_some()).unwrap();
+            writeln!(out, "fn __insp_many{field}(__c: &{}) {{\n    let __n = __insp_page({count}, max(1u32, __INSP_ROWS / {}u32), {});\n    mut __i = __Inspector.from;\n    while __i < __n {{\n    __Inspector.at = __i;", kind.name, rows + usize::from(rows > 1), list.blank.is_some()).unwrap();
             if rows == 1 {
                 items
                     .iter_mut()
@@ -657,18 +667,20 @@ impl<'a> Writer<'a> {
             }
             out.push_str("    __i += 1u32;\n    }\n}\n");
         }
-        out.push_str("fn __insp_items() {\n    match __insp_list_key {\n");
+        out.push_str("fn __insp_items() {\n    match __Inspector.list_key {\n");
         for (k, kind, list) in lists() {
             let (field, name) = (key(k, list.leaf + 1), &kind.name);
             let draft = match kind.draft && kind.movable && kind.blank.is_some() {
                 true => {
-                    format!("if __insp_drafting() {{ __insp_many{field}(&__insp_new{k}); }} else ")
+                    format!(
+                        "if __insp_drafting() {{ __insp_many{field}(&__Draft{k}.value); }} else "
+                    )
                 }
                 false => String::new(),
             };
-            writeln!(out, "        {field} => {{ {draft}if let &__c = __insp_sel[{name}] {{ __insp_many{field}(&__c); }} else {{ __insp_leave(); }} }}").unwrap();
+            writeln!(out, "        {field} => {{ {draft}if let &__c = __Inspector.sel[{name}] {{ __insp_many{field}(&__c); }} else {{ __insp_leave(); }} }}").unwrap();
         }
-        out.push_str("        _ => {}\n    }\n}\nfn __insp_list_name() -> string {\n    match __insp_list_key {\n");
+        out.push_str("        _ => {}\n    }\n}\nfn __insp_list_name() -> string {\n    match __Inspector.list_key {\n");
         for (k, kind, list) in lists() {
             writeln!(
                 out,
@@ -687,29 +699,29 @@ impl<'a> Writer<'a> {
             self.rows(out, k, "__c", 1, &kind.leaves, &kind.lists);
             out.push_str("}\n");
         }
-        out.push_str("fn __insp_details() {\n    let __s = __insp_sel;\n");
+        out.push_str("fn __insp_details() {\n    let __s = __Inspector.sel;\n");
         for (k, kind) in kinds.iter().enumerate() {
             let (name, head) = (&kind.name, if kind.movable { "Header" } else { "Frozen" });
             let note = if kind.record { "" } else { "tag" };
             let (borrow, show) = if kind.record {
                 (
                     "&",
-                    format!(" if !__insp_shut[{k}] {{ __insp_show{k}(&__c); }}"),
+                    format!(" if !__InspectorShut.kinds[{k}] {{ __insp_show{k}(&__c); }}"),
                 )
             } else {
                 ("", String::new())
             };
             writeln!(out, "    if let {borrow}__c = __s[{name}] {{ __insp_put(__InspKind.{head}, {}u32, \"{name}\", \"{note}\");{show} }}", key(k, 0)).unwrap();
         }
-        out.push_str("}\nfn __insp_choices() {\n    let __s = __insp_sel;\n");
+        out.push_str("}\nfn __insp_choices() {\n    let __s = __Inspector.sel;\n");
         for (k, kind) in addable(kinds) {
             let name = &kind.name;
             writeln!(out, "    if let __c = __s[{name}] {{}} else {{ __insp_put(__InspKind.Choice, {}u32, \"{name}\", \"Choose\"); }}", key(k, 0)).unwrap();
         }
-        out.push_str("}\nfn __insp_filling() {\n    match __insp_draft {\n");
+        out.push_str("}\nfn __insp_filling() {\n    match __Inspector.draft {\n");
         for (k, kind) in addable(kinds) {
             let show = if kind.draft {
-                format!(" if !__insp_shut[{k}] {{ __insp_show{k}(&__insp_new{k}); }}")
+                format!(" if !__InspectorShut.kinds[{k}] {{ __insp_show{k}(&__Draft{k}.value); }}")
             } else {
                 String::new()
             };
@@ -726,7 +738,7 @@ impl<'a> Writer<'a> {
         for (k, kind) in addable(kinds).filter(|(_, kind)| kind.draft) {
             writeln!(
                 out,
-                "        {} => {{ __insp_new{k} = {}; }}",
+                "        {} => {{ __Draft{k}.value = {}; }}",
                 key(k, 0),
                 kind.blank.as_ref().unwrap()
             )
@@ -736,7 +748,7 @@ impl<'a> Writer<'a> {
         for (k, kind) in addable(kinds).filter(|(_, kind)| kind.draft) {
             writeln!(
                 out,
-                "mut __insp_new{k}: {} = {};",
+                "resource __Draft{k}(value: {} = {})",
                 kind.name,
                 kind.blank.as_ref().unwrap()
             )
@@ -761,11 +773,11 @@ impl<'a> Writer<'a> {
                     None => format!("{base}.count"),
                 };
                 for (at, leaf) in list.items.iter().enumerate() {
-                    let item = format!("{base}[__insp_item]");
+                    let item = format!("{base}[__Inspector.item]");
                     if let Some(edit) = self.edit(leaf, &place(&item, &leaf.path)) {
                         writeln!(
                             arms,
-                            "        {} => {{ if __insp_item < {count} {{ {edit} }} }}",
+                            "        {} => {{ if __Inspector.item < {count} {{ {edit} }} }}",
                             key(k, list.first + at)
                         )
                         .unwrap();
@@ -776,21 +788,23 @@ impl<'a> Writer<'a> {
                 }
                 let push = match &list.blank {
                     Some(blank) => {
-                        format!("if __insp_op == __InspOp.Push {{ {base}.push({blank}); }} else ")
+                        format!(
+                            "if __Inspector.op == __InspOp.Push {{ {base}.push({blank}); }} else "
+                        )
                     }
                     None => String::new(),
                 };
-                writeln!(arms, "        {} => {{ {push}if __insp_op == __InspOp.Drop && __insp_item < {base}.count {{ mut __i = __insp_item + 1u32; while __i < {base}.count {{ let __v = {base}[__i]; {base}[__i - 1u32] = __v; __i += 1u32; }} {base}.truncate({base}.count - 1u32); }} }}", key(k, list.leaf + 1)).unwrap();
+                writeln!(arms, "        {} => {{ {push}if __Inspector.op == __InspOp.Drop && __Inspector.item < {base}.count {{ mut __i = __Inspector.item + 1u32; while __i < {base}.count {{ let __v = {base}[__i]; {base}[__i - 1u32] = __v; __i += 1u32; }} {base}.truncate({base}.count - 1u32); }} }}", key(k, list.leaf + 1)).unwrap();
             }
             if !arms.is_empty() {
                 writable.insert(k);
-                writeln!(out, "fn __insp_set{k}(__c: &mut {}) {{\n    match __insp_key {{\n{arms}        _ => {{}}\n    }}\n}}", kind.name).unwrap();
+                writeln!(out, "fn __insp_set{k}(__c: &mut {}) {{\n    match __Inspector.key {{\n{arms}        _ => {{}}\n    }}\n}}", kind.name).unwrap();
             }
         }
         out.push_str(
-            "fn __insp_apply() {\n    let __s = __insp_sel;\n    let __k = __insp_key >> ",
+            "fn __insp_apply() {\n    let __s = __Inspector.sel;\n    let __k = __Inspector.key >> ",
         );
-        writeln!(out, "{FIELD_BITS}u32;\n    let __set = __insp_op != __InspOp.Remove && __insp_op != __InspOp.Add;\n    if __set && !__insp_drafting() {{\n        match __k {{").unwrap();
+        writeln!(out, "{FIELD_BITS}u32;\n    let __set = __Inspector.op != __InspOp.Remove && __Inspector.op != __InspOp.Add;\n    if __set && !__insp_drafting() {{\n        match __k {{").unwrap();
         for &k in &writable {
             let name = &kinds[k].name;
             if !self.shared(&kinds[k]) {
@@ -804,7 +818,7 @@ impl<'a> Writer<'a> {
                 let (name, borrow) = (name, if kind.record { "&" } else { "" });
                 write!(out, "if let {borrow}__h, &mut __c = __s[{}, {name}] {{ __insp_set{k}(&mut __c); }} else ", kind.name).unwrap();
             }
-            out.push_str("{ __insp_ok = false; } }\n");
+            out.push_str("{ __Inspector.ok = false; } }\n");
         }
         out.push_str(
             "            _ => {}\n        }\n    } else if __set {\n        match __k {\n",
@@ -812,18 +826,18 @@ impl<'a> Writer<'a> {
         for (k, _) in addable(kinds).filter(|(k, kind)| kind.draft && writable.contains(k)) {
             writeln!(
                 out,
-                "            {k} => {{ __insp_set{k}(&mut __insp_new{k}); }}"
+                "            {k} => {{ __insp_set{k}(&mut __Draft{k}.value); }}"
             )
             .unwrap();
         }
-        out.push_str("            _ => {}\n        }\n    } else if __insp_op == __InspOp.Remove {\n        match __k {\n");
+        out.push_str("            _ => {}\n        }\n    } else if __Inspector.op == __InspOp.Remove {\n        match __k {\n");
         for (k, kind) in kinds.iter().enumerate().filter(|(_, kind)| kind.movable) {
             writeln!(out, "            {k} => {{ __s.remove({}); }}", kind.name).unwrap();
         }
-        out.push_str("            _ => {}\n        }\n    } else if __insp_op == __InspOp.Add {\n        match __k {\n");
+        out.push_str("            _ => {}\n        }\n    } else if __Inspector.op == __InspOp.Add {\n        match __k {\n");
         for (k, kind) in addable(kinds) {
             let value = match (kind.record, kind.draft) {
-                (_, true) => format!(", copy(__insp_new{k})"),
+                (_, true) => format!(", copy(__Draft{k}.value)"),
                 (true, _) => ", {}".into(),
                 _ => String::new(),
             };
@@ -841,16 +855,16 @@ impl<'a> Writer<'a> {
     fn edit(&self, leaf: &Leaf, place: &str) -> Option<String> {
         let bounded = |low: String, high: String, whole: bool, step: &str, ty: &str| {
             format!(
-                "let __v = __insp_number({low}, {high}, {whole}, {step}); if __insp_ok {{ {place} = __v as {ty}; }}"
+                "let __v = __insp_number({low}, {high}, {whole}, {step}); if __Inspector.ok {{ {place} = __v as {ty}; }}"
             )
         };
         Some(match leaf.ty {
             Type::Bool => format!("{place} = !{place};"),
             Type::Enum(id) => format!("{place} = __insp_next{}({place});", id.index()),
-            Type::String => format!("{place} = copy(__insp_text);"),
-            Type::Entity => format!("{place} = __insp_aimed;"),
+            Type::String => format!("{place} = copy(__Inspector.text);"),
+            Type::Entity => format!("{place} = __Inspector.aimed;"),
             Type::Duration => {
-                format!("let __v = __insp_duration(); if __insp_ok {{ {place} = __v; }}")
+                format!("let __v = __insp_duration(); if __Inspector.ok {{ {place} = __v; }}")
             }
             _ if leaf.turn => {
                 let axis = ["X", "Y", "Z"].iter().position(|a| *a == leaf.axis);
@@ -894,7 +908,7 @@ impl<'a> Writer<'a> {
             for at in 0..count {
                 let [from, next, back] =
                     [at, at + 1, at + count - 1].map(|at| self.variant(id, at % count));
-                writeln!(out, "        {from} => {{ if __insp_op == __InspOp.Back {{ return {back}; }} return {next}; }}").unwrap();
+                writeln!(out, "        {from} => {{ if __Inspector.op == __InspOp.Back {{ return {back}; }} return {next}; }}").unwrap();
             }
             out.push_str("    }\n}\n");
         }

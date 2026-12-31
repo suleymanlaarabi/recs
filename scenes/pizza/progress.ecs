@@ -16,7 +16,7 @@ save Progress {
     persist Member;
 }
 const SLOT = "career";
-mut saveError = "";
+resource SaveStatus(saveError: string = "")
 
 system OpenCareer in Startup {
     save.autosave(5s);
@@ -24,5 +24,5 @@ system OpenCareer in Startup {
 }
 // Leaving keeps what the last autosave has not written yet.
 system CloseCareer in Shutdown { if save.active { save.commit(); } }
-on SaveCompleted { saveError = ""; }
-on SaveFailed(e) { saveError = copy(e.message); }
+on SaveCompleted { SaveStatus.saveError = ""; }
+on SaveFailed(e) { SaveStatus.saveError = copy(e.message); }

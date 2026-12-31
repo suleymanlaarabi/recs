@@ -99,9 +99,9 @@ prefab Dashboard(d: entity) : Frame(d: d,title: "Queue health",icon: ChartColumn
     Panel { padding: 14 Chart(d: d,key: FieldId.Sample) {} }
     Row { gap: 12 align: Center
         Glyph(symbol: IconName.Inbox) {}
-        Text { value: bind "{openTotal} open" weight: 700 }
+        Text { value: bind "{Office.openTotal} open" weight: 700 }
         Glyph(symbol: Check) {}
-        Text { value: bind "{closedTotal} resolved" weight: 700 }
+        Text { value: bind "{Office.closedTotal} resolved" weight: 700 }
         Text { value: "Across all desks" tone: Muted }
     }
 }
@@ -254,7 +254,7 @@ prefab Monitor(d: entity) : Frame(d: d,title: "System monitor",icon: Activity) {
         for i in 0..3 { Pick(d: d,key: FieldId.Metric,i: i) { width: 298 height: 58 text_align: Center variant: Secondary } }
     }
     Panel { padding: 14 Chart(d: d,key: FieldId.Reading) {} }
-    Text { value: bind statusLine tone: Muted }
+    Text { value: bind Status.statusLine tone: Muted }
 }
 prefab Dispatch(d: entity) : Frame(d: d,title: "Dispatch",icon: Package) {
     Row { gap: 16 grow: 1

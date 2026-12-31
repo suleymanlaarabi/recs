@@ -10,7 +10,7 @@ screen : Window {
     relative_mouse: true
     eye : Camera3d { FirstPerson position: {0, 1.6, 4} }
     hud : Root { background: #00000000 hit: Children justify: End align: Center padding: 60
-        Text { value: bind prompt size: 24 color: #ffffff }
+        Text { value: bind Interaction.prompt size: 24 color: #ffffff }
     }
 }
 gate : Spatial {
@@ -27,6 +27,6 @@ on Interact(e) as TurnDoor {
 }
 ```
 
-- The camera needs `FirstPerson`. `focus` is the aimed object or `nobody`, `prompt` its label.
+- The camera needs `FirstPerson`. `Interaction.focus` is the aimed object or `nobody`, `Interaction.prompt` its label.
 - `enabled: bind Oven.ready` keeps the rule next to the object. `keys: [Key.E, Key.F, 0, 0]` gives `e.action` 0 or 1.
 - `UsePin(height: 1) {}` as a child floats an arrow above an object that can be used.

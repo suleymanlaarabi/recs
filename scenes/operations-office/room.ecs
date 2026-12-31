@@ -29,9 +29,9 @@ totals : Camera3d {
     CameraRoot { theme: UiDark background: #102331 padding: 46 gap: 25 justify: Center
         Heading { value: "OPERATIONS     /     SERVICE DESK" size: 38 color: #90b8cc }
         Separator {}
-        Text { value: bind "{openTotal}    Open" size: 94 weight: 750 }
-        Text { value: bind "{closedTotal}    Resolved" size: 78 color: #7de1bd }
-        Text { value: bind statusLine size: 48 }
+        Text { value: bind "{Office.openTotal}    Open" size: 94 weight: 750 }
+        Text { value: bind "{Office.closedTotal}    Resolved" size: 78 color: #7de1bd }
+        Text { value: bind Status.statusLine size: 48 }
     }
 }
 for r in 0..ROWS {

@@ -9,7 +9,7 @@ const MARGIN: f32 = 1;
 
 tag Coin()
 event Collected(coin: entity)
-mut score: u32 = 0;
+resource Coins(score: u32 = 0)
 
 prefab CoinPiece(at: Vec3) : Spatial {
     RoundPiece Coin position: at
@@ -21,7 +21,7 @@ fn place(n: u32) -> Vec3 {
 }
 
 on enter Game.Playing as FirstCoin after ClearRound {
-    score = 0;
+    Coins.score = 0;
     spawn CoinPiece(at: Vec3 {3, 0, 0}) {};
 }
 system Collect for (id: entity, coin: Transform3d, Coin) when Game.Playing after Move {
@@ -32,9 +32,9 @@ system Collect for (id: entity, coin: Transform3d, Coin) when Game.Playing after
 on Collected(e) as Score {
     let at = world_pose(e.coin).position;
     e.coin.despawn_tree();
-    score += 1;
+    Coins.score += 1;
     sfx(Sfx.Coin);
     burst(at + Vec3 {0, 0.5, 0}, #ffd166);
     spawn FloatingText(at: at, text: "+1", color: #ffd166) {};
-    if score >= GOAL { sfx(Sfx.Win); finish(); } else { spawn CoinPiece(at: place(score)) {}; }
+    if Coins.score >= GOAL { sfx(Sfx.Win); finish(); } else { spawn CoinPiece(at: place(Coins.score)) {}; }
 }

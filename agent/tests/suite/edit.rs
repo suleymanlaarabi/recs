@@ -71,7 +71,7 @@ fn putting_back_every_declaration_changes_no_byte() {
 }
 
 const MAIN: &str = "use engine;\nuse \"./a.ecs\";\n\n// The state\nresource enum Game { Playing, Over }\n\nlamp : Cube {}\nCube {}\nCube { scale: 2 }\n";
-const A: &str = "// Coins and score\nconst GAIN: u32 = 1;\nprivate mut hidden: u32 = 0;\nmut score: u32 = 0; // points\n\nsystem Count { score += GAIN; }\n";
+const A: &str = "// Coins and score\nconst GAIN: u32 = 1;\nprivate resource Hidden(hidden: u32 = 0)\nresource Score(score: u32 = 0) // points\n\nsystem Count { Score.score += GAIN; }\n";
 
 fn small(name: &str) -> World {
     World::load(&game(name, &[("main.ecs", MAIN), ("a.ecs", A)]))
@@ -90,20 +90,20 @@ fn declarations_find_their_place() {
         &[
             put(
                 "a",
-                "const MORE: u32 = 2;\nfn more() -> u32 { return score + MORE; }",
+                "const MORE: u32 = 2;\nfn more() -> u32 { return Score.score + MORE; }",
             ),
-            put("b", "system Peek { let x = hidden; }"),
+            put("b", "system Peek { let x = Hidden.hidden; }"),
         ],
     )
     .unwrap();
     assert_eq!(
         change.files["a"].as_deref().unwrap(),
-        "// Coins and score\nconst GAIN: u32 = 1;\n\nconst MORE: u32 = 2;\n\nfn more() -> u32 { return score + MORE; }\n\n\
-         mut hidden: u32 = 0;\nmut score: u32 = 0; // points\n\nsystem Count { score += GAIN; }\n"
+        "// Coins and score\nconst GAIN: u32 = 1;\n\nconst MORE: u32 = 2;\n\nfn more() -> u32 { return Score.score + MORE; }\n\n\
+         resource Hidden(hidden: u32 = 0)\nresource Score(score: u32 = 0) // points\n\nsystem Count { Score.score += GAIN; }\n"
     );
     assert_eq!(
         change.files["b"].as_deref(),
-        Some("system Peek { let x = hidden; }\n")
+        Some("system Peek { let x = Hidden.hidden; }\n")
     );
     assert!(
         change.files["main"]
@@ -116,7 +116,7 @@ fn declarations_find_their_place() {
         &world,
         &[
             json!({"op": "delete", "address": "a.Count"}),
-            put("main", "system Count { score += 2; }"),
+            put("main", "system Count { Score.score += 2; }"),
         ],
     )
     .unwrap();
@@ -125,9 +125,9 @@ fn declarations_find_their_place() {
         change.files["main"]
             .as_deref()
             .unwrap()
-            .ends_with("Cube { scale: 2 }\n\nsystem Count { score += 2; }\n")
+            .ends_with("Cube { scale: 2 }\n\nsystem Count { Score.score += 2; }\n")
     );
-    let all = ["GAIN", "hidden", "score", "Count"]
+    let all = ["GAIN", "Hidden", "Score", "Count"]
         .map(|name| json!({"op": "delete", "address": format!("a.{name}")}));
     let change = apply(&world, &all).unwrap();
     assert_eq!(change.files["a"], None);

@@ -34,7 +34,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 | `entity` | Opaque 64-bit handle (low 32-bit index, high 32-bit generation). Stale handles never alias new entities; a slot retires permanently after 1,048,575 generations. A world holds at most 268,435,455 entity slots, as many rows per archetype, and 65,533 archetypes; beyond that it traps with `N107`. |
 | `enum E { A, B }` | 1–256 variants, 1 byte. `E.A`, `== !=`, `as` int (0-based, runtime range check). Valid zero-check index for `[T; E]`. |
 | `[T; N]`, `[T; E]` | Inline plain data (no strings); `N` in `1..=65536` (literal/const/enum). Init: `[a, b]`, `[v; N]`, const-only `[for i in START..END { expr }]` (const `u32` bounds, exclusive `END`, `i: u32`). An index out of range is a fault of the program (see `Buffer`); `a[name]` is array index unless base is `entity`. |
-| `Buffer<T>` | Mutable global or local (`mut b: Buffer<T> = [];`, a local is freed at the end of its block), borrowed parameter (`&Buffer<T>`, `&mut Buffer<T>`) or struct field (`struct Bag(items: Buffer<T>)`, always starts empty). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity), `.append(&other)` (`other` can be the same buffer), `.insert(i, v)` (`i <= .count`), `.remove(i)` (keeps the order), `.swap_remove(i)` (the last element takes the place), and the order of the standard library. An index out of range is a fault of the program: `-O0` stops with `N111` where it happens, and the other levels do not check, so the result is undefined. Non-copyable; can be watched when it is a global or a field of a group (section 6); element borrow blocks structural buffer writes. A value with a buffer field moves like one with a string: `copy(v)` duplicates the elements, and they are freed with their component, entity or local. It has no `==` and cannot be an element. |
+| `Buffer<T>` | Field of a resource, or local (`mut b: Buffer<T> = [];`, freed at the end of its block), borrowed parameter (`&Buffer<T>`, `&mut Buffer<T>`) or struct field (`struct Bag(items: Buffer<T>)`, always starts empty). Growable contiguous plain elements (may contain `entity`, arrays, records). Indexed by `u32 < .count`. `.capacity`, `.reserve(n)`, `.push(v)` (evals `v` first), `.clear()`, `.truncate(n)` (retains capacity), `.append(&other)` (`other` can be the same buffer), `.insert(i, v)` (`i <= .count`), `.remove(i)` (keeps the order), `.swap_remove(i)` (the last element takes the place), and the order of the standard library. An index out of range is a fault of the program: `-O0` stops with `N111` where it happens, and the other levels do not check, so the result is undefined. Non-copyable; can be watched when it is a global or a field of a group (section 6); element borrow blocks structural buffer writes. A value with a buffer field moves like one with a string: `copy(v)` duplicates the elements, and they are freed with their component, entity or local. It has no `==` and cannot be an element. |
 
 - **Ordered buffers**: `sort`, `sort_down`, `push_min` and `pop_min` of the [standard library](#standard-library-use-std).
 - **Conversions**: No implicit numeric conversions, with one exception: the index of a loop (`for i in a..b`, `for i, v in items`, the ordinal of a query, an array comprehension), alone where a float is expected or beside a float operand, converts as with `as`: `i * 0.5`, `360deg * i / 8`, `Vec2 {i, 0}`. `i / 8` stays an integer division. `x as T` range-checks; float->int truncates toward zero and rejects NaN/Inf.
@@ -98,7 +98,7 @@ tag Enemy()
 relation ChildOf() exclusive acyclic
 relation Damages(amount: u32)
 const DT: f32 = 0.016;
-mut score: u32 = 0;
+resource Match(score: u32 = 0)
 
 prefab Base(const n: u32 = 2, hp: u32 = 100) {
     Health: {hp}
@@ -107,7 +107,7 @@ prefab Base(const n: u32 = 2, hp: u32 = 100) {
 }
 ```
 
-- **Constants & Globals**: `const` evaluated at compile time (file-wide refs; cycles/errors rejected). Initializers and field defaults allow only literals, consts, built-ins, value constructors, static entity handles, and `const fn`. Mutable globals (`mut`) join dependency analysis.
+- **Constants**: `const` is evaluated at compile time (file-wide refs; cycles/errors rejected). Initializers and field defaults allow only literals, consts, built-ins, value constructors, static entity handles, and `const fn`. What the program keeps and changes is a [resource](#7-states-time-events-phases--scheduling); `mut` only declares a variable of a body (`E203`). Resource fields join dependency analysis.
 - **Startup materialization**: Static handles are reserved first (enabling forward relation refs) -> initial values/components/relations materialized -> world validated -> derivations -> initial entry hooks -> `Startup`. Invalid init aborts startup at expression.
 - **Surfaces** (`surface Name(fields) { body }`, needs `use engine;`): declares the component `Name` and the function `shade(self: Name, p: SurfacePoint) -> Material`. The body sees the fields and `p` as locals. It runs on the GPU for every visible point of an entity that has the component. `surface` is a contextual keyword.
   - On an entity (`Cube { Rock: {tint: #806040} }`) it is an ordinary component: added, removed and written by systems. Values are packed when they change, and entities with equal values share a row. On a part or `Spatial` of a `mesh`, its values are constants, inherited like `color`, with at most 126 different ones per program. A part surface wins over that of the entity.
@@ -230,11 +230,11 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - First traversal matches all rows. Added = changed; removed leaves query; migration keeping `Comp` keeps version.
   - Equality: field-by-field, floats bitwise. Equal-value write produces NO change notification. Rows are visited in storage order.
 - **Derivations & Reactions**:
-  - `bind name = expr;` (global) / `bind Proj for (local_query) { f = expr; ... }` (per-entity read-only computed component; no multi-row relations, pure fn may read targets; `&mut`/`add`/`remove` rejected).
+  - A derived value is a field written with `bind`: of a resource, or of a component in a scene or prefab. A bound value is read from its field.
   - Pure, inferred owned comparable type (strings by content, structs by fields, floats bitwise; no borrows/cycles). Stabilizes at pub only if observed; unchanged result suppresses wakeup. Projection aliases (`&` or `e[Proj]`) always read current value (`copy(p)` snapshots).
-  - `when changed x` / `when changed (a, b)`: runs once initially, then <= 1x per pass (or due deadline). Pending flags merge and persist while state guard is inactive. Compile error (`E327`) if the reaction, or any handler/hook it can trigger, may change a source: a write to the same field, adding/removing the same component or relation, despawning a source row, spawning into a scanned query, or a transition of an observed state. Entities the compiler cannot tell apart count as the same one. Never moves producers (`before`/`after` determines old vs new observation).
-  - A buffer can be watched like a value: `when changed cords`, `when changed Design.added`. Any operation that may change its elements or their number notifies, a write to an element only when the value is different, and a `parallel for` that writes the buffer notifies once whatever it wrote. `when changed cords.count` runs only when the number is different. A `bind` or a `bind` can read the buffer, also through a function, and is computed again when it changes. This holds for the buffers of globals and groups; one in a component is refused (`E327`, `E325`): watch a field beside it.
-  - Per-entity system: `system S for (bindings) [when changed row[.field]]` runs per eligible row as one batch; new/re-entering rows run once; inactive rows keep invalidation. `for (bindings) where cond` leaves the rows where `cond` is false.
+  - `on changed(x)` / `on changed(a, b) as Name`: runs once initially, then <= 1x per pass. It takes `in`, `every`, `when`, `before` and `after`. Pending flags merge and persist while state guard is inactive. Compile error (`E327`) if the reaction, or any handler/hook it can trigger, may change a source: a write to the same field, adding/removing the same component or relation, despawning a source row, spawning into a scanned query, or a transition of an observed state. Entities the compiler cannot tell apart count as the same one. Never moves producers (`before`/`after` determines old vs new observation).
+  - A buffer can be watched like a value: `on changed(Scene.cords)`, `on changed(Design.added)`. Any operation that may change its elements or their number notifies, a write to an element only when the value is different, and a `parallel for` that writes the buffer notifies once whatever it wrote. `on changed(Scene.cords.count)` runs only when the number is different. A `bind` or a `bind` can read the buffer, also through a function, and is computed again when it changes. This holds for the buffers of resources and groups; one in a component is refused (`E327`, `E325`): watch a field beside it.
+  - Per-entity system: `system S for (bindings)` runs per eligible row as one batch. A `changed` term, `for (pos: changed Position)`, keeps the rows that are new or changed. `for (bindings) where cond` leaves the rows where `cond` is false.
 
 ## 7. States, Time, Events, Phases & Scheduling
 
@@ -243,7 +243,11 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - **Waves** (no recursion): each wave groups requests from body/batch (or prior wave's hooks). Identical requests merge; active-state request ignored; conflicting destinations for same machine in same wave -> runtime error before exits (even if hooks are ordered).
   - Per wave: `all exits (read old states) -> switch machines -> all entries (read new states)`. Each hook publishes its own structural commands after its body; its `transition` waits for next wave. Unordered hooks in same stage have unspecified order. Derivations stay current in hooks without waking reactions mid-wave.
   - Wave cap per publication: **1,024** default (`--max-transition-waves N`, `N > 0`; counter resets per publication; overflow stops with chain diagnostic).
-- **Resources (`resource Match(score: u32 = 0, list: Buffer<u32>)`)**: what exists once, as a group of variables. Each field has a first value; a buffer starts empty.
+- **Resources (`resource Match(score: u32 = 0, list: Buffer<u32>)`)**: the only mutable data outside entities. A resource exists once; each field has a first value, a buffer starts empty.
+  - `Match.score` is read, written, watched and borrowed like a variable, and has a fixed address. `Match` alone is not a value.
+  - `title: string = bind "Score {Match.score}"` is a bound field: it follows what it reads and cannot be written (`E306`). Its type is the one written.
+  - `private resource` keeps the name in its file. A resource can be generic: `resource Tally<K>(seen: u32 = 0)`, used as `Tally<K>.seen`.
+  - `Match.reset();` gives every field that is not bound its first value, immediately.
   - `Match.score` is read, written, watched and borrowed like a `mut` variable, at the same cost. `Match` alone is not a value.
   - `Match.reset();` gives every field its first value, immediately.
 - **Enums of entities (`enum Trip { Home, Waiting(till: entity, ticket: i32) }`)**: a component in one of several variants, each with its own fields (plain data: no string, no buffer). The first variant is the default. An `enum` without fields is a plain value, and becomes such a component when an entity has it: `lamp { Mood: Angry }`, `transition lamp -> Mood.Calm;`. In a type (`m: Mood` of a function, a field) its name is still the value, and the component converts to it.
@@ -270,7 +274,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Rendering interpolates the `Transform3d` poses that a periodic system or phase writes: each frame shows the world one period late, between the two last steps, for meshes, text, cameras, lights, surfaces and every descendant. Choose `D` for the simulation, not for the display. Do not blend poses by hand. ECS reads (`world_pose`, queries, `--state`) always return the last step.
     - Shown at once, without interpolation: poses written outside a cadence, new entities, and an entity that a step moves faster than 1,000 units per second along its own local position (a teleport).
     - Position and scale blend linearly, rotation along the shortest arc. Colors, sizes and other fields change at the step.
-  - Combined `every D when Cond && changed X`: due deadline with no pending change skips body; pending change persists.
+  - Combined `on changed(X) every D when Cond`: a due deadline with no pending change skips the body; a pending change persists.
 - **Events**:
   - `event E(fields...)`, `emit E {...}` with the values of a record, by position or by name, and `emit E;` without any (buffers 1 batch/event type/publication), `on E[(e)] [as Name] [in Phase] [when Cond] [before/after ...]`.
   - Published after structural commands & transitions. Unordered producers -> unspecified batch order.
@@ -521,7 +525,7 @@ Always design for archetype locality, auto-parallelism, and zero wasted per-fram
 | **Zero-Overhead Lookups** | Use `[T; Enum]` and `query` `local` dense columns. | External entity-to-index lookup tables. |
 | **Declarative Scenes** | Build static worlds/grids with `prefab`, `const` params, `with`, and scene `for` loops (enables compact templates). | Spawning static grids in `Startup` loops. |
 | **Meshes** | Write what does not move alone as parts of one `mesh` per object. | Trees of 30 primitive entities per prop, or one mesh for a whole building. |
-| **Reactivity & Strings** | Put formatting/derived state in `bind` / `when changed` / `changed Comp`; explicit `copy()` only when storing strings. | Formatting strings, rebuilding UI, or polling unchanged data every tick. |
+| **Reactivity & Strings** | Put formatting/derived state in a bound field / `on changed` / `changed Comp`; explicit `copy()` only when storing strings. | Formatting strings, rebuilding UI, or polling unchanged data every tick. |
 | **Scheduling & Events** | Use `phase ... every D` + `time.step` for sim, poses interpolated by the renderer, `state` + `when`, filtered pair `event`s, and `Event.subscribed` guards. | Manual accumulator timers, boolean phase flags, or giant `match` event routers. |
 | **Parallel Compute** | Use `Buffer<f32x4>`/`f32x8` + `fma` + `parallel for i in 0..end` (index by `i` for zero-overhead disjoint writes). | Scalar sequential loops over large uniform arrays when iterations are independent. |
 
@@ -581,24 +585,19 @@ on Impact(hit, proj: Projectile, target: Hp) in Physics after DetectHits {
     proj.despawn();
 }
 
-// 6. Reactive projection: string formats ONLY when hp.value actually changes
-bind HpBadge for (hp: Hp) {
-    text = "HP:{hp.value}";
-    dead = hp.value == 0;
-}
-system SyncUi for (view: HpBadge, &mut meta: UnitMeta) when changed view.text {
-    meta.label = copy(view.text);
+// 6. Changed rows: the string is formatted only when `Hp` changed
+system SyncUi for (hp: changed Hp, &mut meta: UnitMeta) {
+    meta.label = "HP:{hp.value}";
 }
 
 // 7. Data-parallel SIMD batch on Buffer<T>
-mut simd_pos: Buffer<f32x8> = [];
-mut simd_vel: Buffer<f32x8> = [];
+resource Simd(pos: Buffer<f32x8>, vel: Buffer<f32x8>)
 
 system StepParticles in Physics {
-    let n = min(simd_pos.count, simd_vel.count);
+    let n = min(Simd.pos.count, Simd.vel.count);
     let dt = f32x8(time.dt);
     parallel for i in 0u32..n {
-        simd_pos[i] = fma(simd_vel[i], dt, simd_pos[i]);
+        Simd.pos[i] = fma(Simd.vel[i], dt, Simd.pos[i]);
     }
 }
 ```

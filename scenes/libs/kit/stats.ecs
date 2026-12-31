@@ -12,14 +12,14 @@ struct Changes<K>(add: f32 = 0, times: f32 = 1)
 relation Affects()
 
 private struct Seen<K>(changes: u32 = 0, pairs: u32 = 0)
-private mut kit_seen<K>: Seen<K> = Seen<K> {};
+private resource Tally<K>(seen: Seen<K> = Seen<K> {})
 
 // Counts again only when a number, a change or a pair is new or gone.
 system KitStats<K> {
     let changes = count for Changes<K>;
     let pairs = count for (Affects, _);
-    mut stale = changes != kit_seen<K>.changes || pairs != kit_seen<K>.pairs;
-    kit_seen<K> = Seen<K> {changes, pairs};
+    mut stale = changes != Tally<K>.seen.changes || pairs != Tally<K>.seen.pairs;
+    Tally<K>.seen = Seen<K> {changes, pairs};
     for s: changed Stat<K> { stale = true; }
     for c: changed Changes<K> { stale = true; }
     for changed (Affects, _) { stale = true; }

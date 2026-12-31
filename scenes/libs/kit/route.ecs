@@ -35,7 +35,7 @@ on Passed(p) as KitTurn {
 // Draws the way that comes to a stop: `Paved: {1.4, #d7bd85}` on each stop.
 struct Paved(width: f32 = 1.2, color: Color = #d7bd85)
 private tag KitLaid()
-private mut kit_strips: u32 = 0;
+private resource RouteCache(strips: u32 = 0)
 // Two strips that meet are laid one after the other: each has its own level, and
 // the discs that round the corners are under them all.
 system KitPave {
@@ -45,8 +45,8 @@ system KitPave {
     }
     for id: entity, &p: Paved, &here: Transform3d, &from: Transform3d of After, !KitLaid {
         let way = from.position - here.position;
-        let level = 0.017 + 0.006 * (kit_strips % 7) as f32;
-        kit_strips += 1;
+        let level = 0.017 + 0.006 * (RouteCache.strips % 7) as f32;
+        RouteCache.strips += 1;
         spawn Cube { (ChildOf, id) position: way * 0.5 + Vec3 {0, level, 0} rotation: rotation_y(atan2(way.x, way.z)) scale: {p.width, 0.03, length(way)} color: p.color NoShadowCast };
     }
 }

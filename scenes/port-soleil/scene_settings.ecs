@@ -1,8 +1,10 @@
 use ui;
 
-mut settings_open = false;
-// Without them, the engine draws no shadow map and no contact shadow.
-mut shadows_enabled = true;
+resource SceneOptions(
+    settings_open: bool = false,
+    // Without them, the engine draws no shadow map and no contact shadow.
+    shadows_enabled: bool = true,
+)
 
 const fn hud_theme() -> UiTheme {
     mut palette = UiDark.palette;
@@ -42,20 +44,20 @@ prefab SceneSettings : Column {
         theme: HudTheme
         Row {
             gap: 8 align: Center
-            Text { value: bind "{fps} FPS · {entity_count} entities" grow: 1 size: 12 tone: Muted padding: {0, 4} }
+            Text { value: bind "{Port.fps} FPS · {Port.entity_count} entities" grow: 1 size: 12 tone: Muted padding: {0, 4} }
             IconButton {
                 width: 30 shrink: 0 padding: 0
                 icon: IconName.Settings
-                accessible_name: bind if settings_open { "Close settings" } else { "Open settings" }
-                background: bind if settings_open { #315260 } else { #243d49 }
-                on Activate { settings_open = !settings_open; }
+                accessible_name: bind if SceneOptions.settings_open { "Close settings" } else { "Open settings" }
+                background: bind if SceneOptions.settings_open { #315260 } else { #243d49 }
+                on Activate { SceneOptions.settings_open = !SceneOptions.settings_open; }
             }
         }
         Column {
             gap: 4
-            shown: bind settings_open
+            shown: bind SceneOptions.settings_open
             Separator {}
-            Button { label: bind if beach_view { "Leave cinema  [C]" } else { "Beach cinema  [C]" } on Activate { emit VisitCinema; } }
+            Button { label: bind if Cinema.beach_view { "Leave cinema  [C]" } else { "Beach cinema  [C]" } on Activate { emit VisitCinema; } }
             Text { value: "Traffic" size: 12 weight: 600 tone: Muted padding: {2, 10} }
             Column {
                 gap: 1
@@ -63,22 +65,22 @@ prefab SceneSettings : Column {
                     accessible_name: "Cars"
                     Icon { name: IconName.CarFront size: 16 color: HudTheme.palette.muted }
                     Text { value: "Cars" }
-                    checked: bind cars_enabled
-                    on ToggleRequested(action) { cars_enabled = action.checked; }
+                    checked: bind Traffic.cars_enabled
+                    on ToggleRequested(action) { Traffic.cars_enabled = action.checked; }
                 }
                 TrafficSwitch {
                     accessible_name: "Buses"
                     Icon { name: IconName.BusFront size: 16 color: HudTheme.palette.muted }
                     Text { value: "Buses" }
-                    checked: bind buses_enabled
-                    on ToggleRequested(action) { buses_enabled = action.checked; }
+                    checked: bind Traffic.buses_enabled
+                    on ToggleRequested(action) { Traffic.buses_enabled = action.checked; }
                 }
                 TrafficSwitch {
                     accessible_name: "Pedestrians"
                     Icon { name: IconName.Footprints size: 16 color: HudTheme.palette.muted }
                     Text { value: "Pedestrians" }
-                    checked: bind pedestrians_enabled
-                    on ToggleRequested(action) { pedestrians_enabled = action.checked; }
+                    checked: bind Crowd.pedestrians_enabled
+                    on ToggleRequested(action) { Crowd.pedestrians_enabled = action.checked; }
                 }
             }
             Separator {}
@@ -89,21 +91,21 @@ prefab SceneSettings : Column {
                     gap: 2
                     LightingButton {
                         accessible_name: "Day" icon: IconName.Sun padding: 0
-                        background: bind if !night { #268477 } else { #243d49 }
-                        on Activate { if night { night = false; } }
+                        background: bind if !Port.night { #268477 } else { #243d49 }
+                        on Activate { if Port.night { Port.night = false; } }
                     }
                     LightingButton {
                         accessible_name: "Night" icon: IconName.Moon padding: 0
-                        background: bind if night { #268477 } else { #243d49 }
-                        on Activate { if !night { night = true; } }
+                        background: bind if Port.night { #268477 } else { #243d49 }
+                        on Activate { if !Port.night { Port.night = true; } }
                     }
                 }
             }
             TrafficSwitch {
                 accessible_name: "Shadows"
                 Text { value: "Shadows" }
-                checked: bind shadows_enabled
-                on ToggleRequested(action) { shadows_enabled = action.checked; }
+                checked: bind SceneOptions.shadows_enabled
+                on ToggleRequested(action) { SceneOptions.shadows_enabled = action.checked; }
             }
             Row {
                 padding: {2, 4} gap: 8 align: Center
@@ -111,18 +113,18 @@ prefab SceneSettings : Column {
                     grow: 1 gap: 2
                     Text { value: "Bridges" size: 13 }
                     Text {
-                        value: bind if forced {
-                            if warning_time <= 7 { "Warning" }
-                            else if manual_lift < 4 { "Raising…" } else { "Raised" }
-                        } else if manual_lift > 0 { "Lowering…" } else { "Automatic" }
+                        value: bind if Bridge.forced {
+                            if Bridge.warning_time <= 7 { "Warning" }
+                            else if Bridge.manual_lift < 4 { "Raising…" } else { "Raised" }
+                        } else if Bridge.manual_lift > 0 { "Lowering…" } else { "Automatic" }
                         size: 12 tone: Muted
                     }
                 }
                 Button {
                     width: 124 shrink: 0
-                    label: bind if forced { "Auto mode" } else { "Raise" }
-                    accessible_name: bind if forced { "Return bridges to automatic mode" } else { "Raise bridges" }
-                    on Activate { forced = !forced; }
+                    label: bind if Bridge.forced { "Auto mode" } else { "Raise" }
+                    accessible_name: bind if Bridge.forced { "Return bridges to automatic mode" } else { "Raise bridges" }
+                    on Activate { Bridge.forced = !Bridge.forced; }
                 }
             }
             Separator {}
@@ -131,12 +133,12 @@ prefab SceneSettings : Column {
                 size: 11 color: HudTheme.palette.muted
                 label: "Restore defaults"
                 on Activate {
-                    cars_enabled = true;
-                    buses_enabled = true;
-                    pedestrians_enabled = true;
-                    night = false;
-                    shadows_enabled = true;
-                    forced = false;
+                    Traffic.cars_enabled = true;
+                    Traffic.buses_enabled = true;
+                    Crowd.pedestrians_enabled = true;
+                    Port.night = false;
+                    SceneOptions.shadows_enabled = true;
+                    Bridge.forced = false;
                 }
             }
         }

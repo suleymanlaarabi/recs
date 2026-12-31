@@ -6,22 +6,24 @@ const STRENGTH: f32 = 1;
 // One of each brick, on a stage where the end of each story is known.
 tag Foe()
 tag Bullet() 
-mut kills: u32 = 0;
-mut touches: u32 = 0;
-mut parted: u32 = 0;
-mut wounds: u32 = 0;
-mut caught: u32 = 0;
-mut reached: u32 = 0;
-mut ended: u32 = 0;
-mut steps: u32 = 0;
-mut joined: u32 = 0;
-mut linked: u32 = 0;
-mut gap: f32 = 0;
-mut arrivals: u32 = 0;
+resource Tally(
+    kills: u32 = 0,
+    touches: u32 = 0,
+    parted: u32 = 0,
+    wounds: u32 = 0,
+    caught: u32 = 0,
+    reached: u32 = 0,
+    ended: u32 = 0,
+    steps: u32 = 0,
+    joined: u32 = 0,
+    linked: u32 = 0,
+    gap: f32 = 0,
+    arrivals: u32 = 0,
+)
 tag Brings()
 wave { Brings Stream: {3, 1s, 500ms} }
 later { Brings Held Stream: {left: 9} }
-on Arrival(a) as Come { if a.stream.has(Brings) { arrivals += 1; } }
+on Arrival(a) as Come { if a.stream.has(Brings) { Tally.arrivals += 1; } }
 
 screen : Window { title: "Kit" size: {1280, 720} camera : Camera3d { position: {0, 16, 12} rotation: {-52deg, 0, 0} } }
 sun : Spatial { DirectionalLight: {ambient: 0.5} rotation: {-50deg, 30deg, 0} }
@@ -39,13 +41,13 @@ walker : Cube { Walk: {6} (Heads, start) Walked position: {-8, 0, -4} }
 
 board : Board(wide: 4, deep: 3) { position: {6, 0, 0} }
 
-on Touched(hit, b: Bullet, f: Foe) as Strike { touches += 1; emit Harm {f, STRENGTH}; }
-on Parted(p) as Leave { parted += 1; }
-on Caught(c) as Bite { caught += 1; emit Harm {c.target, 2}; }
-on Harmed(h) as Wound { wounds += 1; }
-on Killed(k) as Kill { kills += 1; k.target.despawn_tree(); }
-on Reached(r) as Arrive { reached += 1; }
-on RouteEnded(e) as Finish { ended += 1; }
+on Touched(hit, b: Bullet, f: Foe) as Strike { Tally.touches += 1; emit Harm {f, STRENGTH}; }
+on Parted(p) as Leave { Tally.parted += 1; }
+on Caught(c) as Bite { Tally.caught += 1; emit Harm {c.target, 2}; }
+on Harmed(h) as Wound { Tally.wounds += 1; }
+on Killed(k) as Kill { Tally.kills += 1; k.target.despawn_tree(); }
+on Reached(r) as Arrive { Tally.reached += 1; }
+on RouteEnded(e) as Finish { Tally.ended += 1; }
 
 // The corner is the exit, and a wall of two leaves one way around.
 system Build in Startup {
@@ -58,7 +60,7 @@ system Build in Startup {
     emit Harm {guard, 1};
 }
 system Read {
-    for &t: Tile, &s: Steps, &c: Cluster where t.x == 3 && t.z == 0 { steps = s.count; joined = c.size; }
-    linked = count for Tile, (Beside, _);
-    gap = route_gap(Vec3 {-4, 0, -2});
+    for &t: Tile, &s: Steps, &c: Cluster where t.x == 3 && t.z == 0 { Tally.steps = s.count; Tally.joined = c.size; }
+    Tally.linked = count for Tile, (Beside, _);
+    Tally.gap = route_gap(Vec3 {-4, 0, -2});
 }

@@ -13,17 +13,21 @@ struct Block(origin: Vec3, counted: bool = false)
 struct ArcDot(t: f32)
 struct Flash(life: f32 = 0.34)
 
-mut aim = Vec3 {0, 1.2, 0};
-mut shots = AMMO;
-mut fast = false;
-bind flightTime = if fast { 0.3f32 } else { FLIGHT };
-mut score: u32 = 0;
-mut reload: f32 = 0;
-mut settle: f32 = 0;
-mut pointer = Vec2 {-1, -1};
-bind won = score >= GOAL;
-bind finished = won || (shots == 0u32 && settle <= 0);
-bind points = score * 100u32 + (if won { shots * 500u32 } else { 0u32 });
+resource Cannon(
+    aim: Vec3 = Vec3 {0, 1.2, 0},
+    shots: u32 = AMMO,
+    fast: bool = false,
+    score: u32 = 0,
+    reload: f32 = 0,
+    settle: f32 = 0,
+    pointer: Vec2 = Vec2 {-1, -1},
+)
+resource Round(
+    flightTime: f32 = bind if Cannon.fast { 0.3f32 } else { FLIGHT },
+    won: bool = bind Cannon.score >= GOAL,
+    finished: bool = bind Round.won || (Cannon.shots == 0u32 && Cannon.settle <= 0),
+    points: u32 = bind Cannon.score * 100u32 + (if Round.won { Cannon.shots * 500u32 } else { 0u32 }),
+)
 
 screen : Window {
     title: "Demolition / Dock 07"
@@ -42,12 +46,12 @@ screen : Window {
                 }
             }
             Column { background: #102537f5 radius: 8 padding: {10, 18} gap: 5
-                Text { value: bind "BLOCKS   {score} / {GOAL}" size: 16 weight: 700 color: #ffffff }
-                Progress { value: bind score as f32 max: 75 width: 210 height: 7 }
+                Text { value: bind "BLOCKS   {Cannon.score} / {GOAL}" size: 16 weight: 700 color: #ffffff }
+                Progress { value: bind Cannon.score as f32 max: 75 width: 210 height: 7 }
             }
             Row { background: #102537f5 radius: 8 padding: {15, 20} gap: 20
-                Text { value: bind "SHOTS   {shots}" size: 18 weight: 700 color: #ffca53 }
-                Text { value: bind "{points} PTS" size: 18 weight: 700 color: #ffffff }
+                Text { value: bind "SHOTS   {Cannon.shots}" size: 18 weight: 700 color: #ffca53 }
+                Text { value: bind "{Round.points} PTS" size: 18 weight: 700 color: #ffffff }
             }
         }
         Column { position: Absolute left: 28 bottom: 24 gap: 4 background: #102537ed radius: 8 padding: {12, 18}
@@ -57,13 +61,13 @@ screen : Window {
         }
         Text { position: Absolute right: 28 bottom: 24 padding: {12, 18} radius: 8
             background: #102537ed color: #ffca53 weight: 700
-            value: bind if shots == 0u32 { "OUT OF AMMO" } else if reload > 0 { "RELOADING" } else if fast { "FAST   /   4 KG" } else { "HEAVY   /   8 KG     •     HIT THE RED CHARGES" }
+            value: bind if Cannon.shots == 0u32 { "OUT OF AMMO" } else if Cannon.reload > 0 { "RELOADING" } else if Cannon.fast { "FAST   /   4 KG" } else { "HEAVY   /   8 KG     •     HIT THE RED CHARGES" }
         }
         Column { position: Absolute top: 37% left: 33% width: 34% align: Center
-            shown: bind finished
+            shown: bind Round.finished
             gap: 12 padding: 28 background: #102537fa radius: 12
-            Text { value: bind if won { "SITE CLEARED" } else { "TRY AGAIN" } color: #ffca53 size: 30 weight: 800 }
-            Text { value: bind "{score} blocks    /    {points} points" size: 19 color: #ffffff }
+            Text { value: bind if Round.won { "SITE CLEARED" } else { "TRY AGAIN" } color: #ffca53 size: 30 weight: 800 }
+            Text { value: bind "{Cannon.score} blocks    /    {Round.points} points" size: 19 color: #ffffff }
             Text { value: "Press N to rebuild" color: #b6d5e5 }
         }
     }
@@ -117,12 +121,12 @@ prefab Explosion(at: Vec3) : Spatial {
 fn rebuild() {
     for id: entity, RoundPiece { id.despawn_tree(); }
     spawn Fortress {};
-    shots = AMMO;
-    fast = false;
-    score = 0;
-    reload = 0;
-    settle = 0;
-    aim = Vec3 {0, 1.2, 0};
+    Cannon.shots = AMMO;
+    Cannon.fast = false;
+    Cannon.score = 0;
+    Cannon.reload = 0;
+    Cannon.settle = 0;
+    Cannon.aim = Vec3 {0, 1.2, 0};
 }
 system BuildDock in Startup { rebuild(); }
 
@@ -130,43 +134,43 @@ fn targetMouse() {
     let input = window_input(screen);
     let size = window_size(screen);
     if size.width == 0 || size.height == 0 { return; }
-    if input.x == pointer.x && input.y == pointer.y { return; }
-    let initial = pointer.x < 0;
-    pointer = Vec2 {input.x, input.y};
+    if input.x == Cannon.pointer.x && input.y == Cannon.pointer.y { return; }
+    let initial = Cannon.pointer.x < 0;
+    Cannon.pointer = Vec2 {input.x, input.y};
     if initial { return; }
-    let ray = view_ray(screen, screen.cam, pointer);
-    if ray.direction.z < -0.001 { aim = ray.origin - ray.direction * (ray.origin.z / ray.direction.z); }
+    let ray = view_ray(screen, screen.cam, Cannon.pointer);
+    if ray.direction.z < -0.001 { Cannon.aim = ray.origin - ray.direction * (ray.origin.z / ray.direction.z); }
 }
-fn launchVelocity() -> Vec3 { return (aim - MUZZLE) / flightTime - gravity * (0.5 * flightTime); }
+fn launchVelocity() -> Vec3 { return (Cannon.aim - MUZZLE) / Round.flightTime - Physics.gravity * (0.5 * Round.flightTime); }
 const SLOW = Action {Key.LeftShift, Key.RightShift};
 const SWAP = Action {Key.LeftCtrl, Key.RightCtrl};
 system Controls {
     let dt = time.dt;
-    physicsSpeed = if held(SLOW) { 0.25 } else { 1 };
-    reload = max(0, reload-dt * physicsSpeed);
-    settle = max(0, settle-dt * physicsSpeed);
+    Physics.physicsSpeed = if held(SLOW) { 0.25 } else { 1 };
+    Cannon.reload = max(0, Cannon.reload-dt * Physics.physicsSpeed);
+    Cannon.settle = max(0, Cannon.settle-dt * Physics.physicsSpeed);
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.N) { rebuild(); }
-    else if !finished && shots > 0 {
+    else if !Round.finished && Cannon.shots > 0 {
         targetMouse();
-        if pressed(SWAP) { fast = !fast; }
+        if pressed(SWAP) { Cannon.fast = !Cannon.fast; }
         let move = axis(ARROWS_OR_WASD) * (dt * 7);
-        aim.x = clamp(aim.x + move.x, -8, 8);
-        aim.y = clamp(aim.y + move.y, 0.45, 9);
-        if reload <= 0 && (mouse_pressed(screen, MouseButton.Left) || key_pressed(Key.Space)) {
-            spawn Shell(speed: launchVelocity(), light: fast) {};
-            shots -= 1;
-            reload = 0.75;
-            settle = 4;
+        Cannon.aim.x = clamp(Cannon.aim.x + move.x, -8, 8);
+        Cannon.aim.y = clamp(Cannon.aim.y + move.y, 0.45, 9);
+        if Cannon.reload <= 0 && (mouse_pressed(screen, MouseButton.Left) || key_pressed(Key.Space)) {
+            spawn Shell(speed: launchVelocity(), light: Cannon.fast) {};
+            Cannon.shots -= 1;
+            Cannon.reload = 0.75;
+            Cannon.settle = 4;
         }
     }
 }
 system Guide after Controls {
     let v = launchVelocity();
     for d: ArcDot, t: Transform3d {
-        let seconds = d.t * flightTime;
-        t.position = MUZZLE + v * seconds + gravity * (0.5 * seconds * seconds);
-        if shots == 0 || finished { t.position.y = -10; }
+        let seconds = d.t * Round.flightTime;
+        t.position = MUZZLE + v * seconds + Physics.gravity * (0.5 * seconds * seconds);
+        if Cannon.shots == 0 || Round.finished { t.position.y = -10; }
     }
     if let barrel = cannon[Transform3d] { barrel.rotation = look_along(v, Vec3 {0, 1, 0}); }
 }
@@ -198,12 +202,12 @@ system Tally in Physics after Reimpact {
         let d = b.position - tile.origin;
         if !tile.counted && dot(d,d) > 1 {
             tile.counted = true;
-            score += 1;
+            Cannon.score += 1;
         }
     }
     for id: entity, flash: Flash {
-        flash.life -= time.dt * physicsSpeed;
+        flash.life -= time.dt * Physics.physicsSpeed;
         if flash.life <= 0 { id.despawn_tree(); }
     }
 }
-system Report in Shutdown { println("Demolition: {score} blocks, {shots} shots left, {points} points"); }
+system Report in Shutdown { println("Demolition: {Cannon.score} blocks, {Cannon.shots} shots left, {Round.points} points"); }

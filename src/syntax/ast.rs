@@ -403,6 +403,8 @@ pub enum Decl {
     },
     Derive {
         name: Name,
+        /// The type written for a bound field of a resource.
+        ty: Option<TypeRef>,
         value: ExprId,
     },
     Projection {

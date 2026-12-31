@@ -64,9 +64,7 @@ sun {
     DirectionalLight: {}
 }
 
-mut yaw: f32 = 0;
-mut pitch: f32 = 0;
-mut angle: f32 = 0;
+resource Spin(yaw: f32 = 0, pitch: f32 = 0, angle: f32 = 0)
 
 event Hit(target: entity, dammage: f32)
 struct Health(value: f32)
@@ -92,9 +90,9 @@ system Fly {
         if key_down(Key.Down) { pose.position.z += 2 * dt; }
         if mouse_down(screen, MouseButton.Left) {
             if let input = screen[WindowInput] {
-                yaw -= input.dx * 0.005;
-                pitch = max(-1.5, min(1.5, pitch - input.dy * 0.005));
-                pose.rotation = rotation_euler(pitch, yaw, 0);
+                Spin.yaw -= input.dx * 0.005;
+                Spin.pitch = max(-1.5, min(1.5, Spin.pitch - input.dy * 0.005));
+                pose.rotation = rotation_euler(Spin.pitch, Spin.yaw, 0);
             }
         }
     }
@@ -103,8 +101,8 @@ system Fly {
 query Cubes(transform: Transform3d, Turn)
 
 system Spin {
-    angle += time.dt;
+    Spin.angle += time.dt;
     for transform in Cubes {
-        transform.rotation = rotation_euler(0.65 + angle * 0.3, angle, 0);
+        transform.rotation = rotation_euler(0.65 + Spin.angle * 0.3, Spin.angle, 0);
     }
 }
