@@ -3,8 +3,7 @@ use forge::rules::{fresh, keys, numbers, violations};
 use forge::world::World;
 
 fn world(name: &str, files: &[(&str, &str)]) -> World {
-    let path = std::env::temp_dir().join(format!("forge-rules-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = crate::common::place(&format!("rules-{name}"));
     std::fs::create_dir_all(&path).unwrap();
     for (file, text) in files {
         std::fs::write(path.join(file), text).unwrap();
@@ -184,7 +183,7 @@ fn a_module_that_writes_the_data_of_another_is_refused_only_once_it_is_new() {
 
 #[test]
 fn a_game_that_does_not_compile_still_shows_what_breaks_the_architecture() {
-    let path = std::env::temp_dir().join(format!("forge-rules-{}-broken", std::process::id()));
+    let path = crate::common::place("rules-broken");
     std::fs::create_dir_all(&path).unwrap();
     let coins = format!("{COINS}system Wrong {{ scroe += 1; }}\n");
     for (file, text) in [

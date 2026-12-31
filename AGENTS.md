@@ -47,7 +47,7 @@ Start with the [architecture](docs/architecture.md): it follows a program throug
   - Run one check at the end, the smallest that exercises the change: `recs check`, a short headless run or one named test. Run it again only after a fix.
   - Never run a whole suite unless the user asks for it.
   - Add a test only for a bug of the compiler or runtime that could silently come back. Extend an existing test first. Never test internal details, wording or the shape of generated code, and delete a test that only blocks a change.
-- Memory: one build or test command at a time, always in debug, started with `tools/capped`, which stops it before it fills the machine. Never raise the limits of `.cargo/config.toml`.
+- Memory: one build or test command at a time, always in debug, started with `tools/capped`, which stops it before it fills the machine. The games of Forge count in the same limit. Never raise the limits of `.cargo/config.toml`.
 - Track the requested outcomes and finish every unblocked item. When a task may span sessions, record what works, what was verified and the next action in the existing plan or session handoff.
 
 POUR PARLER A L'UTILISATEUR C'EST EN FRANCAIS !

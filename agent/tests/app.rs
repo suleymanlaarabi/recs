@@ -170,16 +170,14 @@ impl Screen {
 }
 
 fn folder(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-app-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = place(&format!("app-{name}"));
     std::fs::create_dir_all(&path).unwrap();
     path
 }
 
 /// The accounts of this computer stay out of the tests, and so does the network.
 fn no_account() -> PathBuf {
-    let codex =
-        std::env::temp_dir().join(format!("forge-app-{}-accounts/.codex", std::process::id()));
+    let codex = place("app-accounts/.codex");
     // SAFETY: the tests of this file set the same values.
     unsafe {
         std::env::set_var("CODEX_HOME", &codex);

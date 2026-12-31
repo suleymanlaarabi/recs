@@ -1,7 +1,5 @@
 //! What a request leaves behind, and what can be done with it. No network.
-mod common;
-use Step::*;
-use common::*;
+use crate::common::{Step::*, *};
 use forge::bench;
 use forge::model::Failure;
 use forge::sandbox::Folder;

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Run a build, a test or a program without filling the memory of the machine:
-#   tools/capped cargo test -p forge --test cards
-# All the commands started this way, by every agent, share one limit. The one
+#   tools/capped cargo test -p forge --test suite cards
+# All the commands started this way, by every agent, and the games of Forge share
+# one limit: three quarters of the memory that the other programs leave. The one
 # that exceeds it is stopped, and the desktop is not.
 set -eu
-limit=${CAPPED_MEMORY:-10G}
 folder=${XDG_CACHE_HOME:-$HOME/.cache}/recs-tmp
 # /tmp is held in memory: temporary files go to the disk, and leave at the end.
 mkdir -p "$folder"
@@ -13,5 +13,8 @@ trap 'rm -rf "$TMPDIR"' EXIT
 trap 'exit 130' INT TERM HUP
 export TMPDIR
 systemctl --user start recsdev.slice
+group=/sys/fs/cgroup$(systemctl --user show recsdev.slice -P ControlGroup)
+used=$(awk '$1 == "anon" { print $2 }' "$group/memory.stat")
+limit=$(awk -v used="$used" '$1 == "MemAvailable:" { printf "%.0f", ($2 * 1024 + used) * 3 / 4 }' /proc/meminfo)
 systemctl --user set-property --runtime recsdev.slice MemoryMax="$limit" MemorySwapMax=0 CPUWeight=50
 systemd-run --user --scope --quiet --collect --slice=recsdev.slice "$@"

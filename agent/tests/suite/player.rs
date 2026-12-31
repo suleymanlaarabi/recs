@@ -1,6 +1,5 @@
 //! The running game, its constants and its export. No window opens: SDL draws
 //! offscreen.
-mod common;
 use forge::player::{Player, Said};
 use forge::sandbox::Sandbox;
 use forge::tuning::{self, Part};
@@ -10,9 +9,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 fn game(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-player-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    common::coins(&path);
+    let path = crate::common::place(&format!("player-{name}"));
+    crate::common::coins(&path);
     path
 }
 
@@ -29,7 +27,7 @@ fn wait(player: &mut Player) -> Said {
 
 #[test]
 fn a_clicked_object_says_where_it_comes_from() {
-    // SAFETY: the tests of this file only read this variable.
+    // SAFETY: the other tests only read this variable.
     unsafe { std::env::set_var("SDL_VIDEO_DRIVER", "offscreen") };
     let game = game("pick");
     std::fs::write(
@@ -140,7 +138,6 @@ fn a_constant_changes_in_the_source_and_a_wrong_value_does_not() {
 fn an_export_runs_alone() {
     let game = game("export");
     let out = game.with_extension("out");
-    let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
     let stop = AtomicBool::new(false);
     let sandbox = Sandbox::new().unwrap();
@@ -166,8 +163,7 @@ fn an_export_runs_alone() {
 
 #[test]
 fn a_new_game_is_clean() {
-    let path = std::env::temp_dir().join(format!("forge-new-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = crate::common::place("player-new");
     forge::game::create(&path, "Clean \"1\"").unwrap();
     let world = World::load(&path);
     assert!(world.ok(), "{:?}", world.errors);

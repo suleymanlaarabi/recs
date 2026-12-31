@@ -37,11 +37,7 @@ fn every_example_compiles() {
         );
         for (index, code) in card.text.split("```ecs\n").skip(1).enumerate() {
             let code = code.split("```").next().unwrap();
-            let folder = std::env::temp_dir().join(format!(
-                "forge-card-{}-{}{index}",
-                std::process::id(),
-                card.name
-            ));
+            let folder = crate::common::place(&format!("card-{}{index}", card.name));
             std::fs::create_dir_all(&folder).unwrap();
             std::os::unix::fs::symlink(&libraries, folder.join("libs")).unwrap();
             std::fs::write(
@@ -62,7 +58,6 @@ fn every_example_compiles() {
                     card.name, error["message"], error["at"]["text"], error["help"]
                 ));
             }
-            let _ = std::fs::remove_dir_all(folder);
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

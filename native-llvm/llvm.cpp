@@ -26,6 +26,7 @@
 #include <llvm-c/Core.h>
 
 #include <atomic>
+#include <fstream>
 #include <numeric>
 #include <set>
 #include <thread>
@@ -427,6 +428,21 @@ SmallVector<char, 0> emit(StringRef bitcode, const Plan &plan, unsigned part, un
     return object;
 }
 
+// One thread per core, less the threads that already run on the machine: several
+// compilers at once share the cores instead of taking them all each.
+unsigned idle_cores()
+{
+    const unsigned cores = heavyweight_hardware_concurrency().compute_thread_count();
+    std::ifstream file("/proc/loadavg");
+    std::string average;
+    unsigned running = 0;
+    // The fourth field is `running/total`, and counts this thread.
+    for (int i = 0; i < 3; ++i) file >> average;
+    file >> running;
+    const unsigned busy = running > 0 ? running - 1 : 0;
+    return busy + 2 > cores ? std::min(cores, 2u) : cores - busy;
+}
+
 } // namespace
 
 struct recs_bytes {
@@ -491,7 +507,7 @@ extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, siz
             }
         };
         // A second thread per core slows both down more than it adds.
-        unsigned threads = heavyweight_hardware_concurrency().compute_thread_count();
+        unsigned threads = idle_cores();
         std::vector<std::thread> workers;
         for (unsigned i = 1; i < std::min(threads, parts); ++i) workers.emplace_back(work);
         work();

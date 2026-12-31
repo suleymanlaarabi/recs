@@ -1,7 +1,5 @@
 //! Whole sessions with a model that follows a script. No network.
-mod common;
-use Step::*;
-use common::*;
+use crate::common::{Step::*, *};
 use forge::draft::History;
 use forge::items::scan;
 use forge::model::Failure;

@@ -266,7 +266,7 @@ def open_counter(event):
 
 def measure(command):
     """User-mode cycles and instructions of one memory- and time-capped run."""
-    capped = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
+    capped = ["systemd-run", "--user", "--scope", "-q", "--slice=recsdev.slice", "-p", "MemoryMax=8G",
               "-p", "MemorySwapMax=0", "timeout", "60", "taskset", "-c", "0"]
     counters = [open_counter(event) for event in (0, 1)]
     try:
@@ -356,7 +356,7 @@ def mesh_benchmark(args):
     import re
     import time
     names = ("simulation", "render", "gpu")
-    capped = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
+    capped = ["systemd-run", "--user", "--scope", "-q", "--slice=recsdev.slice", "-p", "MemoryMax=8G",
               "-p", "MemorySwapMax=0", "timeout", "60"]
     results = {}
     cases = mesh_cases()

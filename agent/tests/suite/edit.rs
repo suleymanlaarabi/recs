@@ -13,8 +13,7 @@ fn root() -> PathBuf {
 }
 
 fn game(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-edit-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = crate::common::place(&format!("edit-{name}"));
     std::fs::create_dir_all(&path).unwrap();
     for (file, text) in files {
         std::fs::write(path.join(file), text).unwrap();

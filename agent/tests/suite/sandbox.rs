@@ -8,8 +8,7 @@ use std::time::Instant;
 static GO: AtomicBool = AtomicBool::new(false);
 
 fn game(name: &str, code: &str, scenario: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-box-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = crate::common::place(&format!("box-{name}"));
     std::fs::create_dir_all(path.join("tests")).unwrap();
     std::fs::write(path.join("main.ecs"), code).unwrap();
     std::fs::write(path.join("tests/t.play"), scenario).unwrap();

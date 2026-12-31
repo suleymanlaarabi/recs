@@ -3,8 +3,7 @@ use forge::draft::{Draft, History, Merge, Note, prepare};
 use std::path::{Path, PathBuf};
 
 fn game(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-draft-{}-{name}/game", std::process::id()));
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let path = crate::common::place(&format!("draft-{name}/game"));
     std::fs::create_dir_all(path.join("assets")).unwrap();
     std::fs::create_dir_all(path.join("../libs")).unwrap();
     std::fs::write(path.join("../libs/l.ecs"), "tag Lib()\n").unwrap();

@@ -465,13 +465,14 @@ fn check_json(path: &Path) -> u8 {
 }
 
 /// Build a program in a private folder, for commands that run it several times.
+/// They look for mistakes, and only `-O0` stops on an index out of range.
 fn build_in(folder: &Path, program: &Program) -> Result<std::path::PathBuf, CompileError> {
     let unit = native::compile_with_diagnostics(
         &program.source(FILE),
         None,
         None,
         Artifact::Executable,
-        Optimization::O1,
+        Optimization::O0,
         Diagnostics::None,
     )?;
     let game = folder.join("game");

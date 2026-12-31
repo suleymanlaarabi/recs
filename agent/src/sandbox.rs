@@ -5,12 +5,17 @@ use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Megabytes that one compilation and its game can use.
 const MEMORY: u64 = 4096;
+/// The group of every build, test and game, shared with `tools/capped`.
+const SLICE: &str = "recsdev.slice";
+/// Runs at once, for the whole program. A change needs three side by side: the
+/// speed of both games and a photo.
+const TOGETHER: usize = 3;
 pub const TEST: Duration = Duration::from_secs(60);
 
 pub struct Sandbox {
@@ -81,7 +86,15 @@ impl Sandbox {
 
     pub fn command(&self, run: &Run, args: &[&str]) -> Result<Command, String> {
         let mut command = Command::new("systemd-run");
-        command.args(["--user", "--scope", "--quiet", "--collect", "-p"]);
+        command.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--slice",
+            SLICE,
+            "-p",
+        ]);
         command.arg(format!("MemoryMax={}M", self.memory)).args([
             "-p",
             "MemorySwapMax=0",
@@ -215,6 +228,7 @@ impl Sandbox {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let _turn = Turn::wait(stop)?;
         let child = command
             .spawn()
             .map_err(|e| format!("cannot start the sandbox: {e}"))?;
@@ -225,6 +239,36 @@ impl Sandbox {
             Some(why) => Err(format!("{CRASH}{why}")),
             None => Ok(output),
         }
+    }
+}
+
+/// The right to run, given back when it drops.
+struct Turn;
+
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static FREE: Condvar = Condvar::new();
+
+impl Turn {
+    fn wait(stop: &AtomicBool) -> Result<Self, String> {
+        let mut running = RUNNING.lock().unwrap();
+        while *running >= TOGETHER {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            running = FREE
+                .wait_timeout(running, Duration::from_millis(50))
+                .unwrap()
+                .0;
+        }
+        *running += 1;
+        Ok(Self)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap() -= 1;
+        FREE.notify_one();
     }
 }
 
@@ -409,6 +453,49 @@ fn show(command: &mut Command) {
     }
 }
 
+/// Limit the memory of the whole group, with the rule of `tools/capped`: three
+/// quarters of what the other programs of the computer leave.
+fn share() -> Result<(), String> {
+    let systemctl = |args: &[&str]| {
+        let output = Command::new("systemctl").arg("--user").args(args).output();
+        match output {
+            Ok(output) if output.status.success() => {
+                Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            }
+            Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+            Err(e) => Err(e.to_string()),
+        }
+        .map_err(|e| format!("systemd cannot limit the memory of the games: {e}"))
+    };
+    // The first number after a name, in a file of the kernel.
+    let number = |path: &str, name: &str| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines()
+            .find_map(|line| {
+                line.strip_prefix(name)?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or(0u64)
+    };
+    systemctl(&["start", SLICE])?;
+    let group = systemctl(&["show", SLICE, "-P", "ControlGroup"])?;
+    let used = number(&format!("/sys/fs/cgroup{group}/memory.stat"), "anon ");
+    let free = number("/proc/meminfo", "MemAvailable:") * 1024;
+    let most = format!("MemoryMax={}", (free + used) / 4 * 3);
+    systemctl(&[
+        "set-property",
+        "--runtime",
+        SLICE,
+        &most,
+        "MemorySwapMax=0",
+        "CPUWeight=50",
+    ])?;
+    Ok(())
+}
+
 fn probe() -> Result<(), String> {
     let bwrap = find("bwrap").ok_or("`bwrap` is missing: install the package `bubblewrap`. Forge never runs a game without isolation")?;
     let test = Command::new(bwrap)
@@ -428,12 +515,15 @@ fn probe() -> Result<(), String> {
             String::from_utf8_lossy(&test.stderr).trim()
         ));
     }
+    share()?;
     let limit = Command::new("systemd-run")
         .args([
             "--user",
             "--scope",
             "--quiet",
             "--collect",
+            "--slice",
+            SLICE,
             "-p",
             "MemoryMax=1G",
             "/usr/bin/true",

@@ -59,12 +59,11 @@ fn serve(answers: Vec<(u16, String)>) -> (String, Log) {
 }
 
 fn auth_folder(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("forge-{}-{name}", std::process::id()))
+    crate::common::place(&format!("account-{name}"))
 }
 
 fn folder(name: &str) -> std::path::PathBuf {
     let path = auth_folder(name);
-    let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path
 }
@@ -385,7 +384,7 @@ fn a_session_of_codex_comes_first_and_is_only_read() {
     };
     write(&home, "a", LATER);
     write(&other, "b", 1);
-    // SAFETY: the other tests of this file choose their account and never read it.
+    // SAFETY: the other tests choose their account and never read it.
     unsafe { std::env::set_var("CODEX_HOME", &home) };
     let (accounts, log) = serve(vec![(200, String::new())]);
     let auth = signed("codex-forge", &accounts, "", LATER);

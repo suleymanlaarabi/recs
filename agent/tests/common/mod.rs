@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub enum Step {
     Say(Value),
@@ -123,9 +123,27 @@ pub fn coins(path: &std::path::Path) {
     forge::bench::start(path, Some(&from)).unwrap();
 }
 
+/// A path for one test, whose folder does not exist yet. All of them leave with
+/// the program, whether its tests pass or not.
+pub fn place(name: &str) -> PathBuf {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    extern "C" fn clean() {
+        let _ = std::fs::remove_dir_all(ROOT.get().unwrap());
+    }
+    let root = ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("forge-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    });
+    static CLEAN: std::sync::Once = std::sync::Once::new();
+    // SAFETY: `clean` only reads a path that is already set.
+    CLEAN.call_once(|| assert_eq!(unsafe { libc::atexit(clean) }, 0));
+    root.join(name)
+}
+
 pub fn game(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("forge-session-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = place(&format!("session-{name}"));
     coins(&path);
     path
 }

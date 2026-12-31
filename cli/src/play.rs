@@ -8,15 +8,31 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::Mutex;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 /// What a run prints beyond the checks, kept from its end.
 const OUTPUT: usize = 4096;
 
-/// Scenarios that run at once. Each is a few processes.
-const TOGETHER: usize = 4;
+/// Games that run at once. A scenario is one, one more without its input, and one
+/// per image.
+const TOGETHER: usize = 6;
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static FREE: Condvar = Condvar::new();
+
+/// Run a game to its end when its turn comes.
+fn in_turn(command: &mut Command) -> Result<Output, String> {
+    let mut running = FREE
+        .wait_while(RUNNING.lock().unwrap(), |running| *running >= TOGETHER)
+        .unwrap();
+    *running += 1;
+    drop(running);
+    let output = command.output();
+    *RUNNING.lock().unwrap() -= 1;
+    FREE.notify_one();
+    output.map_err(|error| format!("cannot run the game: {error}"))
+}
 
 pub struct Options {
     scenarios: Vec<PathBuf>,
@@ -192,7 +208,7 @@ fn run_all(game: &Path, cases: &[Case], options: &Options, tell: &(dyn Fn(usize,
 
 fn run(game: &Path, chosen: usize, case: &Case, options: &Options) -> Result<Value, String> {
     let scenario = &case.scenario;
-    let spawn = |ticks: u64, input: bool, image: Option<&Path>| -> Result<Child, String> {
+    let play = |ticks: u64, input: bool, image: Option<&Path>| {
         let mut command = Command::new(game);
         command.env("RECS_CHOSEN", chosen.to_string());
         command.args([
@@ -207,22 +223,14 @@ fn run(game: &Path, chosen: usize, case: &Case, options: &Options) -> Result<Val
         if let Some(image) = image {
             command.arg("--screenshot").arg(image);
         }
-        (command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn())
-        .map_err(|error| format!("cannot run the game: {error}"))
+        command.stdin(Stdio::null());
+        command
     };
     let (main, alone, pictures) = std::thread::scope(|scope| {
-        let start = |child: Result<Child, String>| {
-            scope.spawn(|| {
-                child.and_then(|child| child.wait_with_output().map_err(|error| error.to_string()))
-            })
-        };
-        let main = start(spawn(scenario.end, true, None));
+        let start = |mut game: Command| scope.spawn(move || in_turn(&mut game));
+        let main = start(play(scenario.end, true, None));
         let alone = (!scenario.input.is_empty() && !scenario.expect.is_empty())
-            .then(|| start(spawn(scenario.end, false, None)));
+            .then(|| start(play(scenario.end, false, None)));
         let mut pictures = Vec::new();
         for (index, image) in scenario.images.iter().enumerate() {
             let Some(folder) = &options.images else { break };
@@ -230,7 +238,7 @@ fn run(game: &Path, chosen: usize, case: &Case, options: &Options) -> Result<Val
             pictures.push((
                 image,
                 file.clone(),
-                start(spawn(image.tick, true, Some(&file))),
+                start(play(image.tick, true, Some(&file))),
             ));
         }
         let pictures: Vec<_> = pictures
