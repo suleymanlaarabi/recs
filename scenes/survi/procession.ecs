@@ -1,0 +1,123 @@
+// Attente avant piqué
+use ui;
+use kit;
+use std;
+
+private const ELAN:f32=0.7;
+
+// Arrivée des ailes
+private const ENVOL:f32=40;
+
+// Arrivée des cloches
+private const NOCE:f32=90;
+
+// Arrivée des chantres
+private const MESSE:f32=150;
+
+// Entrée du bedeau
+private const TOCSIN:f32=210;
+
+// Chaque cortège arrive à son heure puis revient
+private tag Cortege()
+private tag Nuee()
+private tag Carillon()
+tag Choeur()
+tag Office()
+
+on enter Game.Playing as Calendrier {
+    spawn { RoundPiece Cortege Nuee Stream: {left: 100, gap: 12s, wait: 1s * ENVOL} };
+    spawn { RoundPiece Cortege Carillon Stream: {left: 100, gap: 10s, wait: 1s * NOCE} };
+    spawn { RoundPiece Cortege Choeur Stream: {left: 100, gap: 17s, wait: 1s * MESSE} };
+    spawn { RoundPiece Cortege Office Stream: {left: 2, gap: 1s * MINUIT, wait: 1s * TOCSIN} };
+}
+
+struct Entree(axe: Vec3)
+
+fn saluer(id: entity) { id.remove(Entree); }
+
+on Arrival(a) as Defile {
+    if !actif || !a.stream.has(Cortege) { return; }
+    let p = world_pose(sonneur).position;
+    let tour = sin(Nuit.temps * 1.72) * 0.82;
+    let axe = rotation_y(tour) * (if length(p) > 4 { normalize(p) } else { Vec3 {0,0,1} });
+    a.stream.add(Entree, {axe});
+}
+
+mesh Noctule {
+ for s in [-1,1] {
+ Extrude {outline:[{0,0},{0.36,0.51},{1.09,0.62},{0.79,0.21},{0.71,-0.16},{0.45,0.01},{0.28,-0.3}] depth:0.08 rotation:{0,if s<0 {180deg} else {0deg},0} color:#4c258d}
+ Sweep {path:[{0,0,0.06},{0.36*s,0.51,0.06},{1.07*s,0.62,0.06}] radius:0.04 color:#ff739a}
+ Sweep {path:[{0.72*s,-0.13,0.06},{0.36*s,0.51,0.06},{0.28*s,-0.29,0.06}] radius:0.026 color:#76cfff}
+ Lathe {position:{0.12*s,0,0} facets:4 profile:[{0.12,0},{0,0.39}] color:#271031}
+ Cube {position:{0.08*s,0.02,0.21} scale:0.085 color:#fff777}
+ }
+ Sphere {scale:{0.39,0.61,0.4} color:#291339}
+}
+
+// Une noctule arme son piqué, puis fond droit devant elle
+enum Pique { Arme(direction: Vec3), Vol(direction: Vec3) }
+private tag TraceVol()
+
+system Croissant for (id: entity, Entree, Nuee) when actif {
+    let p = world_pose(sonneur).position;
+    let sens: f32 = if p.x > 0 { -1 } else { 1 };
+    let avance = Piste.allure * ELAN;
+    let centre = p + Vec3 {sens*7 + avance.x*0.45, 0, clamp(avance.z*0.6 - p.z*0.09, -2, 2)};
+    for i in 0..5 {
+        let k = i as f32 - 2;
+        let origine = centre + Vec3 {-sens*0.48*k*k, 0, k*2.12};
+        let cible = p + Piste.allure * (ELAN + 0.32);
+        let but = if length(cible) > RAYON - 1 { normalize(cible) * (RAYON - 1) } else { cible };
+        let trajet = but + Vec3 {-sens*0.85, 0, k*1.22} - origine;
+        let d = if length(trajet) > 0.1 { normalize(trajet) } else { Vec3 {-sens,0,0} };
+        spawn Spatial { RoundPiece Ennemi: {13} Health: {2} Touch: {radius: 0.38, layer: 2, mask: 0} Pique: Pique.Arme {d} position: origine Noctule { position: {0,1.22,0} rotation: {-38deg,0,0} Bobbing: {0.12,16} } };
+        for j in 1..16 {
+            let point = origine + d * (j as f32 * 0.76);
+            spawn Cube { RoundPiece TraceVol Expires<TraceVol>: {1s * ELAN} position: point + Vec3 {0,0.21,0} rotation: rotation_y(heading(to_xz(d))) scale: {0.105,0.045,0.49} color: #ff75cc Bloom: {intensity: 1.4} };
+        }
+    }
+    sfx(Sfx.Alarm);
+    id.remove(Entree);
+}
+
+on Expired<TraceVol>(t) as Effacer { t.target.despawn(); }
+
+system Plonger for (id: entity, t: Transform3d, b: Pique, e: Ennemi) when actif after Croissant {
+    match b {
+        Arme(a) => { if b.age >= 1s * ELAN { transition id -> Pique.Vol {a.direction}; } },
+        Vol(v) => {
+            t.position += v.direction * (e.pas * time.dt);
+            if length(t.position) > RAYON + 3 { id.despawn_tree(); }
+        },
+    }
+}
+
+mesh Bourdon {
+ Lathe {facets:12 profile:[{0,0.14},{0.78,0.14},{0.77,0.31},{0.53,0.53},{0.47,1.29},{0.32,1.52},{0,1.6}] color:#a8582c}
+ Lathe {facets:12 profile:[{0.79,0.2},{0.79,0.3},{0.56,0.55},{0.56,0.61}] color:#ffbf4a}
+ Lathe {facets:12 profile:[{0.52,0.88},{0.52,1.19}] color:#341533}
+ for s in [-1,1] {Cube {position:{0.14*s,1.03,0.52} scale:{0.13,0.19,0.07} color:#ffed6c} Sphere {position:{0.62*s,0.81,0} scale:0.44 color:#e59036}}
+ Sweep {path:[{-0.18,1.5,0},{-0.18,1.84,0},{0.18,1.84,0},{0.18,1.5,0}] radius:0.07 color:#ffce60}
+}
+
+// Un porteur de cloche sort de terre avant de marcher
+private tag Porteur()
+private tag Sommeil()
+
+system Barrage for (id: entity, a: Entree, Carillon) when actif {
+    for i in 0..3 {
+        let p = world_pose(sonneur).position - a.axe*8 + Vec3 {a.axe.z,0,-a.axe.x} * ((i as f32 - 1) * 1.75);
+        spawn Spatial { RoundPiece Porteur Sommeil Expires<Sommeil>: {1s} position: p Ennemi: {1.68} Health: {12} Touch: {radius: 0.77, layer: 2, mask: 0} Bourdon {} Sphere { scale: {1.65,0.035,1.65} Ombre } };
+        burst(p, #ffa533);
+    }
+    sonPassage();
+    id.remove(Entree);
+}
+
+system Emerger for (t: Transform3d, Sommeil, e: Expires<Sommeil>) when actif { t.position.y = e.left.seconds() as f32 * 3; }
+
+system Verrou for (t: Transform3d, e: Ennemi, Porteur, !Sommeil) when actif after Barrage {
+    let d = world_pose(sonneur).position - t.position;
+    t.position.y = 0;
+    if length(d) > 0.6 { t.position += normalize(d) * (time.dt * e.pas); t.rotation = turned(t.rotation, d, 0.18); }
+}

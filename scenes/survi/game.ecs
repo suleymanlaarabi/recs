@@ -1,0 +1,53 @@
+// State of the game and clock of the night, shared by every module
+use ui;
+
+resource enum Game { Playing, Over }
+resource enum Mode { Marche, Pause, Choix }
+// An entity that lives for one round
+tag RoundPiece()
+
+// Durée avant minuit
+const MINUIT: f32 = 300;
+
+resource Nuit(temps: f32 = 0)
+
+bind actif = Game.Playing && Mode.Marche;
+bind reste = whole(max(0, MINUIT - Nuit.temps));
+
+// Start again from any module: the owner of the state changes it.
+fn restart() { transition Game.Playing; }
+fn finish() { transition Game.Over; }
+fn choisir() { transition Mode.Choix; }
+fn reprendre() { transition Mode.Marche; }
+
+// The whole time of the game stops with the pause and the choice of a relic
+on enter Mode.Pause as Figer { time.scale = 0; }
+on enter Mode.Choix as Mediter { time.scale = 0; }
+on enter Mode.Marche as Degeler { time.scale = 1; }
+
+on enter Game.Playing as ClearRound {
+    for id: entity, RoundPiece { id.despawn_tree(); }
+    Nuit.reset();
+    reprendre();
+}
+
+system Commandes {
+    if Game.Over { if key_pressed(Key.R) { restart(); } return; }
+    if key_pressed(Key.Escape) {
+        if Mode.Marche { transition Mode.Pause; } else if Mode.Pause { reprendre(); }
+    }
+}
+
+system Temps when actif after Commandes { Nuit.temps += time.dt; }
+
+event MinuitSonne()
+
+system Verdict when actif after Temps {
+    if Nuit.temps < MINUIT { return; }
+    for id: entity, t: Transform3d, Ennemi { burst(t.position, #b6bcff); id.despawn_tree(); }
+    emit MinuitSonne;
+    sfx(Sfx.Win);
+    finish();
+}
+
+system Habillage in Startup { skin = Skin {panel:#171529f5, ink:#fff1cd, soft:#eac691, accent:#5effe1, edge:#c58a45, line:1, radius:6, veil:#100f2199}; }

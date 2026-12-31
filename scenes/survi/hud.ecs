@@ -1,0 +1,85 @@
+use ui;
+use kit;
+
+resource Veillee(victimes: u32 = 0, premierPas: bool = false)
+
+on enter Game.Playing as NouvelleVeille { Veillee.reset(); }
+
+on Killed(k) as Decompte before Fracasser { if k.target.has(Ennemi) { Veillee.victimes += 1; } }
+
+system Apprentissage when actif after Marcheur { if !Veillee.premierPas && distance(world_pose(sonneur).position, DEPART) > 0.001 { Veillee.premierPas = true; } }
+
+event Continuer()
+event Rejouer()
+
+private fn chrono(s:u32)->string { if s%60u32<10u32 {return "{s/60u32}:0{s%60u32}";} return "{s/60u32}:{s%60u32}"; }
+
+prefab Pouls(const n:u32) : Stack {shown:bind vieMax>=n width:24 height:24
+ Icon {shown:bind coeurs<n name:IconName.Heart width:24 height:24 color:#624761}
+ Stack {shown:bind coeurs>=n width:24 height:24
+ Node {position:Absolute top:2 left:1 width:12 height:13 radius:6 background:#ff3263}
+ Node {position:Absolute top:2 left:11 width:12 height:13 radius:6 background:#ff3263}
+ for i in 0..5 { Node {position:Absolute left:2+i as f32*2 top:11+i as f32*2 width:20-i as f32*4 height:3 background:#de204f} }
+ Node {position:Absolute top:5 left:4 width:6 height:3 radius:2 background:#fff1cd}
+ Node {position:Absolute top:8 left:3 width:3 height:2 background:#fff1cd}
+ } }
+
+prefab Insigne(const famille:Don) : Row { gap:3 align:Center
+ Icon {name:bind symbole(famille) width:18 height:18 color:bind if Reliques.dons[famille]>0 {#5effe1} else {#9689ab} }
+ Text {value:bind "{Reliques.dons[famille]}" color:#fff1cd size:14 weight:700}
+ Tooltip {value:bind relique(famille)}
+}
+
+prefab Veille : HudLayer { shown:bind actif justify:SpaceBetween
+ Row {justify:SpaceBetween align:Start
+ Column {width:340 align:Start Monture { Column {gap:10
+ Row {gap:3 for i in 1..12 {Pouls(n:i){}} }
+ Row {gap:10 Insigne(famille:Don.Clou){} Insigne(famille:Don.Cadence){} Insigne(famille:Don.Lame){} Insigne(famille:Don.Onde){} Insigne(famille:Don.Aimant){} Insigne(famille:Don.Coeur){} }
+ } } }
+ Monture { Column {align:Center gap:5
+ Row {gap:12 align:Center Icon {name:IconName.Moon width:24 height:24 color:#eac691} Text {value:bind chrono(reste) color:bind if reste<=60u32 {#5effe1} else {#fff1cd} size:34 weight:700} }
+ Progress {width:206 height:6 value:bind Reliques.ames as f32 max:bind seuil as f32 color:#5effe1 background:#443856}
+ Row {gap:8 align:Center Text {value:bind "Niv. {Reliques.niveau}" size:14 color:#fff1cd weight:700} Icon {name:IconName.Gem width:16 height:16 color:#5effe1} Text {value:bind "{Reliques.ames}/{seuil}" size:14 color:#5effe1 weight:700} }
+ } }
+ Column {width:340 align:End Monture { Row {gap:8 align:Center padding:{6,2} Icon {name:IconName.CirclePause width:18 height:18 color:#eac691} Text {value:"Échap" size:14 color:#fff1cd} } } }
+ }
+ Row {shown:bind !Veillee.premierPas justify:Center Row {align:Center gap:14 background:bind skin.panel border:bind edged(&skin) radius:6 padding:{12,20}
+ Icon {name:IconName.ArrowUp color:#5effe1 width:20 height:20} Text {size:18 color:#fff1cd weight:700 value:"Marcher"} Text {size:18 color:#5effe1 value:"ZQSD   /   WASD   /   Flèches"} } }
+}
+
+prefab Intermede : Root {shown:bind Mode.Pause background:bind skin.veil justify:Center align:Center
+ Column {width:380 background:bind skin.panel border:bind edged(&skin) radius:6 padding:30 gap:18 align:Center
+ Icon {name:IconName.Moon width:36 height:36 color:#eac691}
+ Text {value:"Pause" size:34 weight:700 color:#fff1cd}
+ Text {value:bind "Minuit dans {chrono(reste)}" color:#eac691 size:18}
+ Button {width:300 label:"Reprendre   ·   Échap" size:18 variant:Primary background:#5effe1 color:#171529 radius:5 on Activate {emit Continuer;}} } }
+
+prefab Compte(const nom:string) : Row { expose total.value as nombre justify:SpaceBetween Text {size:18 color:#eac691 value:nom} total:Text {size:18 color:#fff1cd weight:700} }
+
+prefab Bilan : Root {shown:bind Game.Over background:bind skin.veil justify:Center align:Center
+ Column {width:380 background:bind skin.panel border:bind edged(&skin) radius:6 padding:30 gap:16
+ Column {align:Center gap:10 Icon {name:bind if coeurs>0u32 {IconName.Sun} else {IconName.Moon} width:42 height:42 color:#eac691}
+ Text {size:34 weight:700 value:bind if coeurs>0u32 {"Victoire"} else {"Défaite"} color:bind if coeurs>0u32 {#5effe1} else {#ff6287}}
+ Text {size:18 color:#fff1cd value:bind if coeurs>0u32 {"Minuit a sonné"} else {"Le glas a sonné"}} }
+ Row {height:1 background:#c58a45}
+ Compte(nom:"Durée") {nombre:bind chrono(min(Nuit.temps,MINUIT) as u32)} Compte(nom:"Victimes") {nombre:bind "{Veillee.victimes}"} Compte(nom:"Niveau") {nombre:bind "{Reliques.niveau}"}
+ Button {label:"Nouvelle partie   ·   R" size:18 variant:Primary background:#5effe1 color:#171529 radius:5 on Activate {emit Rejouer;}} } }
+
+prefab Rivet : Stack {width:7 height:7 radius:4 background:#c58a45 Node {position:Absolute left:1 top:1 width:3 height:3 background:#ffdf91 radius:2} }
+
+prefab Monture : Column {
+ Couronne {}
+ Column {background:#171529 border:{{0,2,0,2},#c58a45} padding:{6,20}
+ Rivet {position:Absolute top:0 left:-12} Rivet {position:Absolute top:0 right:-12}
+ Rivet {position:Absolute bottom:0 left:-12} Rivet {position:Absolute bottom:0 right:-12}
+ slot children
+ }
+ Row {padding:{0,5} Column {grow:1 height:5 background:#171529 border:{{0,2,2,2},#c58a45}}}
+ Row {padding:{0,10} Column {grow:1 height:5 background:#171529 border:{{0,2,2,2},#c58a45}}}
+}
+
+prefab Couronne : Column {
+ Row {justify:Center Node {width:64 height:3 background:#ffc465}}
+ Row {padding:{0,10} Column {grow:1 height:5 background:#171529 border:{{2,2,0,2},#c58a45}}}
+ Row {padding:{0,5} Column {grow:1 height:5 background:#171529 border:{{2,2,0,2},#c58a45}}}
+}

@@ -478,6 +478,22 @@ impl<T: TokenStream> Parser<'_, T> {
         value: ExprId,
     ) -> ExprId {
         let span = self.ast.expression(value).span;
+        // The name of an enum that entities have also names its value, so the
+        // argument carries the value and the component is made around it.
+        if let Expr::Record {
+            ty: Some(of),
+            fields,
+        } = self.ast.expression(value).kind
+            && self.enum_symbol(of) != of.symbol
+            && let &[state] = self.ast.values(fields)
+        {
+            let carried = self.capture(constructor, ty, state.value);
+            let fields = self.ast.values.store([ValueField {
+                value: carried,
+                ..state
+            }]);
+            return self.node(span, Expr::Record { ty: Some(of), fields });
+        }
         let name = self.fresh(span);
         constructor.argument(
             name,

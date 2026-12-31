@@ -127,7 +127,7 @@ impl<T: TokenStream> Parser<'_, T> {
         self.require(Kind::LBrace, "expected { before the variants")?;
         let mut variants = Vec::new();
         while !self.at(Kind::RBrace) {
-            let variant = self.name()?;
+            let variant = self.member_name()?;
             let payload = if self.at(Kind::LParen) {
                 let fields = self.fields(decl::FieldContext::Fields)?;
                 for field in self.ast.fields(fields).to_vec() {

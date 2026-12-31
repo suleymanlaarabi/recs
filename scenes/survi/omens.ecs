@@ -1,0 +1,73 @@
+use ui;
+use kit;
+use std;
+
+mesh Cantor {
+ Lathe {facets:8 profile:[{0,0.15},{0.64,0.17},{0.28,1.05},{0.49,1.36},{0,1.58}] color:#6132a3}
+ Lathe {facets:8 profile:[{0.64,0.18},{0.6,0.31}] color:#ff87ee}
+ Lathe {facets:6 profile:[{0,1.23},{0.37,1.43},{0.42,1.91},{0,2.42}] color:#ce87ff}
+ Sphere {position:{0,1.55,0.27} scale:{0.52,0.61,0.37} color:#231333}
+ Cube {position:{0,1.58,0.47} rotation:{0,0,45deg} scale:0.15 color:#fff5cb}
+ for s in [-1,1] {Cube {position:{0.29*s,0.98,0.48} rotation:{-25deg,24deg*s,0} scale:{0.56,0.56,0.11} color:#ffc679}}
+}
+
+mesh Vitrail {
+ for i in 0..12 {Spatial {rotation:rotation_y(i as f32*30deg)
+ Sweep {path:[{0,0,0.12},{0.34,0,1.06},{0,0,1.94},{-0.34,0,1.06},{0,0,0.12}] radius:0.036 color:#df63ff}
+ Cube {position:{0,0,1.44} rotation:{0,45deg,0} scale:{0.17,0.08,0.17} color:#ffa2ff}
+ }}
+}
+
+// Rayon de rosace
+private const HALO: f32 = 2;
+
+// Délai de floraison
+const FLORAISON: duration = 1500ms;
+
+// Silence d'un chantre entre deux versets
+private tag Recueillement()
+private tag Verset()
+private tag Germe()
+
+system Liturgie for (id: entity, a: Entree, Choeur) when actif after Defile {
+    let p = world_pose(sonneur).position - a.axe * 7;
+    spawn Spatial { RoundPiece Verset position: p Ennemi: {1.9} Health: {7} Touch: {radius: 0.45, layer: 2, mask: 0} Recueillement Expires<Recueillement>: {1s} Cantor { Bobbing: {0.14,4} } };
+    burst(p, #ca75ff);
+    saluer(id);
+}
+
+system Psalmodie for (id: entity, t: Transform3d, e: Ennemi, Verset) when actif after Liturgie {
+    let p = world_pose(sonneur).position;
+    let d = p - t.position;
+    if length(d) > 8 { t.position += normalize(d) * (time.dt * e.pas); }
+    if length(d) > 0.1 { t.rotation = turned(t.rotation, d, 0.16); }
+    if !id.has(Recueillement) && length(d) < 11 {
+        id.add(Recueillement);
+        id.add(Expires<Recueillement>, {5800ms});
+        burst(t.position + Vec3 {0,1.4,0}, #d277ff);
+        spawn Spatial { RoundPiece position: p + Vec3 {0,0.13,0} Germe Expires<Germe>: {FLORAISON} Cercle(rayon: HALO, trait: 0.085, encre: #ed73ff) {} Vitrail { Bloom: {intensity: 0.7} } };
+    }
+}
+
+system Tourner for (t: Transform3d, Germe, e: Expires<Germe>) when actif {
+    let reste = e.left.seconds() as f32;
+    t.rotation = rotation_y(reste * reste);
+}
+
+on Expired<Germe>(g) as Floraison {
+    let p = world_pose(g.target).position - Vec3 {0,0.13,0};
+    g.target.despawn_tree();
+    if !actif { return; }
+    if distance(p, world_pose(sonneur).position) <= HALO { emit Harm {sonneur, 1}; }
+    for i in 0..8 { burst(p + rotation_y(i as f32 * 45deg) * Vec3 {1.52,0,0}, #e967ff); }
+    sfx(Sfx.Hit);
+}
+
+on MinuitSonne as Deluge {
+    for id: entity, Germe { id.despawn_tree(); }
+    for i in 0..160 {
+        let p = world_pose(sonneur).position + Vec3 {rand01(i as u32*3+1)*28-14, 4+rand01(i as u32*3+2)*12, rand01(i as u32*3+3)*22-9};
+        spawn Eclat { RoundPiece position: p Velocity: {Vec3 {0,-5,0}} Spinning: {6} Fading: {3} Bloom: {intensity: 1.4} };
+    }
+    shake(0.23);
+}

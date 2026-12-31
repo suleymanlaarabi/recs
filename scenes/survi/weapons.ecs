@@ -1,0 +1,80 @@
+// What the sonneur throws by itself: nails, orbiting blades and waves
+use ui;
+use kit;
+use std;
+
+// Intervalle des tirs
+private const RECHARGE: f32 = 0.65;
+
+// Attentes avant la prochaine salve et la prochaine onde
+private tag Recharge()
+private tag Accalmie()
+
+mesh Epine {
+ Cube {scale:{0.11,0.11,0.95} color:#fff2ad}
+ Cube {position:{0,0,-0.35} scale:{0.36,0.15,0.1} color:#ff983e}
+}
+
+private struct Satellite(index: i32)
+private tag Halo()
+
+system Tir when actif after Balayer {
+    if sonneur.has(Recharge) { return; }
+    let p = world_pose(sonneur).position;
+    for i in 0..(1 + Reliques.dons[Don.Clou]) as u32 {
+        if let id, &t, &e = first for id: entity, &t: Transform3d, &e: Ennemi where surDisque(t.position) && e.vise < Nuit.temps by distance(p, t.position) {
+            marquer(id);
+            spawn Epine { (Chases, id) RoundPiece Projectile Walk: {27, 60} position: p + Vec3 {i as f32 * 0.25,1,0} Bloom: {intensity: 0.8} };
+            if i == 0 {
+                sfx(Sfx.Shoot);
+                sonneur.add(Recharge);
+                sonneur.add(Expires<Recharge>, {1s * (RECHARGE / (1 + 0.15 * Reliques.dons[Don.Cadence] as f32))});
+            }
+        }
+    }
+}
+
+on Caught(c) as Percer {
+    if !c.hunter.has(Projectile) { return; }
+    emit Harm {c.target, 3};
+    c.hunter.despawn_tree();
+}
+
+system Orbites when actif after Tir {
+    let p = world_pose(sonneur).position;
+    let n = Reliques.dons[Don.Lame];
+    let nb = count for Satellite;
+    if nb < n as u32 { spawn Epine { RoundPiece Satellite: {nb as i32} Touch: {radius: 0.65, layer: 4, mask: 2} position: p scale: 1.55 Bloom: {intensity: 0.65} }; }
+    for s: Satellite, &mut t: Transform3d {
+        let a = Nuit.temps * 4 + s.index as f32 * 360deg / n as f32;
+        t.position = p + Vec3 {2.6 * sin(a), 0.7, 2.6 * cos(a)};
+        t.rotation = rotation_y(a + 65deg);
+    }
+}
+
+system Onde when actif after Orbites {
+    let rang = Reliques.dons[Don.Onde];
+    if rang == 0 || sonneur.has(Accalmie) { return; }
+    let p = world_pose(sonneur).position;
+    let r = 3 + rang as f32;
+    spawn Cercle(rayon: 1, trait: 0.06, encre: #5effe1) {
+        RoundPiece Halo Expires<Halo>: {400ms} Tween<Transform3d.scale>: {to: Vec3 {r,1,r}, over: 400ms}
+        position: p + Vec3 {0,0.19,0} Bloom: {intensity: 0.6}
+    };
+    sfx(Sfx.Bounce);
+    for id: entity, t: Transform3d, Ennemi {
+        if surDisque(t.position) && distance(p, t.position) < r { emit Harm {id, (3 * rang) as f32}; }
+    }
+    sonneur.add(Accalmie);
+    sonneur.add(Expires<Accalmie>, {4s});
+}
+
+on Expired<Halo>(e) as Dissiper { e.target.despawn_tree(); }
+
+system Faucher when actif after Orbites {
+    for blade: entity, Satellite {
+        for foe: entity, t: Transform3d, Ennemi, (Touching, = blade) {
+            if surDisque(t.position) { emit Harm {foe, 3}; }
+        }
+    }
+}

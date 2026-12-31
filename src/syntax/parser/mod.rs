@@ -557,6 +557,22 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
         Ok(self.intern(token))
     }
 
+    /// A name read after a dot, such as a variant: a private declaration or
+    /// one of a second library with the same word does not change it.
+    fn member_name(&mut self) -> Parsed<Name> {
+        if !self.at(Kind::Name) || self.synthetic.is_some() {
+            return self.name();
+        }
+        let span = self.bump().span(self.file);
+        let text = &self.source[span.range()];
+        let symbol = *self.symbols.entry(text).or_insert_with(|| {
+            let symbol = Symbol::from_index(self.ast.symbols.len());
+            self.ast.symbols.push(span);
+            symbol
+        });
+        Ok(Name { symbol, span })
+    }
+
     pub(super) fn intern(&mut self, token: Token) -> Name {
         let span = token.span(self.file);
         let text = &self.source[span.range()];

@@ -1,0 +1,8 @@
+[game]
+id = "recs.survi"
+
+[dependencies]
+arcade = "../libs/arcade/arcade.ecs"
+city = "../libs/city/city.ecs"
+first_person = "../libs/first_person/first_person.ecs"
+kit = "../libs/kit/kit.ecs"

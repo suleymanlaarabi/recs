@@ -1,0 +1,93 @@
+// The horde: what an enemy is, how it arrives, chases and dies
+use ui;
+use kit;
+use std;
+
+struct Ennemi(pas: f32 = 2.55, vise: f32 = -1)
+private tag Poursuite()
+
+fn marquer(id: entity) { if let e = id[Ennemi] { e.vise = Nuit.temps; } }
+
+mesh Capuche {
+ Lathe { facets:8 profile:[{0,0.03},{0.5,0.04},{0.31,0.7},{0,1}] color:#431136 }
+ Lathe { facets:8 profile:[{0.47,0.09},{0.48,0.16},{0.43,0.22}] color:#e83263 }
+ Lathe { facets:8 profile:[{0,0.58},{0.49,0.69},{0.36,1.17},{0,1.75}] color:#a82457 }
+ Sphere { position:{0,0.96,0.26} scale:{0.59,0.7,0.38} color:#200e2a }
+ for s in [-1,1] { Cube { position:{0.105*s,1.02,0.446} scale:{0.07,0.16,0.06} color:#ffdf71 } Sphere {position:{0.39*s,0.62,0.29} scale:0.21 color:#ef7a68} }
+ Cube {position:{0,0.53,0.37} rotation:{0,0,45deg} scale:0.19 color:#ffb848}
+}
+
+prefab Fidele(at: Vec3) : Spatial {
+    RoundPiece Poursuite Ennemi Health: {3} Touch: {radius: 0.48, layer: 2, mask: 0} position: at
+    Capuche {}
+    Sphere { position: {0,0.022,0} scale: {1.18,0.02,0.92} Ombre }
+}
+
+// Débit des vagues, par seconde
+private const DEBIT_INITIAL: f32 = 2;
+private const DEBIT_FINAL: f32 = 7;
+
+// Le flot continu : une arrivée par groupe de quatre
+private tag Procession()
+
+on enter Game.Playing as Appel {
+    Piste.reset();
+    spawn { RoundPiece Procession Stream: {left: 100000} };
+}
+
+on Arrival(a) as Processionnel {
+    if !actif || !a.stream.has(Procession) { return; }
+    let p = world_pose(sonneur).position;
+    let groupe = a.index;
+    let signe: f32 = if groupe % 2u32 == 0u32 { 1 } else { -1 };
+    let cible = p + Piste.allure * (if groupe % 3u32 == 2u32 { 0.72 } else { 1.85 });
+    let axe = if length(cible) > 1 { heading(to_xz(cible)) } else { groupe as f32 * 2.4 };
+    for i in 0..4 {
+        let angle = axe + signe * ((i as f32 - 1.5) * 0.068 + (if i < 2 { 0.02 } else { 0.19 }));
+        let bord = rotation_y(angle) * Vec3 {0,0,RAYON};
+        let decale = if distance(bord, p) < 4 { signe * 0.39 } else { 0.0 };
+        spawn Fidele(at: rotation_y(angle + decale) * Vec3 {0,0,RAYON}) {};
+    }
+    let attente = 4 / lerp(DEBIT_INITIAL, DEBIT_FINAL, Nuit.temps / MINUIT);
+    if let &mut flot = a.stream[Stream] { flot.gap = 1s * attente; flot.wait = flot.gap; }
+}
+
+system Convergence for (e: Ennemi, t: Transform3d, Poursuite) when actif after Anticiper {
+    let delta = world_pose(sonneur).position - t.position;
+    let vise = delta + Piste.allure * clamp((length(delta) - 1) * 0.105, 0, 1.35);
+    if length(delta) > 0.42 {
+        t.position += normalize(vise) * (e.pas * time.dt);
+        t.rotation = turned(t.rotation, vise, 0.3);
+    }
+}
+
+// Whatever touches the sonneur wounds; the grace time of kit spaces the wounds
+system Morsure when actif {
+    for foe: entity, Ennemi, (Touching, = sonneur) { emit Harm {sonneur, 1}; }
+}
+
+on Harmed(h) as Tressaillir {
+    if !h.target.has(Ennemi) { return; }
+    h.target.add(Tween<Transform3d.scale>, {to: Vec3 {1.25,0.75,1.25}, over: 70ms, repeat: 2, back: true});
+}
+
+on Killed(k) as Fracasser {
+    if !k.target.has(Ennemi) { return; }
+    let p = world_pose(k.target).position;
+    deposer(p);
+    if k.target.has(Bedeau) { offrande(p); }
+    k.target.despawn_tree();
+    sonImpact(p + Vec3 {0,0.6,0});
+}
+
+fn surDisque(p: Vec3) -> bool { return length(Vec3 {p.x,0,p.z}) <= RAYON - 0.5; }
+
+// Vitesse récente du sonneur, pour viser devant lui
+resource Piste(allure: Vec3 = Vec3 {}, precedente: Vec3 = DEPART)
+
+system Anticiper when actif after Marcheur {
+    let p = world_pose(sonneur).position;
+    let pas = p - Piste.precedente;
+    Piste.allure = if length(pas) > 0.001 { normalize(pas) * min(6, length(pas) / time.dt) } else { Vec3 {} };
+    Piste.precedente = p;
+}

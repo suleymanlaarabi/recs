@@ -1,0 +1,69 @@
+use std;
+
+poudre : ParticleVolume { position: {0,2.4,0} scale: {48,4.6,48} count: 122 velocity: {0.24,0.17,-0.12} turbulence: 0.24 size: 0.073 color: #ffd687 opacity: 0.88 glow: 1 }
+
+cendres : ParticleVolume { position: {0,-4,0} scale: {62,8,62} count: 290 velocity: {-0.17,0.32,0.14} turbulence: 0.35 size: 0.055 color: #ffb55e glow: 1 }
+
+pendule : Spatial { position: {0,1.1,0} PointLight: {color: #ff9445, intensity: 0.2, range: 3.2} }
+
+system Battement every 1s when Game.Playing {
+ sfx(Sfx.Click);
+ if let l = pendule[PointLight] { l.intensity = 1.65; pendule.add(Tween<PointLight.intensity>, {to: 0.2, over: 480ms}); }
+}
+
+private tag EchoChoc()
+
+private tag EchoAme()
+
+private tag EchoLame()
+
+fn sonImpact(at: Vec3) {
+    if pendule.has(EchoChoc) { return; }
+    burst(at, #ef3868);
+    sfx(Sfx.Hit);
+    pendule.add(EchoChoc);
+    pendule.add(Expires<EchoChoc>, {120ms});
+}
+
+fn sonCollecte(at: Vec3) {
+    if pendule.has(EchoAme) { return; }
+    burst(at, #5effe1);
+    sfx(Sfx.Pickup);
+    pendule.add(EchoAme);
+    pendule.add(Expires<EchoAme>, {100ms});
+}
+
+fn sonPassage() { if !pendule.has(EchoLame) { sfx(Sfx.Shoot); pendule.add(EchoLame); pendule.add(Expires<EchoLame>, {1s}); } }
+
+surface Fuite {
+ let profond = smoothstep(0,14,-p.position.y);
+ let pierre = lerp(p.color*0.8,#202052,smoothstep(0,7,-p.position.y));
+ return Material {color: lerp(pierre,#090e29,profond),roughness: 0.92,glow: 0.13*profond};
+}
+
+surface Verre(intensite: f32 = 1) {
+ let f = smoothstep(0,11,-p.position.y);
+ let l = intensite*(1-f*0.93);
+ return Material {color: lerp(#182056,p.color,l), glow: 0.46*l, roughness: 0.36};
+}
+
+prefab Nef : Spatial {
+ Spatial { rotation: {0,15deg,0}
+ Pilier { position: {0,-1,-27.8} scale: {0.72,1,0.72} Fuite }
+ Pilier { position: {0,-13,-25.5} scale: {0.47,1,0.47} Fuite }
+ ArcBrise { position: {0,-6,-25.6} Fuite }
+ }
+ Spatial { rotation: {0,6.6deg,0}
+ ArcBrise { position: {0,3,-29.4} Fuite }
+ Ogive { position: {0,-1,-29} Verre Bloom: {color: #ff4579,intensity: 0.21} }
+ Ame { position: {0,-1,-28.5} scale: 1.45 } Prisme { position: {0,1.7,-29} scale: 1.4 } Eclat { position: {0,0.2,-28.48} }
+ Ogive { position: {0,-12,-26.4} scale: 0.8 Verre: {0.22} }
+ }
+ Spatial { rotation: {0,-6.6deg,0}
+ ArcBrise { position: {0,-1.8,-28} Fuite }
+ Ogive { position: {0,-5.8,-27.6} scale: {0.9,1,1} Verre: {0.72} Bloom: {color: #bb438f,intensity: 0.06} }
+ Ogive { position: {0,-16,-26.4} scale: 0.8 Verre: {0.18} }
+ }
+ Spatial { position: {0,1.7,-23} PointLight: {range: 5, color: #ce185f,intensity: 0.66} }
+ ArcBrise { position: {0,-8,-31} Fuite }
+}

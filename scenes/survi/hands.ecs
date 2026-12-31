@@ -1,0 +1,49 @@
+// Tour du cuivre
+private const CUIVRE:f32 = 18;
+
+// Tour de l’argent
+private const ARGENT:f32 = 30;
+
+// Longueur de lame
+private const PORTEE:f32 = 21;
+
+private struct Balancier(sens:f32,depart:f32)
+
+private relation SousLame()
+
+mesh Presage(const teinte:Color,const pas:f32) {
+ for i in 0..16 { Spatial {rotation:rotation_y(pas*(i as f32+0.5)/16)
+ Extrude {rotation:{-90deg,0,0} outline:[{-0.9*sin(abs(pas)/32),0.9},{0.9*sin(abs(pas)/32),0.9},{PORTEE*sin(abs(pas)/32),PORTEE},{-PORTEE*sin(abs(pas)/32),PORTEE}] depth:0.012 color:teinte}
+ Cube {position:{0,0.02,-PORTEE} scale:{2*PORTEE*sin(abs(pas)/32),0.024,0.14} color:#fff9dd}
+ } }
+ Spatial {rotation:rotation_y(pas)
+ Cube {position:{0,0.023,-11} scale:{0.32,0.025,20} color:#25122d}
+ Cube {position:{0,0.047,-11} scale:{0.15,0.016,20} color:#fffde8}
+ for j in 0..7 { Cube {position:{0,0.07,-2-3*j as f32} rotation:{0,45deg,0} scale:{0.34,0.012,0.34} color:#fffde8} }
+ }
+}
+
+system Monter in Startup { let id=cadran.pivot.cuivre; id.add(Balancier,{-360deg/CUIVRE,0}); spawn Presage(teinte:#d57512,pas:-360deg/CUIVRE) { (ChildOf,id) position:{0,-0.248,0} Bloom:{color:#ff930c,intensity:0.52} }; }
+
+on enter Game.Playing as Remonter { for id:entity,(SousLame,as lame) { id.remove((SousLame,lame)); } }
+
+private tag Inverse()
+
+system Derniere when actif after Convergence { if Nuit.temps>=MINUIT-61 { let existe = any for Inverse; if !existe { spawn Aiguille(longueur:PORTEE, metal:#e1f6ff) { RoundPiece Inverse Balancier:{360deg/ARGENT,MINUIT-60} position:{0,0.6,0} Presage(teinte:#759dc5,pas:360deg/ARGENT) {position:{0,-0.44,0} Bloom:{color:#b0dfff,intensity:0.52}} }; sonPassage(); burst(Vec3 {0,1,0},#8ceaff); spawn Spatial {RoundPiece position:{0,5,0} ParticleEmitter:{color:#b6ecff,lifetime:4,rise:-1.6,size:0.11,end_size:0.01,spread:6} };  } } }
+
+private fn passage(id:entity,p:Vec3,lame:entity,d:Vec3) {
+ let r = p.x*d.x+p.z*d.z;
+ let cote = abs(p.x*d.z-p.z*d.x);
+ let dedans = r>0.85 && r<=PORTEE+0.38 && cote<0.7;
+ let touche = any for x:entity,(SousLame,=lame) where x==id;
+ if dedans && !touche { id.add((SousLame,lame)); if id.has(Heros) { emit Harm {id,1}; sonPassage(); } else { emit Harm {id,12}; } }
+ if touche && !dedans { id.remove((SousLame,lame)); }
+}
+
+system Balayer for (id:entity,b:Balancier,t:Transform3d) when actif after Derniere {
+ if Nuit.temps<b.depart { t.scale=Vec3 {1,1,1}*clamp(1+Nuit.temps-b.depart,0.01,1); return; } t.scale=Vec3 {1,1,1}; let a = (Nuit.temps-b.depart)*b.sens;
+ t.rotation = rotation_y(a);
+ let d = Vec3 {-sin(a),0,-cos(a)};
+ passage(sonneur,world_pose(sonneur).position,id,d);
+ for monstre:entity, &p:Transform3d, Ennemi { passage(monstre,p.position,id,d); }
+}

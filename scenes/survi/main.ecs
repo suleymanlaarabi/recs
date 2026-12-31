@@ -1,0 +1,28 @@
+// Le Sonneur: survive the horde on a giant clock dial until midnight
+use arcade;
+use "./game.ecs";
+use "./dial.ecs";
+use "./relicmeshes.ecs";
+use "./sonneur.ecs";
+use "./ambiance.ecs";
+use "./hands.ecs";
+use "./horde.ecs";
+use "./souls.ecs";
+use "./weapons.ecs";
+use "./choices.ecs";
+use "./hud.ecs";
+use ui;
+use "./bedeau.ecs";
+use "./procession.ecs";
+use "./omens.ecs";
+
+screen : Window {
+ title: "Le Sonneur • Minuit" size: {1280,720} clear: #080d27
+ HudLayer { hit:None Pin(up:0) { (Over,sonneur) Stack { width:52 height:19 radius:10 background:#36195836 Node {position:Absolute left:5 right:5 top:3 bottom:3 radius:8 background:#28153755} } } } Veille {} Intermede {} Bilan {} Triptyque {}
+ camera : Camera3d { position: EYE + DEPART look_at: DEPART fov_y_degrees: 10.71 Rig: {offset: EYE, stiffness: 9} AudioListener }
+}
+sky : Spatial { DirectionalLight: {color: #c5d6ff, intensity: 1.52, ambient: 0.34, ambient_sky: #edccff, ambient_ground: #c37984, shadows: true} ContactShadow rotation: {-29deg,-124deg,0} }
+
+brume : Spatial { position: {0,-10,0} Fog: {color: #080d27, density: 0.24, height: 3.2} }
+
+system ContactPelerin in Startup { for id:entity,t:Transform3d,(ChildOf, = sonneur) { if t.scale.y<0.03 {id.despawn();} } }

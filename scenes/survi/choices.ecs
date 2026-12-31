@@ -1,0 +1,60 @@
+use ui;
+
+fn symbole(d:Don)->IconName { return match d { Clou=>IconName.Crosshair, Cadence=>IconName.Zap, Lame=>IconName.Star, Onde=>IconName.Sun, Aimant=>IconName.Gem, Coeur=>IconName.Heart }; }
+
+fn relique(d:Don)->string { return match d { Clou=>"Clous / salve", Cadence=>"Cadence", Lame=>"Lames orbitales", Onde=>"Onde · dégâts", Aimant=>"Aimant", Coeur=>"Cœurs maximum" }; }
+
+private fn mesure(d:Don,r:i32)->string { return match d { Clou=>"{1+r}", Cadence=>"{100+15*r} %", Lame=>"{r}", Onde=>"{3*r}", Aimant=>"{3+r} m", Coeur=>"{vieMax as i32-Reliques.dons[Don.Coeur]+r}" }; }
+
+prefab Votive(const place:i32) : Column {
+ shown:bind Reliques.offres>place UiControl:{role:UiRole.Button} hit:SelfOnly
+ UiHover:{outline:#5effe1,mask:8} UiPressed:{opacity:0.78,mask:4} UiDisabled:{opacity:0.4,mask:4}
+ width:248 on Activate { emit Prendre {place}; }
+ Monture { Column {align:Center gap:14 padding:{6,0}
+ Row {gap:6 align:Center Node {width:44 height:2 background:#c58a45} Icon {name:IconName.Sun width:22 height:22 color:#ffda80} Node {width:44 height:2 background:#c58a45} }
+ Text { size:14 weight:700 color:#eac691 value:bind "RANG  {Reliques.dons[Reliques.tirage[place]]+1}" }
+ Column {width:136 height:136 radius:68 background:#32233f border:{2,#a57049} align:Center justify:Center
+ Column {width:122 height:122 radius:61 background:#121127 border:{1,#70445a} align:Center justify:Center Gravure(indice:place){} } }
+ Text { size:18 weight:700 color:#fff1cd value:bind relique(Reliques.tirage[place]) }
+ Row { gap:10 align:Center
+ Text { size:18 color:#b6bcff value:bind mesure(Reliques.tirage[place],Reliques.dons[Reliques.tirage[place]]) }
+ Text { size:18 color:#eac691 value:"→" }
+ Text { size:18 weight:700 color:#5effe1 value:bind mesure(Reliques.tirage[place],Reliques.dons[Reliques.tirage[place]]+1) }
+ }
+ Column { width:36 height:32 radius:4 border:{1,#c58a45} background:#100f21 justify:Center align:Center Text {size:18 weight:700 color:#fff1cd value:bind "{place+1}"} }
+ } }
+}
+
+prefab Triptyque : Root { shown:bind Mode.Choix background:bind skin.veil align:Center justify:Center gap:22
+ Column {align:Center padding:{12,30} radius:6 background:bind skin.panel border:bind edged(&skin) gap:4
+ Text {color:#5effe1 size:14 weight:700 value:bind "NIVEAU  {Reliques.niveau}"}
+ Text {color:#fff1cd size:34 weight:700 value:"Reliques"} }
+ Row {gap:18 Votive(place:0) {} Votive(place:1) {} Votive(place:2) {} }
+}
+
+on Continuer as Retour { if Mode.Pause { reprendre(); } }
+
+on Rejouer as Encore { if Game.Over { restart(); } }
+
+private fn email(d:Don,x:i32,y:i32)->UiPaint {
+ let dessin=match d {
+ Aimant=>[0,40000,400000,454000,4540000,4540000,4500400,240040,4000450,400400,400040,454000,11222000,40011222,55532000,40055532,55232000,555232,77232000,77232,77323000,77232,17732200,772321,177322,2773210,1777332,77332100,11777,73321000,111,11100000],
+ Onde=>[1,10000000,102,20100000,12002,20021000,12202,20221000,12212,21221000,11110213,31201111,1222335,53322210,1122355,55322110,1122355,55322110,1222335,53322210,11110213,31201111,12212,21221000,12202,20221000,12002,20021000,102,20100000,1,10000000],
+ Lame=>[0,5555000,5555,53300000,55333,32000000,55332,20000400,553320,4540,53320,40000400,1533200,45000001,2120000,40000012,21000000,2120,10000045,233510,400000,233500,4540000,2335500,400000,23355000,2,23335500,33,35555000,55550,0],
+ Coeur=>[0,0,111100,111100,1666610,1666610,16556661,16666661,65566666,66666667,65666666,66666667,66666666,66666677,66666666,66666677,16666666,66666771,1666666,66667710,166666,66677100,16666,66771000,1666,67710000,166,77100000,17,71000000,1,10000000],
+ Clou=>[0,22000,0,25200,0,25520,0,255200,0,552520,5,53202520,55,32000252,553,20000022,5532,0,55320,0,553200,0,5532000,0,5320000,0,53200000,0,52000000,0,50000000,0],
+ Cadence=>[0,2200000,0,25200000,2,55200000,25,52000000,255,52000000,2555,20000000,25555,22222200,255555,55552000,22222,55520000,0,55200000,5,52000000,55,20000000,552,0,520,0,5200,0,20000,0]
+ };
+ let facteur=[10000000,1000000,100000,10000,1000,100,10,1];
+ let k=(dessin[y*2+x/8]/facteur[x%8])%10;
+ let tons:[UiPaint;8]=[#00000000,#b46a34,#ffb737,#ffe994,#45ffdb,#ffffee,#ff376d,#a22459];
+ if d==Don.Aimant || d==Don.Lame { if k==1 {return #52618a;} if k==2 {return #819acf;} if k==3 {return #c1e3ff;} if k==7 {return #abbbe1;} }
+ return tons[k];
+}
+
+prefab Gravure(const indice:i32) : Stack {
+ width:96 height:96
+ for j in 0..16 { for i in 0..16 {
+ Node {position:Absolute top:j as f32*6 left:i as f32*6 width:6 height:6 background:bind email(Reliques.tirage[indice],i as i32,j as i32)}
+ } }
+}

@@ -1,0 +1,78 @@
+// Fréquence des frappes
+use ui;
+use kit;
+
+const GLAS:f32=5;
+
+// Rayon du refuge
+private const REFUGE:f32=3;
+
+// Portée du glas
+private const FRACAS:f32=6;
+
+mesh Sacristain {
+ Lathe {facets:10 profile:[{0,0},{1.35,0.08},{1.24,0.4},{0.7,2.12},{1.36,2.58},{0,2.9}] color:#641334}
+ Lathe {facets:10 profile:[{1.38,0.09},{1.3,0.32},{1.21,0.34}] color:#ec9238}
+ Lathe {facets:10 profile:[{0.86,1.66},{1.48,2.48},{1.36,2.71},{0.51,2.88}] color:#352441}
+ Lathe {facets:10 profile:[{1.48,2.49},{1.39,2.66}] color:#fcad47}
+ Sphere {position:{0,3,0} scale:1.54 color:#221434}
+ for s in [-1,1] {
+ Cube {position:{0.25*s,3.04,0.72} rotation:{0,0,17deg*s} scale:{0.33,0.14,0.15} color:#ff462a}
+ Sphere {position:{1.34*s,2.19,0.24} scale:1.04 color:#a13735}
+ Cube {position:{1.54*s,1.69,0.96} scale:{0.13,2.85,0.13} color:#ffbc5f}
+ Cube {position:{1.54*s,3,0.96} bevel:0.09 scale:{1.06,0.68,0.66} color:#ed7538}
+ }
+ for i in 0..9 {Spatial {rotation:rotation_y(i as f32*40deg) Lathe {position:{0,3.29,0.68} profile:[{0.29,0},{0,1.13}] facets:4 color:#ffcb5c}}}
+ Cube {position:{0,2.12,1.24} scale:0.55 rotation:{0,0,45deg} color:#ff482e}
+}
+
+mesh OndeGlas {
+ for i in 0..36 {Spatial {rotation:rotation_y(i as f32*10deg)
+ Cube {position:{0,0,4.5} scale:{0.065,0.04,2.69} color:#eb4624}
+ Cube {position:{0,0,5.55} rotation:{0,45deg,0} scale:{0.26,0.06,0.26} color:#ffb03d}
+ }}
+}
+
+// Il approche, puis lève ses cloches au-dessus d'une marque au sol
+enum Bedeau { Approche, Leve }
+private tag Menace()
+
+prefab TocsinMarque : Spatial { Menace position: {0,0.16,0} Cercle(rayon: REFUGE, trait: 0.13, encre: #ff733a) {} Cercle(rayon: FRACAS, trait: 0.14, encre: #ff733a) {} OndeGlas { Bloom: {intensity: 0.8} } }
+
+system EntreeGeant for (id: entity, a: Entree, Office) when actif after Defile {
+    let p = world_pose(sonneur).position - a.axe * 7;
+    spawn Spatial { RoundPiece position: p Bedeau: Bedeau.Approche {} Ennemi: {1.55} Health: {100} Touch: {radius: 1.13, layer: 2, mask: 0} Sacristain {} };
+    burst(p, #ff991e);
+    shake(0.25);
+    sonPassage();
+    saluer(id);
+}
+
+system Marteler for (id: entity, b: Bedeau, e: Ennemi, t: Transform3d) when actif after EntreeGeant {
+    let d = world_pose(sonneur).position - t.position;
+    let r = length(d);
+    match b {
+        Approche => {
+            if r > 1.3 { t.position += normalize(d) * (time.dt * e.pas); t.rotation = turned(t.rotation, d, 0.12); }
+            if b.age >= 3650ms { transition id -> Bedeau.Leve; }
+        },
+        Leve => {
+            if b.age < 1350ms { return; }
+            if r >= REFUGE && r <= FRACAS { emit Harm {sonneur, 1}; }
+            for i in 0..16 { burst(t.position + rotation_y(i as f32 * 22.5deg) * Vec3 {4.5,0,0}, #ff922b); }
+            shake(0.22);
+            sfx(Sfx.Explosion);
+            transition id -> Bedeau.Approche;
+        },
+    }
+}
+
+on enter Bedeau.Leve(id) { spawn TocsinMarque { (ChildOf, id) }; sfx(Sfx.Alarm); }
+on exit Bedeau.Leve(id) { for m: entity, Menace, (ChildOf, = id) { m.despawn_tree(); } }
+
+fn offrande(at: Vec3) {
+    soigner();
+    for i in 0..14 { deposer(at + rotation_y(i as f32 * 360deg / 14) * Vec3 {1.2,0,0}); }
+    burst(at, #ffe695);
+    sfx(Sfx.Power);
+}
