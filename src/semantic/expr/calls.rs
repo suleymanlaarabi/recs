@@ -290,45 +290,22 @@ impl Checker<'_, '_> {
                 if matches!(spelling, "print" | "println") {
                     return self.print_call(span, args, spelling == "println");
                 }
-                let builtin = match spelling {
-                    "min" => Some(Builtin::Min),
-                    "max" => Some(Builtin::Max),
-                    "sqrt" => Some(Builtin::Sqrt),
-                    "sin" => Some(Builtin::Sin),
-                    "cos" => Some(Builtin::Cos),
-                    // A program can have its own.
-                    "tan" if self.find(name).is_none() => Some(Builtin::Tan),
-                    "atan2" => Some(Builtin::Atan2),
-                    "copy" => Some(Builtin::Copy),
-                    "abs" => Some(Builtin::Abs),
-                    "floor" => Some(Builtin::Floor),
-                    "fract" => Some(Builtin::Fract),
-                    "hash" => Some(Builtin::Hash),
-                    "__stir" => Some(Builtin::Stir),
-                    "__chosen" => Some(Builtin::Chosen),
-                    "rand01" => Some(Builtin::Rand01),
-                    "trailing_zeros" => Some(Builtin::TrailingZeros),
-                    "leading_zeros" => Some(Builtin::LeadingZeros),
-                    "count_ones" => Some(Builtin::CountOnes),
-                    _ => None,
-                };
                 if matches!(spelling, "f32x4" | "f32x8") {
                     let lanes = if spelling == "f32x4" { 4 } else { 8 };
                     return self.simd_call(span, lanes, args);
                 }
-                if spelling == "clamp" {
-                    return self.clamp_call(span, args, expected);
-                }
-                if spelling == "fma" {
-                    return self.ternary_float_call(span, Builtin::Fma, args, expected);
-                }
-                let has_decl = self.symbols[name.symbol.index()].is_some()
+                let declared = self.symbols[name.symbol.index()].is_some()
                     || self.overloads.contains_key(&name.symbol);
-                if spelling == "select" && !has_decl {
-                    return self.ternary_float_call(span, Builtin::Select, args, expected);
-                }
-                if let Some(builtin) = builtin {
-                    return self.builtin_call(span, builtin, args, expected);
+                if let Some(op) = Builtin::named(spelling)
+                    && !(declared && op.row().naming == Naming::Replaceable)
+                {
+                    return match op {
+                        Builtin::Clamp => self.clamp_call(span, args, expected),
+                        Builtin::Fma | Builtin::Select => {
+                            self.ternary_float_call(span, op, args, expected)
+                        }
+                        _ => self.builtin_call(span, op, args, expected),
+                    };
                 }
                 let mut chosen = None;
                 let id = if self.overloads.contains_key(&name.symbol) {

@@ -345,21 +345,10 @@ impl Checker<'_, '_> {
         let ast = self.ast;
         if (self.ast.engine.is_some() && asset(builtin).is_some())
             || primitive(builtin).is_some()
+            || Builtin::named(builtin).is_some_and(|op| op.row().naming == Naming::Reserved)
             || matches!(
                 builtin,
-                "min"
-                    | "max"
-                    | "sqrt"
-                    | "sin"
-                    | "cos"
-                    | "atan2"
-                    | "copy"
-                    | "print"
-                    | "println"
-                    | "time"
-                    | "Startup"
-                    | "Update"
-                    | "Shutdown"
+                "print" | "println" | "time" | "Startup" | "Update" | "Shutdown"
             )
         {
             self.error("E301", name.span, "name is reserved by the language");

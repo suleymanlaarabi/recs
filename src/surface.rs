@@ -1086,19 +1086,8 @@ impl<'a> Module<'a> {
                 let low = self.math(body, pick(40, 41, 42), kind, &args[..2]);
                 return self.math(body, pick(37, 38, 39), kind, &[low, args[2]]);
             }
-            Builtin::Sqrt => {
-                // The root of a negative number is undefined here.
-                31
-            }
-            Builtin::Sin => 13,
-            Builtin::Cos => 14,
-            Builtin::Tan => 15,
-            Builtin::Atan2 => 25,
             Builtin::Abs if !float && !signed => return args[0],
             Builtin::Abs => pick(4, 5, 5),
-            Builtin::Floor => 8,
-            Builtin::Fract => 10,
-            Builtin::Fma => 50,
             Builtin::Copy => return args[0],
             Builtin::Select => {
                 let (zero, bool) = (self.real(0.), self.bool());
@@ -1131,10 +1120,13 @@ impl<'a> Module<'a> {
                 return self.emit(body, 133, kind, &[high, scale]);
             }
             Builtin::CountOnes => return self.emit(body, 205, kind, args),
-            _ => {
-                self.error(span, "such function");
-                return self.real(0.);
-            }
+            _ => match op.row().glsl {
+                Some(code) => code,
+                None => {
+                    self.error(span, "such function");
+                    return self.real(0.);
+                }
+            },
         };
         self.math(body, code, kind, args)
     }

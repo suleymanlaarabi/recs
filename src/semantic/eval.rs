@@ -270,10 +270,7 @@ pub(super) fn compute(
             if matches!(op, Builtin::Copy) {
                 return operand(0, first);
             }
-            if matches!(
-                op,
-                Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes
-            ) {
+            if op.counts_bits() {
                 numeric::bit_count(*op, get(0, first)?, hir.values[first.index()].ty)
             } else {
                 let second = args.get(1).and_then(|&arg| get(1, arg));

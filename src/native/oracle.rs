@@ -576,10 +576,7 @@ impl<'a> Machine<'a> {
                 let args = self.arguments(args.clone())?;
                 if matches!(op, Builtin::Copy) {
                     args.into_iter().next().unwrap()
-                } else if matches!(
-                    op,
-                    Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes
-                ) {
+                } else if op.counts_bits() {
                     Value::Scalar(
                         numeric::bit_count(*op, args[0].scalar(), input_ty)
                             .ok_or_else(|| fault("N101"))?,

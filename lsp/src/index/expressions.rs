@@ -438,7 +438,9 @@ impl<'a, 's> Walk<'a, 's> {
             Target::Builtin(Builtin::SurfaceAxis)
         } else if let Some(local) = self.find_local(text) {
             Target::Local(local)
-        } else if let Some(builtin) = Builtin::value(text) {
+        } else if let Some(builtin) = Builtin::value(text)
+            && !(builtin.replaceable() && self.ix.lookup(text).is_some())
+        {
             Target::Builtin(builtin)
         } else {
             self.ix.lookup(text).map_or(Target::Unresolved, Target::Def)
@@ -528,7 +530,7 @@ impl<'a, 's> Walk<'a, 's> {
                         Some(Callee::Function { def, signature })
                     }
                     Target::Builtin(builtin) if builtin.is_function() => {
-                        if matches!(builtin, Builtin::Min | Builtin::Max) {
+                        if matches!(builtin, Builtin::Function(op) if op.row().operands == 2) {
                             expects = vec![ctx.expect, ctx.expect];
                         }
                         Some(Callee::Builtin(builtin))

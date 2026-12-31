@@ -13,7 +13,7 @@ use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionTextEdit,
     Documentation, InsertTextFormat, MarkupContent, MarkupKind, TextEdit,
 };
-use recs::ir::Type;
+use recs::ir::{self, Type};
 use recs::source::{FileId, Source};
 use recs::syntax::TokenKind as K;
 
@@ -1635,86 +1635,37 @@ impl Collector<'_> {
         // Built-ins.
         let numeric =
             matches!(expect, Type::Int { .. } | Type::Float { .. }) || expect == Type::Error;
-        let float = matches!(expect, Type::Float { .. } | Type::Error);
-        let builtins: &[(&str, Builtin, bool)] = &[
-            ("min", Builtin::Min, numeric),
-            ("max", Builtin::Max, numeric),
-            ("abs", Builtin::Abs, numeric),
-            ("clamp", Builtin::Clamp, numeric),
-            ("sqrt", Builtin::Sqrt, float),
-            ("floor", Builtin::Floor, float),
-            ("fract", Builtin::Fract, float),
-            (
-                "fma",
-                Builtin::Fma,
-                float || matches!(expect, Type::Simd { .. }),
-            ),
-            (
-                "select",
-                Builtin::Select,
-                float || matches!(expect, Type::Simd { .. }),
-            ),
-            (
-                "hash",
-                Builtin::Hash,
-                matches!(
-                    expect,
-                    Type::Int {
-                        signed: false,
-                        bits: 32
-                    } | Type::Error
-                ),
-            ),
-            (
-                "rand01",
-                Builtin::Rand01,
-                matches!(expect, Type::Float { bits: 32 } | Type::Error),
-            ),
-            (
-                "trailing_zeros",
-                Builtin::TrailingZeros,
-                matches!(
-                    expect,
-                    Type::Int {
-                        signed: false,
-                        bits: 32
-                    } | Type::Error
-                ),
-            ),
-            (
-                "leading_zeros",
-                Builtin::LeadingZeros,
-                matches!(
-                    expect,
-                    Type::Int {
-                        signed: false,
-                        bits: 32
-                    } | Type::Error
-                ),
-            ),
-            (
-                "count_ones",
-                Builtin::CountOnes,
-                matches!(
-                    expect,
-                    Type::Int {
-                        signed: false,
-                        bits: 32
-                    } | Type::Error
-                ),
-            ),
-            ("copy", Builtin::Copy, true),
-            ("println", Builtin::Println, statement),
-            ("print", Builtin::Print, statement),
-        ];
-        for &(name, builtin, relevant) in builtins {
+        let relevant = |op: &ir::Builtin| {
+            let row = op.row();
+            if row.doc.is_empty() {
+                return false;
+            }
+            expect == Type::Error
+                || match row.takes {
+                    ir::Operand::Any => true,
+                    ir::Operand::Numeric => numeric,
+                    _ => row
+                        .gives
+                        .map_or(row.takes.accepts(expect), |ty| ty == expect),
+                }
+        };
+        let functions = ir::Builtin::ALL.iter().copied().filter(relevant);
+        let builtins = functions
+            .filter_map(|op| Some((op.row().name?, Builtin::Function(op), true)))
+            .chain([
+                ("println", Builtin::Println, statement),
+                ("print", Builtin::Print, statement),
+            ]);
+        for (name, builtin, relevant) in builtins {
             if !relevant {
                 continue;
             }
             let (signature, doc) = docs::builtin(builtin);
             let body = match (parens, builtin) {
                 (false, _) => name.to_owned(),
-                (true, Builtin::Min | Builtin::Max) => format!("{name}(${{1:a}}, ${{2:b}})"),
+                (true, Builtin::Function(op)) if op.row().operands == 2 => {
+                    format!("{name}(${{1:a}}, ${{2:b}})")
+                }
                 (true, Builtin::Println | Builtin::Print) => format!("{name}(\"$1\")"),
                 (true, _) => format!("{name}(${{1}})"),
             };

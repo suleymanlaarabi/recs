@@ -339,6 +339,15 @@ pub(crate) fn builtin(
         }};
     }
     use Constant::*;
+    if let Some((narrow, wide)) = op.row().real {
+        match left {
+            F32(x) => return Some(F32(narrow(*x))),
+            F64(x) => return Some(F64(wide(*x))),
+            Simd4(v) => return Some(Simd4(v.map(narrow))),
+            Simd8(v) => return Some(Simd8(v.map(narrow))),
+            _ => {}
+        }
+    }
     if op == Builtin::Fma {
         return Some(match (left, right?, high?) {
             (F32(a), F32(b), F32(c)) => F32(a.mul_add(*b, *c)),
@@ -398,14 +407,6 @@ pub(crate) fn builtin(
     match (op, left, right) {
         (Builtin::Abs, Int(x), _) => integer(x.abs(), ty),
         (Builtin::Abs, Duration(_), _) => Some(left.clone()),
-        (Builtin::Floor, F32(x), _) => Some(F32(x.floor())),
-        (Builtin::Floor, F64(x), _) => Some(F64(x.floor())),
-        (Builtin::Floor, Simd4(v), _) => Some(Simd4(v.map(f32::floor))),
-        (Builtin::Floor, Simd8(v), _) => Some(Simd8(v.map(f32::floor))),
-        (Builtin::Fract, F32(x), _) => Some(F32(x - x.floor())),
-        (Builtin::Fract, F64(x), _) => Some(F64(x - x.floor())),
-        (Builtin::Fract, Simd4(v), _) => Some(Simd4(v.map(|x| x - x.floor()))),
-        (Builtin::Fract, Simd8(v), _) => Some(Simd8(v.map(|x| x - x.floor()))),
         (Builtin::Stir, Int(x), _) => {
             let x = *x as u32;
             let x = (x ^ (x >> 15)).wrapping_mul(0x2c1b3c6d);
@@ -423,22 +424,8 @@ pub(crate) fn builtin(
             }
         }
         (Builtin::Seconds, Duration(value), _) => Some(F64(seconds(*value))),
-        (Builtin::Sin, F32(x), _) => Some(F32(x.sin())),
-        (Builtin::Sin, F64(x), _) => Some(F64(x.sin())),
-        (Builtin::Cos, F32(x), _) => Some(F32(x.cos())),
-        (Builtin::Cos, F64(x), _) => Some(F64(x.cos())),
-        (Builtin::Tan, F32(x), _) => Some(F32(x.tan())),
-        (Builtin::Tan, F64(x), _) => Some(F64(x.tan())),
         (Builtin::Atan2, F32(x), Some(F32(y))) => Some(F32(x.atan2(*y))),
         (Builtin::Atan2, F64(x), Some(F64(y))) => Some(F64(x.atan2(*y))),
-        (Builtin::Abs, F32(value), _) => Some(F32(value.abs())),
-        (Builtin::Abs, F64(value), _) => Some(F64(value.abs())),
-        (Builtin::Abs, Simd4(v), _) => Some(Simd4(v.map(f32::abs))),
-        (Builtin::Abs, Simd8(v), _) => Some(Simd8(v.map(f32::abs))),
-        (Builtin::Sqrt, F32(value), _) => Some(F32(value.sqrt())),
-        (Builtin::Sqrt, F64(value), _) => Some(F64(value.sqrt())),
-        (Builtin::Sqrt, Simd4(v), _) => Some(Simd4(v.map(f32::sqrt))),
-        (Builtin::Sqrt, Simd8(v), _) => Some(Simd8(v.map(f32::sqrt))),
         (op @ (Builtin::Min | Builtin::Max), l, Some(r)) => {
             let min = matches!(op, Builtin::Min);
             Some(match (l, r) {

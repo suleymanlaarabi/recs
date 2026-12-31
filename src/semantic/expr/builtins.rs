@@ -243,60 +243,33 @@ impl Checker<'_, '_> {
         args: &[ExprId],
         expected: Option<Type>,
     ) -> ValueId {
-        let count = if matches!(op, Builtin::Min | Builtin::Max | Builtin::Atan2) {
-            2
-        } else {
-            1
-        };
-        self.arity(span, args.len(), count);
+        let row = op.row();
+        self.arity(span, args.len(), row.operands);
         let Some(&first) = args.first() else {
             return self.bad(span);
         };
         let mut lowered_right = None;
-        let context = match op {
-            Builtin::Seconds => Some(Type::Duration),
-            Builtin::Sqrt | Builtin::Floor | Builtin::Fract => expected
-                .filter(|ty| ty.is_float_like())
-                .or_else(|| self.contextual_number(first).map(|_| F64)),
-            Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => expected
-                .filter(|ty| matches!(ty, Type::Float { .. }))
-                .or_else(|| self.contextual_number(first).map(|_| F64)),
-            Builtin::Abs => expected.filter(|ty| ty.is_numeric() || ty.is_simd()),
-            Builtin::Hash => self.contextual_number(first).map(|_| U32),
-            Builtin::Rand01 | Builtin::Stir | Builtin::Chosen => Some(U32),
-            Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => None,
-            Builtin::Clamp | Builtin::Fma | Builtin::Select => {
-                unreachable!("ternary builtins are handled separately")
+        let accepted = expected.filter(|&ty| row.takes.accepts(ty));
+        let context = match row.takes {
+            Operand::Any => expected,
+            Operand::Integer => None,
+            Operand::U32 => Some(U32),
+            Operand::Duration => Some(Type::Duration),
+            Operand::Seed => self.contextual_number(first).map(|_| U32),
+            Operand::Float | Operand::FloatLike => {
+                accepted.or_else(|| self.contextual_number(first).map(|_| F64))
             }
-            Builtin::Min | Builtin::Max => expected
-                .filter(|ty| ty.is_numeric() || ty.is_simd())
-                .or_else(|| {
-                    lowered_right = args
-                        .get(1)
-                        .and_then(|&right| self.context_from_right(first, right));
-                    lowered_right
-                        .map(|id| self.get(id).ty)
-                        .filter(|ty| ty.is_numeric() || ty.is_simd())
-                }),
-            Builtin::Copy => expected,
+            // A number takes the type of the other operand.
+            Operand::Numeric => accepted.or_else(|| {
+                let right = *args.get(1)?;
+                lowered_right = self.context_from_right(first, right);
+                let ty = self.get(lowered_right?).ty;
+                row.takes.accepts(ty).then_some(ty)
+            }),
         };
         let left = self.owned(first, context, false);
         let ty = self.get(left).ty;
-        if ty != Type::Error
-            && match op {
-                Builtin::Sqrt | Builtin::Floor | Builtin::Fract => !ty.is_float_like(),
-                Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => {
-                    !matches!(ty, Type::Float { .. })
-                }
-                Builtin::Min | Builtin::Max | Builtin::Abs => !ty.is_numeric() && !ty.is_simd(),
-                Builtin::Hash => ty != U32 && ty != Type::Entity,
-                Builtin::Rand01 | Builtin::Stir | Builtin::Chosen => ty != U32,
-                Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
-                    !ty.is_integer()
-                }
-                _ => false,
-            }
-        {
+        if ty != Type::Error && !row.takes.accepts(ty) {
             self.error("E305", span, "invalid operand type for numeric builtin");
         }
         let right = if let Some(id) = lowered_right {
@@ -307,17 +280,7 @@ impl Checker<'_, '_> {
             args.get(1).map(|&arg| self.owned(arg, Some(ty), false))
         };
         let operands = self.operands([left].into_iter().chain(right));
-        let ty = match op {
-            Builtin::Seconds => F64,
-            Builtin::Hash
-            | Builtin::Stir
-            | Builtin::Chosen
-            | Builtin::TrailingZeros
-            | Builtin::LeadingZeros
-            | Builtin::CountOnes => U32,
-            Builtin::Rand01 => Type::Float { bits: 32 },
-            _ => ty,
-        };
+        let ty = row.gives.unwrap_or(ty);
         self.value(span, ty, Place::Owned, Operation::Builtin(op, operands))
     }
 

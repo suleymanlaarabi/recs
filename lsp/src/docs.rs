@@ -183,6 +183,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
 
 pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
     match builtin {
+        Builtin::Function(op) => (op.row().signature, op.row().doc),
         Builtin::Engine => (
             "use engine;",
             "Imports the built-in engine declarations into this file, including windows, cameras, scene prefabs, and input functions. Import it once per file.",
@@ -199,38 +200,6 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "u, v: f32",
             "The position on a `Surface`, from 0 to 1 in each direction. The compiler picks the number of cells.",
         ),
-        Builtin::Min => (
-            "fn min(a: T, b: T) -> T",
-            "The smaller of two numbers of the same type.",
-        ),
-        Builtin::Max => (
-            "fn max(a: T, b: T) -> T",
-            "The larger of two numbers of the same type.",
-        ),
-        Builtin::Sqrt => (
-            "fn sqrt(value: F) -> F",
-            "Square root. Keeps the float type of its argument.",
-        ),
-        Builtin::Abs => (
-            "fn abs(value: T) -> T",
-            "Magnitude of a number. Keeps its type. The most negative signed integer overflows.",
-        ),
-        Builtin::Clamp => (
-            "fn clamp(value: T, low: T, high: T) -> T",
-            "Returns the lower bound if the value is below it, the upper bound if it exceeds it, and the original value otherwise.",
-        ),
-        Builtin::Floor => (
-            "fn floor(value: T) -> T",
-            "Rounds toward negative infinity and keeps the float type.",
-        ),
-        Builtin::Fract => (
-            "fn fract(value: T) -> T",
-            "Returns the value minus its floor and keeps the float type.",
-        ),
-        Builtin::Hash => (
-            "fn hash(value: u32 | entity) -> u32",
-            "Mixes a `u32` seed or an `entity` handle with wrapping arithmetic.",
-        ),
         Builtin::QueryCount => (
             "count: u32",
             "Number of rows in a named query without changed, relation or projection terms.",
@@ -238,34 +207,6 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
         Builtin::QueryNth => (
             "fn nth(index: u32) -> entity",
             "Returns the entity at a zero-based index in the query traversal. An index at or beyond the count is a runtime error.",
-        ),
-        Builtin::Rand01 => (
-            "fn rand01(seed: u32) -> f32",
-            "Returns a deterministic value in [0, 1) from a seed.",
-        ),
-        Builtin::TrailingZeros => (
-            "fn trailing_zeros(value: Int) -> u32",
-            "Number of trailing zero bits in an integer value (bit width if zero).",
-        ),
-        Builtin::LeadingZeros => (
-            "fn leading_zeros(value: Int) -> u32",
-            "Number of leading zero bits in an integer value (bit width if zero).",
-        ),
-        Builtin::CountOnes => (
-            "fn count_ones(value: Int) -> u32",
-            "Number of set bits in an integer value.",
-        ),
-        Builtin::Fma => (
-            "fn fma(a: T, b: T, c: T) -> T",
-            "Fused multiply-add `a * b + c` with a single rounding, for floats and SIMD vectors.",
-        ),
-        Builtin::Select => (
-            "fn select(cond: T, yes: T, no: T) -> T",
-            "Selects `yes` where `cond > 0` and `no` otherwise, lane-wise for SIMD vectors.",
-        ),
-        Builtin::Copy => (
-            "fn copy(alias: T) -> T",
-            "Copies a borrowed alias into an independent value, including string contents. Required to pass an alias to a by-value parameter.",
         ),
         Builtin::Print => (
             "fn print(value: T)",

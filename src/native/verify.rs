@@ -861,49 +861,11 @@ impl<'a> Verifier<'a, '_> {
             Scalar::Cast(arg) => self.take(arg)?.converts_to(out),
             Scalar::Builtin(op, arg, extra, third) => {
                 let a = self.take(arg)?;
-                let b = extra.map(|temp| self.take(temp)).transpose()?;
-                let c = third.map(|temp| self.take(temp)).transpose()?;
-                require(
-                    c.is_some() == matches!(op, Builtin::Clamp | Builtin::Fma | Builtin::Select),
-                    "builtin arity",
-                )?;
-                match op {
-                    Builtin::Clamp => {
-                        a == out && (a.is_numeric() || a.is_simd()) && b == Some(a) && c == Some(a)
-                    }
-                    Builtin::Fma | Builtin::Select => {
-                        a == out && a.is_float_like() && b == Some(a) && c == Some(a)
-                    }
-                    Builtin::Hash => {
-                        (a == crate::ir::U32 || a == Type::Entity)
-                            && out == crate::ir::U32
-                            && b.is_none()
-                    }
-                    Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
-                        a.is_integer() && out == crate::ir::U32 && b.is_none()
-                    }
-                    Builtin::Stir | Builtin::Chosen => {
-                        a == crate::ir::U32 && out == crate::ir::U32 && b.is_none()
-                    }
-                    Builtin::Rand01 => {
-                        a == crate::ir::U32 && out == (Type::Float { bits: 32 }) && b.is_none()
-                    }
-                    Builtin::Abs => a == out && (a.is_numeric() || a.is_simd()) && b.is_none(),
-                    Builtin::Atan2 => a == out && matches!(a, Type::Float { .. }) && b == Some(a),
-                    Builtin::Min | Builtin::Max => {
-                        a == out && (a.is_numeric() || a.is_simd()) && b == Some(a)
-                    }
-                    Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
-                        a == out && a.is_float_like() && b.is_none()
-                    }
-                    Builtin::Sin | Builtin::Cos | Builtin::Tan => {
-                        a == out && matches!(a, Type::Float { .. }) && b.is_none()
-                    }
-                    Builtin::Seconds => {
-                        a == Type::Duration && out == (Type::Float { bits: 64 }) && b.is_none()
-                    }
-                    Builtin::Copy => false,
+                let mut types = vec![a];
+                for temp in [extra, third].into_iter().flatten() {
+                    types.push(self.take(temp)?);
                 }
+                op != Builtin::Copy && op.accepts(&types, out)
             }
         };
         require(valid, "scalar operand types")

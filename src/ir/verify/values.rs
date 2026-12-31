@@ -222,87 +222,15 @@ impl Verify<'_, '_> {
 
     fn builtin(&self, at: Row, value: &Value, op: Builtin, args: &Range<u32>) -> Result<bool> {
         let args = at.slice(&self.hir.operands, args)?;
-        Ok(match (op, args) {
-            (Builtin::Min | Builtin::Max | Builtin::Atan2, [left, right]) => {
-                let left = self.operand(at, *left)?;
-                let right = self.operand(at, *right)?;
-                (value.ty.is_numeric() || value.ty.is_simd())
-                    && (!matches!(op, Builtin::Atan2) || matches!(value.ty, Type::Float { .. }))
-                    && left.ty == value.ty
-                    && right.ty == value.ty
-                    && readable(left)
-                    && readable(right)
+        let mut types = Vec::with_capacity(args.len());
+        for &arg in args {
+            let arg = self.operand(at, arg)?;
+            if !readable(arg) {
+                return Ok(false);
             }
-            (Builtin::Clamp, [arg, low, high]) => {
-                let operands = [
-                    self.operand(at, *arg)?,
-                    self.operand(at, *low)?,
-                    self.operand(at, *high)?,
-                ];
-                (value.ty.is_numeric() || value.ty.is_simd())
-                    && operands
-                        .into_iter()
-                        .all(|operand| operand.ty == value.ty && readable(operand))
-            }
-            (Builtin::Fma | Builtin::Select, [a, b, c]) => {
-                let operands = [
-                    self.operand(at, *a)?,
-                    self.operand(at, *b)?,
-                    self.operand(at, *c)?,
-                ];
-                value.ty.is_float_like()
-                    && operands
-                        .into_iter()
-                        .all(|operand| operand.ty == value.ty && readable(operand))
-            }
-            (
-                Builtin::Sqrt
-                | Builtin::Abs
-                | Builtin::Floor
-                | Builtin::Fract
-                | Builtin::Hash
-                | Builtin::Stir
-                | Builtin::Chosen
-                | Builtin::Rand01
-                | Builtin::TrailingZeros
-                | Builtin::LeadingZeros
-                | Builtin::CountOnes
-                | Builtin::Sin
-                | Builtin::Cos
-                | Builtin::Tan
-                | Builtin::Copy
-                | Builtin::Seconds,
-                [arg],
-            ) => {
-                let arg = self.operand(at, *arg)?;
-                readable(arg)
-                    && match op {
-                        Builtin::Abs => {
-                            value.ty == arg.ty && (arg.ty.is_numeric() || arg.ty.is_simd())
-                        }
-                        Builtin::Hash => {
-                            value.ty == U32 && (arg.ty == U32 || arg.ty == Type::Entity)
-                        }
-                        Builtin::Stir | Builtin::Chosen => value.ty == U32 && arg.ty == U32,
-                        Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes => {
-                            value.ty == U32 && arg.ty.is_integer()
-                        }
-                        Builtin::Rand01 => value.ty == Type::Float { bits: 32 } && arg.ty == U32,
-                        Builtin::Sqrt | Builtin::Floor | Builtin::Fract => {
-                            value.ty.is_float_like() && value.ty == arg.ty
-                        }
-                        Builtin::Sin | Builtin::Cos | Builtin::Tan => {
-                            matches!(value.ty, Type::Float { .. }) && value.ty == arg.ty
-                        }
-                        Builtin::Copy => value.ty == arg.ty,
-                        Builtin::Seconds => {
-                            arg.ty == Type::Duration && value.ty == Type::Float { bits: 64 }
-                        }
-                        _ => unreachable!(),
-                    }
-            }
-            _ => false,
-        })
+            types.push(arg.ty);
+        }
+        Ok(op.accepts(&types, value.ty))
     }
 
     fn function_call(&self, at: Row, value: &Value, id: DeclId, args: &Range<u32>) -> Result<bool> {

@@ -510,14 +510,11 @@ impl<'a, 'c, 's> Compiler<'a, 'c, 's> {
             }
             Operation::Builtin(op, ref range) => {
                 let args = self.values(range);
-                match op {
-                    Builtin::TrailingZeros | Builtin::LeadingZeros | Builtin::CountOnes
-                        if !args.is_empty() =>
-                    {
-                        let input = hir.operands[range.start as usize];
-                        Op::BitCount(op, args[0], checker.get(input).ty)
-                    }
-                    _ => Op::Builtin(op, three(&args), ty),
+                if op.counts_bits() && !args.is_empty() {
+                    let input = hir.operands[range.start as usize];
+                    Op::BitCount(op, args[0], checker.get(input).ty)
+                } else {
+                    Op::Builtin(op, three(&args), ty)
                 }
             }
             Operation::Call(function, ref range) => {

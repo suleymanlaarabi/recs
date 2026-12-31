@@ -426,9 +426,6 @@ impl Gen<'_> {
                 self.select(negative, negated, x)
             }
             Builtin::Abs if !float => x,
-            Builtin::Sin => self.intrinsic(c"llvm.sin", x),
-            Builtin::Cos => self.intrinsic(c"llvm.cos", x),
-            Builtin::Tan => self.intrinsic(c"llvm.tan", x),
             Builtin::Atan2 => self.call(if narrow { "atan2f" } else { "atan2" }, &[x, y.unwrap()]),
             Builtin::Floor | Builtin::Fract => {
                 let floor = if simd {
@@ -442,14 +439,7 @@ impl Gen<'_> {
                     floor
                 }
             }
-            Builtin::Sqrt | Builtin::Abs => {
-                let name = if op == Builtin::Sqrt {
-                    c"llvm.sqrt"
-                } else {
-                    c"llvm.fabs"
-                };
-                self.intrinsic(name, x)
-            }
+            Builtin::Abs => self.intrinsic(c"llvm.fabs", x),
             Builtin::Seconds => self.call("recs_seconds", &[x]),
             Builtin::Chosen => self.call("recs_chosen", &[x]),
             Builtin::Min | Builtin::Max => {
@@ -519,6 +509,10 @@ impl Gen<'_> {
                 }
             }
             Builtin::Copy => unreachable!("copy was bound to a typed read"),
+            _ => {
+                let intrinsic = op.row().intrinsic;
+                self.intrinsic(intrinsic.expect("a builtin with its own emission"), x)
+            }
         }
     }
 

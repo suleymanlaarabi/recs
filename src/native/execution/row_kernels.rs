@@ -1,5 +1,5 @@
 //! Finds the loops over rows whose iterations are independent.
-use crate::ir::{Builtin, FieldId, Type};
+use crate::ir::{FieldId, Type};
 use crate::native::low::{
     Address, BlockId, Exit, Guard, Module, Op, PlaceId, Presence, Scalar, Storage,
 };
@@ -399,11 +399,7 @@ fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usize) -> usiz
             Op::Compute {
                 scalar: Scalar::Builtin(op, ..),
                 ..
-            } => match op {
-                Builtin::Sin | Builtin::Cos | Builtin::Tan | Builtin::Atan2 => 24,
-                Builtin::Sqrt => 8,
-                _ => 2,
-            },
+            } => op.row().cost,
             Op::Call(_, callee, ..) if depth < 8 => {
                 module.functions[callee.index()].as_ref().map_or(16, |f| {
                     f.blocks

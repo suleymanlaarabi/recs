@@ -17,9 +17,11 @@ macro_rules! ids {
     )+};
 }
 mod analysis;
+mod builtin;
 mod dump;
 mod verify;
 pub use analysis::*;
+pub use builtin::{Builtin, Naming, Operand};
 pub use verify::VerificationError;
 #[cfg(feature = "native")]
 pub(crate) use verify::scope_intervals;
@@ -166,34 +168,6 @@ pub enum Constant {
         ty: ArrayId,
         items: std::ops::Range<u32>,
     },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Builtin {
-    Min,
-    Max,
-    Sqrt,
-    Sin,
-    Cos,
-    Tan,
-    Atan2,
-    Copy,
-    Seconds,
-    Abs,
-    Clamp,
-    Floor,
-    Fract,
-    Hash,
-    /// One round of a hash, for the noise of surfaces.
-    Stir,
-    Rand01,
-    TrailingZeros,
-    LeadingZeros,
-    CountOnes,
-    Fma,
-    Select,
-    /// The number that the caller of the program chose, or its argument.
-    Chosen,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

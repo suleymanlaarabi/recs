@@ -208,23 +208,10 @@ pub enum Builtin {
     WindowSize,
     LookAtProperty,
     SurfaceAxis,
-    Min,
-    Max,
-    Sqrt,
-    Abs,
-    Clamp,
-    Floor,
-    Fract,
-    Hash,
-    Rand01,
-    TrailingZeros,
-    LeadingZeros,
-    CountOnes,
-    Fma,
-    Select,
+    /// A function that a program calls by its name, such as `min`.
+    Function(recs::ir::Builtin),
     QueryCount,
     QueryNth,
-    Copy,
     Print,
     Println,
     Time,
@@ -247,25 +234,12 @@ pub enum Builtin {
 impl Builtin {
     pub fn value(name: &str) -> Option<Builtin> {
         Some(match name {
-            "min" => Builtin::Min,
-            "max" => Builtin::Max,
-            "sqrt" => Builtin::Sqrt,
-            "abs" => Builtin::Abs,
-            "clamp" => Builtin::Clamp,
-            "floor" => Builtin::Floor,
-            "fract" => Builtin::Fract,
-            "hash" => Builtin::Hash,
-            "rand01" => Builtin::Rand01,
-            "trailing_zeros" => Builtin::TrailingZeros,
-            "leading_zeros" => Builtin::LeadingZeros,
-            "count_ones" => Builtin::CountOnes,
-            "fma" => Builtin::Fma,
-            "select" => Builtin::Select,
-            "copy" => Builtin::Copy,
             "print" => Builtin::Print,
             "println" => Builtin::Println,
             "time" => Builtin::Time,
-            _ => return None,
+            _ => Builtin::Function(
+                recs::ir::Builtin::named(name).filter(|op| !op.row().doc.is_empty())?,
+            ),
         })
     }
 
@@ -278,27 +252,15 @@ impl Builtin {
         })
     }
 
+    /// Whether a program can have its own function of this name.
+    pub fn replaceable(self) -> bool {
+        matches!(self, Builtin::Function(op) if op.row().naming == recs::ir::Naming::Replaceable)
+    }
+
     pub fn is_function(self) -> bool {
         matches!(
             self,
-            Builtin::Min
-                | Builtin::Max
-                | Builtin::Sqrt
-                | Builtin::Abs
-                | Builtin::Clamp
-                | Builtin::Floor
-                | Builtin::Fract
-                | Builtin::Hash
-                | Builtin::Rand01
-                | Builtin::TrailingZeros
-                | Builtin::LeadingZeros
-                | Builtin::CountOnes
-                | Builtin::Fma
-                | Builtin::Select
-                | Builtin::QueryNth
-                | Builtin::Copy
-                | Builtin::Print
-                | Builtin::Println
+            Builtin::Function(_) | Builtin::QueryNth | Builtin::Print | Builtin::Println
         )
     }
 }

@@ -96,10 +96,17 @@ impl Checker<'_, '_> {
                     return matches!(self.ast.expression(callee).kind,
                         Expr::Member { field, .. } if self.spelling(field) == "seconds");
                 };
-                match self.spelling(name) {
-                    "sin" | "cos" | "tan" | "atan2" | "sqrt" | "floor" | "fract" | "rand01" => true,
-                    "min" | "max" | "abs" | "clamp" | "copy" => {
+                let row = Builtin::named(self.spelling(name)).map(|op| op.row());
+                match row {
+                    Some(row) if row.gives == Some(Type::Float { bits: 32 }) => true,
+                    Some(row) if matches!(row.takes, Operand::Numeric | Operand::Any) => {
                         self.ast.args(args).iter().any(|&arg| self.is_float(arg))
+                    }
+                    Some(row)
+                        if matches!(row.takes, Operand::Float | Operand::FloatLike)
+                            && row.operands < 3 =>
+                    {
+                        true
                     }
                     _ => (self.find(name)).is_some_and(|id| {
                         matches!(self.ast.declaration(id).kind,
