@@ -1,5 +1,5 @@
 //! LLVM operations missing from its C API.
-use llvm_sys::prelude::LLVMModuleRef;
+use llvm_sys::prelude::{LLVMModuleRef, LLVMValueRef};
 use std::ffi::{c_char, c_void};
 
 #[repr(C)]
@@ -33,4 +33,7 @@ unsafe extern "C" {
         collect: extern "C" fn(*mut c_void, *const c_char, usize),
         context: *mut c_void,
     ) -> *mut c_char;
+
+    /// Put a global variable out of the 2 GiB that ordinary code reaches.
+    pub fn recs_set_large(global: LLVMValueRef);
 }

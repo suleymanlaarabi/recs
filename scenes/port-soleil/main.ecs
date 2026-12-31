@@ -23,7 +23,7 @@ mut entity_count: u32 = 0;
 
 query Entities()
 
-system UpdateEntityCount every 1500ms {
+system UpdateEntityCount in Startup {
     entity_count = Entities.count;
 }
 
@@ -367,7 +367,7 @@ prefab City(origin: Vec3) : RoadNetwork {
     fair : Fairground { position: {32, 0, 32} }
 }
 
-const CITY_GRID_SIDE = 4u32;
+const CITY_GRID_SIDE = 3u32;
 
 // One sea for every city: stacked sheets would shade each pixel several times.
 Water {

@@ -144,7 +144,7 @@ impl Gen<'_> {
             let p = self.ptr(row);
             limit = limit.min(i64::MAX as u64 / self.size_of(row).max(1));
             let a = self.array(row, slots);
-            let image = self.global(&format!("recs_projection_image_{id}"), a, None);
+            let image = self.large_table(&format!("recs_projection_image_{id}"), a);
             let base = self.global(&format!("recs_projection_rows_{id}"), p, Some(image.p));
             if !m.commands.has_spawn() {
                 self.constant(base);

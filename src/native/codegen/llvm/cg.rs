@@ -547,6 +547,15 @@ impl Gen<'_> {
         place
     }
 
+    /// A zeroed table that grows with the world. Code reaches it with 64-bit
+    /// offsets and the linker puts it last, so that it never pushes the other
+    /// symbols out of the 2 GiB that ordinary instructions reach.
+    pub fn large_table(&mut self, name: &str, ty: Ty) -> L {
+        let place = self.global(name, ty, None);
+        unsafe { recs_llvm::recs_set_large(place.p) };
+        place
+    }
+
     /// Name a field of a global, with the type its users see.
     pub fn alias(&mut self, name: &str, base: L, field: &str, ty: Ty) {
         let index = self.field_index(base.t, field);

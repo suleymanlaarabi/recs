@@ -520,3 +520,11 @@ extern "C" char *recs_compile(LLVMModuleRef raw, const recs_bytes *archives, siz
         return LLVMCreateMessage(failure.text.c_str());
     }
 }
+
+// Place a global after all the others and reach it with 64-bit offsets. The C
+// interface of LLVM lacks it. Naming a section instead would write its zeros in
+// the executable.
+extern "C" void recs_set_large(LLVMValueRef global)
+{
+    unwrap<GlobalVariable>(global)->setCodeModel(CodeModel::Large);
+}
