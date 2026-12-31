@@ -131,6 +131,27 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Whether an operand is a duration, from its form alone.
+    pub(super) fn is_duration(&mut self, mut id: ExprId) -> bool {
+        while let Expr::Group(inner) = self.ast.expression(id).kind {
+            id = inner;
+        }
+        match self.ast.expression(id).kind {
+            Expr::Number(number) => matches!(
+                number,
+                Number::GeneratedDuration(_)
+                    | Number::Nanoseconds
+                    | Number::Microseconds
+                    | Number::Milliseconds
+                    | Number::Seconds
+            ),
+            Expr::Name(_) | Expr::Member { .. } | Expr::Index { .. } => {
+                self.place_type(id) == Some(Type::Duration)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn contextual_number(&self, mut id: ExprId) -> Option<Number> {
         loop {
             match self.ast.expression(id).kind {

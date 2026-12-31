@@ -98,7 +98,11 @@ track Pop -> f32 { 0ms: 1, 40ms: 3, 80ms: 1 }
 mut calls = 0;
 fn next() -> f32 { calls += 1; return 8; }
 lamp { Lamp }
+struct Dial(n: u32 = 10, wait: duration = 1s)
+dial { Dial }
 system Go in Startup {
+    dial.add(Tween<Dial.n>, {to: 0, over: 80ms, ease: Ease.Elastic});
+    dial.add(Tween<Dial.wait>, {to: 2s, over: 80ms, ease: Ease.Elastic});
     lamp.add(Tween<Lamp.power>, {to: next(), over: 40ms, ease: Ease.In, delay: 20ms});
     lamp.add(Tween<Lamp.n>, {to: 10, over: 20ms, repeat: 2, back: true});
     lamp.add(Tween<Lamp.hue>, {to: {8}, over: 80ms});
@@ -107,6 +111,7 @@ system Go in Startup {
 system Turn every 40ms { if time.elapsed < 50ms { lamp.add(Tween<Lamp.hue>, {to: {0}, over: 40ms}); } }
 on Settled<Lamp.n>(e) { print("back "); }
 on Settled<Lamp.hue>(e) { print("hue "); }
+on Settled<Dial.wait>(e) { if let d = dial[Dial] { let seconds: f64 = d.wait / 1s; print("{d.n} {seconds} "); } }
 system Show after Animation {
     if let l = lamp[Lamp] { println("{l.power} {l.n} {l.hue.h} {l.size} {calls}"); }
 }
@@ -122,7 +127,7 @@ fn a_motion_of_std_moves_any_field_and_the_newest_wins() {
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
         "0 0 0 1 1\n0 5 1 1.5 1\n0.5 10 2 2 1\n2 5 2 2.5 1\n4.5 0 1.5 3 1\n\
-         8 5 1 2.5 1\n8 10 0.5 2 1\n8 5 0 1.5 1\nhue 8 0 0 1 1\nback 8 0 0 1 1\n"
+         8 5 1 2.5 1\n8 10 0.5 2 1\n8 5 0 1.5 1\nhue 8 0 0 1 1\nback 0 2 8 0 0 1 1\n"
     );
 }
 

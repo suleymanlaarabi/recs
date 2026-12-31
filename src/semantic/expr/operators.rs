@@ -19,6 +19,9 @@ impl Checker<'_, '_> {
             let logical = matches!(op, Binary::And | Binary::Or);
             let mut context = if logical {
                 Some(Type::Bool)
+            } else if op == Binary::Divide && self.is_duration(right) {
+                // `spent / over` is a number, whatever its operands are.
+                None
             } else {
                 result.filter(|ty| ty.is_numeric())
             };

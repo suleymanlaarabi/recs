@@ -733,9 +733,13 @@ const fn __color_lerp(a: Color, b: Color, t: f32) -> Color {
     return Color {__coded(lerp(__linear(a.r), __linear(b.r), t)), __coded(lerp(__linear(a.g), __linear(b.g), t)), __coded(lerp(__linear(a.b), __linear(b.b), t))};
 }
 inline const fn lerp(a: Color, b: Color, t: f32) -> Color { return __color_lerp(a, b, t); }
+// A curve can go past its ends: a type without negative values stops at 0.
 inline const fn lerp(a: i32, b: i32, t: f32) -> i32 { return round(a as f64 + (b as f64 - a as f64) * t as f64) as i32; }
-inline const fn lerp(a: u32, b: u32, t: f32) -> u32 { return round(a as f64 + (b as f64 - a as f64) * t as f64) as u32; }
-inline const fn lerp(a: duration, b: duration, t: f32) -> duration { return a * (1 - t) + b * t; }
+inline const fn lerp(a: u32, b: u32, t: f32) -> u32 { return clamp(round(a as f64 + (b as f64 - a as f64) * t as f64), 0, 4294967295) as u32; }
+inline const fn lerp(a: duration, b: duration, t: f32) -> duration {
+    let from = a / 1ns;
+    return 1ns * max(from + (b / 1ns - from) * t as f64, 0);
+}
 inline const fn distance(a: Vec3, b: Vec3) -> f32 { return length(b - a); }
 inline const fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 { return a + (b - a) * t; }
 
