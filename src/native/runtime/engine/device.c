@@ -19,6 +19,7 @@ static void eng_release_device(void)
     for (uint32_t i = 0; eng_images && i < eng_scene.texture_count; ++i) gpu_retire_image(&eng_images[i]);
     free(eng_images);
     eng_images = NULL;
+    gpu_retire_image(&eng_ripples);
     gpu_release_mirror(&eng_item_mirror);
     gpu_release_mirror(&eng_material_mirror);
     gpu_release_mirror(&eng_anchor_mirror);

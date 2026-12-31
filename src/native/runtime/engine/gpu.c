@@ -73,6 +73,7 @@ typedef struct {
     VkFormat format;
     uint32_t width, height;
     uint32_t levels; // more than one selects mipmapped sampling
+    bool tiled;      // repeats past its edges
     gpu_use use;
 } gpu_image;
 
@@ -667,7 +668,7 @@ static void gpu_bind_image(unsigned binding, const gpu_image *image)
     const bool fetched = image->format == gpu.depth_format || image->format == VK_FORMAT_R32G32_UINT
         || image->format == VK_FORMAT_R32G32B32A32_UINT;
     gpu.bindings[binding].image = (VkDescriptorImageInfo){
-        binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : image->levels > 1 ? gpu.mipmapped : gpu.linear,
+        binding < GPU_TEXTURE ? gpu.compare : fetched ? gpu.nearest : image->tiled ? gpu.repeated : image->levels > 1 ? gpu.mipmapped : gpu.linear,
         image->view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL
     };
     gpu.dirty_bindings |= 1u << binding;
@@ -987,7 +988,7 @@ static void gpu_open(void)
     gpu.nearest = gpu_sampler(VK_FILTER_NEAREST, false, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     gpu.linear = gpu_sampler(VK_FILTER_LINEAR, false, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     gpu.mipmapped = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
-    if (eng_scene.texture_count)
+    if (eng_scene.texture_count || (ENG_EFFECTS & 8))
         gpu.repeated = gpu_sampler(VK_FILTER_LINEAR, false, VK_LOD_CLAMP_NONE, VK_SAMPLER_ADDRESS_MODE_REPEAT);
     gpu.compare = gpu_sampler(VK_FILTER_LINEAR, true, 0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     // Reversed depth clears to zero. Intel drivers clear to zero quickly only

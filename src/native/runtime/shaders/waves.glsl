@@ -1,6 +1,7 @@
 // Smooth waves from four directions. A slow warp bends the crests, so that
 // the sum never shows a grid. Returns elevation in [-1, 1] and both slopes.
-// `phase` holds one angle per wave.
+// `phase` holds one angle per wave. Only the vertices use it: the pixels of water
+// read the tile of engine/ripples.c.
 vec3 waveField(vec2 p, vec3 wave, vec4 phase, float footprint) {
     vec2 uv = p * (1.7/wave.y);
     uv += 0.55*sin(uv.yx*0.61 + phase.xy*vec2(1,-1));

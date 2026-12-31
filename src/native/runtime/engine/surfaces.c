@@ -516,6 +516,7 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
 {
     if (!eng_has_surfaces()) return;
     const unsigned lights = features & ENG_LOCAL_LIGHTS;
+    if ((ENG_EFFECTS & 8) && eng_water_count) eng_prepare_ripples();
     target.load = GPU_LOAD;
     gpu_begin_pass(&target, 1, &(gpu_target){.image = depth, .load = GPU_LOAD, .tested = true});
     gpu_viewport(x, y, view->width, view->height);
@@ -527,6 +528,7 @@ static void eng_surfaces(gpu_target target, gpu_image *depth, const eng_view *vi
     features &= ENG_LOCAL_LIGHTS | ENG_SHADOWS;
     eng_bind_pipeline(ENG_WATER + features, offscreen, false);
     eng_bind_effects(view, effects, features, x, y, encode);
+    if (eng_ripples) gpu_bind_image(GPU_TEXTURE_2, eng_ripples);
     for (size_t i = 0; i < eng_water_count; ++i) {
         eng_water *water = &eng_waters[i];
         eng_water_uniform *u = &water->data;

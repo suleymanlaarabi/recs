@@ -26,6 +26,29 @@ static void eng_halve(uint32_t first, uint32_t last, void *context)
         }
 }
 
+// Copy every level of a picture, one after the other in `all`.
+static gpu_image *eng_upload_picture(VkFormat format, const uint32_t *all, uint32_t width, uint32_t height, uint32_t levels)
+{
+    VkBufferImageCopy regions[16];
+    uint32_t pixels = 0;
+    for (uint32_t i = 0; i < levels; ++i) {
+        const uint32_t w = SDL_max(width >> i, 1), h = SDL_max(height >> i, 1);
+        regions[i] = (VkBufferImageCopy){.bufferOffset = (VkDeviceSize)pixels * 4,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1}, .imageExtent = {w, h, 1}};
+        pixels += w * h;
+    }
+    gpu_slice staging = gpu_new_slice(pixels * 4, GPU_MAPPED);
+    memcpy(staging.data, all, (size_t)pixels * 4);
+    for (uint32_t i = 0; i < levels; ++i) regions[i].bufferOffset += staging.offset;
+    gpu_image *image = gpu_new_mipmaps(format, VK_IMAGE_USAGE_TRANSFER_DST_BIT, width, height, levels);
+    gpu_transition(image, GPU_COPY_TARGET, true);
+    gpu_flush_barriers();
+    vkCmdCopyBufferToImage(gpu.commands, staging.buffer, image->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions);
+    gpu_transition(image, GPU_SAMPLED, false);
+    gpu_retire(&staging);
+    return image;
+}
+
 static void eng_upload_textures(void)
 {
     float linear[256];
@@ -41,26 +64,16 @@ static void eng_upload_textures(void)
         uint32_t *all = malloc(pixels * sizeof(*all)), *at = all;
         if (!all) eng_error("cannot allocate engine storage");
         memcpy(all, eng_scene.textures + row[2], (size_t)width * height * 4);
-        gpu_slice staging = gpu_new_slice(pixels * 4, GPU_MAPPED);
-        VkBufferImageCopy regions[16];
         for (uint32_t i = 0; i < levels; ++i) {
             const uint32_t w = SDL_max(width >> i, 1), h = SDL_max(height >> i, 1);
-            regions[i] = (VkBufferImageCopy){.bufferOffset = staging.offset + (VkDeviceSize)(at - all) * 4,
-                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1}, .imageExtent = {w, h, 1}};
             uint32_t *next = at + (size_t)w * h;
             if (i + 1 < levels)
                 recs_parallel_range(eng_halve, 0, SDL_max(h / 2, 1), 32, &(eng_halving){at, next, w, h, linear});
             at = next;
         }
-        memcpy(staging.data, all, (size_t)pixels * 4);
+        eng_images[t] = eng_upload_picture(VK_FORMAT_R8G8B8A8_SRGB, all, width, height, levels);
         free(all);
-        gpu_image *image = eng_images[t] = gpu_new_mipmaps(VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_USAGE_TRANSFER_DST_BIT, width, height, levels);
-        gpu_transition(image, GPU_COPY_TARGET, true);
-        gpu_flush_barriers();
-        vkCmdCopyBufferToImage(gpu.commands, staging.buffer, image->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions);
-        gpu_transition(image, GPU_SAMPLED, false);
-        gpu_retire(&staging);
-        gpu_write_texture(t, image);
+        gpu_write_texture(t, eng_images[t]);
     }
 }
 

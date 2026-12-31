@@ -186,12 +186,35 @@ Walking and turning at once (`4-END:W 4-END:Look@1,0`), which meets denser views
 | 2133 by 1200 | 18 % | 1 % |
 | 2880 by 1800 | 100 % | 88 % |
 
-- At 1.5 pixels or more per logical pixel, one color covers two by two pixels in the forward passes (`eng_takes_rate`). Edges and depth stay exact. Water keeps every pixel: its waves lose their rims otherwise. Headless windows have one pixel per logical pixel: force `eng_dense` to measure it.
+- At 1.5 pixels or more per logical pixel, one color covers two by two pixels in the forward passes (`eng_takes_rate`), water and contact shadows included. Edges and depth stay exact. Headless windows have one pixel per logical pixel: force `eng_dense` to measure it.
 - Tried without gain: selecting rows from occluders drawn at half the size. The selection halves, the overdraw it no longer prevents costs as much.
 - `INTEL_DEBUG=perf` names slow paths of the driver. Reversed depth clears to zero, which is fast on Intel only for images that also have a stencil plane.
 - What has no `Bloom` is drawn first and never writes the glow target. An entity with `Bloom` at zero glows without a rebuild when its intensity rises.
 - The depth range of the sun maps is centered on the camera, so turning never redraws a whole map.
 - Compare images while the camera turns as well as still: both draw through different passes.
+
+### Water from a tile, and what did not help
+
+Same scene and GPU on mains power, 2880 by 1800, `eng_dense` forced, `-O1 --ticks 650 --tick-period 4ms`, turning, three interleaved runs, measured on 2026-12-31:
+
+| Median | Before | After |
+| --- | --- | --- |
+| GPU | 4.30 ms | 3.81 ms |
+| Mean rate | 227 fps | 256 fps |
+| 99th percentile of the frame interval | 6.6 ms | 6.2 ms |
+| Water, trails and particles | 0.57 ms | 0.24 ms |
+| Contact shadows over the scene | 0.40 ms | 0.34 ms |
+
+The goal of 240 fps at the 99th percentile (4.17 ms) remains open. Water reads a tile drawn once (`ripples.c`) twice per pixel instead of summing waves. To turn the camera in a script, hold the button: `4-650:MouseLeft@900,600 6-650:Look@1,0`.
+
+Tried and rejected:
+
+- Drawing the scene at half the size with four samples placed on the real pixels: the opaque pass does not change and spreading the samples costs 0.8 ms.
+- Leaving the contact pass before reading the depth of lit pixels: same image, 0.1 ms slower.
+- Sorting the occluders and dropping those out of sight or small: same image, within noise on the GPU, 0.1 ms more on the CPU.
+- Drawing at 70 % of the size: the mean falls to 2.7 ms but the 99th percentile stays at 4.7 ms. Peaks of 1 to 2 ms fall on any pass.
+
+Of the 1.45 ms of the opaque pass, geometry takes about 0.3 ms and lighting about 0.3 ms.
 
 ## Surfaces and contact shadows
 

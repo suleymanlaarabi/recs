@@ -58,6 +58,7 @@
 #include "atmosphere.c"
 #include "effects.c"
 #include "cache.c"
+#include "ripples.c"
 #include "surfaces.c"
 #include "post.c"
 

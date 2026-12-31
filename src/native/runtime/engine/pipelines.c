@@ -98,12 +98,13 @@ static bool eng_reachable(unsigned pipeline, bool offscreen)
 }
 
 // Plain colors and shadows change slowly. On a dense display, one color covers
-// two by two pixels inside a triangle. Edges and depth keep every pixel. Water
-// and the materials of the program carry finer detail and keep every pixel too.
+// two by two pixels inside a triangle. Edges and depth keep every pixel. The
+// materials of the program carry finer detail and keep every pixel too.
 static bool eng_dense;
 static bool eng_takes_rate(unsigned pipeline)
 {
     if (pipeline >= ENG_BOXES) pipeline -= ENG_BOXES;
+    if ((pipeline >= ENG_WATER && pipeline < ENG_CACHE) || pipeline == ENG_CONTACT_APPLY) return gpu.rates;
     return gpu.rates && pipeline < ENG_DEPTH_PASS && !eng_scene.surface_count;
 }
 
