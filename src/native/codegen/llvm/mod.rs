@@ -405,6 +405,10 @@ struct Gen<'a> {
     pub ir: Ir,
     pub module: &'a Module<'a>,
     spawn_batches: rows::spawns::Batches,
+    /// The systems that move their own rows, by function.
+    moves: std::collections::BTreeMap<usize, std::rc::Rc<rows::moves::Moves>>,
+    /// The plan of the function being emitted.
+    moving: Option<std::rc::Rc<rows::moves::Moves>>,
     pub state_dispatch: &'a crate::native::execution::state_dispatch::StateDispatch,
     pub source: &'a Source<'a>,
     pub lines: Vec<usize>,

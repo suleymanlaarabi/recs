@@ -1166,14 +1166,28 @@ impl Gen<'_> {
         command: &Command,
         cmd: L,
     ) {
-        let Action::Spawn { defaults, .. } = &command.action else {
-            unreachable!()
-        };
         let storage = self.g(&format!("recs_table_{table}"));
         let storage = self.addr(storage);
         let entity = self.field(cmd, "entity");
         let site = self.field(cmd, "site");
         let row = self.call("recs_append_row", &[storage, entity, site]);
+        self.fill_spawned_row(id, table, command, cmd, row);
+    }
+
+    /// Write the components of a spawned entity and point its slot at them.
+    pub(in super::super) fn fill_spawned_row(
+        &mut self,
+        id: usize,
+        table: usize,
+        command: &Command,
+        cmd: L,
+        row: V,
+    ) {
+        let Action::Spawn { defaults, .. } = &command.action else {
+            unreachable!()
+        };
+        let entity = self.field(cmd, "entity");
+        let site = self.field(cmd, "site");
         for &(component, value) in defaults {
             if self.stores_component(component) {
                 let value = self.prepared(value, Type::Record(component));

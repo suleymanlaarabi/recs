@@ -1195,6 +1195,24 @@ impl Gen<'_> {
     }
 
     /// `if (cond) goto label;`
+    /// Tell LLVM which side of the branch that ends the block is rare.
+    pub fn rarely(&self, block: LLVMBasicBlockRef, yes: bool) {
+        unsafe {
+            let branch = LLVMGetBasicBlockTerminator(block);
+            let context = LLVMGetTypeContext(LLVMTypeOf(self.bool(true).v));
+            let word = LLVMInt32TypeInContext(context);
+            let weights = if yes { [1, 16] } else { [16, 1] };
+            let mut nodes = [
+                LLVMMDStringInContext2(context, c"branch_weights".as_ptr(), 14),
+                LLVMValueAsMetadata(LLVMConstInt(word, weights[0], 0)),
+                LLVMValueAsMetadata(LLVMConstInt(word, weights[1], 0)),
+            ];
+            let node = LLVMMDNodeInContext2(context, nodes.as_mut_ptr(), 3);
+            let kind = LLVMGetMDKindIDInContext(context, c"prof".as_ptr(), 4);
+            LLVMSetMetadata(branch, kind, LLVMMetadataAsValue(context, node));
+        }
+    }
+
     pub fn goto_if(&mut self, cond: V, label: &str) {
         let c = self.truth(cond);
         let target = self.label_block(label);

@@ -78,6 +78,7 @@ What keeps the generated loops short:
 - Indices and entity slots are not checked, except indices at `-O0`.
 - Accesses carry alias tags (`Tag` in `cg.rs`): a store to a value of the program never makes LLVM load the address or the count of a buffer or table again. Never reach the same memory through two different tags.
 - A despawn or a migration of a compiled table moves its known columns directly. Only tables that appear at run time go through a description.
+- A system whose scan adds, removes and despawns only its own rows (`rows/moves.rs`) queues no command for them. Each row leaves one entry with the net effect, and publication moves consecutive rows as blocks, other rows from the last to the first. A spawn takes the row of an entity that died in the same scan. Commands with a payload or on another entity, and tables that appear at run time, use the queue.
 - `sin` and `cos` of an `f32` are emitted inline (`trig.rs`), so a loop over rows can be vectorized. A wave per row went from 10.8 to 3.5 cycles.
 
 Loading the arrays of a parallel loop once, before it, gained nothing.

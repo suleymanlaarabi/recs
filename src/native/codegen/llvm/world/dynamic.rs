@@ -29,6 +29,9 @@ impl Gen<'_> {
         let plan = &module.commands;
         if !plan.commands.is_empty() {
             self.command_queue();
+            if !self.moves.is_empty() {
+                self.row_move_storage();
+            }
         }
         let mut fields = vec![("at", U64)];
         let pairs = plan.has_despawn() && !module.relations.is_empty();

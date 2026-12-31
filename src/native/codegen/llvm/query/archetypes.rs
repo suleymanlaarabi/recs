@@ -118,6 +118,7 @@ impl Gen<'_> {
         let table = self.load(self.member(item, "table"));
         self.let_(&format!("q{id}_storage"), table);
         let tid = self.load(self.arrow(table, "id"));
+        self.bind_moved_table(id, tid);
         let advance = format!("q{id}_advance");
         if self.mesh_runs.contains_key(&id) {
             self.select_mesh_run(id, tid);

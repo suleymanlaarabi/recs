@@ -75,3 +75,15 @@ RECS_API uint32_t recs_plan_removals(uint32_t *scratch, size_t limit, uint32_t n
     }
     return fills;
 }
+
+// Point the slots of the entities of `n` rows at them, from `first`.
+RECS_API void recs_place_entities(
+    const uint64_t *restrict entities, uint32_t first, uint32_t n,
+    char *restrict slots, size_t slot_stride, uint32_t table)
+{
+    for (uint32_t row = first; n; --n, ++row) {
+        const uint64_t entity = entities[row];
+        *(uint64_t *)(slots + (size_t)(uint32_t)entity * slot_stride) =
+            entity >> 32 << RECS_PLACE_BITS | (uint64_t)table << RECS_ROW_BITS | row;
+    }
+}

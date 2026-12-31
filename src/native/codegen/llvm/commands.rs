@@ -50,6 +50,9 @@ impl Gen<'_> {
         if plan.owns_payloads() {
             self.discard_commands();
         }
+        if !self.moves.is_empty() {
+            self.row_move_helpers();
+        }
         self.func("recs_publish_commands", VOID, &[], 0);
         self.define("recs_publish_commands", |g, []| {
             let relocates = module.persist_relocates();
@@ -65,13 +68,22 @@ impl Gen<'_> {
                 .host
                 .isolates_ui_fields()
                 .then(|| g.spill(g.bool(false)));
+            g.publish_row_moves();
             let cursor = if plan.owns_payloads() {
                 g.g("recs_command_next")
             } else {
                 g.spill(g.size(0))
             };
             let command = g.named("recs_command");
-            g.do_while(
+            // The rows of a scan can leave the queue empty.
+            g.for_(
+                |g| {
+                    let next = g.load(cursor);
+                    g.lt(next, g.get("recs_command_count"))
+                },
+                |g| {
+                    g.inc(cursor);
+                },
                 |g| {
                     let commands = g.get("recs_commands");
                     let at = g.load(cursor);
@@ -96,10 +108,6 @@ impl Gen<'_> {
                         g.unreachable();
                         g.end_switch(s);
                     }
-                },
-                |g| {
-                    let next = g.inc(cursor);
-                    g.lt(next, g.get("recs_command_count"))
                 },
             );
             g.commit_dense_queries();
@@ -451,6 +459,11 @@ impl Gen<'_> {
         let commands = self.get("recs_commands");
         let commands = self.cast(commands, PVOID);
         self.call("free", &[commands]);
+        if !self.moves.is_empty() {
+            let entries = self.get("recs_moves");
+            let entries = self.cast(entries, PVOID);
+            self.call("free", &[entries]);
+        }
         if self.batches_moves() {
             let rows = self.get("recs_batch_rows");
             let rows = self.cast(rows, PVOID);
@@ -519,8 +532,7 @@ impl Gen<'_> {
         if !stages.structure {
             return;
         }
-        let count = self.get("recs_command_count");
-        let pending = self.ne(count, self.size(0));
+        let pending = self.structure_pending();
         self.if_(pending, |g| {
             g.call("recs_publish_commands", &[]);
             for id in &stages.structure_derives {

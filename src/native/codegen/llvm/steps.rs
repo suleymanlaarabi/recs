@@ -170,13 +170,17 @@ impl Gen<'_> {
                     target,
                     payload,
                     ..
-                } => self.enqueue_command(
-                    *command,
-                    *out,
-                    *target,
-                    &self.module.payloads[payload.clone()],
-                    step.span,
-                ),
+                } => {
+                    if !self.note_row_move(*command, *out) {
+                        self.enqueue_command(
+                            *command,
+                            *out,
+                            *target,
+                            &self.module.payloads[payload.clone()],
+                            step.span,
+                        );
+                    }
+                }
                 Op::Emit(event, args) => {
                     self.emit_event(*event, &self.module.args[args.clone()], step.span)
                 }

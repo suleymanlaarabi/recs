@@ -12,14 +12,26 @@ impl Gen<'_> {
     /// The routes on which every command of a run has the same effects,
     /// apart from the row that it moves.
     fn batch_routes(&self, id: usize, command: &Command) -> Vec<&MutationRoute> {
+        if !self.batches_command(id, command) {
+            return Vec::new();
+        }
+        let m = self.module.mutations.0[id].as_ref().unwrap();
+        m.routes
+            .iter()
+            .filter(|route| matches!(route.effect, MutationEffect::Migrate { .. }))
+            .collect()
+    }
+
+    /// Whether nothing observes the rows of this mutation one by one.
+    pub(super) fn batches_command(&self, id: usize, command: &Command) -> bool {
         let module = self.module;
         let Some(m) = &module.mutations.0[id] else {
-            return Vec::new();
+            return false;
         };
         let key = m.component.index();
         let flags = u32::from(self.engine_command_mask(command));
         let ui = u32::from(Engine::UI_COLLECTION | Engine::UI_DIRTY);
-        let observed = module.host.isolates_ui_fields()
+        !(module.host.isolates_ui_fields()
             || flags & ui != 0
             || !m.add && m.owned
             || m.discard_payload
@@ -38,14 +50,7 @@ impl Gen<'_> {
                             engine.id(Known::AudioListener),
                         ]
                         .contains(&Some(m.component))
-            });
-        if observed {
-            return Vec::new();
-        }
-        m.routes
-            .iter()
-            .filter(|route| matches!(route.effect, MutationEffect::Migrate { .. }))
-            .collect()
+            }))
     }
 
     pub(in super::super) fn batches_moves(&self) -> bool {
@@ -139,7 +144,7 @@ impl Gen<'_> {
         });
     }
 
-    fn column_base(&mut self, table: usize, component: DeclId) -> V {
+    pub(super) fn column_base(&mut self, table: usize, component: DeclId) -> V {
         let first = self.u32(0);
         let place = self.seed_column(table, component, first);
         self.addr(place)

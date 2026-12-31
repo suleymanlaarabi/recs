@@ -40,6 +40,8 @@ pub(super) fn emit(
         ir: Ir::new(),
         module,
         spawn_batches,
+        moves: Default::default(),
+        moving: None,
         state_dispatch: &module.execution.state_dispatch,
         source,
         lines,
@@ -171,6 +173,7 @@ impl Gen<'_> {
     }
 
     pub(super) fn program(&mut self) {
+        self.plan_row_moves();
         self.profile_declarations();
         self.engine_runtime();
         self.audio_runtime();
@@ -552,6 +555,10 @@ impl Gen<'_> {
                 self.let_(counter, self.u64(0));
             }
         }
+        self.moving = self.moves.get(&index).cloned();
+        if self.moving.is_some() {
+            self.row_move_locals();
+        }
         let mut cloned = vec![false; function.blocks.len()];
         let mut pfor_blocks: std::collections::BTreeMap<usize, Vec<BlockId>> =
             std::collections::BTreeMap::new();
@@ -589,6 +596,7 @@ impl Gen<'_> {
             let next = Some(BlockId(index + 1));
             self.emit_block(BlockId(index), function.result, next);
         }
+        self.moving = None;
         self.profile_function = false;
         self.parallel_blocks.clear();
     }
@@ -962,13 +970,21 @@ impl Gen<'_> {
         if self.profile_function && matches!(block.exit, Exit::Return(_)) {
             self.profile_flush_function();
         }
-        let label = |id: BlockId| format!("b{}", id.0);
+        let unmoved = self.unmoved_label(id);
+        let label = |to: BlockId| match &unmoved {
+            Some((latch, label)) if *latch == to => label.clone(),
+            _ => format!("b{}", to.0),
+        };
         match block.exit {
-            Exit::Jump(target) if Some(target) == next => {}
+            Exit::Jump(target) if Some(target) == next && unmoved.is_none() => {}
             Exit::Jump(target) => self.goto(&label(target)),
             Exit::Branch(cond, yes, no) => {
                 let c = self.tv(cond);
+                let from = self.current();
                 self.branch(c, &label(yes), &label(no));
+                if let Some(rare) = self.moving_side(id, yes, no) {
+                    self.rarely(from, rare);
+                }
             }
             Exit::StaticPresence {
                 location,
@@ -1003,6 +1019,7 @@ impl Gen<'_> {
                 self.scan_start(scan, next);
             }
             Exit::ScanNext { scan, row, end } => {
+                self.flush_row_move(scan);
                 self.scan_next(scan, row, end, id);
             }
             Exit::ParallelFor {
