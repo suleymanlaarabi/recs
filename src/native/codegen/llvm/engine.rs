@@ -10,7 +10,7 @@ pub(super) mod tree;
 
 use super::cg::*;
 use super::{Gen, Value};
-use crate::ir::{Engine, Type};
+use crate::ir::{Engine, EngineFunction, Known, Type, Work, engine::Table};
 use crate::native::low::{PlaceId, Storage};
 use crate::syntax::ast::DeclId;
 
@@ -812,7 +812,7 @@ impl Gen<'_> {
 
         let plan = self.engine_plan();
         let bloom = self.module.engine_effects & Engine::BLOOM != 0;
-        let ui = engine.host_work[Engine::UI].is_some();
+        let ui = engine.work(Work::Ui).is_some();
         let compact = plan.tree.as_ref().is_some_and(|tree| tree.compact);
         self.services.engine = Some(EngineLink {
             variant: usize::from(bloom) | usize::from(compact) << 1 | usize::from(ui) << 2,
@@ -826,7 +826,7 @@ impl Gen<'_> {
         if self.module.ui_icons.is_some() {
             self.check_icons();
         }
-        let ui = if engine.host_work[Engine::UI].is_some() {
+        let ui = if engine.work(Work::Ui).is_some() {
             self.ui_flags(engine)
         } else {
             0
@@ -973,7 +973,7 @@ impl Gen<'_> {
                     && engine
                         .meshes
                         .iter()
-                        .chain([&engine.shape])
+                        .chain([&engine.id(Known::Shape)])
                         .flatten()
                         .any(|&mesh| table.contains(mesh))
                     && module
@@ -981,7 +981,7 @@ impl Gen<'_> {
                         .as_ref()
                         .is_some_and(|written| !written[i])
             });
-        let ui = engine.host_work[Engine::UI].is_some();
+        let ui = engine.work(Work::Ui).is_some();
         EnginePlan {
             tree,
             anchors,
@@ -1012,7 +1012,10 @@ impl Gen<'_> {
     }
 
     fn ui_results_used(&self) -> bool {
-        self.module.engine.unwrap().host_work[Engine::UI_RESULTS]
+        self.module
+            .engine
+            .unwrap()
+            .work(Work::UiResults)
             .is_some_and(|id| self.module.functions[id.index()].is_some())
     }
 
@@ -1052,24 +1055,23 @@ impl Gen<'_> {
                         matches!(self.module.constants[key.index()], Constant::Int(v) if v == tag)
                     })
         };
-        let [enter, leave] = engine
-            .ui_hover_events
+        let [enter, leave] = [Known::HoverEnter, Known::HoverLeave]
+            .map(|known| engine.id(known))
             .map(|event| event.is_some_and(|id| self.module.host.events.contains_key(&id.index())));
         let flags = [
-            used(engine.ui_control) || used(engine.ui_scroll),
-            used(engine.ui_widget),
+            used(engine.id(Known::UiControl)) || used(engine.id(Known::UiScroll)),
+            used(engine.id(Known::UiWidget)),
             self.ui_results_used(),
-            engine.functions.iter().any(|(id, name)| {
-                *name == "__engine_rows_begin" && self.module.functions[id.index()].is_some()
-            }),
-            self.features.text && variant(engine.ui_control, 0, 4),
+            self.module
+                .calls_engine(EngineFunction::Table(Table::RowsBegin)),
+            self.features.text && variant(engine.id(Known::UiControl), 0, 4),
             self.features.atk,
             self.features.text,
             self.features.image,
             self.features.icon,
-            variant(engine.ui_flex, 0, 2),
-            variant(engine.ui_flex, 1, 1) || variant(engine.ui_flex, 1, 2),
-            variant(engine.ui_position, 0, 1),
+            variant(engine.id(Known::UiFlex), 0, 2),
+            variant(engine.id(Known::UiFlex), 1, 1) || variant(engine.id(Known::UiFlex), 1, 2),
+            variant(engine.id(Known::UiPosition), 0, 1),
             enter,
             leave,
         ];
@@ -1080,8 +1082,8 @@ impl Gen<'_> {
             .fold(0, |bits, (i, on)| bits | (u32::from(on) << i))
     }
 
-    pub(super) fn engine_invoke(&mut self, work: usize) {
-        let id = self.module.engine.unwrap().host_work[work].unwrap();
+    pub(super) fn engine_invoke(&mut self, work: Work) {
+        let id = self.module.engine.unwrap().work(work).unwrap();
         self.invocation(id);
     }
 
@@ -1112,16 +1114,16 @@ impl Gen<'_> {
     pub(super) fn engine_sync(&mut self) {
         self.clear_dirty(1);
         self.call("eng_begin_sync", &[]);
-        self.engine_invoke(Engine::SYNC);
+        self.engine_invoke(Work::Sync);
         self.call("eng_end_sync", &[]);
     }
 
     pub(super) fn engine_snapshots(&mut self) {
         if self.module.engine_snapshots[0] {
-            self.engine_invoke(Engine::INPUT);
+            self.engine_invoke(Work::Input);
         }
         if self.module.engine_snapshots[1] {
-            self.engine_invoke(Engine::SIZE);
+            self.engine_invoke(Work::Size);
         }
     }
 
@@ -1133,7 +1135,7 @@ impl Gen<'_> {
             return 0;
         };
         let mask = |id: &DeclId| {
-            if Some(*id) == engine.visible {
+            if Some(*id) == engine.id(Known::Visible) {
                 return Engine::TREE;
             }
             self.render_mask(*id)
@@ -1159,7 +1161,7 @@ impl Gen<'_> {
         let ui_topology = match &command.action {
             Action::Spawn { table, .. } => {
                 let table = &self.module.world.tables[*table];
-                [engine.ui_node, engine.window]
+                [engine.id(Known::UiNode), engine.id(Known::Window)]
                     .into_iter()
                     .flatten()
                     .any(|id| table.contains(id))
@@ -1168,7 +1170,7 @@ impl Gen<'_> {
             Action::Pair { relation, .. } => engine.parent == Some(*relation),
             _ => false,
         };
-        if engine.host_work[Engine::UI].is_some() && ui_topology {
+        if engine.work(Work::Ui).is_some() && ui_topology {
             flags | Engine::UI_DIRTY
         } else {
             flags
@@ -1180,7 +1182,11 @@ impl Gen<'_> {
         let engine = self.module.engine.unwrap();
         let mask = engine.resources.get(&id).copied().unwrap_or(0);
         // Dynamic meshes are drawn with the surfaces and share these.
-        let style = [engine.color, engine.bloom, engine.no_shadow_cast];
+        let style = [
+            engine.id(Known::Color),
+            engine.id(Known::Bloom),
+            engine.id(Known::NoShadowCast),
+        ];
         if self.module.engine_dynamic && style.contains(&Some(id)) {
             mask | Engine::SURFACES_DIRTY
         } else {
@@ -1192,7 +1198,7 @@ impl Gen<'_> {
     /// changes. Values outside of the world have no renderer.
     fn mesh_tables(&self, place: PlaceId) -> Option<(PlaceId, u32)> {
         use crate::native::low::Address;
-        let data = self.module.engine?.mesh_data?;
+        let data = self.module.engine?.id(Known::MeshData)?;
         let mut at = place;
         let (root, field) = loop {
             match self.module.places[at.0].address {
@@ -1214,7 +1220,11 @@ impl Gen<'_> {
     /// Whether a write into `place` changes a `MeshPose` of the world.
     fn poses_mesh(&self, mut place: PlaceId) -> bool {
         use crate::native::low::Address;
-        let Some(pose) = self.module.engine.and_then(|engine| engine.mesh_pose) else {
+        let Some(pose) = self
+            .module
+            .engine
+            .and_then(|engine| engine.id(Known::MeshPose))
+        else {
             return false;
         };
         loop {
@@ -1235,7 +1245,7 @@ impl Gen<'_> {
             return;
         }
         if let Some((root, bits)) = self.mesh_tables(place) {
-            let data = self.module.engine.unwrap().mesh_data.unwrap();
+            let data = self.module.engine.unwrap().id(Known::MeshData).unwrap();
             let base = self.address(root);
             let (changes, _) = self.engine_member(Type::Record(data), base, 9);
             let bits = self.u32(bits.into());
@@ -1297,14 +1307,15 @@ impl Gen<'_> {
             return 0;
         };
         // A parallel loop marks its meshes and poses before it starts.
-        if [engine.mesh_data, engine.mesh_pose].contains(&Some(component))
+        if [engine.id(Known::MeshData), engine.id(Known::MeshPose)].contains(&Some(component))
             && self.parallel_done.is_some()
         {
             return 0;
         }
         if engine.hierarchy()
-            && engine.host_work[Engine::RESTYLE].is_some()
-            && (Some(component) == engine.color || Some(component) == engine.bloom)
+            && engine.work(Work::Restyle).is_some()
+            && (Some(component) == engine.id(Known::Color)
+                || Some(component) == engine.id(Known::Bloom))
         {
             return Engine::STYLE | self.render_mask(component) & Engine::SURFACES_DIRTY;
         }
@@ -1424,7 +1435,7 @@ impl Gen<'_> {
             }
             let moved = g.dirty_any(Engine::LOCAL.into());
             g.if_(moved, |g| {
-                g.engine_invoke(Engine::TRANSFORMS);
+                g.engine_invoke(Work::Transforms);
                 g.clear_dirty(Engine::LOCAL.into());
             });
             if step.is_some() {
@@ -1454,9 +1465,9 @@ impl Gen<'_> {
                 let relink = g.and(unbaked, |g| g.dirty_any(32));
                 g.if_(relink, |g| {
                     g.call("eng_reset_tree", &[]);
-                    g.engine_invoke(Engine::TOPOLOGY);
+                    g.engine_invoke(Work::Topology);
                     // The new tree has no poses yet. Visit every row again.
-                    let work = engine.host_work[Engine::TRANSFORMS].unwrap().index();
+                    let work = engine.work(Work::Transforms).unwrap().index();
                     for query in &g.module.host.works[work].change_queries {
                         let window = g.g(&format!("recs_window_{work}_{query}"));
                         g.store(g.member(window, "seen"), g.bool(false));
@@ -1465,17 +1476,17 @@ impl Gen<'_> {
                 if g.module.engine_effects & Engine::VISIBLE != 0 {
                     // Relinking resets the flags.
                     let toggled = g.dirty_any(32 | u32::from(Engine::VISIBLE_DIRTY));
-                    g.if_(toggled, |g| g.engine_invoke(Engine::VISIBILITY));
+                    g.if_(toggled, |g| g.engine_invoke(Work::Visibility));
                 }
                 // A step may have recorded every write before the tree was reset.
                 let moved = g.or(relink, |g| g.dirty_any(16));
-                g.if_(moved, |g| g.engine_invoke(Engine::TRANSFORMS));
-                if engine.host_work[Engine::RESTYLE].is_some() {
+                g.if_(moved, |g| g.engine_invoke(Work::Transforms));
+                if engine.work(Work::Restyle).is_some() {
                     // A full mesh pass reads every style itself.
                     let dirty = g.get("eng_dirty");
                     let bits = g.band(dirty, g.u32(130));
                     let restyle = g.eq(bits, g.u32(128));
-                    g.if_(restyle, |g| g.engine_invoke(Engine::RESTYLE));
+                    g.if_(restyle, |g| g.engine_invoke(Work::Restyle));
                 }
             }
             if !engine.surfaces.is_empty() {
@@ -1504,12 +1515,12 @@ impl Gen<'_> {
             // their own changes and a full mesh pass, which flat programs use
             // for every transform write.
             for (flags, work, section) in [
-                (2, Engine::MESHES, 3),
-                (258, Engine::SURFACES, 4),
-                (4, Engine::LIGHTS, 5),
-                (8, Engine::VIEWS, 6),
+                (2, Work::Meshes, 3),
+                (258, Work::Surfaces, 4),
+                (4, Work::Lights, 5),
+                (8, Work::Views, 6),
             ] {
-                if work == Engine::SURFACES && !surfaces {
+                if work == Work::Surfaces && !surfaces {
                     continue;
                 }
                 let changed = g.dirty_any(flags);
@@ -1522,19 +1533,19 @@ impl Gen<'_> {
             if surfaces {
                 g.call("eng_sample_surfaces", &[simulation]);
             }
-            if engine.host_work[Engine::UI].is_some() {
+            if engine.work(Work::Ui).is_some() {
                 let changed = g.dirty_any(1536);
                 let refresh = g.or(changed, |g| g.call("ui_poll", &[]));
                 g.if_(refresh, |g| {
                     let rebuild = g.dirty_any(512);
                     g.if_(rebuild, |g| {
                         g.call("ui_begin", &[]);
-                        g.engine_invoke(Engine::UI);
+                        g.engine_invoke(Work::Ui);
                         g.ui_ranges();
                     });
                     g.call("ui_finish", &[g.bool(false)]);
                     if g.ui_results_used() {
-                        g.engine_invoke(Engine::UI_RESULTS);
+                        g.engine_invoke(Work::UiResults);
                     }
                     g.clear_dirty(1536);
                 });
@@ -1549,7 +1560,7 @@ impl Gen<'_> {
         use crate::native::commands::Action;
         let engine = self.module.engine.unwrap();
         let world = &self.module.world;
-        let node = engine.ui_node.unwrap();
+        let node = engine.id(Known::UiNode).unwrap();
         if self
             .module
             .commands
@@ -1559,18 +1570,19 @@ impl Gen<'_> {
                 Action::Spawn { table, .. } => {
                     let table = &world.tables[table];
                     table.contains(node)
-                        || engine.window.is_some_and(|window| table.contains(window))
+                        || engine
+                            .id(Known::Window)
+                            .is_some_and(|window| table.contains(window))
                 }
                 Action::Despawn => true,
                 Action::Mutate { component, .. } => {
-                    Some(component) == engine.ui_root || component == node
+                    Some(component) == engine.id(Known::UiRoot) || component == node
                 }
                 Action::Pair { relation, .. } => Some(relation) == engine.parent,
             })
-            || engine
-                .functions
-                .iter()
-                .any(|(id, name)| *name == "reorder" && self.module.functions[id.index()].is_some())
+            || self
+                .module
+                .calls_engine(EngineFunction::Table(Table::Reorder))
         {
             return;
         }

@@ -1,5 +1,6 @@
 //! Sounds: embedded clips, playback and the state of spatial sources.
 use super::super::{Gen, cg::*};
+use crate::ir::Known;
 
 impl Gen<'_> {
     pub(in super::super) fn audio_runtime(&mut self) {
@@ -44,10 +45,13 @@ impl Gen<'_> {
             .filter(|_| self.module.uses_spatial_audio())
             .is_some_and(|engine| {
                 let storage = &self.module.world.tables[table];
-                [engine.spatial_sound, engine.audio_listener]
-                    .into_iter()
-                    .flatten()
-                    .any(|id| storage.contains(id))
+                [
+                    engine.id(Known::SpatialSound),
+                    engine.id(Known::AudioListener),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|id| storage.contains(id))
             })
     }
 
@@ -65,8 +69,9 @@ impl Gen<'_> {
                     let Type::Record(id) = self.module.local_types[local.index()] else {
                         return None;
                     };
-                    return (Some(id) == engine.transform || Some(id) == engine.spatial_sound)
-                        .then_some(id.index());
+                    return (Some(id) == engine.id(Known::Transform3d)
+                        || Some(id) == engine.id(Known::SpatialSound))
+                    .then_some(id.index());
                 }
                 _ => return None,
             }
@@ -141,9 +146,9 @@ impl Gen<'_> {
                 args.resize(g.fn_sym(&name).params.len(), g.null(PVOID));
                 g.call(&name, &args)
             };
-            let transform = find(g, engine.transform.unwrap());
-            let sound = find(g, engine.spatial_sound.unwrap());
-            let listener = find(g, engine.audio_listener.unwrap());
+            let transform = find(g, engine.id(Known::Transform3d).unwrap());
+            let sound = find(g, engine.id(Known::SpatialSound).unwrap());
+            let listener = find(g, engine.id(Known::AudioListener).unwrap());
             let parent = if let Some(parent) = engine
                 .parent
                 .filter(|id| g.module.relations.contains_key(&id.index()))

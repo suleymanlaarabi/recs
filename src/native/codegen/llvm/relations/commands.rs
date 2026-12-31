@@ -1,6 +1,7 @@
 //! Validate and apply typed pair entries in the ordered command stream.
 use super::super::Gen;
 use super::super::cg::*;
+use crate::ir::Known;
 use crate::ir::Type;
 use crate::native::commands::{Action, Command, Payload, SpawnPair};
 use crate::syntax::ast::DeclId;
@@ -15,7 +16,7 @@ impl Gen<'_> {
     fn ui_parent(&self, relation: usize) -> bool {
         self.module.engine_graphics
             && self.module.engine.is_some_and(|e| {
-                e.ui_node.is_some() && e.parent.map(DeclId::index) == Some(relation)
+                e.id(Known::UiNode).is_some() && e.parent.map(DeclId::index) == Some(relation)
             })
     }
 

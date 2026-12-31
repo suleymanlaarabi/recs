@@ -1,5 +1,5 @@
 //! Checks the engine components of the initial scene.
-use crate::ir::{Constant, Hir, StaticKey};
+use crate::ir::{Constant, Hir, Known, StaticKey};
 use crate::source::{Diagnostic, Diagnostics};
 
 pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
@@ -19,7 +19,7 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
             Constant::F32(number) => *number,
             _ => f32::NAN,
         };
-        let message = if resource == engine.window {
+        let message = if resource == engine.id(Known::Window) {
             let dimension = |offset| matches!(field(offset), Constant::Int(value) if (1..=i32::MAX as i128).contains(value));
             if !dimension(1) || !dimension(2) {
                 Some("Window dimensions must be positive and fit in a signed 32-bit integer")
@@ -28,12 +28,12 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
             } else {
                 None
             }
-        } else if resource == engine.camera {
+        } else if resource == engine.id(Known::Camera3d) {
             let (fov, near, far) = (float(0), float(1), float(2));
             (!(fov > 0.0 && fov < 180.0 && near > 0.0 && far > near && far.is_finite())).then_some(
                 "Camera3d needs finite parameters, 0 < fov_y_degrees < 180 and 0 < near < far",
             )
-        } else if resource == engine.view {
+        } else if resource == engine.id(Known::View) {
             let (x, y, width, height) = (float(0), float(1), float(2), float(3));
             (!(x >= 0.0
                 && y >= 0.0
@@ -42,33 +42,33 @@ pub(super) fn validate_initial_scene(hir: &Hir, diagnostics: &mut Diagnostics) {
                 && x + width <= 1.0
                 && y + height <= 1.0))
                 .then_some("View rectangle must be nonempty and inside the normalized Window")
-        } else if resource == engine.water {
+        } else if resource == engine.id(Known::Water) {
             (!(float(3) >= 0.0 && float(4) > 0.0 && float(6) >= 0.0
                 && (3..=6).all(|i| float(i).is_finite())))
                 .then_some("Water needs finite parameters, positive wave_length and nonnegative wave_height and foam_width")
-        } else if resource == engine.particles {
+        } else if resource == engine.id(Known::ParticleEmitter) {
             (!(float(1) > 0.0 && (1..=8).all(|i| float(i).is_finite())
                 && (5..=7).all(|i| float(i) >= 0.0) && (0.0..=1.0).contains(&float(8))
                 && (0.0..=1.0).contains(&float(9))))
                 .then_some("ParticleEmitter needs finite fields, positive lifetime, nonnegative spread and sizes and opacity and duty between zero and one")
-        } else if resource == engine.volume {
+        } else if resource == engine.id(Known::ParticleVolume) {
             (!((2..=7).all(|i| i == 5 || (float(i) >= 0.0 && float(i).is_finite()))
                 && float(6) <= 1.0 && float(7) <= 1.0))
                 .then_some("ParticleVolume needs finite nonnegative turbulence, size and stretch, and opacity and glow between zero and one")
-        } else if resource == engine.fog {
+        } else if resource == engine.id(Known::Fog) {
             (!(1..=2).all(|i| float(i) >= 0.0 && float(i).is_finite()))
                 .then_some("Fog needs a finite nonnegative density and height")
-        } else if resource == engine.contact {
+        } else if resource == engine.id(Known::ContactShadow) {
             (!(float(0) > 0.0 && float(1) >= 0.0 && float(0).is_finite() && float(1).is_finite()))
                 .then_some("ContactShadow needs a finite positive radius and a finite nonnegative strength")
-        } else if resource == engine.trail {
+        } else if resource == engine.id(Known::Trail) {
             (!(float(1) > 0.0 && float(2) > 0.0 && float(3) >= 0.0 && float(4) >= 0.0
                 && (1..=4).all(|i| float(i).is_finite())))
                 .then_some("Trail needs finite parameters, positive lifetime and spacing and nonnegative widths")
-        } else if resource == engine.spot_light {
+        } else if resource == engine.id(Known::SpotLight) {
             (!(0.0..=1.0).contains(&float(6)))
                 .then_some("SpotLight volumetric must be between zero and one")
-        } else if resource == engine.light {
+        } else if resource == engine.id(Known::DirectionalLight) {
             let (intensity, shadow_distance) = (float(1), float(5));
             if !intensity.is_finite() || intensity < 0.0 {
                 Some("DirectionalLight intensity must be finite and nonnegative")

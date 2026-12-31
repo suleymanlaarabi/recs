@@ -2,6 +2,7 @@
 use super::super::Gen;
 use super::super::cg::*;
 use crate::ir::Type;
+use crate::ir::Work;
 use crate::native::codegen::bindings::column;
 use crate::native::low::ChangeMode;
 use crate::source::Span;
@@ -408,7 +409,7 @@ impl Gen<'_> {
         let baked = self
             .fixed_parent
             .and(module.engine)
-            .and_then(|engine| engine.host_work[crate::ir::Engine::TRANSFORMS])
+            .and_then(|engine| engine.work(Work::Transforms))
             .map(DeclId::index);
         for (work, plan) in plan.works.iter().enumerate() {
             for &query in &plan.change_queries {

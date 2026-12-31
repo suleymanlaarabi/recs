@@ -88,7 +88,7 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn typed(&mut self, id: ExprId, expected: Option<Type>) -> ValueId {
-        let length = matches!(expected, Some(Type::Record(owner)) if self.hir.engine.as_ref().is_some_and(|e|e.ui_length==Some(owner)));
+        let length = matches!(expected, Some(Type::Record(owner)) if self.hir.engine.as_ref().is_some_and(|e|e.id(Known::UiLength)==Some(owner)));
         let scalar = Type::Float { bits: 32 };
         let hint = if length && self.contextual_number(id).is_some() {
             Some(scalar)
@@ -101,11 +101,11 @@ impl Checker<'_, '_> {
             && let Some(engine) = self.hir.engine.as_ref()
         {
             let convert = if length && value.ty.is_numeric() {
-                engine.pixels
-            } else if Some(owner) == engine.ui_paint
-                && engine.color.map(Type::Record) == Some(value.ty)
+                engine.id(Known::Pixels)
+            } else if Some(owner) == engine.id(Known::UiPaint)
+                && engine.id(Known::Color).map(Type::Record) == Some(value.ty)
             {
-                engine.paint
+                engine.id(Known::Paint)
             } else {
                 None
             };

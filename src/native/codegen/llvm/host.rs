@@ -4,7 +4,7 @@ pub(super) mod ready;
 
 use super::cg::*;
 use super::{Gen, Target, host::cadences::Tick, profile::Series};
-use crate::ir::Engine;
+use crate::ir::{EngineFunction, Work, engine::Table};
 use crate::native::ecs::Stage;
 
 impl Gen<'_> {
@@ -306,36 +306,33 @@ impl Gen<'_> {
             if g.module.engine_graphics {
                 g.call("eng_poll", &[]);
                 g.engine_snapshots();
-                if g.module.engine.unwrap().host_work[Engine::UI_DISPATCH].is_some() {
+                if g.module.engine.unwrap().work(Work::UiDispatch).is_some() {
                     g.while_(
                         |g| g.call("ui_next", &[]),
-                        |g| g.engine_invoke(Engine::UI_DISPATCH),
+                        |g| g.engine_invoke(Work::UiDispatch),
                     );
                 }
                 let close = g.get("eng_any_close");
-                g.if_(close, |g| g.engine_invoke(Engine::EVENTS));
+                g.if_(close, |g| g.engine_invoke(Work::Events));
             }
             // Resolve the outer viewport before the first collection pass and
             // after a resize. No input, accessibility or paint is committed here.
             if g.module.engine_graphics
-                && g.module.engine.is_some_and(|engine| {
-                    engine.functions.iter().any(|(id, name)| {
-                        *name == "__engine_rows_begin" && g.module.functions[id.index()].is_some()
-                    })
-                })
+                && g.module
+                    .calls_engine(EngineFunction::Table(Table::RowsBegin))
             {
                 let dirty = g.get("eng_dirty");
                 let resized = g.band(dirty, g.u32(1024));
                 g.if_(resized, |g| {
                     g.call("ui_begin", &[]);
-                    g.engine_invoke(Engine::UI);
+                    g.engine_invoke(Work::Ui);
                     g.call("ui_finish", &[g.bool(true)]);
                 });
             }
             g.tick_phases(tick);
             if g.module.engine_graphics {
                 let close = g.get("eng_any_close");
-                g.if_(close, |g| g.engine_invoke(Engine::CLOSE));
+                g.if_(close, |g| g.engine_invoke(Work::Close));
                 let dirty = g.get("eng_dirty");
                 let synced = g.band(dirty, g.u32(1));
                 g.if_(synced, |g| {

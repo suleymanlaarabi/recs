@@ -1,7 +1,7 @@
 //! Functions, blocks, steps, values and ownership of the planned module.
 use super::cg::*;
 use super::{Gen, Object, Result, Value};
-use crate::ir::{Constant, ConstantId, Site, Type};
+use crate::ir::{Constant, ConstantId, Known, Site, Type};
 use crate::native::low::*;
 use crate::source::{Source, Span};
 use std::collections::BTreeSet;
@@ -1624,7 +1624,11 @@ impl Gen<'_> {
                     let action = action.to_owned();
                     // Nobody has seen the tables of a copy, and it has no index yet.
                     let copied = action == "retain"
-                        && self.module.engine.and_then(|engine| engine.mesh_data) == Some(owner);
+                        && self
+                            .module
+                            .engine
+                            .and_then(|engine| engine.id(Known::MeshData))
+                            == Some(owner);
                     self.define(&name, |g, [value]| {
                         let mut members = members;
                         if copied {

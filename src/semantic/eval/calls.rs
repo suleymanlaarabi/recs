@@ -478,7 +478,7 @@ impl Calls {
             && let Operation::Call(function, _) = checker.get(value).operation
             && (!checker.hir.declarations[function.index()].constant_function
                 || (checker.hir.engine.as_ref())
-                    .and_then(|engine| engine.math(function))
+                    .and_then(|engine| engine.rotation(function))
                     .is_some())
         {
             return None;

@@ -347,7 +347,7 @@ impl Checker<'_, '_> {
                             .hir
                             .engine
                             .as_ref()
-                            .and_then(|engine| engine.math(id))
+                            .and_then(|engine| engine.rotation(id))
                             .is_none()
                     {
                         if self.initial == Initial::Function {

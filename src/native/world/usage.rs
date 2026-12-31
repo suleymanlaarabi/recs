@@ -1,6 +1,6 @@
 //! Compile routes and identify storage required by reachable native code.
 use super::{Binding, Initial, World, record};
-use crate::ir::{Hir, LocalId, Match, Origin, Type};
+use crate::ir::{Hir, Known, LocalId, Match, Origin, Type};
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -187,9 +187,9 @@ impl WorldUse {
         }
         let mut dynamic = vec![None; module.records.len()];
         if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
-            dynamic[engine.transform.unwrap().index()] = Some(true);
-            dynamic[engine.spatial_sound.unwrap().index()] = Some(true);
-            dynamic[engine.audio_listener.unwrap().index()] = Some(false);
+            dynamic[engine.id(Known::Transform3d).unwrap().index()] = Some(true);
+            dynamic[engine.id(Known::SpatialSound).unwrap().index()] = Some(true);
+            dynamic[engine.id(Known::AudioListener).unwrap().index()] = Some(false);
         }
         let is_projection = |component: DeclId| module.projections.contains_key(&component.index());
         if !module.projections.is_empty() {

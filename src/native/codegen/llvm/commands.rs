@@ -1,6 +1,7 @@
 //! The shared command stream and its typed application paths.
 use super::Gen;
 use super::cg::*;
+use crate::ir::Known;
 use crate::native::{
     commands::{Action, Command, CommandId, Payload},
     low::Temp,
@@ -137,7 +138,7 @@ impl Gen<'_> {
     fn apply_command(&mut self, id: usize, command: &Command, cmd: L, ui_model: Option<L>) {
         let module = self.module;
         if let Some(ui_model) = ui_model {
-            let link = module.engine.unwrap().ui_row_source.unwrap();
+            let link = module.engine.unwrap().id(Known::UiRowSource).unwrap();
             match &command.action {
                 Action::Spawn { table, .. } if module.world.tables[*table].contains(link) => {}
                 Action::Despawn => {
@@ -175,7 +176,7 @@ impl Gen<'_> {
                 Action::Mutate {
                     component,
                     add: true,
-                } if Some(component) == engine.ui_node => {
+                } if Some(component) == engine.id(Known::UiNode) => {
                     self.call("ui_mark_structure", &[]);
                 }
                 _ => {
@@ -216,12 +217,16 @@ impl Gen<'_> {
                 let entity = self.field(cmd, "entity");
                 self.touch_dense_mutation(*component, entity);
                 if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
-                    if Some(*component) == engine.transform
-                        || Some(*component) == engine.spatial_sound
+                    if Some(*component) == engine.id(Known::Transform3d)
+                        || Some(*component) == engine.id(Known::SpatialSound)
                     {
-                        self.audio_touch(entity, Some(*component) == engine.spatial_sound, !add);
+                        self.audio_touch(
+                            entity,
+                            Some(*component) == engine.id(Known::SpatialSound),
+                            !add,
+                        );
                     }
-                    if Some(*component) == engine.audio_listener {
+                    if Some(*component) == engine.id(Known::AudioListener) {
                         self.audio_touch(entity, *add, false);
                     }
                 }

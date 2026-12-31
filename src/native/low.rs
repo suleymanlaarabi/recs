@@ -1,6 +1,6 @@
 //! The low-level IR: storage, places, blocks and steps. LLVM emission reads only this.
 use crate::ir::{
-    Builtin, Constant, ConstantId, FieldId, FlowId, LocalId, QueryId, Site, Type, ValueId,
+    Builtin, Constant, ConstantId, FieldId, FlowId, Known, LocalId, QueryId, Site, Type, ValueId,
 };
 use crate::source::Span;
 use crate::syntax::ast::{Binary, DeclId, Filter, Unary};
@@ -448,6 +448,12 @@ pub(super) struct ScanLookup {
 }
 
 impl Module<'_> {
+    /// Whether the program calls this function of the engine.
+    pub fn calls_engine(&self, function: crate::ir::EngineFunction) -> bool {
+        let declared = self.engine.and_then(|engine| engine.declared(function));
+        declared.is_some_and(|id| self.functions[id.index()].is_some())
+    }
+
     /// Whether structural commands can move or erase the row of a persistent
     /// entity. Its fields are then found again after each publication.
     pub fn persist_moves(&self, field: &crate::semantic::persist::WorldField) -> bool {
@@ -591,14 +597,14 @@ pub(super) enum ChangeMode {
 impl Module<'_> {
     pub fn uses_audio(&self) -> bool {
         self.engine
-            .and_then(|engine| engine.play_sound)
+            .and_then(|engine| engine.id(Known::PlaySound))
             .is_some_and(|id| self.host.events.contains_key(&id.index()))
             || self.uses_spatial_audio()
     }
 
     pub fn uses_spatial_audio(&self) -> bool {
         use crate::native::commands::Action;
-        self.engine.and_then(|engine| engine.spatial_sound).is_some_and(|sound| {
+        self.engine.and_then(|engine| engine.id(Known::SpatialSound)).is_some_and(|sound| {
             self.world.tables.iter().any(|table| table.contains(sound))
                 || self.commands.commands.iter().any(|command| {
                     matches!(command.action, Action::Mutate { component, add: true } if component == sound)

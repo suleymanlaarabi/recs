@@ -72,7 +72,8 @@ The engine has eight variants: bloom, compact motion and interface, each on or o
 | To add | Files, in order |
 | --- | --- |
 | A built-in function such as `tan` | One row of `src/ir/builtin.rs`: name, types, cost, evaluation, LLVM intrinsic and editor text. A function that is not an intrinsic also needs an arm in `src/native/codegen/llvm/scalar.rs` and `src/semantic/numeric.rs` |
-| An engine component such as `ContactShadow` | `src/syntax/engine.ecs`, `engine_declaration` in `src/semantic/collect.rs`, checks in `src/semantic/engine.rs`, then `engine/packet.c`, `engine/replay.c` and the file that draws it. Editor text in `lsp/src/docs.rs` |
+| An engine component such as `ContactShadow` | `src/syntax/engine.ecs`, a row of `Known` in `src/ir/engine.rs` with what it makes the renderer rebuild, checks in `src/semantic/engine.rs`, then `engine/packet.c`, `engine/replay.c` and the file that draws it |
+| A native function of the engine | Its declaration in a library of `src/syntax/`, a row of `functions!` in `src/ir/engine.rs`, then the arm that Rust asks for in `src/native/codegen/llvm/engine/calls.rs` |
 | Syntax that expands | A file of `src/syntax/parser/`, called by `parse_selected` in `parser/mod.rs` |
 | A statement | `Stmt` in `src/syntax/ast.rs`, `parser/stmt.rs`, `src/semantic/body.rs`, `lsp/src/index/statements.rs` |
 | An operation | `Operation` in `src/ir.rs`, `src/ir/verify/values.rs`, `src/semantic/analysis/effects.rs`, `src/native/lower.rs`, `src/native/oracle.rs` |

@@ -47,7 +47,7 @@ impl Dependents {
                             .hir
                             .engine
                             .as_ref()
-                            .and_then(|engine| engine.math(function))
+                            .and_then(|engine| engine.rotation(function))
                             .is_none()
                 }
                 _ => false,
@@ -138,7 +138,13 @@ impl Checker<'_, '_> {
             return true;
         };
         self.hir.engine.as_ref().is_some_and(|engine| {
-            [engine.window, engine.camera, engine.view, engine.light].contains(&Some(id))
+            [
+                engine.id(Known::Window),
+                engine.id(Known::Camera3d),
+                engine.id(Known::View),
+                engine.id(Known::DirectionalLight),
+            ]
+            .contains(&Some(id))
         })
     }
 

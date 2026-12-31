@@ -1,8 +1,8 @@
 //! Choose render-only templates or independently addressable ECS rows.
 use super::pose::Pose;
 use crate::ir::{
-    Constant, ConstantId, DeclarationKind, Engine, Hir, InstanceSet, Match, QueryId, SceneFloat,
-    StaticKey,
+    Constant, ConstantId, DeclarationKind, Engine, Hir, InstanceSet, Known, Match, QueryId,
+    SceneFloat, StaticKey,
 };
 use crate::syntax::ast::Filter;
 use std::collections::HashMap;
@@ -229,20 +229,20 @@ fn observed(hir: &Hir, entity: usize, folded_counts: &std::collections::HashSet<
                 .get(&id)
                 .is_some_and(|mask| mask & Engine::SYNC_MASK != 0)
                 || [
-                    engine.camera,
-                    engine.light,
-                    engine.spatial_sound,
-                    engine.visible,
-                    engine.text3d,
+                    engine.id(Known::Camera3d),
+                    engine.id(Known::DirectionalLight),
+                    engine.id(Known::SpatialSound),
+                    engine.id(Known::Visible),
+                    engine.id(Known::Text3d),
                 ]
                 .contains(&Some(id))
-                || (engine.audio_listener == Some(id)
+                || (engine.id(Known::AudioListener) == Some(id)
                     && engine
-                        .spatial_sound
+                        .id(Known::SpatialSound)
                         .is_some_and(|sound| Engine::can_have_component(hir, sound)))
                 || engine.snapshot(id)
         }),
-        StaticKey::Pair(id, _) => engine.is_some_and(|engine| engine.view == Some(id)),
+        StaticKey::Pair(id, _) => engine.is_some_and(|engine| engine.id(Known::View) == Some(id)),
     });
     host_data
         || (0..hir.queries.len()).any(|query| {
@@ -298,7 +298,7 @@ fn plan(
     let Some(engine) = &hir.engine else {
         return Some(());
     };
-    let Some(transform) = engine.transform else {
+    let Some(transform) = engine.id(Known::Transform3d) else {
         return Some(());
     };
     let start = output.len();
@@ -328,18 +328,18 @@ fn plan(
                 }
             };
             if [
-                engine.water,
-                engine.trail,
-                engine.particles,
-                engine.volume,
-                engine.shelter,
-                engine.fog,
-                engine.contact,
-                engine.avatar,
-                engine.mesh_data,
-                engine.mesh_pose,
-                engine.outline,
-                engine.shape_of,
+                engine.id(Known::Water),
+                engine.id(Known::Trail),
+                engine.id(Known::ParticleEmitter),
+                engine.id(Known::ParticleVolume),
+                engine.id(Known::ShelterBox),
+                engine.id(Known::Fog),
+                engine.id(Known::ContactShadow),
+                engine.id(Known::Avatar),
+                engine.id(Known::MeshData),
+                engine.id(Known::MeshPose),
+                engine.id(Known::Outline),
+                engine.id(Known::ShapeOf),
             ]
             .contains(&Some(id))
                 || engine.surface(id).is_some()
@@ -357,16 +357,16 @@ fn plan(
                 ));
             } else if let Some(mesh) = engine.meshes.iter().position(|&mesh| mesh == Some(id)) {
                 meshes[mesh] = true;
-            } else if Some(id) == engine.shape {
+            } else if Some(id) == engine.id(Known::Shape) {
                 shape = Some(engine.shape_of(&hir.constants, &hir.constant_fields, data.value?)?);
-            } else if Some(id) == engine.no_shadow_cast {
+            } else if Some(id) == engine.id(Known::NoShadowCast) {
                 casts = false;
             } else if [
-                engine.color,
-                engine.layers,
-                engine.bloom,
-                engine.point_light,
-                engine.spot_light,
+                engine.id(Known::Color),
+                engine.id(Known::RenderLayers),
+                engine.id(Known::Bloom),
+                engine.id(Known::PointLight),
+                engine.id(Known::SpotLight),
             ]
             .contains(&Some(id))
             {
@@ -389,14 +389,14 @@ fn plan(
                     Constant::F32(number) => *number,
                     _ => unreachable!(),
                 };
-                if Some(id) == engine.color {
+                if Some(id) == engine.id(Known::Color) {
                     color = read_color(value);
-                } else if Some(id) == engine.layers {
+                } else if Some(id) == engine.id(Known::RenderLayers) {
                     let Constant::Int(mask) = get(value, 0) else {
                         unreachable!()
                     };
                     layers = *mask as u64;
-                } else if Some(id) == engine.bloom {
+                } else if Some(id) == engine.id(Known::Bloom) {
                     let intensity = number(1);
                     if !(0. ..=16.).contains(&intensity) {
                         return None;
@@ -406,7 +406,7 @@ fn plan(
                         intensity,
                     };
                 } else {
-                    let spot = Some(id) == engine.spot_light;
+                    let spot = Some(id) == engine.id(Known::SpotLight);
                     let Constant::Int(priority) = get(value, 3) else {
                         unreachable!()
                     };

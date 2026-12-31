@@ -148,7 +148,10 @@ pub(super) fn check_ui_bindings(ast: &Ast<'_>, hir: &mut Hir, diagnostics: &mut 
                 let AccessRoot::Data { data, source, .. } = access.root else {
                     continue;
                 };
-                if engine.ui_results.contains(&Some(data)) {
+                if [Known::UiLayout, Known::UiClip]
+                    .map(|known| engine.id(known))
+                    .contains(&Some(data))
+                {
                     diagnostics.push(
                         Diagnostic::new(
                             "E339",

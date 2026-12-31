@@ -2,7 +2,7 @@
 //! removes the components of its entities. The panel is `editor.ecs`. This file
 //! writes the functions that name the components of the program. They are
 //! ordinary RECS code, so edits publish like those of any system.
-use crate::ir::{DeclarationKind, Engine, FieldId, Hir, StaticKey, Type, integer_bounds};
+use crate::ir::{DeclarationKind, Engine, FieldId, Hir, Known, StaticKey, Type, integer_bounds};
 use crate::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
 use crate::syntax::ast::{Decl, DeclId, Name};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -177,7 +177,7 @@ impl<'a> Writer<'a> {
     /// The first window of the scene, and the text that names it when the
     /// program does not.
     fn window(&self) -> Option<(&'a str, Option<(Range<usize>, &'static str)>)> {
-        let window = self.hir.engine.as_ref()?.window?;
+        let window = self.hir.engine.as_ref()?.id(Known::Window)?;
         let found = self
             .hir
             .declarations

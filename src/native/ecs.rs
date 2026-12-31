@@ -1,7 +1,9 @@
 //! The scheduled work of a program: stages, publications and their consumers.
 mod routes;
 
-use crate::ir::{Analysis, Boundary, Effect, EffectKind, Hir, Phase, Site, SlotId, SlotKind};
+use crate::ir::{
+    Analysis, Boundary, Effect, EffectKind, Hir, Known, Phase, Site, SlotId, SlotKind, Work,
+};
 use crate::syntax::ast::DeclId;
 pub(super) use routes::Consumer;
 
@@ -161,8 +163,8 @@ impl<'a> Module<'a> {
         let engine_snapshots = if let Some(engine) = hir.engine.as_ref().filter(|_| engine_graphics)
         {
             [
-                engine.snapshot_observed(hir, crate::ir::Engine::INPUT),
-                engine.snapshot_observed(hir, crate::ir::Engine::SIZE),
+                engine.snapshot_observed(hir, Work::Input),
+                engine.snapshot_observed(hir, Work::Size),
             ]
         } else {
             [false; 2]
@@ -177,31 +179,26 @@ impl<'a> Module<'a> {
     }
 
     pub fn engine_work_enabled(&self, work: DeclId) -> bool {
-        use crate::ir::Engine;
         let engine = self.hir.engine.as_ref();
         if engine.is_some_and(|e| e.surfaces.iter().any(|s| s.works.contains(&work))) {
             return self.engine_graphics;
         }
-        let Some(kind) = self
-            .hir
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.host_work.iter().position(|&id| id == Some(work)))
-        else {
+        let Some(engine) = engine else {
             return true;
         };
-        self.engine_graphics
-            && match kind {
-                Engine::INPUT => self.engine_snapshots[0],
-                Engine::SIZE => self.engine_snapshots[1],
-                Engine::UI_RESULTS => self.hir.engine.as_ref().is_some_and(|engine| {
-                    engine
-                        .ui_results
-                        .iter()
-                        .any(|&id| engine.component_observed(self.hir, id))
-                }),
-                _ => true,
-            }
+        let runs = |kind| engine.work(kind) == Some(work);
+        let used = if runs(Work::Input) {
+            self.engine_snapshots[0]
+        } else if runs(Work::Size) {
+            self.engine_snapshots[1]
+        } else if runs(Work::UiResults) {
+            [Known::UiLayout, Known::UiClip]
+                .into_iter()
+                .any(|known| engine.component_observed(self.hir, engine.id(known)))
+        } else {
+            true
+        };
+        used && (self.engine_graphics || !engine.is_host_work(work))
     }
 
     pub fn effects(&self, id: DeclId) -> impl Iterator<Item = EffectKind> + '_ {

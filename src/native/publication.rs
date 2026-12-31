@@ -1,8 +1,8 @@
 //! Bind write notifications to concrete stores and publication stages to invocations.
 use super::{ecs, low::*};
 use crate::ir::{
-    AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, FieldId, LocalId, Match,
-    Operation, Phase, Site, SlotKind, StaticKey, Structural, Trigger, Type,
+    AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, FieldId, Known, LocalId,
+    Match, Operation, Phase, Site, SlotKind, StaticKey, Structural, Trigger, Type, Work,
 };
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -696,14 +696,20 @@ impl Plan {
                 .values()
                 .flat_map(|plan| plan.events.into_iter().flatten().map(|event| event.index())),
         );
-        if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.burst)
+        if let Some(event) = hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.id(Known::SpawnParticleBurst))
             && module.engine_graphics
             && emitted_events.contains(&event.index())
         {
             plan.events.entry(event.index()).or_default();
             plan.time_elapsed = true;
         }
-        if let Some(event) = hir.engine.as_ref().and_then(|engine| engine.play_sound)
+        if let Some(event) = hir
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.id(Known::PlaySound))
             && emitted_events.contains(&event.index())
         {
             plan.events.entry(event.index()).or_default();
@@ -1089,10 +1095,13 @@ impl Plan {
             .extend(&self.row_observed_resources);
         if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
             self.row_address_resources.extend(
-                [engine.transform, engine.spatial_sound]
-                    .into_iter()
-                    .flatten()
-                    .map(DeclId::index),
+                [
+                    engine.id(Known::Transform3d),
+                    engine.id(Known::SpatialSound),
+                ]
+                .into_iter()
+                .flatten()
+                .map(DeclId::index),
             );
         }
         if let Some(engine) = module.engine.filter(|_| module.engine_graphics) {
@@ -1105,7 +1114,7 @@ impl Plan {
                     self.row_address_resources.insert(component.index());
                 }
             }
-            if engine.host_work[crate::ir::Engine::UI].is_some() {
+            if engine.work(Work::Ui).is_some() {
                 for effect in &hir.analysis.effects {
                     if let EffectKind::Access(path, AccessMode::Write) = effect.kind
                         && let Some(component) = hir.analysis.accesses[path.index()].root.resource()

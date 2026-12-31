@@ -2,6 +2,7 @@
 use super::{Path, Plan, ProjectionWriteHandle, Signal};
 use crate::ir::{
     AccessMode, AccessRoot, Calculation, DeclarationKind, EffectKind, EntityIdentity, FieldId, Hir,
+    Known,
 };
 use crate::native::low::{Address, Exit, Module, Presence};
 use crate::native::world::Binding;
@@ -212,7 +213,7 @@ impl Plan {
         // neither it nor its transitive inputs observe the affected tables.
         // Query scans and pair reads conservatively depend on topology.
         if let Some(engine) = module.engine
-            && let Some(link) = engine.ui_row_source
+            && let Some(link) = engine.id(Known::UiRowSource)
             && module.world.tables.iter().any(|t| t.contains(link))
         {
             let row_data: HashSet<_> = module

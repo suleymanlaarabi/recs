@@ -1,7 +1,7 @@
 //! Move the rows of a run of equal component mutations column by column.
 use super::super::world::dynamic::NO_ROW;
 use super::super::{Gen, cg::*};
-use crate::ir::Engine;
+use crate::ir::{Engine, Known};
 use crate::native::commands::{Command, Mutation, MutationEffect, MutationRoute};
 use crate::syntax::ast::DeclId;
 
@@ -34,9 +34,9 @@ impl Gen<'_> {
                     || !m.add && engine.tweens.iter().any(|t| t.component == m.component)
                     || module.uses_spatial_audio()
                         && [
-                            engine.transform,
-                            engine.spatial_sound,
-                            engine.audio_listener,
+                            engine.id(Known::Transform3d),
+                            engine.id(Known::SpatialSound),
+                            engine.id(Known::AudioListener),
                         ]
                         .contains(&Some(m.component))
             });

@@ -296,7 +296,7 @@ impl Checker<'_, '_> {
             .hir
             .engine
             .as_ref()
-            .and_then(|engine| engine.transform)
+            .and_then(|engine| engine.id(Known::Transform3d))
             .and_then(|transform| {
                 self.resolve(transform);
                 match field(&self.hir, transform, 0) {

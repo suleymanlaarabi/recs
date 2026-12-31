@@ -1,7 +1,7 @@
 //! Bake immutable parent links and initial local/world poses into the executable.
 use super::super::Gen;
 use super::super::cg::*;
-use crate::ir::StaticKey;
+use crate::ir::{Known, StaticKey, Work};
 use crate::native::low::Module;
 use crate::native::pose::Pose;
 
@@ -92,7 +92,7 @@ impl LocalLayout {
 fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
     use crate::ir::Engine;
     let engine = module.engine.unwrap();
-    let Some(work) = engine.host_work[Engine::MESHES] else {
+    let Some(work) = engine.work(Work::Meshes) else {
         return;
     };
     let Some(function) = &module.functions[work.index()] else {
@@ -103,7 +103,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
         // Only primitive scans bind Color. An entity may also appear in
         // an effects scan, which must still execute for every row.
         if !module.scans[scan].bindings.iter().any(|&(_, binding)| {
-            matches!(binding, crate::native::world::Binding::Column(id) if Some(id) == engine.color)
+            matches!(binding, crate::native::world::Binding::Column(id) if Some(id) == engine.id(Known::Color))
         }) {
             continue;
         }
@@ -112,24 +112,26 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
             let has =
                 |id: Option<crate::syntax::ast::DeclId>| id.is_some_and(|id| storage.contains(id));
             if storage.entities.len() < 64
-                || has(engine.layers)
-                || has(engine.bloom)
-                || has(engine.water)
-                || has(engine.trail)
-                || has(engine.avatar)
-                || has(engine.mesh_data)
+                || has(engine.id(Known::RenderLayers))
+                || has(engine.id(Known::Bloom))
+                || has(engine.id(Known::Water))
+                || has(engine.id(Known::Trail))
+                || has(engine.id(Known::Avatar))
+                || has(engine.id(Known::MeshData))
                 || engine
                     .surfaces
                     .iter()
                     .any(|s| storage.contains(s.component))
-                || (has(engine.color) && module.tint_tables.as_ref().is_none_or(|t| t[table]))
+                || (has(engine.id(Known::Color))
+                    && module.tint_tables.as_ref().is_none_or(|t| t[table]))
             {
                 continue;
             }
+            let shape = engine.id(Known::Shape);
             let mut meshes = engine
                 .meshes
                 .iter()
-                .chain([&engine.shape])
+                .chain([&shape])
                 .enumerate()
                 .filter(|(_, id)| has(**id));
             let Some((mesh, Some(key))) = meshes.next() else {
@@ -139,7 +141,7 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                 continue;
             }
             // A shape never changes: neighbors with one shape share a run.
-            let shapes = (engine.shape == Some(*key))
+            let shapes = (engine.id(Known::Shape) == Some(*key))
                 .then(|| storage.column(*key))
                 .flatten();
             let shape = |row: usize| match shapes {
@@ -152,7 +154,8 @@ fn mesh_runs(module: &Module<'_>, nodes: &[Node], runs: &mut MeshRuns) {
                     .expect("shapes are numbered"),
                 None => mesh,
             };
-            let casts = !has(engine.no_shadow_cast) && module.engine_effects & Engine::SHADOWS != 0;
+            let casts = !has(engine.id(Known::NoShadowCast))
+                && module.engine_effects & Engine::SHADOWS != 0;
             let mut first = 0;
             for row in 0..=storage.entities.len() {
                 if let Some(&id) = storage.entities.get(row) {
@@ -199,27 +202,31 @@ fn bake_boxes(module: &Module<'_>, nodes: &mut [Node]) -> Vec<u8> {
 
     let engine = module.engine.unwrap();
     let mut overrides = Vec::new();
-    if let (Some(cube), Some(tint), Some(written)) =
-        (engine.meshes[0], engine.color, &module.tint_tables)
-        && module.fixed_meshes
+    if let (Some(cube), Some(tint), Some(written)) = (
+        engine.meshes[0],
+        engine.id(Known::Color),
+        &module.tint_tables,
+    ) && module.fixed_meshes
     {
         for (index, table) in module.world.tables.iter().enumerate() {
             if written[index]
                 || !module.commands.settled(index)
-                || engine.window.is_some_and(|id| table.contains(id))
+                || engine
+                    .id(Known::Window)
+                    .is_some_and(|id| table.contains(id))
                 || !table.contains(cube)
                 || engine.meshes[1..]
                     .iter()
-                    .chain([&engine.shape])
+                    .chain([&engine.id(Known::Shape)])
                     .flatten()
                     .any(|&id| table.contains(id))
                 || [
-                    engine.layers,
-                    engine.bloom,
-                    engine.water,
-                    engine.trail,
-                    engine.avatar,
-                    engine.mesh_data,
+                    engine.id(Known::RenderLayers),
+                    engine.id(Known::Bloom),
+                    engine.id(Known::Water),
+                    engine.id(Known::Trail),
+                    engine.id(Known::Avatar),
+                    engine.id(Known::MeshData),
                 ]
                 .into_iter()
                 .flatten()
@@ -333,7 +340,7 @@ impl Tree {
 pub(in super::super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -> Option<Tree> {
     let engine = module.engine?;
     let parent = engine.parent?;
-    let transform = engine.transform?;
+    let transform = engine.id(Known::Transform3d)?;
     let world = &module.world;
     if world.entities.is_empty() {
         return None;
@@ -349,7 +356,7 @@ pub(in super::super) fn initial_tree(module: &Module<'_>, runs: &mut MeshRuns) -
         nodes[index].writable = nodes[index].moving;
         // Hiding a branch reaches descendants through the same records.
         nodes[index].moving |= engine
-            .visible
+            .id(Known::Visible)
             .is_some_and(|id| world.tables[location.table].contains(id));
         if let Some(column) = world.tables[location.table].column(transform) {
             nodes[index].local = Pose::read(

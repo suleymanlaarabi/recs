@@ -1,7 +1,7 @@
 //! Select disjoint render-only subtrees before allocating ECS rows.
 use super::{Cells, Leaf, Pose, entries, fields, observed, plan, radius, reach};
 use crate::ir::{
-    Constant, ConstantId, DeclarationKind, Hir, InstanceSet, Match, SceneFloat, StaticKey,
+    Constant, ConstantId, DeclarationKind, Hir, InstanceSet, Known, Match, SceneFloat, StaticKey,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -115,7 +115,7 @@ impl Index {
                     query,
                     ..
                 } = hir.analysis.accesses[path.index()].root
-                && Some(data) == hir.engine.as_ref().and_then(|e| e.transform)
+                && Some(data) == hir.engine.as_ref().and_then(|e| e.id(Known::Transform3d))
             {
                 if let EntityIdentity::Static(entity) = source {
                     written.insert(entity.index());
@@ -203,7 +203,7 @@ impl Index {
         let Some(engine) = hir.engine.as_ref() else {
             return;
         };
-        let Some(transform) = engine.transform else {
+        let Some(transform) = engine.id(Known::Transform3d) else {
             return;
         };
         let offsets: HashMap<_, _> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
@@ -216,7 +216,7 @@ impl Index {
             let mut local = Pose::default();
             let mut variable = None;
             let toggled = entries(hir, id).any(
-                |(_, e)| matches!(e.key, StaticKey::Component(key) if Some(key) == engine.visible),
+                |(_, e)| matches!(e.key, StaticKey::Component(key) if Some(key) == engine.id(Known::Visible)),
             );
             for (entry, data) in entries(hir, id) {
                 match data.key {
@@ -236,12 +236,12 @@ impl Index {
                     StaticKey::Component(key) => {
                         blocked |= varying(entry).is_some()
                             || !(engine.meshes.contains(&Some(key))
-                                || engine.shape == Some(key)
+                                || engine.id(Known::Shape) == Some(key)
                                 || [
-                                    engine.color,
-                                    engine.layers,
-                                    engine.bloom,
-                                    engine.no_shadow_cast,
+                                    engine.id(Known::Color),
+                                    engine.id(Known::RenderLayers),
+                                    engine.id(Known::Bloom),
+                                    engine.id(Known::NoShadowCast),
                                 ]
                                 .contains(&Some(key))
                                 || matches!(

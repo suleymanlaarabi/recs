@@ -133,7 +133,8 @@ impl Checker<'_, '_> {
                     Operation::Literal(Constant::Bool(
                         self.ast.subscriptions.contains(&name.symbol)
                             || self.hir.engine.as_ref().is_some_and(|engine| {
-                                engine.play_sound == Some(id) || engine.burst == Some(id)
+                                engine.id(Known::PlaySound) == Some(id)
+                                    || engine.id(Known::SpawnParticleBurst) == Some(id)
                             }),
                     )),
                 );

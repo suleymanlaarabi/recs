@@ -4,6 +4,7 @@
 //! Its body becomes a switch over the surfaces of the program, whose functions
 //! are appended to the module. The semantic pass translates once to report what
 //! the GPU cannot run, the native backend once per shader variant.
+use crate::ir::Known;
 use crate::ir::*;
 use crate::source::{Diagnostic, Span};
 use crate::syntax::ast::{Assign, Binary, DeclId, Unary};
@@ -102,7 +103,7 @@ pub(crate) fn stride(hir: &Hir, engine: &Engine) -> u32 {
     for surface in &engine.surfaces {
         let mut own = Vec::new();
         let ty = Type::Record(surface.component);
-        let _ = words(hir, engine.color.unwrap(), ty, &mut own);
+        let _ = words(hir, engine.id(Known::Color).unwrap(), ty, &mut own);
         most = most.max(own.len());
     }
     (most as u32 + 1).next_multiple_of(4)
@@ -257,7 +258,7 @@ impl<'a> Module<'a> {
         let mut module = Self {
             hir,
             engine,
-            color: engine.color.expect("the engine declares colors"),
+            color: engine.id(Known::Color).expect("the engine declares colors"),
             names: HashMap::new(),
             math: 0,
             preamble: Vec::new(),
@@ -575,7 +576,7 @@ impl<'a> Module<'a> {
     /// The last field of `Material`.
     fn writes_alpha(&self, field: FieldId) -> bool {
         let (owner, at) = self.offset(field);
-        self.engine.material == Some(owner)
+        self.engine.id(Known::Material) == Some(owner)
             && self.hir.declarations[owner.index()].fields.len() as u32 == at + 1
     }
 
@@ -776,17 +777,17 @@ impl<'a> Module<'a> {
             }
             Operation::Call(function, args) => {
                 let engine = self.engine;
-                if engine.color_math[0] == Some(*function) {
+                if engine.id(Known::ColorLerp) == Some(*function) {
                     let args = self.operands(body, args);
                     let weight = self.emit(body, COMPOSE, kind, &[args[2]; 3]);
                     return self.math(body, 46, kind, &[args[0], args[1], weight]);
                 }
-                if engine.color_math[1] == Some(*function) {
+                if engine.id(Known::ColorScale) == Some(*function) {
                     let args = self.operands(body, args);
                     return self.emit(body, 142, kind, &args);
                 }
                 let mut args = self.operands(body, args);
-                if engine.texel == Some(*function) {
+                if engine.id(Known::Texel) == Some(*function) {
                     return self.texel(body, kind, &args);
                 }
                 let id = self.function(*function, span);

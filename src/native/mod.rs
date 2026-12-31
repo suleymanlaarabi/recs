@@ -31,6 +31,7 @@ pub use codegen::{
     WebRuntime, publish_explained_unit, publish_unit,
 };
 
+use crate::ir::Work;
 use crate::{
     ir::Hir,
     source::{Diagnostic, Source},
@@ -114,7 +115,7 @@ fn check_web(module: &low::Module<'_>, artifact: Artifact) -> Result<(), Compile
     let graphics = module.engine_graphics;
     let ui = module
         .engine
-        .is_some_and(|engine| engine.host_work[Engine::UI].is_some());
+        .is_some_and(|engine| engine.work(Work::Ui).is_some());
     // Each effect is accepted once its web version has been checked.
     let effects = module.engine_effects & !Engine::VISIBLE;
     let missing = [

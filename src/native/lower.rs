@@ -9,8 +9,8 @@ use super::{
     world::{self, EntitySource},
 };
 use crate::ir::{
-    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, LocalId, Operation, Origin, Site, Type,
-    ValueId,
+    Builtin, Constant, DeclarationKind, Flow, FlowId, Hir, Known, LocalId, Operation, Origin, Site,
+    Type, ValueId, Work,
 };
 use crate::source::Span;
 use crate::syntax::ast::{Assign, Binary, DeclId, Filter, PassMode, Unary};
@@ -53,7 +53,7 @@ pub(super) fn lower<'a>(ecs: &ecs::Module<'a>) -> Result<Module<'a>, super::layo
     bind_views(&mut module);
     module.loans = super::loans::Plan::bind(hir, &module);
     module.world_use = world::WorldUse::plan(hir, &module);
-    if let Some(color) = module.engine.and_then(|e| e.color) {
+    if let Some(color) = module.engine.and_then(|e| e.id(Known::Color)) {
         module.visual_color = visual_color(ecs, &module, color);
     }
     module.mutations = super::commands::Mutations::bind(ecs, &module, &bindings);
@@ -113,7 +113,11 @@ pub(super) fn change_modes(
             Site::Value(value) if Some(ecs.hir.values[value.index()].span) == engine.anchor)
         })
     {
-        let keys = [engine.window, engine.window_input, engine.window_size];
+        let keys = [
+            engine.id(Known::Window),
+            engine.id(Known::WindowInput),
+            engine.id(Known::WindowSize),
+        ];
         let signature = |table: &world::Table| {
             table
                 .signature
@@ -263,7 +267,7 @@ fn tween_arguments(
 // Intermediate colors may stay on the GPU only when no simulation
 // consumer observes them, and all other writers target disjoint tables.
 fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Option<DeclId> {
-    use crate::ir::{AccessMode, AccessRoot, EffectKind, Engine};
+    use crate::ir::{AccessMode, AccessRoot, EffectKind};
     let engine = module.engine?;
     let mut tracks = engine.tweens.iter().filter(|t| t.component == color);
     let track = tracks.next()?;
@@ -279,7 +283,7 @@ fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Op
             .projections
             .values()
             .any(|p| p.components.iter().any(|(id, _)| *id == color))
-        || engine.host_work[Engine::RESTYLE].is_none()
+        || engine.work(Work::Restyle).is_none()
         || !matches!(
             module.world_use.routes.get(color.index()),
             Some(Some((_, true)))
@@ -302,11 +306,7 @@ fn visual_color(ecs: &ecs::Module<'_>, module: &Module<'_>, color: DeclId) -> Op
         let id = DeclId::from_index(index);
         if body.boundary.is_none()
             || id == track.tick
-            || [
-                engine.host_work[Engine::MESHES],
-                engine.host_work[Engine::RESTYLE],
-            ]
-            .contains(&Some(id))
+            || [engine.work(Work::Meshes), engine.work(Work::Restyle)].contains(&Some(id))
         {
             continue;
         }
@@ -453,7 +453,7 @@ fn lower_bodies<'a, 'p>(
             engine_dynamic: hir
                 .engine
                 .as_ref()
-                .and_then(|engine| engine.mesh_data)
+                .and_then(|engine| engine.id(Known::MeshData))
                 .is_some_and(|id| crate::ir::Engine::can_have_component(hir, id)),
             engine_meshes: hir.engine.as_ref().map_or(
                 [false; crate::ir::Engine::PRIMITIVES.len()],
@@ -655,14 +655,14 @@ fn lower_bodies<'a, 'p>(
         .module
         .engine
         .filter(|e| lower.module.engine_graphics && e.hierarchy())
-        .and_then(|e| e.transform)
+        .and_then(|e| e.id(Known::Transform3d))
     {
         let writes = writes::Writes::collect(ecs, &lower.module, transform);
         lower.module.pose_tables = Some(union_tables(&lower.module, &writes));
         lower.module.pose_writes = writes;
     }
     if lower.module.pose_tables.is_some()
-        && let Some(color) = lower.module.engine.and_then(|e| e.color)
+        && let Some(color) = lower.module.engine.and_then(|e| e.id(Known::Color))
     {
         lower.module.tint_tables = Some(written_tables(ecs, &lower.module, color));
         let engine = hir.engine.as_ref().unwrap();
@@ -1965,7 +1965,7 @@ pub(super) fn storage(local: &crate::ir::Local) -> Storage {
 // literal of the program with formatted numbers and names.
 fn text_glyphs(hir: &Hir) -> Vec<char> {
     use crate::ir::{AccessMode, EffectKind, StaticKey};
-    let Some(component) = hir.engine.as_ref().and_then(|e| e.text3d) else {
+    let Some(component) = hir.engine.as_ref().and_then(|e| e.id(Known::Text3d)) else {
         return Vec::new();
     };
     if !crate::ir::Engine::can_have_component(hir, component) {
@@ -2016,7 +2016,7 @@ fn text_glyphs(hir: &Hir) -> Vec<char> {
 }
 
 fn ui_icons(hir: &Hir) -> Option<(DeclId, [bool; 256])> {
-    let component = hir.engine.as_ref()?.ui_icon?;
+    let component = hir.engine.as_ref()?.id(Known::UiIcon)?;
     if !crate::ir::Engine::can_have_component(hir, component) {
         return None;
     }

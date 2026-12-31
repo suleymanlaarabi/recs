@@ -2,8 +2,8 @@
 //! copy uses the template's IDs. Subsequent copies occupy disjoint ID ranges.
 use super::ecs;
 use crate::ir::{
-    Constant, ConstantId, DeclarationKind, Hir, InitialEntry, InstanceSet, SceneExpr, SceneFloat,
-    StaticKey, Type, Varying,
+    Constant, ConstantId, DeclarationKind, Hir, InitialEntry, InstanceSet, Known, SceneExpr,
+    SceneFloat, StaticKey, Type, Varying,
 };
 use crate::syntax::ast::{Binary, DeclId};
 use std::ops::Range;
@@ -55,8 +55,14 @@ impl Batch {
                 // dependent on their values. Keep their general evaluation.
                 if input.is_some()
                     && hir.engine.as_ref().is_some_and(|e| {
-                        [e.bloom, e.spot_light, e.trail, e.water, e.particles]
-                            .contains(&Some(owner))
+                        [
+                            e.id(Known::Bloom),
+                            e.id(Known::SpotLight),
+                            e.id(Known::Trail),
+                            e.id(Known::Water),
+                            e.id(Known::ParticleEmitter),
+                        ]
+                        .contains(&Some(owner))
                     })
                 {
                     return None;

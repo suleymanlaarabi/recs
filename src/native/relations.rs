@@ -1,7 +1,10 @@
 //! Bind relation operations and initial values used by reachable native work.
 use super::commands::{Action, SpawnPair};
 use super::low::{Exit, Module, Presence};
-use crate::ir::{DeclarationKind, Hir, InitialEntry, StaticKey};
+use crate::ir::{
+    DeclarationKind, EngineFunction, Hir, InitialEntry, Known, StaticKey,
+    engine::{Follow, Tree},
+};
 use crate::syntax::ast::DeclId;
 use std::collections::BTreeMap;
 
@@ -120,34 +123,24 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
     if let Some(engine) = module.engine
         && module.engine_graphics
         && let Some(parent) = engine.parent
-        && engine
-            .functions
-            .iter()
-            .any(|(id, name)| *name == "despawn_tree" && module.functions[id.index()].is_some())
+        && module.calls_engine(EngineFunction::Tree(Tree::Despawn))
     {
         use_relation(&mut used, hir, parent).indexes |= TARGET;
     }
     if let Some(parent) = module
         .engine
-        .filter(|engine| {
+        .filter(|_| {
             module.uses_spatial_audio()
-                || engine.functions.iter().any(|(id, name)| {
-                    *name == "pose_parent" && module.functions[id.index()].is_some()
-                })
+                || module.calls_engine(EngineFunction::Follow(Follow::Parent))
         })
         .and_then(|engine| engine.parent)
     {
         // Audio follows ChildOf from an entity handle, independently of a scan row.
         use_relation(&mut used, hir, parent).indexes |= IDENTITY;
     }
-    if let Some(shape_of) = module.engine.and_then(|engine| {
-        let follows = |(id, name): (&DeclId, &&str)| {
-            *name == "__engine_shape_of" && module.functions[id.index()].is_some()
-        };
-        engine
-            .shape_of
-            .filter(|_| engine.functions.iter().any(follows))
-    }) {
+    if module.calls_engine(EngineFunction::Follow(Follow::Shape))
+        && let Some(shape_of) = module.engine.and_then(|engine| engine.id(Known::ShapeOf))
+    {
         use_relation(&mut used, hir, shape_of).indexes |= IDENTITY;
     }
     if used.is_empty() {

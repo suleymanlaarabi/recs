@@ -1,7 +1,7 @@
 //! Typed batches with one payload buffer shared by accepting handlers.
 use super::Gen;
 use super::cg::*;
-use crate::ir::Type;
+use crate::ir::{Known, Type};
 use crate::native::low::Temp;
 use crate::source::Span;
 use crate::syntax::ast::DeclId;
@@ -216,7 +216,7 @@ impl Gen<'_> {
 
                 if module
                     .engine
-                    .and_then(|engine| engine.play_sound)
+                    .and_then(|engine| engine.id(Known::PlaySound))
                     .is_some_and(|id| id.index() == event)
                 {
                     let field = module.records[event].start;
@@ -230,7 +230,7 @@ impl Gen<'_> {
                 if module.engine_graphics
                     && module
                         .engine
-                        .and_then(|e| e.burst)
+                        .and_then(|e| e.id(Known::SpawnParticleBurst))
                         .is_some_and(|id| id.index() == event)
                 {
                     let field = module.records[event].start as usize;

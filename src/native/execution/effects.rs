@@ -1,5 +1,5 @@
 //! What a body reads and writes, and whether its rows can run in any order.
-use crate::ir::{AccessMode, BufferOp, Engine, Site, Type};
+use crate::ir::{AccessMode, BufferOp, Engine, Known, Site, Type};
 use crate::native::low::{Address, Exit, Module, Op, PlaceId, Presence, Storage};
 use crate::native::world::Binding;
 use crate::syntax::ast::{DeclId, Filter};
@@ -151,7 +151,7 @@ impl Effects {
                             && m.engine_graphics
                             && matches!(m.local_types[local.index()], Type::Record(c) if
                                 m.engine.is_some_and(|e| e.resources.contains_key(&c)
-                                    || Some(c) == e.color || Some(c) == e.bloom))
+                                    || Some(c) == e.id(Known::Color) || Some(c) == e.id(Known::Bloom)))
                         {
                             return None;
                         }
@@ -194,14 +194,14 @@ impl Effects {
                         })?;
                     if write && let Some(engine) = m.engine {
                         if engine.bindings.iter().any(|b| b.component == component)
-                            || Some(component) == engine.color
-                            || Some(component) == engine.bloom
+                            || Some(component) == engine.id(Known::Color)
+                            || Some(component) == engine.id(Known::Bloom)
                         {
                             return None;
                         }
                         if engine.resources.contains_key(&component) {
-                            if Some(component) != engine.transform
-                                && Some(component) != engine.visible
+                            if Some(component) != engine.id(Known::Transform3d)
+                                && Some(component) != engine.id(Known::Visible)
                             {
                                 return None;
                             }
@@ -275,7 +275,7 @@ pub(super) fn row_effects(
         || m.engine.is_some_and(|e| {
             e.is_host_work(work)
                 || e.bindings.iter().any(|b| b.writer == work)
-                || (e.functions.contains_key(&work) && e.math(work).is_none())
+                || (e.functions.contains_key(&work) && e.rotation(work).is_none())
                 || e.tweens
                     .iter()
                     .any(|t| (t.start.index()..t.start.index() + 5).contains(&id))
@@ -288,7 +288,7 @@ pub(super) fn row_effects(
     {
         return Err("guard, observer or engine entry point");
     }
-    if m.engine.is_some_and(|e| e.math(work).is_some()) {
+    if m.engine.is_some_and(|e| e.rotation(work).is_some()) {
         return Ok(Effects::default());
     }
     let mut effects = Effects::default();

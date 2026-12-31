@@ -1,5 +1,5 @@
 //! The optional libraries that a program uses, from its engine components.
-use crate::ir::Engine;
+use crate::ir::{Known, Work};
 use crate::native::{commands::Action, low::Module};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -19,12 +19,12 @@ impl Features {
         };
         if let Some(engine) = module.engine
             && features.graphics
-            && engine.host_work[Engine::UI].is_some()
+            && engine.work(Work::Ui).is_some()
         {
-            features.atk = cfg!(target_os = "linux") && used(module, engine.ui_control);
-            features.text = used(module, engine.ui_text);
+            features.atk = cfg!(target_os = "linux") && used(module, engine.id(Known::UiControl));
+            features.text = used(module, engine.id(Known::UiText));
             features.icon = module.ui_icons.is_some();
-            features.image = used(module, engine.ui_image);
+            features.image = used(module, engine.id(Known::UiImage));
         }
         features
     }

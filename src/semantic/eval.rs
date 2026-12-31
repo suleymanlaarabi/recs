@@ -11,6 +11,7 @@ pub(super) use calls::bake_spawns;
 
 use super::numeric;
 use super::*;
+use crate::ir::engine::Rotation;
 
 pub(super) struct Evaluator(Mode);
 
@@ -158,7 +159,7 @@ pub(super) fn dependency(
                 || hir
                     .engine
                     .as_ref()
-                    .and_then(|engine| engine.math(*function))
+                    .and_then(|engine| engine.rotation(*function))
                     .is_some() =>
         {
             hir.operands[range.start as usize..range.end as usize]
@@ -279,7 +280,7 @@ pub(super) fn compute(
             }
         }
         Operation::Call(function, range) => {
-            let name = hir.engine.as_ref()?.math(*function)?;
+            let rotation = hir.engine.as_ref()?.rotation(*function)?;
             let args = &hir.operands[range.start as usize..range.end as usize];
             let f32_value = |index, value| match get(index, value)? {
                 Constant::F32(number) => Some(*number),
@@ -298,10 +299,15 @@ pub(super) fn compute(
                 Some([load(0)?, load(1)?, load(2)?])
             };
             let &[a, b, c] = args else { return None };
-            let rotation = if name == "look_at" {
-                super::engine::look_at(vector(0, a)?, vector(1, b)?, vector(2, c)?)
-            } else {
-                super::engine::rotation_euler(f32_value(0, a)?, f32_value(1, b)?, f32_value(2, c)?)
+            let rotation = match rotation {
+                Rotation::LookAt => {
+                    super::engine::look_at(vector(0, a)?, vector(1, b)?, vector(2, c)?)
+                }
+                Rotation::Euler => super::engine::rotation_euler(
+                    f32_value(0, a)?,
+                    f32_value(1, b)?,
+                    f32_value(2, c)?,
+                ),
             };
             let Type::Record(owner) = value.ty else {
                 return None;

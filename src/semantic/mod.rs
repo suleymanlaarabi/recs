@@ -274,10 +274,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         .declarations
         .resize_with(count, Default::default);
     if ast.engine.is_some() {
-        checker.hir.engine = Some(Engine {
-            anchor: ast.engine,
-            ..Engine::default()
-        });
+        checker.hir.engine = Some(Engine::new(ast.engine));
     }
     checker
 }

@@ -1,6 +1,6 @@
 //! The shaders and tables of the surfaces of a program.
 use super::layout::Layouts;
-use crate::ir::{Engine, Hir, Type};
+use crate::ir::{Engine, Hir, Known, Type};
 use crate::surface::{self, Word};
 use crate::syntax::ast::DeclId;
 
@@ -58,7 +58,7 @@ impl Plan {
             animated: engine.animated,
             ..Self::default()
         };
-        let color = engine.color.unwrap();
+        let color = engine.id(Known::Color).unwrap();
         let mut values = Vec::new();
         for surface in &engine.surfaces {
             let start = values.len();

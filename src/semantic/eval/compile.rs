@@ -1,6 +1,7 @@
 //! Compile the bodies of constant functions to register code.
 use super::machine::{Code, Input, Instruction, Op, Program, Source, Value};
 use super::*;
+use crate::ir::engine::Rotation;
 
 /// Whether a trial can evaluate a value of this type.
 pub(super) fn plain(ty: Type) -> bool {
@@ -522,18 +523,25 @@ impl<'a, 'c, 's> Compiler<'a, 'c, 's> {
                     let args = self.values(range);
                     Op::Call(self.program.function(function), args)
                 } else {
-                    let name = hir.engine.as_ref().and_then(|engine| engine.math(function));
-                    let args = match name {
+                    let rotation = hir
+                        .engine
+                        .as_ref()
+                        .and_then(|engine| engine.rotation(function));
+                    let args = match rotation {
                         Some(_) => three(&self.values(range)),
                         None => [None; 3],
                     };
-                    match (name, args, ty) {
-                        (Some("look_at"), [Some(a), Some(b), Some(c)], Type::Record(owner)) => {
-                            Op::LookAt([a, b, c], owner)
-                        }
-                        (Some(_), [Some(a), Some(b), Some(c)], Type::Record(owner)) => {
-                            Op::Euler([a, b, c], owner)
-                        }
+                    match (rotation, args, ty) {
+                        (
+                            Some(Rotation::LookAt),
+                            [Some(a), Some(b), Some(c)],
+                            Type::Record(owner),
+                        ) => Op::LookAt([a, b, c], owner),
+                        (
+                            Some(Rotation::Euler),
+                            [Some(a), Some(b), Some(c)],
+                            Type::Record(owner),
+                        ) => Op::Euler([a, b, c], owner),
                         _ => Op::Fail,
                     }
                 }
