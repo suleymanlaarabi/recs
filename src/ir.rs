@@ -200,6 +200,8 @@ pub enum BufferOp {
     Insert,
     Remove,
     SwapRemove,
+    Resize,
+    Fill,
 }
 
 impl BufferOp {
@@ -214,7 +216,8 @@ impl BufferOp {
             Self::CheckedEnd | Self::Reserve | Self::Truncate | Self::Remove | Self::SwapRemove => {
                 [Some(U32), None]
             }
-            Self::Push => [Some(element), None],
+            Self::Push | Self::Fill => [Some(element), None],
+            Self::Resize => [Some(U32), Some(element)],
             Self::Insert => [Some(U32), Some(element)],
             Self::Append => [Some(Type::Buffer(buffer)), None],
         }
@@ -224,7 +227,7 @@ impl BufferOp {
     pub fn shrinks(self) -> bool {
         matches!(
             self,
-            Self::Clear | Self::Truncate | Self::Remove | Self::SwapRemove
+            Self::Clear | Self::Truncate | Self::Remove | Self::SwapRemove | Self::Resize
         )
     }
 

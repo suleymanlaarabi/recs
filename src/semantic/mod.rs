@@ -263,6 +263,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         array_items: 0,
         parallel_depth: 0,
         parallel_local_floor: 0,
+        elsewhere: Vec::new(),
         placing: false,
         missing: None,
         extents: HashMap::default(),
@@ -437,6 +438,8 @@ checker! {
     array_items: usize,
     parallel_depth: u32,
     parallel_local_floor: usize,
+    /// Values of the declarations checked on demand, between those of a body.
+    elsewhere: Vec<std::ops::Range<usize>>,
 }
 
 impl Checker<'_, '_> {

@@ -59,7 +59,9 @@ impl Checker<'_, '_> {
         let old_parallel = std::mem::take(&mut self.parallel_depth);
         let old_initial = std::mem::replace(&mut self.initial, Initial::Runtime);
         self.scope.enter();
+        let first_value = self.hir.values.len();
         let result = work(self);
+        self.elsewhere.push(first_value..self.hir.values.len());
         self.scope.leave();
         self.scope.floor = old_floor;
         self.projection = old_projection;

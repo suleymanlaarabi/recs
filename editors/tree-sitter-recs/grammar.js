@@ -8,14 +8,20 @@ const PREC = {
   and: 2,
   equal: 3,
   compare: 4,
-  add: 5,
-  multiply: 6,
-  cast: 7,
-  unary: 8,
-  postfix: 9,
+  bit_or: 5,
+  bit_xor: 6,
+  bit_and: 7,
+  shift: 8,
+  add: 9,
+  multiply: 10,
+  cast: 11,
+  unary: 12,
+  postfix: 13,
 };
 
 const PRIMITIVES = ['bool', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'string', 'duration', 'entity', 'unit'];
+
+const ASSIGNMENTS = ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='];
 
 const commaSep = (rule) => optional(commaSep1(rule));
 const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)), optional(','));
@@ -51,13 +57,17 @@ function expressionRules(header) {
     [PREC.and, '&&'],
     [PREC.equal, choice('==', '!=')],
     [PREC.compare, choice('<', '<=', '>', '>=')],
+    [PREC.bit_or, '|'],
+    [PREC.bit_xor, '^'],
+    [PREC.bit_and, '&'],
+    [PREC.shift, choice('<<', '>>')],
     [PREC.add, choice('+', '-')],
     [PREC.multiply, choice('*', '/', '%')],
   ];
   rules[`${p}binary_expression`] = ($) =>
     choice(...table.map(([precedence, operator]) => prec.left(precedence, seq(field('left', e($)), field('operator', operator), field('right', e($))))));
   rules[`${p}unary_expression`] = ($) =>
-    prec(PREC.unary, seq(field('operator', choice('!', '-', '&', seq('&', 'mut'))), field('argument', e($))));
+    prec(PREC.unary, seq(field('operator', choice('!', '~', '-', '&', seq('&', 'mut'))), field('argument', e($))));
   rules[`${p}cast_expression`] = ($) => prec.left(PREC.cast, seq(field('value', e($)), 'as', field('type', $._type)));
   rules[call] = ($) => prec(PREC.postfix, seq(field('function', e($)), field('arguments', $.arguments)));
   rules[fieldAccess] = ($) =>
@@ -459,7 +469,7 @@ module.exports = grammar({
     assignment_statement: ($) =>
       seq(
         field('left', $._expression),
-        field('operator', choice('=', '+=', '-=', '*=', '/=', '%=')),
+        field('operator', choice(...ASSIGNMENTS)),
         field('right', $._expression),
         ';',
       ),
@@ -531,7 +541,7 @@ module.exports = grammar({
       ),
 
     _arm_assignment: ($) =>
-      seq(field('left', $._expression), field('operator', choice('=', '+=', '-=', '*=', '/=', '%=')), field('right', $._expression)),
+      seq(field('left', $._expression), field('operator', choice(...ASSIGNMENTS)), field('right', $._expression)),
 
     for_statement: ($) => seq('for', choice($.loop_bindings, seq(commaSep1($.query_term), optional($.from_clause))), optional($.where_clause), field('body', $.block)),
 

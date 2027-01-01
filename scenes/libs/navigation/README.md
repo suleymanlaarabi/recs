@@ -40,9 +40,19 @@ Write `yaw` at rest. `keep` moves the walker to the right of a walkway, so two
 directions do not meet. `space` keeps a distance to a slower walker ahead.
 Walkers follow the height of their ground, for steps and kerbs.
 
-A way is searched once when the goal changes, then followed leg by leg, never per
-frame. Areas, walkways and open ground connect to each other. The ground is read
-again when an area or a walkway appears, leaves or changes size. Move one by
-replacing it. A blocker can appear, move or leave at any time, and `GroundEdited`
-reads the slopes again: only the walkers whose way crosses the change look for
-another one. `space` costs time only for walkers that use it.
+Areas, walkways and open ground connect to each other. The map is read again when
+an area or a walkway appears, leaves or changes size (move one by replacing it),
+when a blocker frees or takes a square, and after `GroundEdited`. Walkers then
+take their way again from where they stand. `space` costs time only for walkers
+that use it.
+
+## How it works
+
+| File | Holds |
+| --- | --- |
+| `map.ecs` | The map in contiguous arrays: convex cells, the doors between them, and the cell of each square of open ground. |
+| `routes.ecs` | One field per destination: a single search gives every cell its way there, shared by all who go to it. The funnel algorithm pulls the way tight through the doors. |
+| `navigation.ecs` | The walkers. None stores a route: at each turn it reads the next one from its field. |
+
+The cost follows the number of different destinations more than the number of
+walkers.

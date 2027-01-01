@@ -24,8 +24,7 @@ fn ground_ready(f: &mut HeightField) {
     let count = ground_columns(&f) * ground_rows(&f);
     if f.heights.count == count { return; }
     f.heights.clear();
-    f.heights.reserve(count);
-    while f.heights.count < count { f.heights.push(0); }
+    f.heights.resize(count, 0);
 }
 
 // Where the corner `(i, j)` stands.

@@ -14,6 +14,8 @@ impl Checker<'_, '_> {
     /// names the loop index itself.
     fn check_component_buffers(&mut self, index: LocalId, first: usize) {
         use crate::syntax::ast::Unary;
+        // A function checked in the middle of the body keeps its own rules.
+        let outside = |at: usize| self.elsewhere.iter().any(|range| range.contains(&at));
         let values = &self.hir.values[first..];
         // The buffers written by the body, by the local that holds the component.
         let buffer = |mut id: ValueId| {
@@ -32,7 +34,10 @@ impl Checker<'_, '_> {
                         }
                         id = base;
                     }
-                    Operation::Local(local) => return found.map(|_| (local, fields)),
+                    // A buffer the body declares is not shared between rows.
+                    Operation::Local(local) => {
+                        return found.filter(|_| !self.own_local(local)).map(|_| (local, fields));
+                    }
                     _ => return None,
                 }
             }
@@ -41,12 +46,15 @@ impl Checker<'_, '_> {
         for flow in &self.hir.flows {
             if let Flow::Assign { target, .. } = flow.kind
                 && target.index() >= first
+                && !outside(target.index())
             {
                 written.extend(buffer(target));
             }
         }
-        for value in values {
-            if let Operation::Unary(Unary::BorrowMut, target) = value.operation {
+        for (at, value) in values.iter().enumerate() {
+            if !outside(first + at)
+                && let Operation::Unary(Unary::BorrowMut, target) = value.operation
+            {
                 written.extend(buffer(target));
             }
         }
@@ -56,6 +64,9 @@ impl Checker<'_, '_> {
         let mut wrong = Vec::new();
         let mut used = std::collections::HashSet::new();
         for (at, value) in values.iter().enumerate() {
+            if outside(first + at) {
+                continue;
+            }
             let (base, own) = match value.operation {
                 Operation::Index {
                     base, index: at, ..
@@ -90,6 +101,7 @@ impl Checker<'_, '_> {
         // The whole component must not reach a function or another place.
         for (at, value) in values.iter().enumerate() {
             if let Operation::Local(local) = value.operation
+                && !outside(first + at)
                 && !used.contains(&ValueId((first + at) as u32))
                 && written.iter().any(|(root, _)| *root == local)
             {

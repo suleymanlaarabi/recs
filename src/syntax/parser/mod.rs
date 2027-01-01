@@ -552,6 +552,19 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
 
     fn name(&mut self) -> Parsed<Name> {
         if !self.at(Kind::Name) {
+            let source = self.source;
+            let word = &source[self.current.span(self.file).range()];
+            if word.starts_with(|c: char| c.is_ascii_alphabetic()) && !crate::syntax::is_name(word) {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E201",
+                        self.current.span(self.file),
+                        format!("`{word}` is a reserved word"),
+                    )
+                    .help("choose another name"),
+                );
+                return Err(Failed);
+            }
             return self.expected("expected an identifier");
         }
         let token = self.bump();

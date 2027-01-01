@@ -10,11 +10,11 @@ impl Checker<'_, '_> {
         ) {
             self.error("E306", span, "expected a mutable place");
         }
-        if self.parallel_depth > 0 {
+        if self.parallel_depth > 0 && !self.of_iteration(base) {
             self.error(
                 "E315",
                 span,
-                "buffer structural mutation is forbidden inside a parallel for loop",
+                "a parallel for loop changes only the buffers it declares",
             );
         }
         self.not_iterated(span, base);
@@ -60,6 +60,8 @@ impl Checker<'_, '_> {
             "remove" => BufferOp::Remove,
             "reserve" => BufferOp::Reserve,
             "swap_remove" => BufferOp::SwapRemove,
+            "resize" => BufferOp::Resize,
+            "fill" => BufferOp::Fill,
             "truncate" => BufferOp::Truncate,
             _ => {
                 self.error("E308", field.span, "unknown buffer method");
@@ -78,11 +80,11 @@ impl Checker<'_, '_> {
         if !op.writes() && !self.stored_buffer(base) {
             return self.bad(span);
         }
-        if self.parallel_depth > 0 && op.writes() {
+        if self.parallel_depth > 0 && op.writes() && !self.of_iteration(base) {
             self.error(
                 "E315",
                 field.span,
-                "buffer structural mutation is forbidden inside a parallel for loop",
+                "a parallel for loop changes only the buffers it declares",
             );
         }
         if op.writes() {

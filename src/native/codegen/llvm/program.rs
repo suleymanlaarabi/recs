@@ -1335,6 +1335,25 @@ impl Gen<'_> {
                 self.assign(count, self.select(self.lt(requested, old), requested, old));
                 self.u8(0)
             }
+            BufferOp::Resize => {
+                let needed = self.tv(first.expect("length"));
+                let value = self.tv(second.expect("element"));
+                let old = self.load(count);
+                self.grow_buffer(data, capacity, needed, span);
+                self.range(U32, old, needed, |g, i| {
+                    g.assign(g.elem(data, i), value);
+                });
+                self.assign(count, needed);
+                self.u8(0)
+            }
+            BufferOp::Fill => {
+                let value = self.tv(first.expect("element"));
+                let length = self.load(count);
+                self.range(U32, self.u32(0), length, |g, i| {
+                    g.assign(g.elem(data, i), value);
+                });
+                self.u8(0)
+            }
             BufferOp::Reserve => {
                 let needed = self.tv(first.expect("capacity"));
                 self.grow_buffer(data, capacity, needed, span);

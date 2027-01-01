@@ -73,6 +73,26 @@ impl Checker<'_, '_> {
         stored
     }
 
+    /// A value held by a local that the body of the parallel loop declares:
+    /// each iteration has its own, so its buffers change freely.
+    pub(in super::super) fn of_iteration(&self, mut id: ValueId) -> bool {
+        loop {
+            match self.hir.values[id.index()].operation {
+                Operation::Field(base, _) | Operation::Index { base, .. } => id = base,
+                Operation::Local(local) => return self.own_local(local),
+                _ => return false,
+            }
+        }
+    }
+
+    /// Declared since the parallel loop began, and not a view of something else.
+    pub(in super::super) fn own_local(&self, local: LocalId) -> bool {
+        let slot = &self.hir.locals[local.index()];
+        local.index() >= self.parallel_local_floor
+            && matches!(slot.origin, Origin::Owned)
+            && !matches!(slot.place, Place::Addressable { alias: true, .. })
+    }
+
     pub(in super::super) fn writable(&mut self, id: ValueId) {
         let value = self.get(id);
         if value.ty != Type::Error
