@@ -99,6 +99,8 @@ const fn fbm(p: SurfacePoint, size: f32) -> f32 {
     }
     return sum;
 }
+// The same shape for a place rather than a pixel, such as the relief of a ground.
+inline const fn fbm(at: Vec3, size: f32) -> f32 { return fbm(SurfacePoint {position: at}, size); }
 // Distance to the nearest of points scattered `size` apart, in units of `size`:
 // pebbles, scales or cracks. A pixel too wide to show them reads 0.5.
 const fn cells(p: SurfacePoint, size: f32) -> f32 {

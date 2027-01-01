@@ -1,0 +1,63 @@
+// The home valley: its relief, what covers it and the fjord.
+use ground;
+
+surface Land(sand: Color = #b3a383, grass: Color = #627c3c, meadow: Color = #7f9446,
+             rock: Color = #736d68, snow: Color = #e8eef4) {
+    let height = p.position.y + noise(p, 9) * 1.5;
+    let patches = fbm(p, 23);
+    let field = lerp(grass, meadow, smoothstep(-0.15, 0.25, patches));
+    let shore = lerp(sand, field, smoothstep(0.7, 1.6, height));
+    let cliff = 1 - smoothstep(0.72, 0.84, p.normal.y + noise(p, 4) * 0.05);
+    let stone = lerp(shore, rock, max(cliff, smoothstep(38, 55, height)));
+    let white = smoothstep(55, 70, height) * smoothstep(0.55, 0.8, p.normal.y);
+    return Material {color: lerp(stone, snow, white) * (1 + noise(p, 1.3) * 0.08),
+                     bump: detail(p, 0.5) * 0.04};
+}
+
+prefab LandTile : GroundTile { Land: {} }
+
+const VALLEY: f32 = 512;
+
+valley : Ground { size: {VALLEY, VALLEY} spacing: 2 tile: LandTile SolidGround }
+
+Water {
+    scale: {VALLEY, 1, VALLEY}
+    shallow_color: #4f9a94
+    deep_color: #1c4458
+    wave_height: 0.08
+    wave_length: 7
+}
+
+// The middle of the fjord and its half width. It ends in the north.
+fn fjord_middle(z: f32) -> f32 { return -80 + 34 * sin(z * 0.014) + 12 * sin(z * 0.043); }
+fn fjord_half(z: f32) -> f32 { return 58 * smoothstep(-200, -20, z); }
+
+// The height of the land at a place of the valley, the sea being at zero.
+fn relief(x: f32, z: f32) -> f32 {
+    let wide = fjord_half(z);
+    let off = abs(x - fjord_middle(z)) + fbm(Vec3 {x, 0, z}, 31) * 9;
+    // Flat ground by the water, then foothills and two walls of mountains.
+    let floor_height = 0.4 + smoothstep(0, 22, off - wide) * 1.8 + fbm(Vec3 {x, 3, z}, 55) * 1.6;
+    let hills = smoothstep(45, 130, off - wide) * (14 + fbm(Vec3 {x, 7, z}, 60) * 12);
+    let head = smoothstep(110, 240, -z);
+    let walls = max(smoothstep(105, 240, off - wide), head);
+    let peaks = walls * (52 + fbm(Vec3 {x, 11, z}, 70) * 34 + fbm(Vec3 {x, 13, z}, 19) * 7);
+    let dry = floor_height + hills + peaks;
+    // The bed of the fjord sinks from its shores.
+    let sea = (1 - smoothstep(wide - 16, wide + 1, off)) * smoothstep(0, 12, wide);
+    return lerp(dry, -7, sea);
+}
+
+system ShapeValley in Startup {
+    if let &mut f = valley[HeightField] {
+        ground_ready(&mut f);
+        let columns = ground_columns(&f);
+        for j in 0..ground_rows(&f) {
+            for i in 0..columns {
+                let at = ground_corner(&f, i, j);
+                f.heights[j * columns + i] = relief(at.x, at.y);
+            }
+        }
+    }
+    emit GroundEdited {valley};
+}

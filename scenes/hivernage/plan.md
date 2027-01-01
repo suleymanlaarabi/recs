@@ -70,56 +70,23 @@ Rules of the code:
 - Needs run `every 500ms`, decisions when a task ends or a need crosses a line, never each tick for everyone.
 - One folder for each subject: `land/`, `people/`, `work/`, `build/`, `stock/`, `season/`, `danger/`, `voyage/`, `saga/`, `ui/`.
 
-## 4. What RECS lacks
+## 4. What RECS gives, and what to watch
 
-Each one is fixed in RECS before the milestone that needs it. Work stops there until the design is agreed. Checked on 2027-01-01 by reading the RFC, `engine.ecs` and `scenes/libs`.
+The five gaps found on 2027-01-01 are filled:
 
-### R1. Prefabs as values (language) — before M2
+| Need | RECS |
+| --- | --- |
+| A catalog of pieces | `prefab<Base>` values and `spawn piece.makes` |
+| One job per colonist | `relation Claims() exclusive unique` |
+| Seasons on every surface | A `surface` reads resource fields |
+| Relief | `use ground;` with `SolidGround` |
+| Walking around walls and trees | `NavGround` and `NavBlocker` of `navigation` |
 
-A catalog cannot say what it builds: `spawn` takes a prefab written in the source, so each new piece needs a new `match` branch.
+When RECS lacks something, work stops on that point and RECS is fixed first.
 
-```ecs
-struct Piece(makes: prefab<Spatial>)
-wall { Piece: {WallPrefab} }
-spawn piece.makes { position: at };
-```
+To measure: frame time at 2880 × 1800 in a window (not done), and wind in trees and grass, since surfaces do not move points.
 
-### R2. One holder per target (language) — before M3
-
-`exclusive` limits the source only. "One colonist per task, one task per colonist" is checked by hand.
-
-```ecs
-relation Claims() exclusive unique   // one target per source, one source per target
-```
-
-A second claim replaces the first, as `exclusive` does.
-
-### R3. World values in surfaces (compiler and renderer) — before M4
-
-A surface cannot read the world. Snow on 5,000 entities means 5,000 writes at each change.
-
-```ecs
-resource Weather(snow: f32 = 0, wet: f32 = 0)
-surface Bark(tint: Color) { return Material {color: lerp(tint, #ffffff, Weather.snow * p.normal.y)}; }
-```
-
-### E1. Heightfield ground (engine and physique) — before M1
-
-`DynamicMesh` can draw terrain, but `physique` only has boxes, spheres, capsules and cylinders. The player and bodies need a ground shape, and a fast `height_at`.
-
-```ecs
-Ground(size: Vec2, heights: Buffer<f32>)   // drawn, collided with, queried
-```
-
-### E2. Navigation on open ground (library) — before M3
-
-`navigation` links rectangles and walkways, ignores slopes and obstacles, and reads the whole map again after a change. It needs ground cells from `Ground`, blockers added by pieces, updates limited to the touched cells, and shared routes.
-
-### To measure before deciding — M1
-
-- 4,000 trees: draw and shadow cost, distant detail.
-- Wind in trees and grass: surfaces color points but do not move them. This may become R4.
-- `first ... by distance` over thousands of rows: `spatial` may already answer it.
+**Where the code stands.** Milestone 1 is built: `land/` and `player/`. Headless, the player stands, walks and stops at deep water.
 
 ## 5. Milestones
 
@@ -127,10 +94,10 @@ Each ends with a playable build, a headless screenshot, and a measure at 2880 ×
 
 | M | Content | Needs | Done when |
 | --- | --- | --- | --- |
-| 1 | Valley, fjord, forest, first-person walk, sky and light | E1 | Walk from shore to summit at 240 fps |
-| 2 | Fell, carry, stack; place a longhouse piece by piece | R1 | A closed house built from wood felled by hand |
-| 3 | Five colonists: tasks, hauling, building, eating, sleeping | R2, E2 | The clan builds a second house alone |
-| 4 | First winter: cold, fire, food, snow, frozen fjord | R3 | A careless clan dies, a prepared one lives |
+| 1 | Valley, fjord, forest, first-person walk, sky and light | | Walk from shore to summit at 240 fps |
+| 2 | Fell, carry, stack; place a longhouse piece by piece | | A closed house built from wood felled by hand |
+| 3 | Five colonists: tasks, hauling, building, eating, sleeping | | The clan builds a second house alone |
+| 4 | First winter: cold, fire, food, snow, frozen fjord | | A careless clan dies, a prepared one lives |
 | 5 | People: traits, bonds, grudges, memories, events, saga | | Two runs tell two different stories |
 | 6 | Longship, islands, creatures, combat | | A voyage can be won or lost |
 | 7 | Six years: progression, three bosses, balance | | A campaign can be finished |

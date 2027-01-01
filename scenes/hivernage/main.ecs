@@ -1,0 +1,13 @@
+// Hivernage: a first-person Viking colony game. See plan.md.
+use "./land/terrain.ecs";
+use "./land/forest.ecs";
+use "./land/sky.ecs";
+use "./player/walk.ecs";
+
+screen : Window {
+    (View, player.eye)
+    title: "Hivernage"
+    size: {1280, 720}
+    clear: #a9c4d8
+    relative_mouse: true
+}

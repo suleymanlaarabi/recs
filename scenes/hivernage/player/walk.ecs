@@ -1,0 +1,38 @@
+// The player: a body that walks and the eyes in it.
+use physique;
+use first_person;
+use "../land/terrain.ecs";
+use "../land/forest.ecs";
+
+private const WALK_SPEED: f32 = 4.5;
+private const RUN_SPEED: f32 = 8;
+// The sea is at zero: nobody wades where the bed is lower.
+private const WADING: f32 = -1.1;
+
+// The part of `walk` that does not lead into deep water, axis by axis, so that
+// a shore can be followed.
+private fn ashore(from: Vec3, walk: Vec3) -> Vec3 {
+    let x = if height_at(valley, from.x + walk.x * 0.1, from.z) < WADING { 0.0 } else { walk.x };
+    let z = if height_at(valley, from.x, from.z + walk.z * 0.1) < WADING { 0.0 } else { walk.z };
+    return Vec3 {x, 0, z};
+}
+
+player : Character(at: {0, 3, 10}, radius: 0.35, height: 1.8) {
+    eye : Camera3d { FirstPerson: {yaw: 70deg} position: {0, 0.75, 0} fov_y_degrees: 70 }
+}
+
+system Disembark in Startup after ShapeValley {
+    if let &mut body = player[RigidBody] {
+        body.position.y = height_at(valley, body.position.x, body.position.z) + 1;
+    }
+}
+
+system Walk after LookAround {
+    let look = player.eye[FirstPerson] else { return; };
+    let from = player[RigidBody].position ?? Vec3 {};
+    if let &mut body = player[CharacterController] {
+        let speed = if key_down(Key.LeftShift) { RUN_SPEED } else { WALK_SPEED };
+        body.walk = ashore(from, rotation_y(look.yaw) * walk_input() * speed);
+        if key_pressed(Key.Space) && body.grounded { body.jump = 5; }
+    }
+}

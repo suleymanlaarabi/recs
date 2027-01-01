@@ -27,7 +27,7 @@ system Shape in Startup {
 | `Ground` | A relief, drawn: `size`, `spacing` between heights, `color`, `cliff` color where the slope passes `steep`, `tile`. |
 | `HeightField` | The heights, row by row along +Z, each row along +X. `ground_ready` sizes them. |
 | `GroundEdited(target, low, high)` | Emit it after writing heights. `low` and `high` are local `{x, z}` bounds, the whole ground by default: only the tiles, slopes and paths they cover are rebuilt. |
-| `SolidGround` | Added by `Ground`. Bodies and characters of `physique` stand on it. |
+| `SolidGround` | Write it on the ground, `Ground { SolidGround }`, for bodies and characters of `physique` to stand on it. |
 | `height_at(ground, x, z)` | World height under a world point. `ground_height`, `ground_normal` and `ground_ray` work in local space on a `HeightField`. |
 
 The ground is a root entity, placed by its position: it does not rotate or

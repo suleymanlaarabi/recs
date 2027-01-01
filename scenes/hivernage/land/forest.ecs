@@ -1,0 +1,66 @@
+// What grows and lies in the valley at the start.
+use physique;
+use ground;
+use "./terrain.ecs";
+
+mesh PineShape {
+    Cylinder { position: {0, 1.1, 0} scale: {0.4, 2.2, 0.4} color: #5a3f2c facets: 6 }
+    Cone { position: {0, 2.9, 0} scale: {3.0, 2.6, 3.0} color: #2d4a32 facets: 8 }
+    Cone { position: {0, 4.2, 0} scale: {2.3, 2.3, 2.3} color: #34573a facets: 8 }
+    Cone { position: {0, 5.4, 0} scale: {1.5, 2.0, 1.5} color: #3d6442 facets: 7 }
+}
+mesh BirchShape {
+    Cylinder { position: {0, 1.8, 0} scale: {0.28, 3.6, 0.28} color: #d8d4c8 facets: 6 }
+    Sphere { position: {0, 3.9, 0} scale: {2.0, 2.2, 2.0} color: #7d9a3f facets: 7 smooth: 0 }
+    Sphere { position: {0.5, 3.2, 0.3} scale: {1.3, 1.2, 1.3} color: #8aa846 facets: 6 smooth: 0 }
+    Sphere { position: {-0.4, 4.6, -0.2} scale: {1.2, 1.3, 1.2} color: #93af4c facets: 6 smooth: 0 }
+}
+mesh BoulderShape {
+    Sphere { position: {0, 0.35, 0} scale: {1.8, 1.1, 1.4} color: #7d7873 facets: 6 smooth: 0 }
+    Sphere { position: {0.6, 0.2, 0.4} scale: {1.0, 0.7, 0.9} color: #6f6a66 facets: 5 smooth: 0 }
+}
+
+tag Standing()
+tag Boulder()
+
+prefab Tree : Spatial {
+    Standing
+    Solid(size: {0.4, 3, 0.4}) { position: {0, 1.5, 0} }
+}
+prefab Pine : Tree { PineShape {} }
+prefab Birch : Tree { BirchShape {} }
+prefab Rock : Spatial {
+    Boulder
+    Solid(size: {1.4, 0.8, 1.1}) { position: {0, 0.4, 0} }
+    BoulderShape {}
+}
+
+// Metres between two places where something can stand.
+private const SPACING: f32 = 4.5;
+// Where the clan lands: kept clear.
+const LANDING: Vec2 = Vec2 {0, 10};
+
+system Grow in Startup after ShapeValley {
+    if let &f = valley[HeightField] {
+        let side = (VALLEY / SPACING) as u32;
+        for i in 0..side * side {
+            let x = (i % side) as f32 * SPACING - VALLEY * 0.5 + rand01(i * 7 + 1) * SPACING;
+            let z = (i / side) as f32 * SPACING - VALLEY * 0.5 + rand01(i * 7 + 2) * SPACING;
+            let height = ground_height(&f, x, z);
+            if height < 1.2 || height > 44 || ground_normal(&f, x, z).y < 0.8 { continue; }
+            if distance(Vec2 {x, z}, LANDING) < 28 { continue; }
+            let at = Vec3 {x, height - 0.1, z};
+            let turn = rotation_y(rand01(i * 7 + 3) * TAU);
+            let size = 0.75 + rand01(i * 7 + 4) * 0.6;
+            let scale = Vec3 {size, size, size};
+            if rand01(i * 7 + 5) < 0.04 {
+                spawn Rock { position: at rotation: turn scale: scale };
+                continue;
+            }
+            // Woods and clearings.
+            if fbm(Vec3 {x, 5, z}, 48) + rand01(i * 7 + 6) * 0.35 < 0.14 { continue; }
+            let species: prefab<Tree> = if height < 9 && fbm(Vec3 {x, 9, z}, 30) > 0.05 { Birch } else { Pine };
+            spawn species { position: at rotation: turn scale: scale };
+        }
+    }
+}

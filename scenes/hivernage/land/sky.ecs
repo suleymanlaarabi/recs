@@ -1,0 +1,14 @@
+// The light of the valley.
+use engine;
+
+DirectionalLight {
+    rotation: {-34deg, 52deg, 0}
+    color: #fff0d6
+    intensity: 1.15
+    shadows: true
+    shadow_distance: 110
+    ambient: 0.42
+    ambient_sky: #b9d2ee
+    ambient_ground: #7a6a52
+}
+Fog { color: #a9c4d8 density: 0.0028 height: 90 }
