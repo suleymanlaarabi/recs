@@ -9,22 +9,25 @@ use "./routes.ecs";
 struct NavGate(open: bool = true)
 // Walks its entity to `goal`, a point of the XZ plane of its parent. Without a
 // shared layer, or when no ground holds the goal, it walks straight. Beside the
-// ground it first joins the closest one. It waits when no way leads to the goal.
+// ground it first joins the closest one. It stops as soon as it is within `reach`
+// metres of the goal, which may then stand where no one walks: a tree, a chest.
+// It is `lost`, and stays there, while no way leads to the goal.
 // It steps up or down to the height of the ground it walks on.
-struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1,
+struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1, reach: f32 = 0,
                  // Radians. +Z looks along the way. Write it at rest.
                  yaw: f32 = 0,
                  // Metres to the right of a walkway's centre line.
                  keep: f32 = 0,
                  // Metres left behind a slower walker. Zero ignores the others.
                  space: f32 = 0,
-                 // Results: metres covered, at the goal, held by a gate or a walker.
-                 walked: f32 = 0, arrived: bool = false, waiting: bool = false,
+                 // Results: metres covered, at the goal, held by a gate, without a way.
+                 walked: f32 = 0, arrived: bool = false, waiting: bool = false, lost: bool = false,
                  next: Vec2 = Vec2 {}, planned: Vec2 = Vec2 {1e30, 0}, ground: entity = nowhere,
                  level: f32 = 0,
                  // The way being walked: the map it was read on, the cell it leads
-                 // to, its field, and whether open ground carries the walker.
-                 __map: u32 = 0, __cell: u32 = 4294967295, __field: u32 = 4294967295,
+                 // to, its field, and whether open ground carries the walker. The
+                 // stamp of the field is zero for a way read without one.
+                 __within: f32 = 0, __map: u32 = 0, __cell: u32 = 4294967295, __field: u32 = 4294967295, __stamp: u32 = 0,
                  __reached: bool = false, __ask: bool = false, __open: bool = false)
 // Sent once per goal.
 event Arrived(target: entity)
@@ -34,6 +37,7 @@ private struct NavFrame(position: Vec3 = Vec3 {}, rotation: Quat = Quat {})
 private resource NavSpace(
     navSteps: Buffer<NavStep> = [],
     navChain: Buffer<u32> = [],
+    navEnds: Buffer<u32> = [],
     heads: Buffer<u32> = [],
 )
 private query Navigators(id: entity, n: Navigator, t: Transform3d)
@@ -78,33 +82,48 @@ private fn navRoom(id: entity, at: Vec2, way: Vec2, space: f32) -> f32 {
     return room;
 }
 
-// Who needs the next stretch of its way: a new goal, a stretch walked or a new
-// map. Their fields are queued, each destination once.
+// Who needs the next stretch of its way: a new goal, a stretch walked, or a map
+// that changed on its field. Their fields are queued, each destination once.
 system NavAsk after MapGround {
     navForget();
     for id, &mut n, t in Navigators {
-        let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y;
+        let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y || n.reach != n.__within;
         if n.arrived && !moved { continue; }
         let at = to_xz(t.position);
-        let fresh = moved || n.__map != NavMap.version;
+        let fresh = moved || n.__map != NavMap.version && (n.__stamp == 0 || !navStands(n.__field, n.__stamp));
+        if n.__map != NavMap.version { n.__map = NavMap.version; }
+        let there = distance(at, n.goal) <= max(n.reach, STEP);
         // Without a way, wait for another goal or another map.
-        if !fresh && (distance(at, n.next) >= STEP || n.waiting && n.ground == nowhere) { continue; }
-        n.arrived = distance(at, n.goal) < STEP;
+        if !fresh && !there && (distance(at, n.next) >= STEP || n.lost) { continue; }
+        n.arrived = there;
         n.planned = copy(n.goal);
+        n.__within = n.reach;
         if n.arrived {
             n.waiting = false;
+            n.lost = false;
             emit Arrived {id};
             continue;
         }
         if fresh { n.__cell = NAV_NONE; }
-        n.__map = NavMap.version;
         n.__ask = true;
         let frame = navParent(id);
         let here = frame.position + frame.rotation*t.position;
         let goal = to_xz(frame.position + frame.rotation*from_xz(n.goal, 0));
-        let held = navHolding(goal, here.y, n.layers);
-        n.__reached = held.count > 0;
-        n.__field = if held.count > 0 { navField(held.cells[0], n.layers) } else { NAV_NONE };
+        navGoals(goal, here.y, n.reach, n.layers, &mut NavSpace.navEnds);
+        n.__reached = NavSpace.navEnds.count > 0;
+        n.__field = NAV_NONE;
+        n.__stamp = 0;
+        if n.__reached {
+            mut from = NavHeld {};
+            if n.__cell != NAV_NONE { from = navAlso(from, n.__cell); }
+            else { from = navHolding(to_xz(here), here.y, n.layers); }
+            // Who stops on the goal shares the field of its whole cell.
+            let first = NavMap.boxes[NavSpace.navEnds[0]];
+            let centre = if n.reach > 0 { copy(goal) } else { (first.a + first.b)*0.5 };
+            n.__field = navField(&NavSpace.navEnds, centre, n.layers, from);
+            // Beside the ground, a walker looks for it again on every new map.
+            if from.count > 0 { n.__stamp = navStamp(n.__field); }
+        }
     }
 }
 system NavSteer for (id: entity, &mut n: Navigator, t: Transform3d) after NavFields {
@@ -120,9 +139,10 @@ system NavSteer for (id: entity, &mut n: Navigator, t: Transform3d) after NavFie
         n.level = leg.height - frame.position.y;
         n.__open = leg.open;
         n.__cell = leg.cell;
+        n.lost = leg.held;
         if leg.ground != n.ground || leg.ground == nowhere {
             n.ground = leg.ground;
-            n.waiting = leg.ground != nowhere || leg.held;
+            n.waiting = leg.ground != nowhere;
         }
     }
 }
@@ -130,7 +150,7 @@ system Navigate after NavSteer {
     let dt = min(0.1, time.dt);
     NavSpace.navSteps.clear();
     for id, &mut n, t in Navigators {
-        if n.arrived { continue; }
+        if n.arrived || n.lost { continue; }
         if n.waiting && n.ground != nowhere {
             n.waiting = false;
             if let gate = n.ground[NavGate] { n.waiting = !gate.open; }
@@ -156,7 +176,7 @@ system Navigate after NavSteer {
     }
     mut step: u32 = 0;
     for id, &mut n, &mut t in Navigators {
-        if !n.arrived {
+        if !n.arrived && !n.lost {
             let at = to_xz(t.position);
             let d = n.next - at;
             let left = length(d);

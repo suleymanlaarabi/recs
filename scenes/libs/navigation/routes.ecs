@@ -1,118 +1,241 @@
-// Ways over the map. One search from a destination gives every cell its way
-// there: a field, shared by all who go to it and kept until the map changes.
-// Fields are solved in parallel. A walker then reads its next turn from one,
-// pulled tight through the doors of open ground by the funnel algorithm.
+// Ways over the map. A search from a destination gives the cells around it their
+// way there: a field, shared by all who go to it. It stops once it has reached
+// those who asked, goes further when someone asks from beyond, and stands until
+// the map changes on a cell it knows. Fields are solved in parallel. A walker then
+// reads its next turn from one, pulled tight through the doors of open ground by
+// the funnel algorithm.
 use engine;
 use std;
 use "./map.ecs";
 
 // The door a cell leaves by and the metres left from there. No door and no
-// metres is the destination itself.
-struct NavWay(door: u32 = 4294967295, cost: f32 = 1e30)
+// metres is the destination itself. It counts only for the field of this `stamp`.
+struct NavWay(door: u32 = 4294967295, cost: f32 = 1e30, stamp: u32 = 0)
 // A straight stretch to walk: its end, the cell the walker is in once there,
 // and the ground it crosses. `held` stops the walker, without a way.
 struct NavLeg(to: Vec2, cell: u32 = 4294967295, ground: entity = nowhere, height: f32 = 0,
               open: bool = false, held: bool = false)
-private struct NavJob(goal: u32, layers: u32, first: u32)
+// A field towards any of `count` cells, from `first` in `goals`, in the block of
+// `ways` of the same number. Costs are measured from around `centre`. Ways up to
+// `reach` metres are final. `stamp` changes when the block serves another field,
+// and is zero while it is free. `target` heads its chain in `targets`, and `next`
+// is another field whose first goal is the same.
+private struct NavField(first: u32, count: u32, centre: Vec2, slot: u32, stamp: u32, layers: u32, next: u32,
+                        reach: f32 = -1, target: u32 = 4294967295, queued: bool = false)
+// A cell that needs its way in the next search.
+private struct NavTarget(cell: u32, next: u32)
+private struct NavJob(field: u32, reach: f32 = 0)
 private struct NavNear(cost: f32, cell: u32)
 private struct NavExit(cell: u32 = 4294967295, door: u32 = 4294967295, cost: f32 = 1e30)
 private struct NavTurn(to: Vec2, cell: u32)
 nowhere {}
 
 private const STEP: f32 = 0.001;
-// Fields are forgotten together past this many ways, 32 MB.
+// The door of a cell still searched for.
+private const WANTED: u32 = 4294967294;
+// Fields are forgotten together past this many ways, 48 MB.
 private const CACHE: u32 = 4194304;
+// The same for the goals they kept.
+private const GOALS: u32 = 262144;
 
 resource NavRoutes(
-    // The layer masks seen, then for each the field of every cell as a goal.
+    // The layer masks seen, then for each the fields of every cell as first goal.
     masks: Buffer<u32> = [],
     slots: Buffer<u32> = [],
-    // The field from `first` holds one way for each cell.
+    fields: Buffer<NavField> = [],
+    spare: Buffer<u32> = [],
+    goals: Buffer<u32> = [],
+    // Field `i` holds one way for each cell from `i*stride`, with room for cells
+    // to come.
     ways: Buffer<NavWay> = [],
+    stride: u32 = 0,
+    targets: Buffer<NavTarget> = [],
     jobs: Buffer<NavJob> = [],
+    stamp: u32 = 0,
     map: u32 = 0,
+    remade: u32 = 0,
 )
 
-// Before walkers ask for fields: drop those of an older map.
-fn navForget() {
-    if NavRoutes.map == NavMap.version && NavRoutes.ways.count < CACHE { return; }
-    NavRoutes.map = NavMap.version;
-    NavRoutes.masks.clear();
-    NavRoutes.slots.clear();
-    NavRoutes.ways.clear();
+// The way a field gives to a cell, without a door nor an end when it knows none.
+inline fn navWay(field: u32, cell: u32) -> NavWay {
+    let way = NavRoutes.ways[field*NavRoutes.stride + cell];
+    return if way.stamp == NavRoutes.fields[field].stamp { way } else { NavWay {} };
 }
-// The field towards the cell `goal`, queued if no one asked for it yet.
-fn navField(goal: u32, layers: u32) -> u32 {
-    let count = NavMap.cells.count;
+// Take a field out of the chain of its first goal.
+private fn navUnlink(f: u32) {
+    let gone = NavRoutes.fields[f];
+    if NavRoutes.slots[gone.slot] == f { NavRoutes.slots[gone.slot] = gone.next; return; }
+    mut k = NavRoutes.slots[gone.slot];
+    while NavRoutes.fields[k].next != f { k = NavRoutes.fields[k].next; }
+    NavRoutes.fields[k].next = gone.next;
+}
+private fn navSameGoals(f: u32, goals: &Buffer<u32>) -> bool {
+    let known = NavRoutes.fields[f];
+    if known.count != goals.count { return false; }
+    for k in 0..known.count { if NavRoutes.goals[known.first + k] != goals[k] { return false; } }
+    return true;
+}
+// Before walkers ask for fields: drop those the last change of the map crosses.
+fn navForget() {
+    if NavRoutes.remade != NavMap.remade || NavMap.cells.count > NavRoutes.stride
+        || NavRoutes.ways.count >= CACHE && NavRoutes.spare.count == 0
+        || NavRoutes.goals.count >= GOALS {
+        NavRoutes.goals.clear();
+        NavRoutes.masks.clear();
+        NavRoutes.slots.clear();
+        NavRoutes.fields.clear();
+        NavRoutes.spare.clear();
+        NavRoutes.ways.clear();
+        NavRoutes.stride = NavMap.cells.count + NavMap.cells.count/8 + 256;
+        NavRoutes.remade = NavMap.remade;
+    } else if NavRoutes.map != NavMap.version {
+        for f in 0..NavRoutes.fields.count {
+            if NavRoutes.fields[f].stamp == 0 { continue; }
+            mut crossed = false;
+            for cell in NavMap.touched {
+                if navWay(f, cell).cost < 1e30 { crossed = true; break; }
+            }
+            if !crossed { continue; }
+            navUnlink(f);
+            NavRoutes.fields[f].stamp = 0;
+            NavRoutes.spare.push(f);
+        }
+    }
+    NavRoutes.map = NavMap.version;
+}
+// Whether a field read earlier still stands.
+fn navStands(field: u32, stamp: u32) -> bool {
+    return field < NavRoutes.fields.count && NavRoutes.fields[field].stamp == stamp;
+}
+fn navStamp(field: u32) -> u32 { return NavRoutes.fields[field].stamp; }
+// The field towards the closest of `goals`, which lie around `centre`, queued when
+// it does not reach `from` yet.
+fn navField(goals: &Buffer<u32>, centre: Vec2, layers: u32, from: NavHeld) -> u32 {
     mut mask: u32 = 0;
     while mask < NavRoutes.masks.count && NavRoutes.masks[mask] != layers { mask += 1; }
     if mask == NavRoutes.masks.count {
         NavRoutes.masks.push(layers);
-        NavRoutes.slots.resize((mask + 1)*count, NAV_NONE);
+        NavRoutes.slots.resize((mask + 1)*NavRoutes.stride, NAV_NONE);
     }
-    let slot = mask*count + goal;
-    if NavRoutes.slots[slot] == NAV_NONE {
-        let first = NavRoutes.ways.count;
-        NavRoutes.slots[slot] = first;
-        NavRoutes.ways.resize(first + count, NavWay {});
-        NavRoutes.jobs.push(NavJob {goal, layers, first});
+    let slot = mask*NavRoutes.stride + goals[0];
+    mut f = NavRoutes.slots[slot];
+    while f != NAV_NONE && !navSameGoals(f, &goals) { f = NavRoutes.fields[f].next; }
+    if f == NAV_NONE {
+        NavRoutes.stamp += 1;
+        let field = NavField {first: NavRoutes.goals.count, count: goals.count, centre: centre, slot: slot,
+                              stamp: NavRoutes.stamp, layers: layers, next: NavRoutes.slots[slot]};
+        for goal in goals { NavRoutes.goals.push(goal); }
+        if NavRoutes.spare.count > 0 {
+            f = NavRoutes.spare[NavRoutes.spare.count - 1];
+            NavRoutes.spare.truncate(NavRoutes.spare.count - 1);
+            NavRoutes.fields[f] = field;
+        } else {
+            f = NavRoutes.fields.count;
+            NavRoutes.fields.push(field);
+            NavRoutes.ways.resize((f + 1)*NavRoutes.stride, NavWay {});
+        }
+        NavRoutes.slots[slot] = f;
     }
-    return NavRoutes.slots[slot];
+    let reach = NavRoutes.fields[f].reach;
+    // A new field is searched even for a walker beside the ground.
+    mut ask = reach < 0;
+    for k in 0..from.count {
+        if reach >= 0 && navWay(f, from.cells[k]).cost <= reach { continue; }
+        ask = true;
+        NavRoutes.targets.push(NavTarget {from.cells[k], NavRoutes.fields[f].target});
+        NavRoutes.fields[f].target = NavRoutes.targets.count - 1;
+    }
+    if ask && !NavRoutes.fields[f].queued {
+        NavRoutes.fields[f].queued = true;
+        NavRoutes.jobs.push(NavJob {f});
+    }
+    return f;
 }
 private inline fn navMiddle(door: u32) -> Vec2 { return (NavMap.doors[door].lo + NavMap.doors[door].hi)*0.5; }
-// Dijkstra from the goal over the whole map, costs measured door to door.
-private fn navSolve(goal: u32, layers: u32, field: &mut Buffer<NavWay>) {
-    field.resize(NavMap.cells.count, NavWay {});
-    let box = NavMap.boxes[goal];
-    let centre = (box.a + box.b)*0.5;
+// Dijkstra from the goals, costs measured door to door. It goes a little past the
+// last cell asked for, so that the next walkers find their way ready, and returns
+// how far the ways are final. `seen` lists the cells that have one.
+private fn navSolve(known: NavField, field: &mut Buffer<NavWay>, seen: &mut Buffer<u32>) -> f32 {
+    field.resize(NavRoutes.stride, NavWay {});
     mut near: Buffer<NavNear> = [];
-    field[goal].cost = 0;
-    push_min<NavNear.cost>(&mut near, NavNear {0, goal});
+    for k in known.first..known.first + known.count {
+        let goal = NavRoutes.goals[k];
+        field[goal] = NavWay {NAV_NONE, 0, known.stamp};
+        seen.push(goal);
+        push_min<NavNear.cost>(&mut near, NavNear {0, goal});
+    }
+    mut left: u32 = 0;
+    mut t = known.target;
+    while t != NAV_NONE {
+        let target = NavRoutes.targets[t];
+        t = target.next;
+        if field[target.cell].cost == 0 || field[target.cell].door == WANTED { continue; }
+        field[target.cell].door = WANTED;
+        left += 1;
+    }
+    mut reach: f32 = 1e30;
     while near.count > 0 {
+        if left == 0 && reach == 1e30 {
+            // Every cell asked for has a way: it can only get shorter.
+            mut far = max(known.reach, 0);
+            t = known.target;
+            while t != NAV_NONE {
+                far = max(far, field[NavRoutes.targets[t].cell].cost);
+                t = NavRoutes.targets[t].next;
+            }
+            reach = far*1.25 + 8;
+        }
         let first = pop_min<NavNear.cost>(&mut near);
+        if first.cost > reach { return reach; }
         let cell = first.cell;
         if first.cost > field[cell].cost { continue; }
-        let at = if field[cell].door == NAV_NONE { copy(centre) } else { navMiddle(field[cell].door) };
-        mut door = NavMap.doorStart[cell];
-        while door < NavMap.doorStart[cell + 1] {
+        let at = if field[cell].door == NAV_NONE { navNearest(cell, known.centre) } else { navMiddle(field[cell].door) };
+        let span = NavMap.spans[cell];
+        for door in span.first..span.last {
             let other = NavMap.doors[door].to;
-            let twin = NavMap.doors[door].twin;
             let cost = first.cost + distance(navMiddle(door), at) + 0.001;
-            door += 1;
-            if (NavMap.cells[other].layer & layers) == 0 || field[other].cost <= cost { continue; }
-            field[other] = NavWay {twin, cost};
+            if (NavMap.cells[other].layer & known.layers) == 0 || field[other].cost <= cost { continue; }
+            if field[other].door == WANTED { left -= 1; }
+            if field[other].stamp == 0 { seen.push(other); }
+            field[other] = NavWay {NavMap.doors[door].twin, cost, known.stamp};
             push_min<NavNear.cost>(&mut near, NavNear {cost, other});
         }
     }
+    return 1e30;
 }
 system NavFields after NavAsk {
+    if NavRoutes.jobs.count == 0 { return; }
+    let stride = NavRoutes.stride;
     parallel for j in 0..NavRoutes.jobs.count {
-        let job = NavRoutes.jobs[j];
+        let f = NavRoutes.jobs[j].field;
         mut field: Buffer<NavWay> = [];
-        navSolve(job.goal, job.layers, &mut field);
-        mut i: u32 = 0;
-        while i < field.count {
-            NavRoutes.ways[job.first + i] = field[i];
-            i += 1;
-        }
+        mut seen: Buffer<u32> = [];
+        NavRoutes.jobs[j].reach = navSolve(NavRoutes.fields[f], &mut field, &mut seen);
+        for cell in seen { NavRoutes.ways[f*stride + cell] = field[cell]; }
+    }
+    for job in NavRoutes.jobs {
+        NavRoutes.fields[job.field].reach = job.reach;
+        NavRoutes.fields[job.field].target = NAV_NONE;
+        NavRoutes.fields[job.field].queued = false;
     }
     NavRoutes.jobs.clear();
+    NavRoutes.targets.clear();
 }
 
 // The best door out of a cell from where the walker stands, or `known` if it
 // is shorter still.
 private fn navChoose(from: Vec2, cell: u32, field: u32, goal: Vec2, known: NavExit) -> NavExit {
     mut best = known;
-    mut door = NavMap.doorStart[cell];
-    while door < NavMap.doorStart[cell + 1] {
+    mut door = NavMap.spans[cell].first;
+    while door < NavMap.spans[cell].last {
         let gap = NavMap.doors[door];
-        let way = NavRoutes.ways[field + gap.to];
+        let way = navWay(field, gap.to);
         let here = door;
         door += 1;
         // Not into a cell whose own way leads back here.
-        if way.cost >= 1e30 || way.door == gap.twin && NavRoutes.ways[field + cell].door != here { continue; }
+        if way.cost >= 1e30 || way.door == gap.twin && navWay(field, cell).door != here { continue; }
         let cross = navClamp(from, gap.lo, gap.hi);
-        let beyond = if way.door == NAV_NONE { copy(goal) } else { navMiddle(way.door) };
+        let beyond = if way.door == NAV_NONE { navNearest(gap.to, goal) } else { navMiddle(way.door) };
         let cost = distance(from, cross) + distance(cross, beyond) + way.cost;
         if cost < best.cost { best = NavExit {cell, here, cost}; }
     }
@@ -134,11 +257,11 @@ private fn navFunnel(from: Vec2, start: u32, first: u32, field: u32, goal: Vec2)
     mut steps: u32 = 0;
     while steps < NavMap.cells.count*2 {
         steps += 1;
-        // Only the cell of the goal has no door: the goal may sit on its edge.
+        // Only the cells of the goal have no door: it may sit on their edge, or beyond.
         mut last = door == NAV_NONE || navHolds(cell, goal);
         mut beyond = cell;
-        mut l = goal;
-        mut r = goal;
+        mut l = if last { navNearest(cell, goal) } else { copy(goal) };
+        mut r = copy(l);
         if !last {
             let gap = NavMap.doors[door];
             beyond = gap.to;
@@ -189,7 +312,7 @@ private fn navFunnel(from: Vec2, start: u32, first: u32, field: u32, goal: Vec2)
         } else {
             cell = beyond;
         }
-        door = NavRoutes.ways[field + cell].door;
+        door = navWay(field, cell).door;
     }
     return NavTurn {from, start};
 }
@@ -219,8 +342,8 @@ private fn navJoinLeg(from: Vec2, height: f32, layers: u32) -> NavLeg {
     return leg;
 }
 // The next stretch from `from` to `goal`, both in world space. `cell` is where
-// the walker was led, `NAV_NONE` for a fresh start. `field` leads to the goal,
-// and `reached` says the map holds it.
+// the walker was led, `NAV_NONE` for a fresh start. `field` leads to the
+// goal, and `reached` says the map has a place to stop for it.
 fn navLeg(from: Vec2, height: f32, goal: Vec2, layers: u32, keep: f32, cell: u32, field: u32,
           reached: bool) -> NavLeg {
     let held = NavLeg {to: from, height: height, held: true};
@@ -235,16 +358,15 @@ fn navLeg(from: Vec2, height: f32, goal: Vec2, layers: u32, keep: f32, cell: u32
     mut k: u32 = 0;
     while k < starts.count {
         let s = starts.cells[k];
-        // The cell of the goal costs nothing: the goal may sit on its edge.
-        if navHolds(s, goal) || field != NAV_NONE && NavRoutes.ways[field + s].cost == 0 {
-            return navLegIn(s, goal, s);
+        // The cells of the goal cost nothing: it may sit on their edge, or beyond.
+        if navHolds(s, goal) || navWay(field, s).cost == 0 {
+            return navLegIn(s, navNearest(s, goal), s);
         }
         k += 1;
     }
-    if field == NAV_NONE { return held; }
     mut chosen = NavExit {};
     if cell != NAV_NONE {
-        chosen = NavExit {cell, NavRoutes.ways[field + cell].door, 0};
+        chosen = NavExit {cell, navWay(field, cell).door, 0};
     } else {
         k = 0;
         while k < starts.count {
@@ -260,8 +382,8 @@ fn navLeg(from: Vec2, height: f32, goal: Vec2, layers: u32, keep: f32, cell: u32
     }
     // Cross the door towards what comes after it.
     let gap = NavMap.doors[chosen.door];
-    let way = NavRoutes.ways[field + gap.to];
-    let ahead = if way.door == NAV_NONE { copy(goal) } else { navMiddle(way.door) };
+    let way = navWay(field, gap.to);
+    let ahead = if way.door == NAV_NONE { navNearest(gap.to, goal) } else { navMiddle(way.door) };
     mut to = navClamp(navOnSegment(navClamp(from, gap.lo, gap.hi), from, ahead), gap.lo, gap.hi);
     let box = NavMap.boxes[chosen.cell];
     let d = box.b - box.a;

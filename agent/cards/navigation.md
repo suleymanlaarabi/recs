@@ -17,5 +17,5 @@ on Arrived(e) as TurnBack {
 
 - `NavArea` is a room or a yard, `NavPath` a walkway that joins what its ends touch, `NavGate: {false}` closes one.
 - Ground lies in the XZ plane, aligned with the axes. `goal` is a `Vec2` of x and z in the plane of the parent.
-- Write `goal` at any time. Read `arrived`, `waiting`, `walked`. `space` keeps a distance to the walker ahead.
+- Write `goal` at any time. `reach` stops that many metres from it: use it to walk up to a thing that blocks its own place. Read `arrived`, `walked`, `waiting` (a closed gate), `lost` (no way there). `space` keeps a distance to the walker ahead.
 - Nobody appears in view: people enter and leave through a door that hides them.

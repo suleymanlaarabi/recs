@@ -118,6 +118,7 @@ system Hunt for (id: entity, c: Creature, t: Transform3d, n: Navigator) every 40
         if distance(to_xz(p.position), to_xz(from)) < f.reach {
             let away = to_xz(from) - to_xz(p.position);
             n.goal = to_xz(p.position) + normalize(away + Vec2 {0.01, 0}) * (f.reach + 4);
+            n.reach = 2;
             return;
         }
     }
@@ -127,7 +128,7 @@ system Hunt for (id: entity, c: Creature, t: Transform3d, n: Navigator) every 40
     if let &p = player[Transform3d] { let d = distance(p.position, from); if d < best { best = d; prey = player; } }
     if prey == id { return; }
     id.add((Hunts, prey));
-    if let &p = prey[Transform3d] { n.goal = to_xz(p.position); }
+    if let &p = prey[Transform3d] { n.goal = to_xz(p.position); n.reach = 1.5; }
 }
 
 system Maul for (id: entity, c: Creature, t: Transform3d, (Hunts, as prey)) {

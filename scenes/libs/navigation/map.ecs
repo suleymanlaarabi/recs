@@ -1,7 +1,9 @@
 // The map walkers cross: areas, walkways and the free squares of open ground,
-// cut into convex cells and the doors between them. It is read again only when
-// one of them changes, into contiguous arrays.
+// cut into convex cells and the doors between them, in contiguous arrays. When
+// squares of open ground change, only their sectors are cut again: every other
+// cell keeps its number.
 use engine;
+use std;
 use "../ground/height.ecs";
 
 // Ground that can be crossed in a straight line: a rectangle on the XZ plane
@@ -34,6 +36,10 @@ struct NavDoor(to: u32, twin: u32, lo: Vec2, hi: Vec2)
 struct NavGrid(id: entity, first: u32, across: u32, down: u32, side: f32, corner: Vec2, layer: u32)
 // The cells holding a point.
 struct NavHeld(cells: [u32; 4] = [0u32; 4], count: u32 = 0)
+// The doors of a cell: `doors[first]` to `doors[last]`, without the last.
+struct NavSpan(first: u32 = 0, last: u32 = 0)
+// A block of SECTOR by SECTOR squares of the ground `id`, counted in rows.
+struct NavSector(id: entity, at: u32)
 // What one blocker covers.
 struct NavStamp(id: entity, lo: Vec2, hi: Vec2)
 private struct NavLink(a: u32, b: u32, lo: Vec2, hi: Vec2)
@@ -41,21 +47,35 @@ private struct NavLink(a: u32, b: u32, lo: Vec2, hi: Vec2)
 const NAV_NONE: u32 = 4294967295;
 // Open cells do not cross these lines, every so many squares.
 private const SECTOR: u32 = 16;
+// Past this many changed sectors the whole map is cut again.
+private const PATCH: u32 = 64;
 
 resource NavMap(
     // Areas and walkways come first, `built` of them, then open cells.
     cells: Buffer<NavCell> = [],
     boxes: Buffer<NavBox> = [],
     built: u32 = 0,
-    // The doors of cell `i` are `doorStart[i]` to `doorStart[i + 1]`.
-    doorStart: Buffer<u32> = [],
+    // The doors of each cell. Those that moved leave a hole in `doors`, and a
+    // whole map closes the holes once there are more of them than doors.
+    spans: Buffer<NavSpan> = [],
     doors: Buffer<NavDoor> = [],
+    packed: u32 = 0,
     grids: Buffer<NavGrid> = [],
     // The cell of each square of open ground, `NAV_NONE` where none walks.
     squares: Buffer<u32> = [],
     stamps: Buffer<NavStamp> = [],
-    // Counts the maps read: a way found on an older one is searched again.
+    // Counts the changes of the map, and `remade` those that numbered every cell
+    // again. After any other, `touched` holds the cells that left, came or
+    // have other doors: a way through none of them still stands.
     version: u32 = 1,
+    remade: u32 = 1,
+    touched: Buffer<u32> = [],
+    listed: Buffer<bool> = [],
+    extra: Buffer<u32> = [],
+    // The sectors to cut again, the numbers free for new cells, the new cells.
+    dirty: Buffer<NavSector> = [],
+    spare: Buffer<u32> = [],
+    born: Buffer<u32> = [],
     // Areas and walkways are static: they are read again when one appears,
     // leaves or changes size, not when its pose moves.
     areaCount: u32 = 0,
@@ -85,7 +105,15 @@ fn navHolds(i: u32, p: Vec2) -> bool {
     }
     return p.x >= box.a.x && p.x <= box.b.x && p.y >= box.a.y && p.y <= box.b.y;
 }
-private fn navAlso(known: NavHeld, cell: u32) -> NavHeld {
+// The point of a cell closest to `p`, `p` itself inside.
+fn navNearest(i: u32, p: Vec2) -> Vec2 {
+    if navHolds(i, p) { return copy(p); }
+    let box = NavMap.boxes[i];
+    let near = if NavMap.cells[i].kind == NavKind.Walkway { navOnSegment(p, box.a, box.b) } else { navClamp(p, box.a, box.b) };
+    // A point on the line between two cells belongs to both.
+    return if distance(near, p) < 0.005 { copy(p) } else { near };
+}
+fn navAlso(known: NavHeld, cell: u32) -> NavHeld {
     mut held = known;
     mut k: u32 = 0;
     while k < held.count {
@@ -126,6 +154,40 @@ fn navHolding(p: Vec2, height: f32, layers: u32) -> NavHeld {
     }
     return held;
 }
+private fn navWithin(i: u32, p: Vec2, reach: f32, cells: &mut Buffer<u32>) {
+    if distance(navNearest(i, p), p) > reach { return; }
+    for known in cells { if known == i { return; } }
+    cells.push(i);
+}
+// The cells of these layers where a walker to `p` may stop, in order: one that
+// holds it, or all those that come within `reach` metres of it.
+fn navGoals(p: Vec2, height: f32, reach: f32, layers: u32, cells: &mut Buffer<u32>) {
+    cells.clear();
+    // Inside the circle by a little, so that who stops there is within it.
+    let most = reach - 0.01;
+    if most <= 0 {
+        let held = navHolding(p, height, layers);
+        if held.count > 0 { cells.push(held.cells[0]); }
+        return;
+    }
+    for i in 0..NavMap.built {
+        if (NavMap.cells[i].layer & layers) != 0 && abs(NavMap.cells[i].height - height) < 1.5 { navWithin(i, p, most, &mut cells); }
+    }
+    for g in 0..NavMap.grids.count {
+        let grid = NavMap.grids[g];
+        if (grid.layer & layers) == 0 { continue; }
+        let first = (p - grid.corner - Vec2 {most, most})/grid.side;
+        let last = (p - grid.corner + Vec2 {most, most})/grid.side;
+        if last.x < 0 || last.y < 0 || first.x >= grid.across as f32 || first.y >= grid.down as f32 { continue; }
+        for z in (max(first.y, 0) as u32)..(min(last.y as u32 + 1, grid.down)) {
+            for x in (max(first.x, 0) as u32)..(min(last.x as u32 + 1, grid.across)) {
+                let cell = NavMap.squares[grid.first + z*grid.across + x];
+                if cell != NAV_NONE { navWithin(cell, p, most, &mut cells); }
+            }
+        }
+    }
+    sort<u32>(&mut cells);
+}
 // Open ground holds its blocked squares too: there is no way to one.
 fn navOnOpen(p: Vec2, layers: u32) -> bool {
     mut g: u32 = 0;
@@ -146,7 +208,7 @@ private inline fn navExtent(f: &HeightField) -> Vec2 {
 }
 // Read the slope and height of the squares of a ground within bounds, in its own
 // space. `base` is the world height of the ground.
-private fn navSlopes(f: &HeightField, nav: &mut NavGround, base: f32, lo: Vec2, hi: Vec2) {
+private fn navSlopes(id: entity, f: &HeightField, nav: &mut NavGround, base: f32, lo: Vec2, hi: Vec2) {
     let size = navExtent(&f);
     let across = navSquares(size.x, nav.cell);
     let down = navSquares(size.y, nav.cell);
@@ -175,16 +237,33 @@ private fn navSlopes(f: &HeightField, nav: &mut NavGround, base: f32, lo: Vec2, 
             }
             if nav.walk[j*across + i] != walkable {
                 nav.walk[j*across + i] = walkable;
-                NavMap.reshaped = true;
+                navDirty(id, across, i, j);
             }
             i += 1;
         }
         j += 1;
     }
 }
+private inline const fn navSectors(squares: u32) -> u32 { return (squares + SECTOR - 1)/SECTOR; }
+// The sector of a square is to be cut again.
+private fn navDirty(id: entity, across: u32, x: u32, z: u32) {
+    if NavMap.reshaped { return; }
+    let at = z/SECTOR*navSectors(across) + x/SECTOR;
+    if navIsDirty(id, at) { return; }
+    if NavMap.dirty.count == PATCH { NavMap.reshaped = true; return; }
+    NavMap.dirty.push(NavSector {id, at});
+}
+private fn navIsDirty(id: entity, at: u32) -> bool {
+    mut k = NavMap.dirty.count;
+    while k > 0 {
+        k -= 1;
+        if NavMap.dirty[k].at == at && NavMap.dirty[k].id == id { return true; }
+    }
+    return false;
+}
 // Count one more or one less blocker on the squares under a world rectangle.
 // The map changes only when a square becomes free or taken.
-private fn navMark(f: &HeightField, nav: &mut NavGround, centre: Vec2, lo: Vec2, hi: Vec2, add: bool) {
+private fn navMark(id: entity, f: &HeightField, nav: &mut NavGround, centre: Vec2, lo: Vec2, hi: Vec2, add: bool) {
     let size = navExtent(&f);
     let across = navSquares(size.x, nav.cell);
     let down = navSquares(size.y, nav.cell);
@@ -199,7 +278,7 @@ private fn navMark(f: &HeightField, nav: &mut NavGround, centre: Vec2, lo: Vec2,
         while i < across && (i as f32) < last.x {
             let was = nav.blocked[j*across + i];
             if add { nav.blocked[j*across + i] += 1; } else { nav.blocked[j*across + i] -= 1; }
-            if was == 0 || nav.blocked[j*across + i] == 0 { NavMap.reshaped = true; }
+            if nav.walk[j*across + i] && (was == 0 || nav.blocked[j*across + i] == 0) { navDirty(id, across, i, j); }
             i += 1;
         }
         j += 1;
@@ -207,7 +286,7 @@ private fn navMark(f: &HeightField, nav: &mut NavGround, centre: Vec2, lo: Vec2,
 }
 private fn navStampAll(stamp: NavStamp, add: bool) {
     for id: entity, f: HeightField, &mut nav: NavGround, t: Transform3d {
-        navMark(&f, &mut nav, to_xz(t.position), stamp.lo, stamp.hi, add);
+        navMark(id, &f, &mut nav, to_xz(t.position), stamp.lo, stamp.hi, add);
     }
 }
 // The world rectangle under a blocker.
@@ -240,14 +319,15 @@ private fn navUnblock(id: entity) {
         k += 1;
     }
 }
-// Stamp a blocker again when what it covers moved.
+// Stamp a blocker again when what it covers moved. The new stamp comes before the
+// old one leaves: squares under both stay taken, and the map does not change.
 private fn navMoved(id: entity) {
     if let &blocker = id[NavBlocker] {
         let now = navFootprint(id, blocker.size);
         if now.lo.x == blocker.__lo.x && now.lo.y == blocker.__lo.y
             && now.hi.x == blocker.__hi.x && now.hi.y == blocker.__hi.y { return; }
-        navUnblock(id);
         navBlock(id);
+        navUnblock(id);
     }
 }
 on enter Blockers(id) as BlockerPlaced before MapGround { navBlock(id); }
@@ -255,10 +335,10 @@ on exit Blockers(id) as BlockerRemoved before BlockerPlaced { navUnblock(id); }
 on enter OpenGrounds(id) as OpenGroundPlaced before BlockerPlaced {
     if let &f, &mut nav, &t = id[HeightField, NavGround, Transform3d] {
         let half = navExtent(&f)*0.5;
-        navSlopes(&f, &mut nav, t.position.y, -half, copy(half));
+        navSlopes(id, &f, &mut nav, t.position.y, -half, copy(half));
         mut k: u32 = 0;
         while k < NavMap.stamps.count {
-            navMark(&f, &mut nav, to_xz(t.position), NavMap.stamps[k].lo, NavMap.stamps[k].hi, true);
+            navMark(id, &f, &mut nav, to_xz(t.position), NavMap.stamps[k].lo, NavMap.stamps[k].hi, true);
             k += 1;
         }
         NavMap.reshaped = true;
@@ -270,7 +350,7 @@ on GroundEdited(edit) as OpenGroundEdited before MapGround {
         let half = navExtent(&f)*0.5;
         // A corner also tilts the faces of its neighbours.
         let reach = Vec2 {f.spacing, f.spacing};
-        navSlopes(&f, &mut nav, t.position.y, navMax(edit.low - reach, -half), navMin(edit.high + reach, copy(half)));
+        navSlopes(edit.target, &f, &mut nav, t.position.y, navMax(edit.low - reach, -half), navMin(edit.high + reach, copy(half)));
     }
 }
 
@@ -280,22 +360,109 @@ system MapGround {
     for changed NavPath { stale = true; break; }
     for id: entity, changed NavBlocker { navMoved(id); }
     for id: entity, changed Transform3d, NavBlocker { navMoved(id); }
-    if stale || NavMap.reshaped {
-        mapGround();
-        NavMap.reshaped = false;
-        NavMap.version += 1;
-    }
+    if NavMap.dirty.count == 0 && !stale && !NavMap.reshaped { return; }
+    if stale || NavMap.reshaped || NavMap.doors.count > NavMap.packed*2 + 4096 || !navPatch() { mapGround(); }
+    NavMap.reshaped = false;
+    NavMap.dirty.clear();
+    NavMap.version += 1;
 }
 
-private fn navCell(id: entity, a: Vec2, b: Vec2, width: f32, height: f32, layer: u32, kind: NavKind) {
-    NavMap.cells.push(NavCell {id: id, width: width, height: height, layer: layer, kind: kind});
-    NavMap.boxes.push(NavBox {a, b});
+private fn navCell(id: entity, a: Vec2, b: Vec2, width: f32, height: f32, layer: u32, kind: NavKind) -> u32 {
+    mut i = NavMap.cells.count;
+    if NavMap.spare.count > 0 {
+        i = NavMap.spare[NavMap.spare.count - 1];
+        NavMap.spare.truncate(NavMap.spare.count - 1);
+        NavMap.cells[i] = NavCell {id: id, width: width, height: height, layer: layer, kind: kind};
+        NavMap.boxes[i] = NavBox {a, b};
+    } else {
+        NavMap.cells.push(NavCell {id: id, width: width, height: height, layer: layer, kind: kind});
+        NavMap.boxes.push(NavBox {a, b});
+        NavMap.spans.push(NavSpan {});
+        NavMap.listed.push(false);
+        NavMap.extra.push(0);
+    }
+    NavMap.born.push(i);
+    return i;
+}
+private fn navList(cell: u32) {
+    if NavMap.listed[cell] { return; }
+    NavMap.listed[cell] = true;
+    NavMap.touched.push(cell);
+}
+private fn navUnlist() {
+    for cell in NavMap.touched { NavMap.listed[cell] = false; }
+    NavMap.touched.clear();
+}
+// Cut the changed sectors again. False when one is on a ground not read yet.
+private fn navPatch() -> bool {
+    for sector in NavMap.dirty {
+        mut known = false;
+        for grid in NavMap.grids { known = known || grid.id == sector.id; }
+        if !known { return false; }
+    }
+    navUnlist();
+    NavMap.born.clear();
+    for grid in NavMap.grids {
+        for sector in NavMap.dirty { if sector.id == grid.id { navClear(grid, sector.at); } }
+    }
+    mut links: Buffer<NavLink> = [];
+    for g in 0..NavMap.grids.count {
+        let grid = NavMap.grids[g];
+        if let &nav = grid.id[NavGround] {
+            for k in 0..NavMap.dirty.count {
+                if NavMap.dirty[k].id == grid.id { navCut(grid, &nav, NavMap.dirty[k].at); }
+            }
+        }
+        for k in 0..NavMap.dirty.count {
+            if NavMap.dirty[k].id == grid.id { navBorders(grid, NavMap.dirty[k].at, true, &mut links); }
+        }
+    }
+    navJoinBorn(&mut links);
+    navDoors(&links);
+    return true;
+}
+// Take the cells of a sector away, with the doors that led to them.
+private fn navClear(grid: NavGrid, at: u32) {
+    let room = navSector(grid, at);
+    for z in room.z..room.down {
+        for x in room.x..room.across {
+            let square = grid.first + z*grid.across + x;
+            let cell = NavMap.squares[square];
+            NavMap.squares[square] = NAV_NONE;
+            if cell == NAV_NONE || NavMap.cells[cell].layer == 0 { continue; }
+            let span = NavMap.spans[cell];
+            for door in span.first..span.last {
+                let gap = NavMap.doors[door];
+                if gap.to == NAV_NONE { continue; }
+                NavMap.doors[gap.twin].to = NAV_NONE;
+                navList(gap.to);
+            }
+            NavMap.spans[cell] = NavSpan {};
+            NavMap.cells[cell].layer = 0;
+            NavMap.spare.push(cell);
+            navList(cell);
+        }
+    }
+}
+// The squares of a sector, from `x`, `z` to `across`, `down` without the last.
+private struct NavRoom(x: u32, z: u32, across: u32, down: u32)
+private fn navSector(grid: NavGrid, at: u32) -> NavRoom {
+    let x = at % navSectors(grid.across)*SECTOR;
+    let z = at/navSectors(grid.across)*SECTOR;
+    return NavRoom {x, z, min(x + SECTOR, grid.across), min(z + SECTOR, grid.down)};
 }
 private fn mapGround() {
     NavMap.areaCount = Areas.count;
     NavMap.pathCount = Walkways.count;
     NavMap.cells.clear();
     NavMap.boxes.clear();
+    NavMap.spans.clear();
+    NavMap.doors.clear();
+    NavMap.touched.clear();
+    NavMap.listed.clear();
+    NavMap.extra.clear();
+    NavMap.spare.clear();
+    NavMap.born.clear();
     NavMap.grids.clear();
     NavMap.squares.clear();
     for id, area in Areas {
@@ -304,11 +471,11 @@ private fn mapGround() {
         let b = navWorld(pose, Vec2 {-area.size.x, area.size.y}*0.5);
         let center = to_xz(pose.position);
         let half = navMax(navMax(a - center, center - a), navMax(b - center, center - b));
-        navCell(id, center - half, center + half, 0, pose.position.y, area.layer, NavKind.Area);
+        let cell = navCell(id, center - half, center + half, 0, pose.position.y, area.layer, NavKind.Area);
     }
     for id, path in Walkways {
         let pose = world_pose(id);
-        navCell(id, navWorld(pose, path.from), navWorld(pose, path.to), path.width, pose.position.y,
+        let cell = navCell(id, navWorld(pose, path.from), navWorld(pose, path.to), path.width, pose.position.y,
             path.layer, NavKind.Walkway);
     }
     NavMap.built = NavMap.cells.count;
@@ -320,90 +487,83 @@ private fn mapGround() {
                             down: navSquares(size.y, nav.cell), side: nav.cell,
                             corner: to_xz(t.position) - size*0.5, layer: nav.layer};
         NavMap.grids.push(grid);
-        navCut(grid, &nav);
-        navBorders(grid, &mut links);
+        NavMap.squares.resize(grid.first + grid.across*grid.down, NAV_NONE);
+        let sectors = navSectors(grid.across)*navSectors(grid.down);
+        for at in 0..sectors { navCut(grid, &nav, at); }
+        for at in 0..sectors { navBorders(grid, at, false, &mut links); }
     }
-    // Areas and walkways are few: they are tried against every cell.
-    mut i: u32 = 0;
-    while i < NavMap.built {
-        mut j = i + 1;
-        while j < NavMap.cells.count {
-            navJoin(i, j, &mut links);
-            j += 1;
-        }
-        i += 1;
-    }
+    navJoinBorn(&mut links);
     navDoors(&links);
+    NavMap.packed = NavMap.doors.count;
+    NavMap.remade += 1;
 }
-// Cover the free squares with rectangles: the longest run of a row, grown down.
-private fn navCut(grid: NavGrid, nav: &NavGround) {
-    NavMap.squares.resize(grid.first + grid.across*grid.down, NAV_NONE);
-    mut z: u32 = 0;
-    while z < grid.down {
-        mut x: u32 = 0;
-        while x < grid.across {
+// Areas and walkways are few: each new cell is tried against all of them.
+private fn navJoinBorn(links: &mut Buffer<NavLink>) {
+    for cell in NavMap.born {
+        for i in 0..min(NavMap.built, cell) { navJoin(i, cell, &mut links); }
+    }
+}
+// Cover the free squares of a sector with rectangles: the longest run of a row,
+// grown down.
+private fn navCut(grid: NavGrid, nav: &NavGround, at: u32) {
+    let room = navSector(grid, at);
+    for z in room.z..room.down {
+        mut x = room.x;
+        while x < room.across {
             if !navFree(grid, &nav, x, z) { x += 1; continue; }
             mut wide: u32 = 1;
-            while (x + wide) % SECTOR != 0 && x + wide < grid.across && navFree(grid, &nav, x + wide, z) {
-                wide += 1;
-            }
+            while x + wide < room.across && navFree(grid, &nav, x + wide, z) { wide += 1; }
             mut deep: u32 = 1;
-            while (z + deep) % SECTOR != 0 && z + deep < grid.down {
+            while z + deep < room.down {
                 mut k: u32 = 0;
                 while k < wide && navFree(grid, &nav, x + k, z + deep) { k += 1; }
                 if k < wide { break; }
                 deep += 1;
             }
-            let cell = NavMap.cells.count;
-            mut j: u32 = 0;
-            while j < deep {
-                mut k: u32 = 0;
-                while k < wide {
-                    NavMap.squares[grid.first + (z + j)*grid.across + x + k] = cell;
-                    k += 1;
-                }
-                j += 1;
-            }
             let lo = grid.corner + Vec2 {x as f32, z as f32}*grid.side;
-            navCell(grid.id, lo, lo + Vec2 {wide as f32, deep as f32}*grid.side, 0, 0, grid.layer, NavKind.Open);
+            let cell = navCell(grid.id, lo, lo + Vec2 {wide as f32, deep as f32}*grid.side, 0, 0, grid.layer, NavKind.Open);
+            for j in 0..deep {
+                for k in 0..wide { NavMap.squares[grid.first + (z + j)*grid.across + x + k] = cell; }
+            }
             x += wide;
         }
-        z += 1;
     }
 }
 private inline fn navFree(grid: NavGrid, nav: &NavGround, x: u32, z: u32) -> bool {
     let k = z*grid.across + x;
     return nav.walk[k] && nav.blocked[k] == 0 && NavMap.squares[grid.first + k] == NAV_NONE;
 }
-// One door for each straight border two open cells share. Cells that only touch
-// by a corner do not connect.
-private fn navBorders(grid: NavGrid, links: &mut Buffer<NavLink>) {
-    mut axis: u32 = 0;
-    while axis < 2 {
-        let lines = if axis == 0 { grid.across } else { grid.down };
-        let length = if axis == 0 { grid.down } else { grid.across };
-        let next = if axis == 0 { 1u32 } else { grid.across };
-        let along = if axis == 0 { grid.across } else { 1u32 };
-        mut line: u32 = 0;
-        while line + 1 < lines {
-            mut at: u32 = 0;
-            while at < length {
-                let k = grid.first + line*next + at*along;
-                let a = NavMap.squares[k];
-                let b = NavMap.squares[k + next];
-                if a == b || a == NAV_NONE || b == NAV_NONE { at += 1; continue; }
-                mut end = at + 1;
-                while end < length && NavMap.squares[grid.first + line*next + end*along] == a
-                    && NavMap.squares[grid.first + line*next + end*along + next] == b { end += 1; }
-                let x = (line + 1) as f32;
-                let lo = if axis == 0 { Vec2 {x, at as f32} } else { Vec2 {at as f32, x} };
-                let hi = if axis == 0 { Vec2 {x, end as f32} } else { Vec2 {end as f32, x} };
-                links.push(NavLink {a, b, grid.corner + lo*grid.side, grid.corner + hi*grid.side});
-                at = end;
-            }
-            line += 1;
-        }
-        axis += 1;
+// The doors inside a sector and on its far sides. A sector cut on its own, `patch`,
+// also takes its near sides, unless the neighbour there is cut again too.
+private fn navBorders(grid: NavGrid, at: u32, patch: bool, links: &mut Buffer<NavLink>) {
+    let room = navSector(grid, at);
+    let left = patch && room.x > 0 && !navIsDirty(grid.id, at - 1);
+    let above = patch && room.z > 0 && !navIsDirty(grid.id, at - navSectors(grid.across));
+    for x in (if left { room.x - 1 } else { room.x })..min(room.across, grid.across - 1) {
+        navBorder(grid, true, x, room.z, room.down, &mut links);
+    }
+    for z in (if above { room.z - 1 } else { room.z })..min(room.down, grid.down - 1) {
+        navBorder(grid, false, z, room.x, room.across, &mut links);
+    }
+}
+// One door for each straight border two open cells share, between `line` and the
+// next. Cells that only touch by a corner do not connect.
+private fn navBorder(grid: NavGrid, column: bool, line: u32, from: u32, to: u32, links: &mut Buffer<NavLink>) {
+    let next = if column { 1u32 } else { grid.across };
+    let along = if column { grid.across } else { 1u32 };
+    let base = grid.first + line*next;
+    mut at = from;
+    while at < to {
+        let a = NavMap.squares[base + at*along];
+        let b = NavMap.squares[base + at*along + next];
+        if a == b || a == NAV_NONE || b == NAV_NONE { at += 1; continue; }
+        mut end = at + 1;
+        while end < to && NavMap.squares[base + end*along] == a && NavMap.squares[base + end*along + next] == b { end += 1; }
+        let x = (line + 1) as f32;
+        let lo = if column { Vec2 {x, at as f32} } else { Vec2 {at as f32, x} };
+        let hi = if column { Vec2 {x, end as f32} } else { Vec2 {end as f32, x} };
+        links.push(NavLink {a, b, grid.corner + lo*grid.side, grid.corner + hi*grid.side});
+        at = end;
     }
 }
 // The height where a walker crosses, on the side of cell `i`.
@@ -446,29 +606,38 @@ private fn navTouch(i: u32, j: u32, p: Vec2, along: u32, links: &mut Buffer<NavL
     let box = NavMap.boxes[along];
     if distance(p, navOnSegment(p, box.a, box.b)) < 0.3 { links.push(NavLink {i, j, p, p}); }
 }
-// Sort the doors by cell, each link seen from both of its sides.
+// Write the doors of every cell that gained or lost one again, after the others:
+// those it keeps, then the new links, each seen from both of its sides.
 private fn navDoors(links: &Buffer<NavLink>) {
-    NavMap.doorStart.clear();
-    NavMap.doorStart.resize(NavMap.cells.count + 1, 0);
     for link in links {
-        NavMap.doorStart[link.a + 1] += 1;
-        NavMap.doorStart[link.b + 1] += 1;
+        navList(link.a);
+        navList(link.b);
+        NavMap.extra[link.a] += 1;
+        NavMap.extra[link.b] += 1;
     }
-    mut i: u32 = 0;
-    while i < NavMap.cells.count {
-        NavMap.doorStart[i + 1] += NavMap.doorStart[i];
-        i += 1;
+    for c in 0..NavMap.touched.count {
+        let cell = NavMap.touched[c];
+        let old = NavMap.spans[cell];
+        let first = NavMap.doors.count;
+        for k in old.first..old.last {
+            let door = NavMap.doors[k];
+            if door.to == NAV_NONE { continue; }
+            NavMap.doors[door.twin].twin = NavMap.doors.count;
+            NavMap.doors.push(door);
+        }
+        let kept = NavMap.doors.count;
+        NavMap.doors.resize(kept + NavMap.extra[cell], NavDoor {NAV_NONE, 0, Vec2 {}, Vec2 {}});
+        NavMap.spans[cell] = NavSpan {first, NavMap.doors.count};
+        // Where its next new door goes.
+        NavMap.extra[cell] = kept;
     }
-    mut next: Buffer<u32> = [];
-    next.append(&NavMap.doorStart);
-    NavMap.doors.clear();
-    NavMap.doors.resize(links.count*2, NavDoor {0, 0, Vec2 {}, Vec2 {}});
     for link in links {
-        let a = next[link.a];
-        let b = next[link.b];
-        next[link.a] += 1;
-        next[link.b] += 1;
+        let a = NavMap.extra[link.a];
+        let b = NavMap.extra[link.b];
+        NavMap.extra[link.a] += 1;
+        NavMap.extra[link.b] += 1;
         NavMap.doors[a] = NavDoor {link.b, b, link.lo, link.hi};
         NavMap.doors[b] = NavDoor {link.a, a, link.lo, link.hi};
     }
+    for c in 0..NavMap.touched.count { NavMap.extra[NavMap.touched[c]] = 0; }
 }

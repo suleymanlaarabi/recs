@@ -11,6 +11,8 @@ tag Task()
 tag FellTask()
 tag HaulTask()
 tag BuildTask()
+// No one found a way to its object.
+tag Unreachable()
 // One task for each thing.
 relation Of_() exclusive unique
 relation Claims() exclusive unique

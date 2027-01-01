@@ -64,15 +64,13 @@ fn gather_clan() {
 // A beast this close is fought before anything else.
 private const ALARM: f32 = 12;
 
-// Walk to within `reach` of a place. True once there. The goal stops short of
-// it, since the thing itself stands on ground that cannot be walked.
+// Walk to within `reach` of a place. True once there.
 private fn go(t: Transform3d, n: &mut Navigator, at: Vec3, reach: f32) -> bool {
-    let from = to_xz(t.position);
     let to = to_xz(at);
-    let far = distance(from, to);
-    let goal = if far <= reach { from } else { to + (from - to) * (reach * 0.75 / far) };
-    if distance(n.goal, goal) > 0.6 { n.goal = goal; }
-    return far <= reach + 0.15;
+    // A beast moves all the time: follow it by the step.
+    if distance(n.goal, to) > 0.3 { n.goal = to; }
+    if n.reach != reach { n.reach = reach; }
+    return distance(to_xz(t.position), to) <= reach + 0.3;
 }
 
 // Only once every so often: the blows of a villager.
@@ -93,8 +91,21 @@ system Claim for (id: entity, Villager, t: Transform3d, h: Hunger, w: Weariness,
     if hungry(h) || sleepy(w) || filled(id) >= 6 { return; }
     // Building first, then what lies on the ground, then felling.
     let at = t.position;
-    if let task = first for task: entity, Task, (Of_, as thing), p: Transform3d of Of_, !(Claims, from _) by distance(p.position, at) + (if task.has(BuildTask) { 0.0 } else if task.has(HaulTask) { 40.0 } else { 80.0 }) {
+    if let task = first for task: entity, Task, (Of_, as thing), p: Transform3d of Of_, !(Claims, from _), !Unreachable by distance(p.position, at) + (if task.has(BuildTask) { 0.0 } else if task.has(HaulTask) { 40.0 } else { 80.0 }) {
         id.add((Claims, task));
+    }
+}
+
+// No way leads to the object of the task: leave it for a while, and take another.
+system GiveUp for (id: entity, Villager, n: Navigator, (Claims, as task)) {
+    if !n.lost { return; }
+    for (Of_, as thing) from task {
+        let &at = thing[Transform3d] else { return; };
+        // Lost on the way to a meal or a bed says nothing of the task.
+        if distance(n.planned, to_xz(at.position)) > 0.3 { return; }
+        id.remove((Claims, task));
+        task.add(Unreachable);
+        task.add(Expires<Unreachable>, {20s});
     }
 }
 
