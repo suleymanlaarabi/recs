@@ -283,6 +283,8 @@ pub(super) struct PairTerm {
     pub index: u32,
     pub relation: DeclId,
     pub target: Option<DeclId>,
+    /// The row is the target of the pair, which has one source at most.
+    pub incoming: bool,
     pub filter: Filter,
 }
 
@@ -293,10 +295,15 @@ pub(super) fn pair_terms(hir: &Hir, query: QueryId) -> Box<[PairTerm]> {
         .filter_map(|index| {
             let term = hir.terms[index as usize];
             match term.selector {
-                Match::Pair { relation, target } => Some(PairTerm {
+                Match::Pair {
+                    relation,
+                    target,
+                    incoming,
+                } => Some(PairTerm {
                     index,
                     relation,
                     target,
+                    incoming,
                     filter: term.filter,
                 }),
                 _ => None,
@@ -306,7 +313,7 @@ pub(super) fn pair_terms(hir: &Hir, query: QueryId) -> Box<[PairTerm]> {
 }
 
 pub(super) fn pair_driver(hir: &Hir, query: QueryId, pairs: &[PairTerm]) -> bool {
-    matches!(pairs, [term] if matches!(term.filter, Filter::Required | Filter::Changed))
+    matches!(pairs, [term] if !term.incoming && matches!(term.filter, Filter::Required | Filter::Changed))
         && hir.queries[query.index()]
             .terms
             .clone()

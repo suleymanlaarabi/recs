@@ -1,0 +1,123 @@
+// The relief of a ground as data: heights, samples of the surface and rays.
+// Drawing is in `ground.ecs`, contacts are in `physique`.
+use engine;
+
+// Heights in metres above the entity, at the corners of a grid of `spacing`
+// metres. The grid is centred on the entity and follows the world axes:
+// rotation and scale are ignored. Points are `{x, z}` from that centre. Row
+// `j` starts at `j * ground_columns(f)`. No heights is a flat ground.
+struct HeightField(size: Vec2 = Vec2 {64, 64}, spacing: f32 = 1, heights: Buffer<f32>)
+
+// Physique makes it solid: bodies rest on it and characters walk on it.
+tag SolidGround()
+
+// Say which part changed after writing `heights`: the drawing and the contacts
+// follow. Without `low` and `high`, all of it did.
+event GroundEdited(target: entity, low: Vec2 = Vec2 {-1e30, -1e30}, high: Vec2 = Vec2 {1e30, 1e30})
+
+// Corners along x and along z.
+fn ground_columns(f: &HeightField) -> u32 { return max(1, floor(f.size.x / f.spacing + 0.5)) as u32 + 1; }
+fn ground_rows(f: &HeightField) -> u32 { return max(1, floor(f.size.y / f.spacing + 0.5)) as u32 + 1; }
+
+// Give every corner a height, so that `heights` can be written by index.
+fn ground_ready(f: &mut HeightField) {
+    let count = ground_columns(&f) * ground_rows(&f);
+    if f.heights.count == count { return; }
+    f.heights.clear();
+    f.heights.reserve(count);
+    while f.heights.count < count { f.heights.push(0); }
+}
+
+// Where the corner `(i, j)` stands.
+fn ground_corner(f: &HeightField, i: u32, j: u32) -> Vec2 {
+    return Vec2 {(i as f32 - (ground_columns(&f) - 1) as f32 * 0.5) * f.spacing,
+                 (j as f32 - (ground_rows(&f) - 1) as f32 * 0.5) * f.spacing};
+}
+
+// One of the two triangles of a cell: its heights and where the point is in it.
+private struct GroundCell(x: f32 = 0, z: f32 = 0, h00: f32 = 0, h10: f32 = 0, h01: f32 = 0, h11: f32 = 0)
+private fn cellAt(f: &HeightField, x: f32, z: f32) -> GroundCell {
+    let columns = ground_columns(&f);
+    let rows = ground_rows(&f);
+    if f.heights.count != columns * rows { return GroundCell {}; }
+    let gx = clamp(x / f.spacing + (columns - 1) as f32 * 0.5, 0, (columns - 1) as f32);
+    let gz = clamp(z / f.spacing + (rows - 1) as f32 * 0.5, 0, (rows - 1) as f32);
+    let i = min(gx as u32, columns - 2);
+    let j = min(gz as u32, rows - 2);
+    let k = j * columns + i;
+    return GroundCell {gx - i as f32, gz - j as f32,
+        f.heights[k], f.heights[k + 1], f.heights[k + columns], f.heights[k + columns + 1]};
+}
+
+// The height of the surface as drawn, clamped to the edges.
+fn ground_height(f: &HeightField, x: f32, z: f32) -> f32 {
+    let c = cellAt(&f, x, z);
+    if c.x >= c.z { return c.h00 + (c.h10 - c.h00) * c.x + (c.h11 - c.h10) * c.z; }
+    return c.h00 + (c.h11 - c.h01) * c.x + (c.h01 - c.h00) * c.z;
+}
+
+fn ground_covers(f: &HeightField, x: f32, z: f32) -> bool {
+    return abs(x) <= (ground_columns(&f) - 1) as f32 * f.spacing * 0.5
+        && abs(z) <= (ground_rows(&f) - 1) as f32 * f.spacing * 0.5;
+}
+
+// The normal of the face under a point.
+fn ground_normal(f: &HeightField, x: f32, z: f32) -> Vec3 {
+    let c = cellAt(&f, x, z);
+    let right = if c.x >= c.z { c.h10 - c.h00 } else { c.h11 - c.h01 };
+    let along = if c.x >= c.z { c.h11 - c.h10 } else { c.h01 - c.h00 };
+    return normalize(Vec3 {-right, f.spacing, -along});
+}
+
+// The height of the world surface at `x`, `z`. The ground is a root entity.
+fn height_at(ground: entity, x: f32, z: f32) -> f32 {
+    if let &f, &t = ground[HeightField, Transform3d] {
+        return t.position.y + ground_height(&f, x - t.position.x, z - t.position.z);
+    }
+    return 0;
+}
+
+// The distance along a unit `direction` to the surface, from `origin` relative
+// to the entity. A negative answer is a miss.
+fn ground_ray(f: &HeightField, origin: Vec3, direction: Vec3) -> f32 {
+    let half = Vec2 {(ground_columns(&f) - 1) as f32, (ground_rows(&f) - 1) as f32} * (f.spacing * 0.5);
+    mut near: f32 = 0;
+    mut far: f32 = 100000;
+    if direction.x != 0 {
+        let a = (-half.x - origin.x) / direction.x;
+        let b = (half.x - origin.x) / direction.x;
+        near = max(near, min(a, b));
+        far = min(far, max(a, b));
+    } else if abs(origin.x) > half.x { return -1; }
+    if direction.z != 0 {
+        let a = (-half.y - origin.z) / direction.z;
+        let b = (half.y - origin.z) / direction.z;
+        near = max(near, min(a, b));
+        far = min(far, max(a, b));
+    } else if abs(origin.z) > half.y { return -1; }
+    if near > far { return -1; }
+    // Half a cell along the ground at a time, then halve where it crosses.
+    let flat = sqrt(direction.x * direction.x + direction.z * direction.z);
+    if flat < 0.000001 {
+        let gap = (ground_height(&f, origin.x, origin.z) - origin.y) / direction.y;
+        return if gap >= 0 { gap } else { -1.0 };
+    }
+    let step = f.spacing * 0.5 / flat;
+    mut at = near;
+    mut last = near;
+    while true {
+        let p = origin + direction * at;
+        if p.y <= ground_height(&f, p.x, p.z) { break; }
+        if at >= far { return -1; }
+        last = at;
+        at = min(at + step, far);
+    }
+    mut n: u32 = 0;
+    while n < 12 {
+        let middle = (last + at) * 0.5;
+        let p = origin + direction * middle;
+        if p.y <= ground_height(&f, p.x, p.z) { at = middle; } else { last = middle; }
+        n += 1;
+    }
+    return at;
+}

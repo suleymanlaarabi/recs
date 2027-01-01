@@ -1054,7 +1054,9 @@ impl Plan {
                             id,
                             span: hir.declaration_info[index].span,
                             ty: function.result,
-                            reads: false,
+                            // The renderer reads what surfaces ask for.
+                            reads: (hir.engine.iter().flat_map(|engine| &engine.world))
+                                .any(|&(read, _)| read == id),
                             invalidated: false,
                             groups: Vec::new(),
                             parent: None,

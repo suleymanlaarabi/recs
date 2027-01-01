@@ -1,9 +1,24 @@
+use "../ground/height.ecs";
 noPick {}
 struct RayHit(target: entity, distance: f32, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
 private fn intersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
     let c = pickShape(id,t);
     let h = spatialHalf(c);
     if !c.enabled || min(h.x,min(h.y,h.z)) <= 0 { return; }
+    if c.terrain {
+        if let &f = id[HeightField] {
+            let from = origin+direction*start-t.position;
+            let along = ground_ray(&f,from,direction);
+            if along >= 0 && start+along <= hit.distance {
+                hit.target = id;
+                hit.distance = start+along;
+                hit.position = origin + direction*hit.distance;
+                let place = from + direction*along;
+                hit.normal = ground_normal(&f,place.x,place.z);
+            }
+        }
+        return;
+    }
     let q = phyUnit(t.rotation);
     let o = conj(q)*(origin-pickCenter(id,t));
     let d = conj(q)*direction;

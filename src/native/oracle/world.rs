@@ -296,8 +296,11 @@ impl Machine<'_> {
                     {
                         return Err(deleted(span));
                     }
-                    let DeclarationKind::Relation { exclusive, acyclic } =
-                        self.hir.declaration_info[relation.index()].kind
+                    let DeclarationKind::Relation {
+                        exclusive,
+                        acyclic,
+                        unique,
+                    } = self.hir.declaration_info[relation.index()].kind
                     else {
                         unreachable!()
                     };
@@ -312,6 +315,16 @@ impl Machine<'_> {
                     if exclusive {
                         self.pairs.retain(|&pair, _| {
                             if pair.0 == source && pair.1 == relation {
+                                self.host.remove(Root::Pair(pair));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
+                    if unique {
+                        self.pairs.retain(|&pair, _| {
+                            if pair.0 != source && pair.1 == relation && pair.2 == target {
                                 self.host.remove(Root::Pair(pair));
                                 false
                             } else {
@@ -400,7 +413,28 @@ impl Machine<'_> {
                             continue 'source;
                         }
                     }
-                    Match::Pair { relation, target } => {
+                    Match::Pair {
+                        relation,
+                        incoming: true,
+                        ..
+                    } => {
+                        let holder = (self.pairs.keys())
+                            .find(|&&(_, key, to)| key == relation && to == source)
+                            .map(|&(from, ..)| from);
+                        if (term.filter == Filter::Required && holder.is_none())
+                            || (term.filter == Filter::Excluded && holder.is_some())
+                        {
+                            continue 'source;
+                        }
+                        if term.filter != Filter::Excluded {
+                            for row in &mut rows {
+                                row.targets.push((index, holder));
+                            }
+                        }
+                    }
+                    Match::Pair {
+                        relation, target, ..
+                    } => {
                         let fixed = target.map(|target| self.handles.named(target));
                         let targets: Vec<_> = self
                             .pairs
@@ -487,14 +521,24 @@ impl Machine<'_> {
             match binding.kind {
                 BindingKind::Source => self.bind(local, Binding::Owned(Value::Entity(entity))),
                 BindingKind::Data => {
-                    let key = match self.hir.terms[binding.term as usize].selector {
-                        Match::Component(key) => Some(EntryKey::Component(key)),
-                        Match::Pair { relation, .. } => {
-                            target().map(|target| EntryKey::Pair(relation, target))
-                        }
+                    let (owner, key) = match self.hir.terms[binding.term as usize].selector {
+                        Match::Component(key) => (entity, Some(EntryKey::Component(key))),
+                        // The pair of an incoming term lives on the other end.
+                        Match::Pair {
+                            relation,
+                            incoming: true,
+                            ..
+                        } => (
+                            target().unwrap_or(entity),
+                            target().map(|_| EntryKey::Pair(relation, entity)),
+                        ),
+                        Match::Pair { relation, .. } => (
+                            entity,
+                            target().map(|target| EntryKey::Pair(relation, target)),
+                        ),
                         Match::Source => unreachable!(),
                     };
-                    if let Some(root) = key.and_then(|key| self.existing(entity, key)) {
+                    if let Some(root) = key.and_then(|key| self.existing(owner, key)) {
                         self.bind_alias(
                             site,
                             local,

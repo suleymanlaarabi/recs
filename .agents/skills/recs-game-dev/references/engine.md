@@ -72,4 +72,5 @@ mesh Tree() { Cylinder { Bark: {} } Cone { Leaf: {} color: #2c5a34 } } // consta
 - `noise(p, size)`, `fbm(p, size)`, `cells(p, size)` (cracks, pebbles), `detail(p, size)` fade with distance. Raw `noise(Vec3)` stretches patterns: multiply it by `detail`. Moving or rotating object: `let q = on_object(p);`.
 - Combine: `let under = shade(Rock {}, p);`. Animate with `p.time`.
 - Cost per pixel: `fbm` ≈ 5 `noise`, `cells` ≈ 1.5. Put what only shows sometimes behind `if`. Two `fbm` full screen ≈ 2 ms on an integrated GPU.
-- `E348` = the GPU lacks it (64-bit numbers, text, recursion). No world access.
+- A season, snow or wetness of the whole world: read the resource field in the body (`let white = smoothstep(0.5, 0.8, p.normal.y) * Weather.snow;`). One write changes every pixel: never loop over entities to repaint.
+- `E348` = the GPU lacks it (64-bit numbers, text, recursion). The only world access is reading resource fields.

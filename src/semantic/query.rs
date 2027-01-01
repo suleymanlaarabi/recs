@@ -184,6 +184,7 @@ impl Checker<'_, '_> {
                     selector: Match::Pair {
                         relation,
                         target: None,
+                        incoming: false,
                     },
                     span: term.span,
                 });
@@ -270,12 +271,34 @@ impl Checker<'_, '_> {
             return None;
         };
         let Decl::Relation {
-            exclusive, fields, ..
+            exclusive,
+            fields,
+            unique,
+            ..
         } = self.ast.declaration(id).kind
         else {
             unreachable!()
         };
+        let incoming = matches!(target, QueryTarget::From(_));
         let target_id = match target {
+            QueryTarget::From(source) => {
+                let refused = if !unique {
+                    Some("from needs a unique relation: a target then has one source at most")
+                } else if term.filter == Filter::Changed {
+                    Some("changed cannot follow a pair from its target")
+                } else if q.projection {
+                    Some("a projection cannot follow a pair from its target")
+                } else if term.filter == Filter::Excluded && source.is_some() {
+                    Some("excluded terms cannot bind a source")
+                } else {
+                    None
+                };
+                if let Some(message) = refused {
+                    self.error("E314", term.span, message);
+                }
+                target_name = source;
+                None
+            }
             QueryTarget::Fixed(name) => {
                 let Some(target) = self.expect_decl(name, "a static entity", |decl| {
                     matches!(decl, Decl::Entity { .. })
@@ -302,7 +325,7 @@ impl Checker<'_, '_> {
                 return None;
             }
         };
-        if target_id.is_none() && term.filter != Filter::Excluded && !exclusive {
+        if target_id.is_none() && !incoming && term.filter != Filter::Excluded && !exclusive {
             q.multiple_rows = true;
             if q.projection {
                 self.error(
@@ -335,10 +358,11 @@ impl Checker<'_, '_> {
             selector: Match::Pair {
                 relation: id,
                 target: target_id,
+                incoming,
             },
             ty: Type::Record(id),
             mutable: true,
-            key: Some((id, target_id)),
+            key: (!incoming).then_some((id, target_id)),
             target: target_name,
         })
     }
@@ -366,6 +390,7 @@ impl Checker<'_, '_> {
             Match::Pair {
                 relation,
                 target: None,
+                incoming: false,
             } if matches!(term.filter, Filter::Required | Filter::Changed) => Some(relation),
             _ => None,
         };
@@ -467,9 +492,11 @@ impl Checker<'_, '_> {
         for index in terms {
             let term = self.hir.terms[index as usize];
             let (key, wildcard) = match term.selector {
-                Match::Source => continue,
+                Match::Source | Match::Pair { incoming: true, .. } => continue,
                 Match::Component(id) => ((id, None), false),
-                Match::Pair { relation, target } => ((relation, target), target.is_some()),
+                Match::Pair {
+                    relation, target, ..
+                } => ((relation, target), target.is_some()),
             };
             let (included, excluded) = q.filters[&key];
             let excluded = excluded.or_else(|| {

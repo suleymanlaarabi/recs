@@ -84,6 +84,8 @@ impl Checker<'_, '_> {
             } => {
                 if constant {
                     self.initial = Initial::Function;
+                } else if self.is_surface(id) {
+                    self.initial = Initial::Surface;
                 }
                 let params = self.ast.fields(params);
                 for (param, local) in params

@@ -635,7 +635,9 @@ private inline fn phyNarrow(m: &mut PhyManifold) {
         m.count = 0;
         let x = spatialShape(Bodies.shape[a]);
         let y = spatialShape(Bodies.shape[b]);
-        if max(x,y) >= SHAPE_CAPSULE { phyConvexPair(&mut m, a, b); }
+        if x == SHAPE_GROUND { phyGroundPair(&mut m, a, b); }
+        else if y == SHAPE_GROUND { phyGroundPair(&mut m, b, a); }
+        else if max(x,y) >= SHAPE_CAPSULE { phyConvexPair(&mut m, a, b); }
         else if x == SHAPE_SPHERE { phySpherePair(&mut m, a, b); }
         else if y == SHAPE_SPHERE { phySpherePair(&mut m, b, a); }
         else { phyBoxes(&mut m, a, b); }

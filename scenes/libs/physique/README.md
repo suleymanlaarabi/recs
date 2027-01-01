@@ -83,6 +83,13 @@ Add the `Attached` tag to any `RigidBody` and `Collider` for other shapes.
 `MoveTo: {position, rotation}` sends a kinematic root body to a target in one
 step with the matching velocity.
 
+## Relief
+
+A `HeightField` with `SolidGround` ([ground](../ground/README.md)) is a static
+body on its own: boxes, spheres, capsules and cylinders meet its faces, and a
+character walks it, without climbing faces steeper than it can stand on. Emit
+`GroundEdited` after writing heights: the bodies over it wake.
+
 ## Characters
 
 ```ecs

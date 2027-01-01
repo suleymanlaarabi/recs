@@ -551,6 +551,12 @@ impl Gen<'_> {
     }
 
     fn current_state(&mut self, out: Temp, machine: DeclId) {
+        let v = self.state_index(machine);
+        self.put(out, v);
+    }
+
+    /// The variant a state is in, as a byte.
+    pub(super) fn state_index(&mut self, machine: DeclId) -> V {
         let active = if self.module.host.machines.contains(&machine.index()) {
             let state = self.var(&format!("recs_state_{}", machine.index()));
             self.load(self.member(state, "active"))
@@ -561,8 +567,7 @@ impl Gen<'_> {
             signed: false,
             bits: 8,
         });
-        let v = self.cast(active, ty);
-        self.put(out, v);
+        self.cast(active, ty)
     }
 
     /// Time since the last deadline of `system`.

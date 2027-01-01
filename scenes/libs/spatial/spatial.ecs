@@ -13,10 +13,12 @@ struct RigidBody(
 // Two colliders meet when each `mask` contains the other's `layer`. A disabled
 // collider meets nothing. Radius zero is a box. Otherwise the shape is round
 // around Y and `half.y` is half its height: a sphere, a taller capsule, or a
-// cylinder with `flat` ends.
+// cylinder with `flat` ends. `terrain` marks the box around a ground in relief,
+// whose faces `physique` reads from its `HeightField`; `edit` counts its changes.
 struct Collider(half: Vec3, radius: f32 = 0, friction: f32 = 0.6,
                 restitution: f32 = 0, sensor: bool = false,
-                enabled: bool = true, layer: u32 = 1, mask: u32 = 4294967295, flat: bool = false)
+                enabled: bool = true, layer: u32 = 1, mask: u32 = 4294967295, flat: bool = false,
+                terrain: bool = false, edit: u32 = 0)
 const fn cuboid(size: Vec3) -> Collider { return Collider {half: size * 0.5}; }
 const fn sphere(radius: f32) -> Collider { return Collider {Vec3 {radius, radius, radius}, radius}; }
 // `height` is the full height, round ends included.
@@ -31,7 +33,9 @@ const SHAPE_BOX: u32 = 0;
 const SHAPE_SPHERE: u32 = 1;
 const SHAPE_CAPSULE: u32 = 2;
 const SHAPE_CYLINDER: u32 = 3;
+const SHAPE_GROUND: u32 = 4;
 inline fn spatialShape(c: Collider) -> u32 {
+    if c.terrain { return SHAPE_GROUND; }
     if c.radius <= 0 { return SHAPE_BOX; }
     if c.flat { return SHAPE_CYLINDER; }
     return if c.half.y > c.radius { SHAPE_CAPSULE } else { SHAPE_SPHERE };
@@ -50,7 +54,7 @@ inline fn spatialExtent(q: Quat, c: Collider) -> Vec3 {
     let h = spatialHalf(c);
     let shape = spatialShape(c);
     if shape == SHAPE_SPHERE { return h; }
-    if shape != SHAPE_BOX {
+    if shape != SHAPE_BOX && shape != SHAPE_GROUND {
         let y = phyAbs(q * Vec3 {0, 1, 0});
         let r = c.radius;
         if shape == SHAPE_CAPSULE { return y*(h.y-r) + Vec3 {r,r,r}; }
@@ -448,6 +452,8 @@ fn spatialEllipsoid(o: Vec3, d: Vec3, h: Vec3) -> RayInterval {
 fn spatialRay(c: Collider, o: Vec3, d: Vec3) -> RayInterval {
     let h = spatialHalf(c);
     let shape = spatialShape(c);
+    // Only the ground itself knows where its faces are.
+    if shape == SHAPE_GROUND { return RayInterval {1,-1}; }
     if shape == SHAPE_SPHERE { return spatialEllipsoid(o,d,h); }
     mut span = RayInterval {};
     if shape == SHAPE_BOX {

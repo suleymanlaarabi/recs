@@ -32,6 +32,8 @@ pub struct Scenes {
     shared: shared::Shared,
     pub roots: Vec<(usize, Rc<Scene>)>,
     pub spawns: Vec<(ExprId, Rc<Scene>)>,
+    /// `spawn value { ... }`, with the value.
+    pub value_spawns: Vec<(ExprId, ExprId, Rc<Scene>)>,
     pub paths: Vec<(Name, Vec<Name>)>,
     pub groups: Vec<Item>,
     /// The parts of each mesh.
@@ -404,7 +406,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(id)
     }
 
-    fn scene(
+    pub(super) fn scene(
         &mut self,
         name: Name,
         base: Option<Name>,

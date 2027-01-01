@@ -97,7 +97,8 @@ fn linear(value: f32) -> f32 {
     }
 }
 
-/// Words between two materials: the surface, then its values.
+/// Words between two materials: the surface, then its values. Row zero names no
+/// surface: it holds the resource fields that surfaces read.
 pub(crate) fn stride(hir: &Hir, engine: &Engine) -> u32 {
     let mut most = 0;
     for surface in &engine.surfaces {
@@ -106,7 +107,11 @@ pub(crate) fn stride(hir: &Hir, engine: &Engine) -> u32 {
         let _ = words(hir, engine.id(Known::Color).unwrap(), ty, &mut own);
         most = most.max(own.len());
     }
-    (most as u32 + 1).next_multiple_of(4)
+    let mut world = Vec::new();
+    for &(_, ty) in &engine.world {
+        let _ = words(hir, engine.id(Known::Color).unwrap(), ty, &mut world);
+    }
+    (most + 1).max(world.len()).next_multiple_of(4) as u32
 }
 
 pub(crate) struct Shader {
@@ -116,6 +121,8 @@ pub(crate) struct Shader {
     pub animated: bool,
     /// Which surfaces write `Material.alpha`.
     pub sheer: Vec<bool>,
+    /// The resource fields that the surfaces read.
+    pub world: Vec<(DeclId, Type)>,
 }
 
 /// Any template tells whether the surfaces can run.
@@ -155,6 +162,7 @@ pub(crate) fn translate(
         words: out,
         animated: module.animated,
         sheer: module.surfaces,
+        world: module.world,
     })
 }
 
@@ -231,6 +239,7 @@ struct Module<'a> {
     clear: HashSet<DeclId>,
     surfaces: Vec<bool>,
     errors: Vec<Diagnostic>,
+    world: Vec<(DeclId, Type)>,
 }
 
 /// The body of one function.
@@ -258,6 +267,7 @@ impl<'a> Module<'a> {
         let mut module = Self {
             hir,
             engine,
+            world: engine.world.clone(),
             color: engine.id(Known::Color).expect("the engine declares colors"),
             names: HashMap::new(),
             math: 0,
@@ -662,6 +672,7 @@ impl<'a> Module<'a> {
             Operation::Literal(_)
             | Operation::Local(_)
             | Operation::Global(_)
+            | Operation::Current(_)
             | Operation::Variant { .. } => true,
             Operation::Field(base, _) | Operation::Cast(base) | Operation::Unary(_, base) => {
                 self.cheap(base, budget)
@@ -721,11 +732,9 @@ impl<'a> Module<'a> {
                 {
                     self.constant(&hir.constants[constant.index()], ty, span)
                 }
-                _ => {
-                    self.error(span, "globals: pass the value as a field of the surface");
-                    self.real(0.)
-                }
+                _ => self.world(body, *id, ty, span),
             },
+            Operation::Current(state) => self.world(body, *state, ty, span),
             Operation::Default(field) => match hir.fields[field.index()].prepared {
                 Some(constant) => self.constant(&hir.constants[constant.index()], ty, span),
                 None => {
@@ -1459,6 +1468,27 @@ impl<'a> Module<'a> {
             };
         }
         push(&mut body.code, STORE, &[place, from]);
+    }
+
+    /// Read a resource field from row zero of the table of materials.
+    fn world(&mut self, body: &mut Body, id: DeclId, ty: Type, span: Span) -> u32 {
+        let mut before = Vec::new();
+        for &(other, ty) in &self.world {
+            if other == id {
+                break;
+            }
+            let _ = words(self.hir, self.color, ty, &mut before);
+        }
+        if words(self.hir, self.color, ty, &mut Vec::new()).is_none() {
+            self.error(span, "such resource field");
+            return self.real(0.);
+        }
+        if !self.world.iter().any(|&(other, _)| other == id) {
+            self.world.push((id, ty));
+        }
+        let mut at = before.len() as u32;
+        let base = self.number(0);
+        self.read(body, base, &mut at, ty, span)
     }
 
     // The entry.

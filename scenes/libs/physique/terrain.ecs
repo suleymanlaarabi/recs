@@ -1,0 +1,253 @@
+// A ground in relief as a static body, and the contacts of every shape with
+// its faces. Only the cells under the other shape are read.
+use engine;
+use "../ground/height.ecs";
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./solver.ecs";
+use "./convex.ecs";
+
+private fn groundHalf(f: &HeightField) -> Vec3 {
+    mut reach: f32 = 0;
+    mut k: u32 = 0;
+    while k < f.heights.count {
+        reach = max(reach, abs(f.heights[k]));
+        k += 1;
+    }
+    return Vec3 {(ground_columns(&f) - 1) as f32 * f.spacing * 0.5, reach + 1,
+        (ground_rows(&f) - 1) as f32 * f.spacing * 0.5};
+}
+
+private query Reliefs(id: entity, HeightField, SolidGround)
+on enter Reliefs(id) as GroundSolid in Physics before StepPhysics {
+    if let &f, &t = id[HeightField, Transform3d] {
+        id.add(RigidBody, {kind: BodyType.Static, position: t.position});
+        id.add(Collider, {half: groundHalf(&f), terrain: true});
+    }
+}
+on GroundEdited(edit) as SolidGroundEdited in Physics before StepPhysics {
+    if let &f, &mut c = edit.target[HeightField, Collider] {
+        c.half = groundHalf(&f);
+        c.edit += 1;
+    }
+}
+
+// Points of the other shape that reach the ground, each with the face under it.
+private struct Touch(point: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {}, depth: f32 = 0)
+private struct Touches(all: [Touch; 24] = [Touch {}; 24], count: u32 = 0)
+private fn touch(t: &mut Touches, point: Vec3, normal: Vec3, depth: f32) {
+    if depth < -PHY_SLOP { return; }
+    if t.count < 24 {
+        t.all[t.count] = Touch {point, normal, depth};
+        t.count += 1;
+        return;
+    }
+    mut shallow: u32 = 0;
+    mut k: u32 = 1;
+    while k < 24 {
+        if t.all[k].depth < t.all[shallow].depth { shallow = k; }
+        k += 1;
+    }
+    if depth > t.all[shallow].depth { t.all[shallow] = Touch {point, normal, depth}; }
+}
+
+// A point of the surface of a shape, against the face below or above it.
+private fn under(f: &HeightField, origin: Vec3, p: Vec3, t: &mut Touches) {
+    let x = p.x - origin.x;
+    let z = p.z - origin.z;
+    if !ground_covers(&f, x, z) { return; }
+    let n = ground_normal(&f, x, z);
+    let depth = (origin.y + ground_height(&f, x, z) - p.y) * n.y;
+    touch(&mut t, p + n * (depth * 0.5), n, depth);
+}
+
+private fn onTriangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0 && d2 <= 0 { return a; }
+    let bp = p - b;
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0 && d4 <= d3 { return b; }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0 && d1 >= 0 && d3 <= 0 { return a + ab * (d1 / (d1 - d3)); }
+    let cp = p - c;
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0 && d5 <= d6 { return c; }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0 && d2 >= 0 && d6 <= 0 { return a + ac * (d2 / (d2 - d6)); }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 { return b + (c - b) * ((d4 - d3) / (d4 - d3 + d5 - d6)); }
+    let scale = 1 / (va + vb + vc);
+    return a + ab * (vb * scale) + ac * (vc * scale);
+}
+
+// The cells from `low` to `high` along one axis of `count` corners.
+private struct Cells(first: u32, last: u32, step: u32)
+private fn cellsOver(low: f32, high: f32, spacing: f32, count: u32) -> Cells {
+    let half = (count - 1) as f32 * 0.5;
+    let first = clamp(floor(low / spacing + half), 0, (count - 2) as f32) as u32;
+    let last = clamp(floor(high / spacing + half), 0, (count - 2) as f32) as u32;
+    // A shape far larger than the cells samples them evenly.
+    return Cells {first, last, (last - first) / 8 + 1};
+}
+
+// A round of radius `r` around `c`: the closest point of the faces under it.
+private fn ball(f: &HeightField, origin: Vec3, c: Vec3, r: f32, t: &mut Touches) {
+    let at = c - origin;
+    if !ground_covers(&f, at.x, at.z) { return; }
+    let height = ground_height(&f, at.x, at.z);
+    if at.y < height {
+        let n = ground_normal(&f, at.x, at.z);
+        let depth = r + (height - at.y) * n.y;
+        touch(&mut t, c + n * (((height - at.y) * n.y - r) * 0.5), n, depth);
+        return;
+    }
+    let columns = ground_columns(&f);
+    let rows = ground_rows(&f);
+    if f.heights.count != columns * rows {
+        touch(&mut t, Vec3 {c.x, origin.y + (at.y - r) * 0.5, c.z}, Vec3 {0, 1, 0}, r - at.y);
+        return;
+    }
+    let across = cellsOver(at.x - r, at.x + r, f.spacing, columns);
+    let along = cellsOver(at.z - r, at.z + r, f.spacing, rows);
+    mut best: f32 = (r + PHY_SLOP) * (r + PHY_SLOP);
+    mut found = false;
+    mut near = Vec3 {};
+    let first = ground_corner(&f, 0, 0);
+    mut j = along.first;
+    while j <= along.last {
+        mut i = across.first;
+        while i <= across.last {
+            let k = j * columns + i;
+            let low = first + Vec2 {i as f32, j as f32} * f.spacing;
+            // A cell wholly below the round cannot reach it.
+            let top = max(max(f.heights[k], f.heights[k + 1]), max(f.heights[k + columns], f.heights[k + columns + 1]));
+            if at.y - r - PHY_SLOP > top { i += across.step; continue; }
+            let a = Vec3 {low.x, f.heights[k], low.y};
+            let b = Vec3 {low.x + f.spacing, f.heights[k + 1], low.y};
+            let d = Vec3 {low.x, f.heights[k + columns], low.y + f.spacing};
+            let e = Vec3 {low.x + f.spacing, f.heights[k + columns + 1], low.y + f.spacing};
+            mut face: u32 = 0;
+            while face < 2 {
+                let q = if face == 0 { onTriangle(at, a, b, e) } else { onTriangle(at, a, e, d) };
+                let gap = dot(at - q, at - q);
+                if gap < best { best = gap; near = q; found = true; }
+                face += 1;
+            }
+            i += across.step;
+        }
+        j += along.step;
+    }
+    if !found { return; }
+    let distance = sqrt(best);
+    let n = if distance > 0.000001 { (at - near) / distance } else { ground_normal(&f, at.x, at.z) };
+    let depth = r - distance;
+    touch(&mut t, c - n * (r - depth * 0.5), n, depth);
+}
+
+// The corners of a box, then the corners of the ground inside it, which poke
+// through faces wider than a cell.
+private fn boxOnGround(f: &HeightField, origin: Vec3, body: Proxy, extent: Vec3, t: &mut Touches) {
+    let h = body.c.half;
+    mut k: u32 = 0;
+    while k < 8 {
+        let corner = Vec3 {if k & 1 == 0 { -h.x } else { h.x }, if k & 2 == 0 { -h.y } else { h.y },
+            if k & 4 == 0 { -h.z } else { h.z }};
+        under(&f, origin, body.p + body.q * corner, &mut t);
+        k += 1;
+    }
+    let columns = ground_columns(&f);
+    let rows = ground_rows(&f);
+    if f.heights.count != columns * rows { return; }
+    let at = body.p - origin;
+    let across = cellsOver(at.x - extent.x, at.x + extent.x, f.spacing, columns);
+    let along = cellsOver(at.z - extent.z, at.z + extent.z, f.spacing, rows);
+    mut j = along.first + 1;
+    while j <= along.last {
+        mut i = across.first + 1;
+        while i <= across.last {
+            let low = ground_corner(&f, i, j);
+            let v = origin + Vec3 {low.x, f.heights[j * columns + i], low.y};
+            let local = conj(body.q) * (v - body.p);
+            if abs(local.x) < h.x && abs(local.y) < h.y && abs(local.z) < h.z {
+                let n = ground_normal(&f, low.x, low.y);
+                let depth = dot(v - body.p, n) + dot(phyAbs(conj(body.q) * n), h);
+                touch(&mut t, v - n * (depth * 0.5), n, depth);
+            }
+            i += across.step;
+        }
+        j += along.step;
+    }
+}
+
+// `g` is the ground and `i` the other body. The normal points up out of the
+// ground, and the deepest point gives it to the whole contact.
+fn phyGroundPair(m: &mut PhyManifold, g: u32, i: u32) {
+    let ground = phyProxy(g);
+    let body = phyProxy(i);
+    let shape = spatialShape(body.c);
+    if shape == SHAPE_GROUND { return; }
+    let id = Bodies.nth(g);
+    mut t = Touches {};
+    if let &f = id[HeightField] {
+        if shape == SHAPE_BOX {
+            boxOnGround(&f, ground.p, body, Bodies.extent[i], &mut t);
+        } else if shape == SHAPE_CYLINDER {
+            mut k: u32 = 0;
+            while k < 16 {
+                let turn = sin_cos((k / 2) as f32 * 45deg);
+                let end = if k & 1 == 0 { -body.c.half.y } else { body.c.half.y };
+                under(&f, ground.p, body.p + body.q * Vec3 {turn.c * body.c.radius, end, turn.s * body.c.radius},
+                    &mut t);
+                k += 1;
+            }
+        } else {
+            let end = if shape == SHAPE_CAPSULE { body.c.half.y - body.c.radius } else { 0.0 };
+            let axis = body.q * Vec3 {0, end, 0};
+            ball(&f, ground.p, body.p, body.c.radius, &mut t);
+            if end > 0 {
+                ball(&f, ground.p, body.p - axis, body.c.radius, &mut t);
+                ball(&f, ground.p, body.p + axis, body.c.radius, &mut t);
+            }
+        }
+    }
+    if t.count == 0 { return; }
+    mut deepest: u32 = 0;
+    mut k: u32 = 1;
+    while k < t.count {
+        if t.all[k].depth > t.all[deepest].depth { deepest = k; }
+        k += 1;
+    }
+    let n = t.all[deepest].normal;
+    let pair = phyPair(g, i, ground, body);
+    // Keep the deepest point, then the ones farthest from those kept.
+    k = 0;
+    while k < min(t.count, 4u32) {
+        mut pick = if k == 0 { deepest } else { k };
+        if k > 0 && t.count > 4 {
+            mut best: f32 = -1;
+            mut candidate = k;
+            while candidate < t.count {
+                mut away: f32 = 1e30;
+                mut kept: u32 = 0;
+                while kept < k {
+                    let v = t.all[candidate].point - t.all[kept].point;
+                    away = min(away, dot(v, v));
+                    kept += 1;
+                }
+                if away > best { best = away; pick = candidate; }
+                candidate += 1;
+            }
+        }
+        let chosen = t.all[pick];
+        t.all[pick] = t.all[k];
+        t.all[k] = chosen;
+        phyContact(&mut m, pair, n, chosen.point, chosen.depth * max(0, dot(chosen.normal, n)), k == 0);
+        k += 1;
+    }
+}

@@ -97,6 +97,9 @@ impl Gen<'_> {
             if plan.acyclic {
                 args.push(self.bool(true));
             }
+            if plan.unique {
+                self.call(&format!("recs_release_{relation}"), &[entity, target]);
+            }
             self.call(&format!("recs_store_pair_{relation}"), &args);
             if plan.data {
                 self.record_structural_row_write(relation, entity, target, site);
@@ -211,6 +214,9 @@ impl Gen<'_> {
             args.push(site);
             if self.ui_parent(id) {
                 self.call("ui_move", &[entity, self.u32(u32::MAX.into())]);
+            }
+            if plan.unique {
+                self.call(&format!("recs_release_{id}"), &[args[0], args[1]]);
             }
             match pair {
                 SpawnPair::Prepared(..) => {

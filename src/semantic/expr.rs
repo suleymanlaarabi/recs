@@ -362,6 +362,9 @@ impl Checker<'_, '_> {
                 return self.record(span, owner, ast.values(fields));
             }
             Expr::Spawn { prefab, entries } => return self.spawn_value(span, prefab, entries),
+            Expr::SpawnValue { value, choices, .. } => {
+                return self.spawn_chosen(span, value, choices);
+            }
             Expr::Changed(sources) => return self.changed_value(span, sources),
             Expr::Pair { .. } => {
                 self.error(
@@ -429,6 +432,46 @@ impl Checker<'_, '_> {
             Place::Owned,
             Operation::Spawn(prefab, entries),
         )
+    }
+
+    /// `spawn value { ... }`: the spawns for the prefabs of the type of `value`.
+    fn spawn_chosen(&mut self, span: Span, value: ExprId, choices: u32) -> ValueId {
+        let node = *self.ast.expression(value);
+        if let Expr::Name(name) = node.kind
+            && self.scope.get(name.symbol).is_none()
+            && self.find(name).is_none()
+        {
+            self.error("E303", name.span, "expected a prefab");
+            return self.bad(span);
+        }
+        let read = self.expression(value, None);
+        let ty = self.get(read).ty;
+        let ast = self.ast;
+        let choice = match ty {
+            Type::Error => return self.bad(span),
+            Type::Enum(id) => decl_name(ast.declaration(id).kind).and_then(|name| {
+                (ast.spawn_choices.get(choices as usize)?.iter()).find(|c| c.ty == name.symbol)
+            }),
+            _ => None,
+        };
+        let Some(choice) = choice else {
+            self.error(
+                "E303",
+                node.span,
+                "spawn needs a prefab or a value of type prefab<B>",
+            );
+            return self.bad(span);
+        };
+        if !choice.errors.is_empty() {
+            for error in &choice.errors {
+                self.diagnostics.push(error.clone());
+            }
+            return self.bad(span);
+        }
+        let Expr::Match { scrutinee, arms } = ast.expression(choice.matched).kind else {
+            unreachable!("the parser writes a match");
+        };
+        self.match_value(span, scrutinee, arms, Some(Type::Entity))
     }
 
     fn access_value(&mut self, span: Span, base: ExprId, key: WorldKey) -> ValueId {

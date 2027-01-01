@@ -42,7 +42,7 @@ static eng_packet *eng_recording = &eng_packets[0];
 
 enum {
     ENG_OP_RESET, ENG_OP_PARENT, ENG_OP_SHOW, ENG_OP_LOCAL, ENG_OP_BURST, ENG_OP_STEP, ENG_OP_STEPPED,
-    ENG_OP_COLOR, ENG_OP_BLOOM, ENG_OP_PAINT,
+    ENG_OP_COLOR, ENG_OP_BLOOM, ENG_OP_PAINT, ENG_OP_WORLD,
     ENG_OP_RUN, ENG_OP_MESH, ENG_OP_TEXT,
     ENG_OP_WATER, ENG_OP_PARTICLES, ENG_OP_TRAIL, ENG_OP_VOLUME, ENG_OP_SHELTER, ENG_OP_AVATAR, ENG_OP_ANIMATE, ENG_OP_DYNAMIC, ENG_OP_BEND, ENG_OP_OUTLINE,
     ENG_OP_PAGES,
@@ -64,6 +64,8 @@ typedef struct { uint8_t op; eng_color color; uint64_t id; } eng_color_op;
 typedef struct { uint8_t op; eng_bloom bloom; uint64_t id; } eng_bloom_op;
 // A row of the table of materials follows it.
 typedef struct { uint8_t op; uint64_t id; } eng_paint_op;
+// Its words follow it.
+typedef struct { uint8_t op; uint32_t at, count; } eng_world_op;
 // The rows of a new run follow it. Later passes only name the run.
 typedef struct { uint8_t op; bool fresh; eng_mesh_run *run; } eng_run_op;
 
@@ -199,16 +201,12 @@ ENG_API void eng_forget_paints(void)
     ENG_RECORD(ENG_PAINTS, eng_reset_op, ENG_OP_RESET);
 }
 
-ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component)
+// The words of a value, by the ranges of `Plan::table` in native/surfaces.rs.
+static void eng_words(uint32_t entry, const void *value, uint32_t *out)
 {
-    const uint32_t *words = eng_scene.surfaces + eng_scene.surfaces[2 * surface], count = eng_scene.surfaces[2 * surface + 1] & INT32_MAX;
-    const size_t bytes = eng_scene.material_stride * sizeof(uint32_t);
-    eng_paint_op *op = eng_append(ENG_PAINTS, sizeof(*op) + bytes);
-    *op = (eng_paint_op){ENG_OP_PAINT, id};
-    uint32_t *out = memset(op + 1, 0, bytes);
-    *out++ = surface;
+    const uint32_t *words = eng_scene.surfaces + eng_scene.surfaces[2 * entry], count = eng_scene.surfaces[2 * entry + 1] & INT32_MAX;
     for (uint32_t i = 0; i < count; ++i) {
-        const char *at = (const char *)component + words[i] / 8;
+        const char *at = (const char *)value + words[i] / 8;
         float linear;
         // The kinds of `Word::code` in surface.rs.
         switch (words[i] % 8) {
@@ -220,6 +218,25 @@ ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component)
         default: linear = eng_linear(*(const uint8_t *)at); memcpy(&out[i], &linear, 4);
         }
     }
+}
+
+// A resource field that surfaces read, at its words of the row zero.
+ENG_API void eng_world(uint32_t entry, uint32_t at, const void *value)
+{
+    const uint32_t count = eng_scene.surfaces[2 * entry + 1];
+    eng_world_op *op = eng_append(ENG_PAINTS, sizeof(*op) + count * sizeof(uint32_t));
+    *op = (eng_world_op){ENG_OP_WORLD, at, count};
+    eng_words(entry, value, (uint32_t *)(op + 1));
+}
+
+ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component)
+{
+    const size_t bytes = eng_scene.material_stride * sizeof(uint32_t);
+    eng_paint_op *op = eng_append(ENG_PAINTS, sizeof(*op) + bytes);
+    *op = (eng_paint_op){ENG_OP_PAINT, id};
+    uint32_t *out = memset(op + 1, 0, bytes);
+    *out++ = surface;
+    eng_words(surface, component, out);
 }
 
 // True when the renderer already keeps the rows of this run.

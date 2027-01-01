@@ -112,7 +112,7 @@
   "emit" "transition" "spawn" "changed"
 ] @keyword
 
-["exclusive" "acyclic"] @attribute
+["exclusive" "acyclic" "unique"] @attribute
 
 ; ----- punctuation ---------------------------------------------------------------------
 

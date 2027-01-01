@@ -406,6 +406,14 @@ fn lower_bodies<'a, 'p>(
     for &id in &lower.work {
         lower.queued[id.index()] = true;
     }
+    // A field that only surfaces read has no other reason to be stored.
+    for &(id, _) in hir.engine.iter().flat_map(|engine| &engine.world) {
+        match hir.declaration_info[id.index()].kind {
+            DeclarationKind::Global { .. } => lower.global(id),
+            DeclarationKind::Derive => lower.demand(id),
+            _ => {}
+        }
+    }
     let mut flows = Vec::new();
     let mut code = Vec::new();
     let mut cursor = 0;

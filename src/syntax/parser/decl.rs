@@ -68,17 +68,20 @@ impl<T: TokenStream> Parser<'_, T> {
                 let fields = self.fields(FieldContext::Fields)?;
                 let mut exclusive = false;
                 let mut acyclic = false;
+                let mut unique = false;
                 loop {
                     let flag = match self.current.kind {
                         Kind::Exclusive => &mut exclusive,
                         Kind::Acyclic => &mut acyclic,
+                        // Not a keyword: a program can name a thing `unique`.
+                        Kind::Name if self.word("unique") && self.next.kind != Kind::Colon && self.next.kind != Kind::LBrace => &mut unique,
                         _ => break,
                     };
                     if *flag {
                         return self.error(
                             "E204",
                             "duplicate relation modifier",
-                            "write exclusive and acyclic at most once each",
+                            "write exclusive, acyclic and unique at most once each",
                         );
                     }
                     *flag = true;
@@ -89,6 +92,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     fields,
                     exclusive,
                     acyclic,
+                    unique,
                 })
             }
             Kind::Event => {
@@ -370,6 +374,16 @@ impl<T: TokenStream> Parser<'_, T> {
                 buffer: inner.buffer,
             });
         }
+        if self.at(Kind::Prefab) {
+            let name = self.prefab_type()?;
+            return Ok(TypeRef {
+                span: name.span,
+                name,
+                mode,
+                dims: Default::default(),
+                buffer: false,
+            });
+        }
         let is_buffer = self.source.get(self.current.span(self.file).range()) == Some("Buffer");
         let name = self.name()?;
         if is_buffer && self.eat(Kind::Less) {
@@ -468,6 +482,14 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             } else if self.eat(Kind::As) {
                 QueryTarget::Binding(self.name()?)
+            } else if self.word("from") {
+                self.bump();
+                if self.word("_") {
+                    self.bump();
+                    QueryTarget::From(None)
+                } else {
+                    QueryTarget::From(Some(self.name()?))
+                }
             } else if self.at(Kind::Name)
                 && &self.source[self.current.span(self.file).range()] == "_"
             {
@@ -477,7 +499,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 return self.error(
                     "E204",
                     "expected an explicit query target",
-                    "write = entity to match a target, as name to bind it, or _ for any target",
+                    "write = entity to match a target, as name to bind it, _ for any target, or from name for the source that holds the row",
                 );
             };
             self.require(Kind::RParen, "expected ) after the relation target")?;

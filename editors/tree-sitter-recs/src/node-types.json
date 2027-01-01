@@ -470,6 +470,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -669,6 +673,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -990,6 +998,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -1262,6 +1274,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -1313,6 +1329,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -1491,6 +1511,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -1776,6 +1800,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -1988,6 +2016,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -2187,6 +2219,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -2606,6 +2642,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -2878,6 +2918,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -3027,6 +3071,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -3205,6 +3253,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -3490,6 +3542,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -3692,6 +3748,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -3743,6 +3803,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -4040,6 +4104,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -4239,6 +4307,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -4514,6 +4586,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -4565,6 +4641,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -4743,6 +4823,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -4954,6 +5038,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -5153,6 +5241,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -5471,6 +5563,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -5770,6 +5866,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -5821,6 +5921,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -5999,6 +6103,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -6352,6 +6460,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -6640,6 +6752,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -6852,6 +6968,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7051,6 +7171,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -7372,6 +7496,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7644,6 +7772,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7695,6 +7827,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -7876,6 +8012,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -7933,6 +8073,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -8829,6 +8973,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -9028,6 +9176,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -9349,6 +9501,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -9621,6 +9777,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -9672,6 +9832,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -9850,6 +10014,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -10135,6 +10303,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10334,6 +10506,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -10655,6 +10831,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10937,6 +11117,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -10988,6 +11172,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -11166,6 +11354,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -11377,6 +11569,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -11576,6 +11772,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -11907,6 +12107,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -12179,6 +12383,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -12230,6 +12438,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -12408,6 +12620,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -12619,6 +12835,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -12818,6 +13038,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -13139,6 +13363,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -13421,6 +13649,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -13472,6 +13704,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -13650,6 +13886,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -13926,6 +14166,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14139,6 +14383,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14338,6 +14586,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -14673,6 +14925,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -14955,6 +15211,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -15006,6 +15266,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -15184,6 +15448,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -15415,6 +15683,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -15614,6 +15886,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -15935,6 +16211,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -16217,6 +16497,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -16268,6 +16552,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -16446,6 +16734,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -16905,6 +17197,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -17112,6 +17408,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -17415,6 +17715,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -17614,6 +17918,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -17935,6 +18243,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -18207,6 +18519,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -18258,6 +18574,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -18436,6 +18756,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -18987,6 +19311,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19186,6 +19514,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -19507,6 +19839,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19779,6 +20115,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -19830,6 +20170,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -20008,6 +20352,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -20441,6 +20789,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -20640,6 +20992,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -20975,6 +21331,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21257,6 +21617,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -21308,6 +21672,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -21486,6 +21854,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -22397,6 +22769,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -22596,6 +22972,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -22914,6 +23294,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -23295,6 +23679,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -23346,6 +23734,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -23527,6 +23919,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -23692,6 +24088,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -23895,6 +24295,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24094,6 +24498,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -24412,6 +24820,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -24701,6 +25113,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24903,6 +25319,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -24954,6 +25374,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -25135,6 +25559,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25202,6 +25630,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -25414,6 +25846,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -25613,6 +26049,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -25934,6 +26374,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26206,6 +26650,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26257,6 +26705,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -26435,6 +26887,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -26756,6 +27212,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -26955,6 +27415,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -27276,6 +27740,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -27558,6 +28026,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -27609,6 +28081,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -27787,6 +28263,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -28258,6 +28738,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -28457,6 +28941,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -28778,6 +29266,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29060,6 +29552,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29111,6 +29607,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -29292,6 +29792,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29322,6 +29826,22 @@
           {
             "type": "||",
             "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "prefab_type",
+    "named": true,
+    "fields": {
+      "base": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
           }
         ]
       }
@@ -29617,6 +30137,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -29816,6 +30340,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -30137,6 +30665,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -30419,6 +30951,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -30470,6 +31006,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -30648,6 +31188,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -30958,6 +31502,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31157,6 +31705,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -31478,6 +32030,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31750,6 +32306,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -31801,6 +32361,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -31979,6 +32543,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -32302,6 +32870,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -32501,6 +33073,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -32822,6 +33398,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33094,6 +33674,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33145,6 +33729,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -33323,6 +33911,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -33609,6 +34201,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -33808,6 +34404,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -34129,6 +34729,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -34401,6 +35005,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -34452,6 +35060,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -34630,6 +35242,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -35468,6 +36084,10 @@
         "required": false,
         "types": [
           {
+            "type": "field_path",
+            "named": true
+          },
+          {
             "type": "type_identifier",
             "named": true
           }
@@ -35850,6 +36470,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36049,6 +36673,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -36370,6 +36998,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36652,6 +37284,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36682,6 +37318,20 @@
           {
             "type": "||",
             "named": false
+          }
+        ]
+      },
+      "source": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_",
+            "named": false
+          },
+          {
+            "type": "identifier",
+            "named": true
           }
         ]
       },
@@ -36854,6 +37504,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -36905,6 +37559,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -37086,6 +37744,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -37163,6 +37825,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -37375,6 +38041,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -37574,6 +38244,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -37905,6 +38579,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38177,6 +38855,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38238,6 +38920,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -38416,6 +39102,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -38627,6 +39317,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -38826,6 +39520,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -39157,6 +39855,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -39429,6 +40131,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -39631,6 +40337,10 @@
             "named": true
           },
           {
+            "type": "prefab_type",
+            "named": true
+          },
+          {
             "type": "primitive_type",
             "named": true
           },
@@ -39682,6 +40392,10 @@
           },
           {
             "type": "generic_name",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -39860,6 +40574,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "prefab_type",
             "named": true
           },
           {
@@ -40972,6 +41690,10 @@
   },
   {
     "type": "u8",
+    "named": false
+  },
+  {
+    "type": "unique",
     "named": false
   },
   {

@@ -80,7 +80,7 @@ impl Checker<'_, '_> {
                 // A static handle is reserved before startup: it is a constant.
                 Decl::Entity { .. } => (Type::Entity, Place::Owned),
                 Decl::Global { mutable, .. } => {
-                    if mutable && self.initial != Initial::Runtime {
+                    if mutable && !matches!(self.initial, Initial::Runtime | Initial::Surface) {
                         self.world_read(name.span);
                     }
                     // An array length can read a constant before the
@@ -102,14 +102,14 @@ impl Checker<'_, '_> {
                     )
                 }
                 Decl::State { .. } => {
-                    if self.initial != Initial::Runtime {
+                    if !matches!(self.initial, Initial::Runtime | Initial::Surface) {
                         self.world_read(name.span);
                     }
                     let ty = self.result(id);
                     return self.value(name.span, ty, Place::Owned, Operation::Current(id));
                 }
                 Decl::Derive { .. } => {
-                    if self.initial != Initial::Runtime {
+                    if !matches!(self.initial, Initial::Runtime | Initial::Surface) {
                         self.world_read(name.span);
                     }
                     (self.result(id), Place::Owned)

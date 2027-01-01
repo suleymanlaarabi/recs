@@ -3,6 +3,7 @@ use "../spatial/spatial.ecs";
 use "./physique.ecs";
 use "./collision.ecs";
 use "./convex.ecs";
+use "../ground/height.ecs";
 
 // A kinematic body travels to its target in one step, pushing what it meets,
 // and then rests. Writing RigidBody.position teleports instead.
@@ -112,6 +113,19 @@ private fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut Ground) {
         let id = MotionCache.near[k];
         k += 1;
         if let &c, &b = id[Collider, RigidBody] {
+            if c.terrain {
+                if let &f = id[HeightField] {
+                    let x = at.x-b.position.x;
+                    let z = at.z-b.position.z;
+                    let y = b.position.y+ground_height(&f,x,z);
+                    // The ground is solid below: feet that sank come back up.
+                    if ground_covers(&f,x,z) && y >= at.y-reach && y > best.height && ground_normal(&f,x,z).y >= flat {
+                        best.height = y;
+                        best.id = id;
+                    }
+                }
+                continue;
+            }
             let q = phyUnit(b.rotation);
             let span = spatialRay(c,conj(q)*(at-b.position),conj(q)*Vec3 {0,-1,0});
             if span.near > span.far || span.near < 0 || span.near > reach { continue; }
@@ -119,6 +133,44 @@ private fn phyGround(at: Vec3, reach: f32, flat: f32, best: &mut Ground) {
             if y > best.height && (q*span.entry).y >= flat { best.height = y; best.id = id; }
         }
     }
+}
+// A face of the ground too steep to stand on stops a walk into it.
+private fn phyClimb(p: Vec3, move: Vec3, feet: f32, flat: f32) -> Vec3 {
+    mut d = move;
+    mut k: u32 = 0;
+    while k < MotionCache.near.count {
+        let id = MotionCache.near[k];
+        k += 1;
+        if let &f, &b = id[HeightField, RigidBody] {
+            let x = p.x+d.x-b.position.x;
+            let z = p.z+d.z-b.position.z;
+            if !ground_covers(&f,x,z) || b.position.y+ground_height(&f,x,z) <= feet+0.02 { continue; }
+            let n = ground_normal(&f,x,z);
+            if n.y >= flat { continue; }
+            let away = normalize(Vec3 {n.x,0,n.z});
+            d -= away*min(0,dot(d,away));
+        }
+    }
+    return d;
+}
+// Feet under a steep face come out of it and slide down.
+private fn phySlide(p: Vec3, half: f32) -> Vec3 {
+    mut out = p;
+    mut k: u32 = 0;
+    while k < MotionCache.near.count {
+        let id = MotionCache.near[k];
+        k += 1;
+        if let &f, &b = id[HeightField, RigidBody] {
+            let x = out.x-b.position.x;
+            let z = out.z-b.position.z;
+            if !ground_covers(&f,x,z) { continue; }
+            let sunk = b.position.y+ground_height(&f,x,z)-(out.y-half);
+            if sunk <= 0 { continue; }
+            let n = ground_normal(&f,x,z);
+            out += Vec3 {n.x*min(sunk,0.2),sunk,n.z*min(sunk,0.2)};
+        }
+    }
+    return out;
 }
 private fn phyWalk(id: entity, dt: f32) {
     if let &mut c, &mut b, &own = id[CharacterController, RigidBody, Collider] {
@@ -149,7 +201,7 @@ private fn phyWalk(id: entity, dt: f32) {
         mut part: f32 = 0;
         while part < parts {
             part += 1;
-            p += move/parts;
+            p += phyClimb(p,move/parts,p.y-half.y,flat);
             mut turn: u32 = 0;
             while turn < 4 {
                 turn += 1;
@@ -159,6 +211,7 @@ private fn phyWalk(id: entity, dt: f32) {
                     let other = MotionCache.near[k];
                     k += 1;
                     if let &oc, &ob = other[Collider, RigidBody] {
+                        if oc.terrain { continue; }
                         let body = Proxy {p: p+Vec3 {0,lift*0.5,0}, c: copy(trunk)};
                         let wall = Proxy {p: ob.position, q: phyUnit(ob.rotation), c: copy(oc)};
                         let s = phySeparate(body,wall);
@@ -201,6 +254,7 @@ private fn phyWalk(id: entity, dt: f32) {
         } else {
             if c.grounded { c.grounded = false; }
             p.y += drop;
+            p = phySlide(p,half.y);
         }
         let q = b.rotation;
         aim(&mut b,p,q,dt);

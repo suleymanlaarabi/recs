@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq)]
 pub(super) struct Relation {
     pub exclusive: bool,
+    /// A target has one source at most.
+    pub unique: bool,
     pub direct: bool,
     /// Each source table keeps a constant target column, indexed by row.
     pub column: bool,
@@ -63,6 +65,7 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
                 plan.driven |= scan.pair_driver;
                 plan.outgoing |= scan.outgoing;
                 plan.indexes |= match (scan.pair_driver, term.target) {
+                    _ if term.incoming => TARGET,
                     (true, None) if scan.outgoing => SOURCE,
                     (true, None) if scan.seek.is_some() => TARGET,
                     (true, Some(_)) => TARGET,
@@ -161,6 +164,10 @@ pub(super) fn plan(ecs: &super::ecs::Module<'_>, module: &Module<'_>) -> Plan {
     // Sparse edges keep one constant target column per source table instead,
     // when no row can enter or leave those tables.
     for (route, (&id, plan)) in used.iter_mut().enumerate() {
+        // The holder of a target is found before a write takes it.
+        if plan.unique && (plan.add || plan.spawn) {
+            plan.indexes |= TARGET;
+        }
         let fixed = plan.exclusive
             && plan.indexes & !SOURCE == 0
             && !plan.data
@@ -217,11 +224,17 @@ impl Relation {
 fn use_relation<'a>(used: &'a mut Plan, hir: &Hir, id: DeclId) -> &'a mut Relation {
     used.entry(id.index()).or_insert_with(|| {
         let info = &hir.declaration_info[id.index()];
-        let DeclarationKind::Relation { exclusive, acyclic } = info.kind else {
+        let DeclarationKind::Relation {
+            exclusive,
+            acyclic,
+            unique,
+        } = info.kind
+        else {
             unreachable!("verified relation");
         };
         Relation {
             exclusive,
+            unique,
             direct: false,
             column: false,
             driven: false,

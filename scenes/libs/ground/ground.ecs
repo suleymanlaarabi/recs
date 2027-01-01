@@ -1,0 +1,186 @@
+// A ground in relief, drawn as one dynamic mesh for each square of cells, so
+// that culling, levels of detail and edits stay local.
+use engine;
+use "./height.ecs";
+
+// Cells along each side of a tile.
+const GROUND_TILE: u32 = 64;
+
+struct GroundTileAt(column: u32 = 0, row: u32 = 0)
+// Derive from it to give the tiles a surface, and name that prefab in `tile`.
+prefab GroundTile : DynamicMesh { GroundTileAt: {} }
+
+// Faces steeper than `steep`, the height of their normal, take the `cliff`
+// color.
+struct GroundLook(tile: prefab<GroundTile> = GroundTile, color: Color = #6f8f4a, cliff: Color = #8a7a66,
+                  steep: f32 = 0.75, __tiles: u32 = 0)
+
+// `hill : Ground { size: {128, 128} spacing: 0.5 SolidGround }`, then write
+// `heights` and emit `GroundEdited`.
+prefab Ground : Spatial {
+    HeightField: {}
+    GroundLook: {}
+    expose HeightField.size
+    expose HeightField.spacing
+    expose GroundLook.tile
+    expose GroundLook.color
+    expose GroundLook.cliff
+    expose GroundLook.steep
+}
+
+private query Grounds(id: entity, HeightField, GroundLook)
+on enter Grounds(id) as GroundArrived {
+    emit GroundEdited {id};
+}
+
+// The tiles leave with their ground.
+on exit Grounds(id) as GroundLeft {
+    for tile: entity, GroundTileAt, (ChildOf, = id) { tile.despawn(); }
+}
+
+private fn tileCount(cells: u32) -> u32 { return (cells + GROUND_TILE - 1) / GROUND_TILE; }
+
+on GroundEdited(edit) as GroundChanged {
+    let ground = edit.target;
+    if let &mut f, &mut look = ground[HeightField, GroundLook] {
+        ground_ready(&mut f);
+        let across = tileCount(ground_columns(&f) - 1);
+        let down = tileCount(ground_rows(&f) - 1);
+        if look.__tiles != across * down {
+            for id: entity, GroundTileAt, (ChildOf, = ground) { id.despawn(); }
+            look.__tiles = across * down;
+            mut row: u32 = 0;
+            while row < down {
+                mut column: u32 = 0;
+                while column < across {
+                    spawn look.tile { GroundTileAt: {column, row} (ChildOf, ground) };
+                    column += 1;
+                }
+                row += 1;
+            }
+            return;
+        }
+        // A corner also shapes the normals of its neighbours.
+        let reach = f.spacing;
+        let first = ground_corner(&f, 0, 0);
+        let side = GROUND_TILE as f32 * f.spacing;
+        for id: entity, at: GroundTileAt, (ChildOf, = ground) {
+            let low = first + Vec2 {at.column as f32, at.row as f32} * side;
+            if low.x - reach > edit.high.x || low.y - reach > edit.high.y
+                || low.x + side + reach < edit.low.x || low.y + side + reach < edit.low.y { continue; }
+            if let &mut m = id[MeshData] { buildTile(&f, &look, copy(at), &mut m); }
+        }
+    }
+}
+
+// A tile just spawned takes its shape.
+system BuildTiles {
+    for id: entity, at: changed GroundTileAt, (ChildOf, as ground), &mut m: MeshData {
+        if let &f, &look = ground[HeightField, GroundLook] { buildTile(&f, &look, at, &mut m); }
+    }
+}
+
+// The normal at a corner, from the heights around it: tiles agree on their
+// common edges.
+private fn cornerNormal(f: &HeightField, i: u32, j: u32) -> Vec3 {
+    let columns = ground_columns(&f);
+    let rows = ground_rows(&f);
+    let left = if i > 0 { i - 1 } else { i };
+    let right = min(i + 1, columns - 1);
+    let back = if j > 0 { j - 1 } else { j };
+    let front = min(j + 1, rows - 1);
+    let dx = (f.heights[j * columns + right] - f.heights[j * columns + left]) / ((right - left) as f32 * f.spacing);
+    let dz = (f.heights[front * columns + i] - f.heights[back * columns + i]) / ((front - back) as f32 * f.spacing);
+    return normalize(Vec3 {-dx, 1, -dz});
+}
+
+private fn writePoint(m: &mut MeshData, k: u32, point: Vec3, normal: Vec3, color: Color) {
+    if k < m.points.count {
+        m.points[k] = point;
+        m.normals[k] = normal;
+        m.colors[k] = color;
+    } else {
+        m.points.push(point);
+        m.normals.push(normal);
+        m.colors.push(color);
+        m.uvs.push(Vec2 {point.x, point.z});
+    }
+}
+
+// The corners of a tile, then a skirt: its edge again, lowered, which hides
+// the gaps between neighbours drawn at different levels of detail. Points are
+// written in place, so an edit sends only what moved.
+private fn buildTile(f: &HeightField, look: &GroundLook, at: GroundTileAt, m: &mut MeshData) {
+    let left = at.column * GROUND_TILE;
+    let back = at.row * GROUND_TILE;
+    let across = min(GROUND_TILE, ground_columns(&f) - 1 - left);
+    let down = min(GROUND_TILE, ground_rows(&f) - 1 - back);
+    let width = across + 1;
+    let corners = width * (down + 1);
+    let ring = 2 * (across + down);
+    // Another grid needs new faces.
+    if m.points.count != corners + ring {
+        m.points.clear();
+        m.normals.clear();
+        m.colors.clear();
+        m.uvs.clear();
+        m.faces.clear();
+    }
+    mut k: u32 = 0;
+    mut j: u32 = 0;
+    while j <= down {
+        mut i: u32 = 0;
+        while i <= across {
+            let place = ground_corner(&f, left + i, back + j);
+            let normal = cornerNormal(&f, left + i, back + j);
+            let color = if normal.y < look.steep { look.cliff } else { look.color };
+            let height = f.heights[(back + j) * ground_columns(&f) + left + i];
+            writePoint(&mut m, k, Vec3 {place.x, height, place.y}, normal, color);
+            k += 1;
+            i += 1;
+        }
+        j += 1;
+    }
+    let drop = f.spacing * 2;
+    mut n: u32 = 0;
+    while n < ring {
+        let edge = ringPoint(n, across, down);
+        let below = m.points[edge] - Vec3 {0, drop, 0};
+        let normal = m.normals[edge];
+        let color = m.colors[edge];
+        writePoint(&mut m, k, below, normal, color);
+        k += 1;
+        n += 1;
+    }
+    if m.faces.count > 0 { return; }
+    j = 0;
+    while j < down {
+        mut i: u32 = 0;
+        while i < across {
+            // The diagonal of `ground_height`.
+            let a = j * width + i;
+            m.faces.push([a + width + 1, a + 1, a]);
+            m.faces.push([a + width + 1, a, a + width]);
+            i += 1;
+        }
+        j += 1;
+    }
+    n = 0;
+    while n < ring {
+        let next = (n + 1) % ring;
+        let a = ringPoint(n, across, down);
+        let b = ringPoint(next, across, down);
+        m.faces.push([a, b, corners + next]);
+        m.faces.push([a, corners + next, corners + n]);
+        n += 1;
+    }
+}
+
+// The `n`th corner of the edge of a tile, turning clockwise seen from above.
+private fn ringPoint(n: u32, across: u32, down: u32) -> u32 {
+    let width = across + 1;
+    if n < across { return n; }
+    if n < across + down { return (n - across) * width + across; }
+    if n < 2 * across + down { return down * width + across - (n - across - down); }
+    return (down - (n - 2 * across - down)) * width;
+}

@@ -116,6 +116,7 @@ pub fn analyze_recovering(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Vec<Diagn
                 Ok(shader) => {
                     let engine = hir.engine.as_mut().unwrap();
                     engine.animated = shader.animated;
+                    engine.world = shader.world;
                     for (surface, sheer) in engine.surfaces.iter_mut().zip(shader.sheer) {
                         surface.sheer = sheer;
                     }
@@ -289,6 +290,9 @@ enum Initial {
     Static,
     Const,
     Function,
+    /// The body of a surface: pure like a constant function, and it reads
+    /// what the whole world shares, such as a resource field.
+    Surface,
 }
 
 type ScopedLocal = (LocalId, usize);
@@ -590,8 +594,20 @@ impl Checker<'_, '_> {
         start..self.hir.operands.len() as u32
     }
 
+    fn is_surface(&self, id: DeclId) -> bool {
+        self.ast.surfaces.iter().any(|surface| surface.shade == id)
+    }
+
     #[cold]
     fn world_read(&mut self, span: Span) {
+        if self.initial == Initial::Surface {
+            self.error(
+                "E311",
+                span,
+                "a surface reads only its values, its point and resource fields",
+            );
+            return;
+        }
         if self.initial == Initial::Function {
             self.error(
                 "E311",

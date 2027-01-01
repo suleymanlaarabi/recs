@@ -376,6 +376,7 @@ impl Checker<'_, '_> {
         let mut unordered = vec![false; self.hir.declarations.len()];
         let mut edges = Vec::new();
         let mut exclusive = vec![None; self.hir.declarations.len()];
+        let mut held = HashMap::default();
         for (source, node) in self.ast.declarations() {
             if !matches!(node.kind, Decl::Entity { .. } | Decl::Prefab { .. }) {
                 continue;
@@ -391,6 +392,7 @@ impl Checker<'_, '_> {
                 let Decl::Relation {
                     exclusive: one,
                     acyclic,
+                    unique,
                     ..
                 } = self.ast.declaration(relation).kind
                 else {
@@ -409,6 +411,21 @@ impl Checker<'_, '_> {
                         )
                         .note(previous, "other target supplied here")
                         .note(node.span, "composition prepared here"),
+                    );
+                }
+                if unique
+                    && matches!(node.kind, Decl::Entity { .. })
+                    && let Some((previous_source, previous)) =
+                        held.insert((relation, target), (source, entry.span))
+                    && previous_source != source
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "E316",
+                            entry.span,
+                            "unique relation has two initial sources for one target",
+                        )
+                        .note(previous, "other source supplied here"),
                     );
                 }
                 if acyclic && matches!(node.kind, Decl::Entity { .. }) {

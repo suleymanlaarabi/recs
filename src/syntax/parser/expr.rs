@@ -377,6 +377,9 @@ impl<T: TokenStream> Parser<'_, T> {
             },
             Kind::Spawn => {
                 self.bump();
+                if self.at(Kind::Name) && matches!(self.next.kind, Kind::Dot | Kind::LBracket) {
+                    return self.value_spawn(start);
+                }
                 let prefab = if self.at(Kind::LBrace) {
                     None
                 } else {
@@ -398,6 +401,18 @@ impl<T: TokenStream> Parser<'_, T> {
             _ => return self.expected("expected an expression"),
         };
         Ok(self.expression_node(start, kind))
+    }
+
+    /// The value that `spawn value { ... }` reads: its `{` opens the entity.
+    pub(super) fn spawned_value(&mut self) -> Parsed<ExprId> {
+        let context = ExprContext {
+            record: false,
+            changed: false,
+            pipe: true,
+        };
+        let start = self.current.start;
+        let value = self.primary(context)?;
+        self.postfix(start, value, false, false)
     }
 
     /// `base.a.b`, or `a.b` without a base.

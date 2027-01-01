@@ -235,6 +235,7 @@ ENG_API void eng_restyle_bloom(uint64_t id, eng_bloom bloom);
 // The surface of an entity. A full pass starts by forgetting every one.
 ENG_API void eng_forget_paints(void);
 ENG_API void eng_paint(uint64_t id, uint32_t surface, const void *component);
+ENG_API void eng_world(uint32_t entry, uint32_t at, const void *value);
 // A mesh instance follows its node: propagation records it for patching.
 enum { ENG_ANCHOR = 64, ENG_INSTANCE = 128 };
 ENG_API void eng_add_light(uint64_t id, eng_pose pose, eng_color color, float intensity,

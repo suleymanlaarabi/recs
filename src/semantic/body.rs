@@ -831,7 +831,7 @@ impl Checker<'_, '_> {
         if scoped {
             after = self.leaving(span, after, self.scope.marks.len() - 1);
         }
-        if self.initial == Initial::Function
+        if matches!(self.initial, Initial::Function | Initial::Surface)
             && elements.is_none()
             && matches!(
                 node.kind,

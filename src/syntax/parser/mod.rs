@@ -7,6 +7,7 @@ mod machine;
 mod names;
 mod optional;
 mod persist;
+mod prefab_value;
 mod private;
 mod resource;
 mod scene;
@@ -222,6 +223,8 @@ struct Parser<'a, T> {
     names: names::Names<'a>,
     machines: machine::Machines,
     resources: resource::Resources,
+    /// Each `prefab<B>` written: the base and the name of the type.
+    prefab_types: Vec<(Symbol, Name)>,
     scenes: scene::Scenes,
     /// Meshes already built from this source, kept when it is parsed again.
     built: Vec<std::rc::Rc<crate::geometry::Custom>>,
@@ -262,6 +265,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             names: Default::default(),
             machines: Default::default(),
             resources: Default::default(),
+            prefab_types: Vec::new(),
             scenes: scene::Scenes::default(),
             built: Vec::new(),
         }

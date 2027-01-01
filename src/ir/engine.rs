@@ -396,6 +396,8 @@ impl<const N: usize> Default for Slots<N> {
 #[derive(Default)]
 pub(crate) struct Engine {
     pub surfaces: Vec<Surface>,
+    /// The resource fields that surfaces read, in the order of their words.
+    pub world: Vec<(DeclId, super::Type)>,
     /// Some surface reads the time.
     pub animated: bool,
     /// The surfaces of mesh parts, by number, with their values.

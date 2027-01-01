@@ -6,8 +6,15 @@ fn declaration_kind(decl: Decl) -> DeclarationKind {
         Decl::Struct { .. } => DeclarationKind::Component,
         Decl::Tag { .. } => DeclarationKind::Tag,
         Decl::Relation {
-            exclusive, acyclic, ..
-        } => DeclarationKind::Relation { exclusive, acyclic },
+            exclusive,
+            acyclic,
+            unique,
+            ..
+        } => DeclarationKind::Relation {
+            exclusive,
+            acyclic,
+            unique,
+        },
         Decl::Event { .. } | Decl::MembershipEvent { .. } => DeclarationKind::Event,
         Decl::Global { mutable, .. } => DeclarationKind::Global { mutable },
         Decl::QueryLocal { .. } => DeclarationKind::Global { mutable: true },

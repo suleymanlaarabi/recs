@@ -456,7 +456,9 @@ impl Verify<'_, '_> {
             match term.selector {
                 Match::Source => {}
                 Match::Component(id) => self.component(at, id, true)?,
-                Match::Pair { relation, target } => {
+                Match::Pair {
+                    relation, target, ..
+                } => {
                     self.relation(at, relation)?;
                     if let Some(id) = target {
                         self.entity(at, id)?;

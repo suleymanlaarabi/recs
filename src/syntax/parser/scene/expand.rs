@@ -163,7 +163,9 @@ impl<T: TokenStream> Parser<'_, T> {
         if !self.partial && !self.diagnostics.is_empty() {
             return scenes;
         }
+        let arms = self.expand_prefab_values(&mut scenes);
         if self.ast.engine.is_none()
+            && arms.is_empty()
             && scenes.reactive.is_empty()
             && scenes.paths.is_empty()
             && scenes.groups.is_empty()
@@ -252,15 +254,26 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ast.instances.push(set);
         }
         self.install(grouped, None);
-        for &(id, ref scene) in &scenes.spawns {
+        for (index, &(id, ref scene)) in scenes.spawns.iter().enumerate() {
             let mut entities = Vec::new();
             expansion.constructor = Some(Constructor::default());
             let caller = Scope {
                 caller: true,
                 ..Scope::default()
             };
+            let reports = self.diagnostics.count();
             self.instantiate(&mut expansion, &mut entities, scene, &caller);
-            self.spawn_tree(id, entities, expansion.constructor.take().unwrap());
+            let constructor = expansion.constructor.take().unwrap();
+            // A prefab of a value that cannot take these entries reports it
+            // only if the value is of a type that accepts it.
+            if let Some(&(set, choice)) = arms.get(&index) {
+                let errors = self.diagnostics.split_off(reports);
+                if !errors.is_empty() {
+                    self.ast.spawn_choices[set][choice].errors.extend(errors);
+                    continue;
+                }
+            }
+            self.spawn_tree(id, entities, constructor);
         }
         if self.ast.engine.is_some() && self.symbols.contains_key("__engine_parent") {
             expansion
@@ -279,6 +292,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         fields: List::default(),
                         exclusive: true,
                         acyclic: true,
+                        unique: false,
                     },
                 }),
                 Some(Decl::Relation {

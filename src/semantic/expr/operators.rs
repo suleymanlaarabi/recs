@@ -342,7 +342,7 @@ impl Checker<'_, '_> {
         let values: Vec<_> = args.iter().map(|&arg| self.pass_value(arg)).collect();
         if self.initial != Initial::Runtime && !self.hir.declarations[id.index()].constant_function
         {
-            if self.initial == Initial::Function {
+            if matches!(self.initial, Initial::Function | Initial::Surface) {
                 self.error(
                     "E311",
                     span,

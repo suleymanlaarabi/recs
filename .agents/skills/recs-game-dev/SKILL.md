@@ -35,6 +35,7 @@ Before any code, write one line per need: which entity, component or relation, a
 | Something exists, stands somewhere, has a state: a foe, a stop of a road, a tile, a slot, an order | An entity | A row of a `Buffer` or parallel arrays |
 | A behavior | One small component and one system. Combine them: `Health`, `Regen`, `Grace` | One big component with switches and unused fields |
 | "Belongs to", "targets", "stands on", "comes after", "touches" | A relation, `exclusive` when there is one: `(On, tile)`. Its pairs leave with either entity | A handle in a field, checked by hand for a dead entity |
+| "One each": a job per worker, a seat per guest | `relation Claims() exclusive unique`, `!(Claims, from _)` for the free ones | A `taken` flag to keep in step |
 | Everything linked to one entity | `for id: entity, (On, = tile)` visits only its pairs | A scan with `if x.owner != id { continue; }` |
 | Data of the linked entity | `t: Transform3d of Heads` in the loop header | `e[X]` lookups in the body |
 | It is happening now | The presence of a component: `Goal` leaves on arrival. For a time: `id.add(Expires<Slowed>, {2s});` beside it | A flag and a countdown |
@@ -110,6 +111,8 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 | A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
 | "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |
 | Walkers indoors and in streets, crossings, crowds | `use navigation;` (`NavArea`, `NavPath`, `NavGate`, `Navigator`) |
+| Relief to see, walk and collide with | `use ground;`: `Ground`, `height_at` ([README](../../../scenes/libs/ground/README.md)) |
+| Walkers across a relief, around walls and trees | `NavGround: {}` on the ground, `NavBlocker: {size}` on what stands there |
 | Snow, rain, dust, mist | `ParticleVolume`, `ParticleShelter`, `Fog` ([engine.md](references/engine.md), Weather) |
 | People | `use characters;` (`Figure`, `Stride`), or `Avatar` + `Animator` for mz2 models |
 | Rock, snow, bark, lava, metal: any look | `surface Name(fields) { return Material {...}; }` ([engine.md](references/engine.md), Surfaces) |

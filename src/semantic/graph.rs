@@ -452,6 +452,15 @@ impl Item {
                         .iter()
                         .map(|field| Self::Expr(field.value)),
                 ),
+                Expr::SpawnValue { value, entries, .. } => {
+                    pending.push(Self::Expr(value));
+                    for entry in ast.entries(entries) {
+                        pending.extend(entry.value.map(Self::Expr));
+                        if let WorldKey::Pair { target, .. } = entry.key {
+                            pending.push(Self::Expr(target));
+                        }
+                    }
+                }
                 Expr::Spawn { entries, .. } => {
                     for entry in ast.entries(entries) {
                         pending.extend(entry.value.map(Self::Expr));

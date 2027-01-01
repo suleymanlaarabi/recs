@@ -618,7 +618,9 @@ impl Pass<'_> {
                 } else {
                     let (data, target) = match self.hir.terms[binding.term as usize].selector {
                         Match::Component(data) => (data, None),
-                        Match::Pair { relation, target } => (
+                        Match::Pair {
+                            relation, target, ..
+                        } => (
                             relation,
                             Some(target.map_or_else(
                                 || {

@@ -699,9 +699,10 @@ impl Gen<'_> {
         for term in row_pairs(plan) {
             let p = self.get(&format!("q{scan}_p{}", term.index));
             let graph = self.graph(term.relation.index());
+            let other = u64::from(!term.incoming);
             targets.push(self.ternary(
                 self.truth(p),
-                |g| g.pair_endpoint(graph, p, 1),
+                |g| g.pair_endpoint(graph, p, other),
                 |g| g.u64(0),
             ));
         }

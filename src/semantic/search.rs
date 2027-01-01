@@ -953,7 +953,7 @@ impl Checker<'_, '_> {
         let mut kept = vec![(source, self.hidden_local(span, Type::Entity, MOVING))];
         for term in &terms {
             if let Selector::Pair {
-                target: QueryTarget::Binding(name),
+                target: QueryTarget::Binding(name) | QueryTarget::From(Some(name)),
                 ..
             } = term.selector
             {
@@ -1172,6 +1172,13 @@ impl Checker<'_, '_> {
                         .iter()
                         .find(|(kept, _)| kept.symbol == name.symbol)
                         .map(|&(_, local)| self.read_local(span, local)),
+                    QueryTarget::From(_) => {
+                        self.diagnostics.push(
+                            Diagnostic::new("E306", span, "first cannot bind the data of a pair from its target")
+                                .help("name the source with from and read the pair from it"),
+                        );
+                        None
+                    }
                     QueryTarget::Fixed(name) => Some(self.name_value(name)),
                     QueryTarget::Value(value) => Some(self.owned(value, Some(Type::Entity), false)),
                     QueryTarget::Any => {

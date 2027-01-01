@@ -38,7 +38,8 @@ impl<'a, 's> Walk<'a, 's> {
                                 self.global(target, Want::PairTarget, |_| Role::PairTarget);
                             }
                         }
-                        QueryTarget::Binding(target) => match scope {
+                        QueryTarget::From(None) => {}
+                        QueryTarget::Binding(target) | QueryTarget::From(Some(target)) => match scope {
                             Some(scope) => {
                                 self.declare_local(target, LocalKind::Binding, scope, Type::Entity);
                             }

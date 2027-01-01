@@ -182,17 +182,31 @@ static void eng_replay_styles(const eng_stream *stream)
 
 static void eng_replay_paints(const eng_stream *stream)
 {
+    bool changed = false;
     for (const char *at = stream->data, *end = at + stream->count; at < end;) {
         if (*(const uint8_t *)at == ENG_OP_RESET) {
             eng_drop_paints();
+            changed = true;
             at += eng_align(sizeof(eng_reset_op));
+        } else if (*(const uint8_t *)at == ENG_OP_WORLD) {
+            const eng_world_op *op = (const void *)at;
+            const size_t bytes = op->count * sizeof(uint32_t);
+            eng_begin_materials();
+            // Resource fields are sent each frame and seldom change.
+            if (memcmp(eng_material_words + op->at, op + 1, bytes)) {
+                memcpy(eng_material_words + op->at, op + 1, bytes);
+                gpu_touch(&eng_material_mirror, 0);
+                changed = true;
+            }
+            at += eng_align(sizeof(*op) + bytes);
         } else {
             const eng_paint_op *op = (const void *)at;
             eng_paint_entity(op->id, (const uint32_t *)(op + 1));
+            changed = true;
             at += eng_align(sizeof(*op) + eng_scene.material_stride * sizeof(uint32_t));
         }
     }
-    if (stream->count || eng_scene.surfaces_animated) eng_stale_views();
+    if (changed || eng_scene.surfaces_animated) eng_stale_views();
 }
 
 static void eng_replay_surfaces(const eng_stream *stream)

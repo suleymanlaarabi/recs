@@ -156,6 +156,11 @@ impl Diagnostics {
         self.entries.len()
     }
 
+    /// Take back the reports made since there were `count` of them.
+    pub fn split_off(&mut self, count: usize) -> Vec<Diagnostic> {
+        self.entries.split_off(count.min(self.entries.len()))
+    }
+
     pub fn is_saturated(&self) -> bool {
         self.entries.len() > MAX_DIAGNOSTICS
     }

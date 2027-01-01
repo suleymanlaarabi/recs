@@ -360,6 +360,8 @@ pub enum Match {
     Pair {
         relation: DeclId,
         target: Option<DeclId>,
+        /// The row is the target of the pair, and the binding is its source.
+        incoming: bool,
     },
 }
 
@@ -537,7 +539,11 @@ pub enum OrderTarget {
 pub enum DeclarationKind {
     Component,
     Tag,
-    Relation { exclusive: bool, acyclic: bool },
+    Relation {
+        exclusive: bool,
+        acyclic: bool,
+        unique: bool,
+    },
     Event,
     Global { mutable: bool },
     Entity,

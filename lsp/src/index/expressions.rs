@@ -362,6 +362,10 @@ impl<'a, 's> Walk<'a, 's> {
                 });
                 self.record(node.span, fields, record);
             }
+            Expr::SpawnValue { value, entries, .. } => {
+                self.expr(value, Ctx::value(Type::Entity));
+                self.entries(entries);
+            }
             Expr::Spawn { prefab, entries } => {
                 if let Some(prefab) = prefab {
                     self.global(prefab, Want::Prefab, |_| Role::Prefab);

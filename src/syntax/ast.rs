@@ -215,6 +215,9 @@ pub enum QueryTarget {
     Value(ExprId),
     Binding(Name),
     Any,
+    /// `(Claims, from worker)`: the row is the target, and the name binds the
+    /// one source that holds it. `from _` only asks whether one does.
+    From(Option<Name>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -332,6 +335,8 @@ pub enum Decl {
         fields: List<Field>,
         exclusive: bool,
         acyclic: bool,
+        /// A target has one source at most.
+        unique: bool,
     },
     Event {
         name: Name,
@@ -744,6 +749,13 @@ pub enum Expr {
         prefab: Option<Name>,
         entries: List<Entry>,
     },
+    /// `spawn piece.makes { ... }`, where the value is a `prefab<B>`. `choices`
+    /// names an entry of `Ast::spawn_choices`.
+    SpawnValue {
+        value: ExprId,
+        entries: List<Entry>,
+        choices: u32,
+    },
     Changed(List<ExprId>),
     /// `[a, b, c]`.
     Array(List<ExprId>),
@@ -806,6 +818,17 @@ macro_rules! list_accessors {
             }
         )+
     };
+}
+
+/// What a spawn of a prefab value does when the value is of one `prefab<B>`.
+#[derive(Debug)]
+pub(crate) struct SpawnChoice {
+    /// The enum of the prefabs that the type accepts.
+    pub ty: Symbol,
+    /// A `match` on the value, one spawn per prefab.
+    pub matched: ExprId,
+    /// Why one of these prefabs cannot be spawned with these entries.
+    pub errors: Vec<crate::source::Diagnostic>,
 }
 
 /// A repeated child of a deferred constructor.
@@ -910,6 +933,8 @@ pub struct Ast<'source> {
     pub(crate) ui_sources: std::collections::HashSet<Symbol>,
     pub(crate) ui_bindings: Vec<(Symbol, Symbol, Symbol)>,
     pub(crate) instances: Vec<InstanceSet>,
+    /// See `Expr::SpawnValue`: one choice per `prefab<B>` of the program.
+    pub(crate) spawn_choices: Vec<Vec<SpawnChoice>>,
     #[cfg(feature = "native")]
     pub(crate) spawn_constructors: Vec<(DeclId, Vec<SpawnDomain>)>,
     pub(crate) expanded_ranges: Vec<Span>,
@@ -1113,6 +1138,12 @@ impl Ast<'_> {
                     then,
                     otherwise,
                 } => pending.extend([condition, then, otherwise]),
+                Expr::SpawnValue { value, entries, .. } => {
+                    pending.push(value);
+                    for entry in self.entries(entries) {
+                        pending.extend(entry.value);
+                    }
+                }
                 Expr::Match { scrutinee, arms } => {
                     pending.push(scrutinee);
                     pending.extend(self.value_arms(arms).iter().map(|arm| arm.value));

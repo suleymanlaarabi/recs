@@ -11,6 +11,7 @@ event Impact(a: entity, b: entity, speed: f32)    // pair event (supports compon
 event Hit(target: entity, amount: u32)            // `target: entity` enables per-entity handlers
 relation DrivenBy() exclusive                     // exclusive = one target; `acyclic` forbids cycles
 relation Carries(count: u32 = 1)                  // pair with data
+relation Claims() exclusive unique                // one target each, one source per target: a new claim takes it
 enum GameState { Title, Playing, Paused, Over }
 resource Game(state: GameState = Title)       // starts in first variant
 const SPECS: [f32; Mode] = [0, 4, 7];             // enum-indexed array
@@ -39,6 +40,8 @@ query Dirty(id: entity, pos: changed Transform3d) // changed since this consumer
 
 - Loop: `for id, &mut pos, &vel, hp in Movers { ... }` or indexed `for i, id in Movers`. Local query: `for id: entity, &mut v: Velocity, Player { ... }`.
 - `X of Rel` works in loops only (not `system ... for (...)`).
+- `unique` relations read from the target: `for id: entity, Job, !(Claims, from _)` (free jobs), `(Claims, from worker)` (its holder), `?(Claims, from worker)`.
+- A prefab is a value: `struct Plan(makes: prefab<Building> = Building)`, `spawn plan.makes { position: p }` for any prefab derived from `Building`.
 - `Q.count` (`u32`) and `Q.nth(i)` require a named query with no `changed`, pair, or `of` terms.
 - **Dense query locals & membership hooks:** `query Bodies(id: entity, b: RigidBody) { local vel: Vec3 = Vec3 {}; }` attaches contiguous columns (32B aligned for `f32x8`) retained across migrations. Access via `Bodies.vel[row]`, `Bodies.index(id)` (`u32::MAX` if absent), or loop bindings `for id, b, row: index, v: vel in Bodies`. Subscribe to structural entry/exit deltas with `on enter Bodies(id) as Reg ...` / `on exit Bodies(id) as Unreg ...` (note: removals swap-remove the dense row before `on leave`; use `hash(id)` for O(1) external slot-maps).
 - **Growable buffers:** `resource Level(buf: Buffer<T> = [])`, or a local `mut buf`, for plain data (up to 32B aligned for `f32x8`). Methods: `.count`, `.capacity`, `.reserve(n)`, `.push(v)`, `.clear()`, `.truncate(n)`, `.append(&other)`, `.insert(i, v)`, `.remove(i)`, `.swap_remove(i)`, `let end = buf.checked_end(n);` (`-O0` checks `n <= .count`). Indices must be in range: only `-O0` checks them (`N111`), so run with it to find a mistake. Distinct multi-element borrows work in calls: `solve(&mut buf[i], &mut buf[j])` (traps `N105` if `i == j`). A local buffer allocates at each run: a hot path keeps a resource field and calls `.clear()`.

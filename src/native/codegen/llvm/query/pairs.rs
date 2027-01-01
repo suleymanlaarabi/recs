@@ -379,7 +379,7 @@ impl Gen<'_> {
                     let none = self.eq(p, self.u32(0));
                     self.goto_if(none, &previous);
                 }
-                if !module.relations[&relation].exclusive {
+                if !module.relations[&relation].exclusive && !term.incoming {
                     let graph = self.graph(relation);
                     let source = self.get(&format!("q{id}_source"));
                     let p = self.load(place);
@@ -409,6 +409,9 @@ impl Gen<'_> {
         }
         let graph = self.graph(relation);
         let source = self.get(&format!("q{id}_source"));
+        if term.incoming {
+            return self.call("recs_pair_first", &[graph, self.u32(1), source]);
+        }
         match term.target {
             Some(target) if !wildcard => {
                 let target = self.u64(module.world.location(target).handle());
@@ -461,7 +464,7 @@ impl Gen<'_> {
                 let none = self.eq(find, self.zero(find.t));
                 self.goto_if(none, &source_next);
             }
-            if !module.relations[&relation].exclusive {
+            if !module.relations[&relation].exclusive && !term.incoming {
                 self.label(&format!("q{id}_resume{index}"));
             }
             if term.filter == Filter::Changed {
@@ -541,7 +544,7 @@ impl Gen<'_> {
                 }
                 Binding::PairTarget(_) => {
                     let graph = g.graph(relation);
-                    g.pair_endpoint(graph, p, 1)
+                    g.pair_endpoint(graph, p, u64::from(!term.incoming))
                 }
                 _ => unreachable!(),
             }

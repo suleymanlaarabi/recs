@@ -16,6 +16,8 @@ pub struct Plan {
     pub materials: Vec<u32>,
     pub stride: u32,
     pub animated: bool,
+    /// The resource fields that surfaces read, and their first word of row zero.
+    pub world: Vec<(DeclId, u32)>,
 }
 
 /// The vertex shaders, then the templates of the fragment shaders.
@@ -60,6 +62,8 @@ impl Plan {
         };
         let color = engine.id(Known::Color).unwrap();
         let mut values = Vec::new();
+        // One range for each surface, then one for each resource field read.
+        let entries = 2 * (engine.surfaces.len() + engine.world.len());
         for surface in &engine.surfaces {
             let start = values.len();
             offsets(
@@ -70,10 +74,21 @@ impl Plan {
                 0,
                 &mut values,
             );
-            let first = 2 * engine.surfaces.len() + start;
+            let first = entries + start;
             // The highest bit marks what lets light through.
             let count = (values.len() - start) as u32 | (u32::from(surface.sheer) << 31);
             plan.table.extend([first as u32, count]);
+        }
+        let mut at = 0;
+        for &(id, ty) in &engine.world {
+            plan.world.push((id, at));
+            let mut words = Vec::new();
+            let _ = surface::words(hir, color, ty, &mut words);
+            at += words.len() as u32;
+            let start = values.len();
+            offsets(hir, layouts, color, ty, 0, &mut values);
+            plan.table
+                .extend([(entries + start) as u32, (values.len() - start) as u32]);
         }
         plan.table.extend(values);
         for (row, (surface, data)) in engine.materials.iter().enumerate() {

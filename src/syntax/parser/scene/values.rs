@@ -22,7 +22,7 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.node(span, Expr::Record { ty, fields }))
     }
 
-    pub(super) fn issue(&mut self, span: Span, message: &'static str) {
+    pub(in crate::syntax::parser) fn issue(&mut self, span: Span, message: &'static str) {
         self.diagnostics
             .push(Diagnostic::new("E209", span, message));
     }

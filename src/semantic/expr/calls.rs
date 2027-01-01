@@ -364,6 +364,7 @@ impl Checker<'_, '_> {
                 _ => id,
             };
             if self.initial != Initial::Runtime
+                && !(self.initial == Initial::Surface && self.is_surface(id))
                 && !self.hir.declarations[id.index()].constant_function
                 && self
                     .hir
@@ -372,7 +373,7 @@ impl Checker<'_, '_> {
                     .and_then(|engine| engine.rotation(id))
                     .is_none()
             {
-                if self.initial == Initial::Function {
+                if matches!(self.initial, Initial::Function | Initial::Surface) {
                     self.error(
                         "E311",
                         span,

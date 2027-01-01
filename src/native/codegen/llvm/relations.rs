@@ -118,8 +118,11 @@ impl Gen<'_> {
             if plan.add || plan.spawn {
                 self.relation_insert(id, plan, ty);
             }
-            if plan.remove || module.commands.has_despawn() {
+            if plan.remove || module.commands.has_despawn() || plan.unique {
                 self.relation_erase(id, plan, ty);
+            }
+            if plan.unique && (plan.add || plan.spawn) {
+                self.relation_release(id);
             }
             if plan.add && plan.acyclic {
                 self.relation_cycle_check(id, plan);
@@ -272,6 +275,25 @@ impl Gen<'_> {
                 "recs_pair_insert",
                 &[graph, g.u32(route), g.u32(indexes), source, target],
             );
+        });
+    }
+
+    /// Before a source takes a target of a unique relation, whoever holds it
+    /// lets go.
+    fn relation_release(&mut self, id: usize) {
+        let name = format!("recs_release_{id}");
+        self.func(&name, VOID, &[U64, U64], attr::INLINE);
+        self.define(&name, |g, [source, target]| {
+            let graph = g.graph(id);
+            let holder = g.call("recs_pair_first", &[graph, g.u32(1), target]);
+            let held = g.ne(holder, g.u32(0));
+            g.if_(held, |g| {
+                let from = g.pair_endpoint(graph, holder, 0);
+                let other = g.ne(from, source);
+                g.if_(other, |g| {
+                    g.call(&format!("recs_remove_pair_{id}"), &[holder]);
+                });
+            });
         });
     }
 

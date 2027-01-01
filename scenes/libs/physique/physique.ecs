@@ -8,6 +8,7 @@ use "./islands.ecs";
 use "./support.ecs";
 use "./convex.ecs";
 use "./motion.ecs";
+use "./terrain.ecs";
 
 prefab PhysicsBox(at: Vec3, size: Vec3, kind: BodyType = BodyType.Dynamic, mass: f32 = 1) : Cube {
     position: at
@@ -394,7 +395,7 @@ private fn phyBegin() {
         let old = Bodies.shape[i];
         let d = old.half - c.half;
         Bodies.flags[i] = PhyFlags {
-            resized: d.x != 0 || d.y != 0 || d.z != 0 || old.radius != c.radius || old.flat != c.flat,
+            resized: d.x != 0 || d.y != 0 || d.z != 0 || old.radius != c.radius || old.flat != c.flat || old.edit != c.edit,
             sensor: old.sensor != c.sensor,
             material: old.friction != c.friction || old.restitution != c.restitution
         };

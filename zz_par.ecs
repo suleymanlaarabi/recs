@@ -1,0 +1,26 @@
+struct Work(seed: u32 = 1, total: u32 = 0)
+resource Map(cells: Buffer<u32> = [])
+system Fill in Startup {
+    while Map.cells.count < 1000 { Map.cells.push(Map.cells.count); }
+    mut k: u32 = 0;
+    while k < 10000 { spawn { Work: {seed: k} }; k += 1; }
+}
+system Fresh for (&mut w: Work) {
+    mut open: Buffer<u32> = [];
+    mut i: u32 = 0;
+    while i < 64 { open.push(Map.cells[(w.seed + i) % Map.cells.count]); i += 1; }
+    mut sum: u32 = 0;
+    while open.count > 0 { sum += open[open.count - 1]; open.truncate(open.count - 1); }
+    w.total = sum;
+}
+system Shared {
+    mut open: Buffer<u32> = [];
+    for &mut w: Work {
+        open.clear();
+        mut i: u32 = 0;
+        while i < 64 { open.push(Map.cells[(w.seed + i) % Map.cells.count]); i += 1; }
+        mut sum: u32 = 0;
+        while open.count > 0 { sum += open[open.count - 1]; open.truncate(open.count - 1); }
+        w.total = sum;
+    }
+}

@@ -127,13 +127,14 @@ module.exports = grammar({
     // `Stat<Speed>`, `kit.Health`: a declaration for a name, a name of a library.
     _declared_name: ($) => prec.right(seq($._type_name, optional($.type_argument))),
     generic_name: ($) => seq($._type_name, $.type_argument),
+    prefab_type: ($) => seq('prefab', '<', field('base', $._type_name), '>'),
     // A type, another instance or a field: `Pair<u32, Tween<Transform3d.scale>>`.
     type_argument: ($) => seq('<', commaSep1(choice($.primitive_type, $._type_name, $.generic_name, $.field_path)), '>'),
     field_path: ($) => seq(field('component', $._type_name), repeat1(seq('.', field('field', alias($.identifier, $.field_identifier))))),
 
     primitive_type: (_) => choice(...PRIMITIVES),
 
-    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.field_path, $.array_type, $.buffer_type),
+    _type: ($) => choice($.primitive_type, $._type_name, $.generic_name, $.field_path, $.array_type, $.buffer_type, $.prefab_type),
 
     buffer_type: ($) => seq('Buffer', '<', field('element', $._type), '>'),
 
@@ -150,7 +151,7 @@ module.exports = grammar({
     relation_declaration: ($) =>
       seq('relation', field('name', $._declared_name), field('fields', $.field_list), repeat($.relation_modifier)),
 
-    relation_modifier: (_) => choice('exclusive', 'acyclic'),
+    relation_modifier: (_) => choice('exclusive', 'acyclic', 'unique'),
 
     event_declaration: ($) => seq('event', field('name', $._declared_name), field('fields', $.field_list)),
 
@@ -309,7 +310,8 @@ module.exports = grammar({
       ),
 
     term_pair: ($) => seq('(', field('relation', $._type_name), ',',
-      choice(seq('=', field('target', $._expression)), seq('as', field('target', $.identifier)), '_'), ')'),
+      choice(seq('=', field('target', $._expression)), seq('as', field('target', $.identifier)), '_',
+        seq('from', field('source', choice($.identifier, '_')))), ')'),
 
     // ----- states and phases ------------------------------------------------------------
 
@@ -605,7 +607,7 @@ module.exports = grammar({
 
     field_initializer: ($) => seq(field('name', alias(choice($.identifier, 'first', 'any', 'count'), $.field_identifier)), ':', optional('bind'), field('value', $._expression)),
 
-    spawn_expression: ($) => seq('spawn', optional(field('prefab', $._type_name)), field('body', $.world_block)),
+    spawn_expression: ($) => seq('spawn', optional(field('prefab', choice($._type_name, $.field_path))), field('body', $.world_block)),
 
     changed_expression: ($) =>
       prec.right(PREC.postfix + 1, seq('changed', choice($.change_path, seq('(', commaSep1($.change_path), ')')))),

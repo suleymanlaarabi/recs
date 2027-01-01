@@ -744,6 +744,7 @@ impl Gen<'_> {
             ("eng_restyle_bloom", VOID, vec![U64, bloom]),
             ("eng_forget_paints", VOID, vec![]),
             ("eng_paint", VOID, vec![U64, U32, PVOID]),
+            ("eng_world", VOID, vec![U32, U32, PVOID]),
             (
                 "eng_add_light",
                 VOID,
@@ -1222,6 +1223,42 @@ impl Gen<'_> {
         }
     }
 
+    /// Hand the renderer the resource fields that surfaces read.
+    fn send_world(&mut self) {
+        let module = self.module;
+        let surfaces = module.engine.unwrap().surfaces.len();
+        for (index, &(id, at)) in module.surfaces.world.iter().enumerate() {
+            let value = if module.host.derives.contains_key(&id.index()) {
+                let name = format!("recs_observe_{}", id.index());
+                let result = self.fn_sym(&name).ret;
+                if self.indirect(result) {
+                    let slot = self.temp(result);
+                    self.call_into(&name, &[], slot);
+                    slot
+                } else {
+                    let value = self.call(&name, &[]);
+                    let slot = self.temp(value.t);
+                    self.store(slot, value);
+                    slot
+                }
+            } else if module.host.initial_states.contains_key(&id.index()) {
+                let value = self.state_index(id);
+                let slot = self.temp(value.t);
+                self.store(slot, value);
+                slot
+            } else {
+                self.g(&format!("g{}", id.index()))
+            };
+            let value = V {
+                v: value.p,
+                t: PVOID,
+            };
+            let entry = self.u32((surfaces + index) as u64);
+            let at = self.u32(at.into());
+            self.call("eng_world", &[entry, at, value]);
+        }
+    }
+
     /// The passes that read a component.
     fn render_mask(&self, id: DeclId) -> u16 {
         let engine = self.module.engine.unwrap();
@@ -1534,6 +1571,7 @@ impl Gen<'_> {
                     g.if_(restyle, |g| g.engine_invoke(Work::Restyle));
                 }
             }
+            g.send_world();
             if !engine.surfaces.is_empty() {
                 // Mesh rows look up the material of their entity.
                 let painted = g.dirty_any(Engine::PAINT.into());

@@ -156,7 +156,10 @@ impl Checker<'_, '_> {
                 );
                 continue;
             }
-            if matches!(self.initial, Initial::Runtime | Initial::Function) {
+            if matches!(
+                self.initial,
+                Initial::Runtime | Initial::Function | Initial::Surface
+            ) {
                 self.runtime_defaults.push(FieldId(index));
             }
             let value = self.value(

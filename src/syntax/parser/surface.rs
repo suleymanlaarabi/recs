@@ -76,7 +76,8 @@ impl<'a, T: TokenStream> Parser<'a, T> {
         });
         Ok(Decl::Function {
             name: self.known_name("shade", name.span),
-            constant: true,
+            // It reads resources, so it is no compile-time value.
+            constant: false,
             inline: false,
             operator: None,
             params,
