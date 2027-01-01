@@ -47,8 +47,10 @@ impl Plan {
             .iter()
             .map(|f| f.component.index())
             .collect();
+        let pairs: BTreeSet<_> = hir.persist.relations.iter().map(|r| r.0).collect();
         let classify = |target: Target| {
             (world.contains(&target.path().global.index())
+                || pairs.contains(&target.path().global.index())
                 || persistent.contains(&target.path().global.index())
                 || target
                     .index(&by_global, &by_data)
@@ -132,6 +134,12 @@ impl Plan {
             let (base, fields) = root(module, place);
             let mut signals = BTreeMap::<Signal, (bool, Vec<Path>)>::new();
             let mut add = |target: Target| {
+                if let Target::Data(path) = &target
+                    && pairs.contains(&path.global.index())
+                {
+                    self.persist_pair_writes
+                        .insert(place.0, path.global.index());
+                }
                 if world.contains(&target.path().global.index()) {
                     self.persist_writes
                         .entry(place.0)

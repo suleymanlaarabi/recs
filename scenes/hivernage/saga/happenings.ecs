@@ -1,0 +1,93 @@
+// A day can bring a choice.
+use engine;
+use std;
+use persist;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+use "../season/calendar.ecs";
+use "../people/needs.ecs";
+use "../people/traits.ecs";
+use "../people/villagers.ecs";
+use "../danger/creatures.ecs";
+use "../game/state.ecs";
+use "./saga.ecs";
+
+// A choice is an entity: what it asks, what it costs and what it gives.
+struct Offer(ask: string, price: entity, cost: u32, gain: entity, amount: u32, taken: string, refused: string)
+// Cheer or rancor for the whole clan.
+struct Mood_(on_yes: i32 = 0, on_no: i32 = 0)
+
+trader : Spatial { Offer: {"A trader: 4 silver for 14 food?", silver, 4, food, 14, "The trader was paid.", "The trader sailed on."} }
+stranger : Spatial { Offer: {"A hurt stranger asks for 6 food.", food, 6, silver, 5, "The stranger left silver and thanks.", "The stranger was turned away."} Mood_: {1, -1} }
+feast : Spatial { Offer: {"Hold a feast for 10 food?", food, 10, silver, 0, "The clan feasted.", "No feast this time."} Mood_: {2, 0} }
+woodman : Spatial { Offer: {"Neighbours offer 30 wood for 3 silver.", silver, 3, wood, 30, "Wood came down the fjord.", "The neighbours shrugged."} }
+shrine : Spatial { Offer: {"Give 2 silver to the fjord?", silver, 2, food, 6, "The nets came up full.", "The fjord stays silent."} Mood_: {1, 0} }
+wreck : Spatial { Offer: {"A wreck: spend 4 wood to salvage it?", wood, 4, silver, 3, "The wreck held silver.", "The sea took the wreck."} }
+
+offer0 : Spatial { Offer: {"A fisher offers 8 fish for 2 silver.", silver, 2, fish, 8, "Fish filled the racks.", "The fisher rowed on."} Mood_: {0, 0} }
+offer1 : Spatial { Offer: {"A smith asks 12 food for 4 iron.", food, 12, iron, 4, "The smith left good iron.", "The smith moved on."} Mood_: {0, 0} }
+offer2 : Spatial { Offer: {"A skald would sing for 3 food.", food, 3, silver, 0, "The song warmed the hall.", "The skald left, offended."} Mood_: {1, -1} }
+offer3 : Spatial { Offer: {"Children ask for a swing: 4 wood?", wood, 4, silver, 0, "Laughter rang in the yard.", "No swing this year."} Mood_: {1, 0} }
+offer4 : Spatial { Offer: {"A herder trades 4 wool for 8 food.", food, 8, wool, 4, "Soft wool for the cold.", "The herder walked away."} Mood_: {0, 0} }
+offer5 : Spatial { Offer: {"Burn 8 wood for the sun feast?", wood, 8, silver, 0, "The fire leapt high.", "The night felt long."} Mood_: {2, -1} }
+offer6 : Spatial { Offer: {"A healer sells herbs: 2 silver.", silver, 2, herb, 6, "The herbs hang to dry.", "The healer shrugged."} Mood_: {0, 0} }
+offer7 : Spatial { Offer: {"Bury a washed-up stranger: 2 wood?", wood, 2, silver, 3, "His ring was left as thanks.", "The tide took him back."} Mood_: {1, -1} }
+offer8 : Spatial { Offer: {"Hunters sell 3 hides for 10 food.", food, 10, hide, 3, "Warm hides changed hands.", "The hunters left."} Mood_: {0, 0} }
+offer9 : Spatial { Offer: {"Brew for the clan: 6 food?", food, 6, mead, 2, "The mead was good.", "Thirst and grumbling."} Mood_: {1, 0} }
+offer10 : Spatial { Offer: {"A beggar asks for 2 food.", food, 2, bone, 2, "He left carved bones.", "He cursed the door."} Mood_: {0, -1} }
+offer11 : Spatial { Offer: {"Rune stone: give 3 silver?", silver, 3, amulet, 1, "The stone gave an amulet.", "The runes stay mute."} Mood_: {1, 0} }
+offer12 : Spatial { Offer: {"Raiders ask tribute: 20 food.", food, 20, silver, 0, "The raiders sailed past.", "They shouted and left, for now."} Mood_: {0, -1} }
+offer13 : Spatial { Offer: {"Trade 20 wood for 5 silver?", wood, 20, silver, 5, "Silver for timber.", "The wood stays."} Mood_: {0, 0} }
+offer14 : Spatial { Offer: {"A mason offers 15 stone for 2 silver.", silver, 2, stone, 15, "Good stone came ashore.", "The mason left."} Mood_: {0, 0} }
+offer15 : Spatial { Offer: {"Share mead with neighbours?", mead, 1, silver, 4, "Gifts were returned in silver.", "The neighbours stayed away."} Mood_: {1, 0} }
+offer16 : Spatial { Offer: {"A bride price: 10 silver?", silver, 10, wool, 10, "A wedding filled the fjord.", "The match was broken."} Mood_: {2, -2} }
+offer17 : Spatial { Offer: {"Sick sheep: 3 herbs?", herb, 3, wool, 6, "The flock recovered.", "The flock thinned."} Mood_: {0, -1} }
+offer18 : Spatial { Offer: {"Sell 2 spears for 8 silver?", spear, 2, silver, 8, "The spears sold well.", "Better kept."} Mood_: {0, 0} }
+offer19 : Spatial { Offer: {"A monk sells a book: 3 silver.", silver, 3, silver, 0, "Strange tales by the fire.", "The monk wandered off."} Mood_: {1, 0} }
+offer20 : Spatial { Offer: {"Old net: 2 wood to mend it?", wood, 2, fish, 6, "The net came up heavy.", "The net rots."} Mood_: {0, 0} }
+offer21 : Spatial { Offer: {"A widow asks for 10 wood.", wood, 10, herb, 4, "She shared her herbs.", "She went cold into the night."} Mood_: {1, -1} }
+offer22 : Spatial { Offer: {"Dice with sailors: stake 2 silver?", silver, 2, iron, 3, "Won a sack of iron.", "No dice tonight."} Mood_: {0, 0} }
+offer23 : Spatial { Offer: {"Offer meat to the ravens: 4 food?", food, 4, bone, 1, "The ravens dropped a bone.", "The ravens watch."} Mood_: {0, 0} }
+
+nothing {}
+resource Happening(now: entity = nothing, text: string = "")
+
+on changed(Calendar.day) {
+    if Calendar.day == 0 || Calendar.day % 2 == 0u32 { return; }
+    let pick = hash(Calendar.day * 13 + 5) % count for id: entity, Offer;
+    mut k: u32 = 0;
+    for id: entity, o: Offer {
+        if k == pick { Happening.now = id; Happening.text = copy(o.ask); }
+        k += 1;
+    }
+}
+
+system Decide {
+    let yes = key_pressed(Key.Y);
+    if !yes && !key_pressed(Key.N) { return; }
+    let offer = Happening.now[Offer] else { return; };
+    if yes {
+        if held(woodpile, offer.price) < offer.cost { tell("The stores are too poor for that."); return; }
+        emit Take {woodpile, offer.price, offer.cost};
+        if offer.amount > 0 { emit Give {woodpile, offer.gain, offer.amount}; }
+        tell(copy(offer.taken));
+    } else { tell(copy(offer.refused)); }
+    if let mood = Happening.now[Mood_] {
+        let turn = if yes { mood.on_yes } else { mood.on_no };
+        for id: entity, Villager {
+            if turn > 0 { id.remove(Grieving); }
+            if turn < 0 { id.add(Grieving); id.add(Expires<Grieving>, {120s}); }
+        }
+    }
+    Happening.now = nothing;
+    Happening.text = "";
+}
+
+// The tale ends with the clan, or after six winters.
+system Judge every 1s {
+    if Tale.stage != Stage.Playing || !save.active { return; }
+    if count for id: entity, Villager == 0u32 || (player[Health].value ?? 0.0) <= 0 { Tale.stage = Stage.Lost; }
+    else if Calendar.year > 6 { Tale.stage = Stage.Won; }
+}

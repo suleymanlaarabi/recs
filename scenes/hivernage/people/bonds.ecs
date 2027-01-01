@@ -1,0 +1,32 @@
+// Who likes whom: time side by side binds, and losses hurt the bound.
+use engine;
+use std;
+use "../../libs/kit/life.ecs";
+use "../saga/saga.ecs";
+use "./traits.ecs";
+use "./villagers.ecs";
+
+relation Bond(strength: f32 = 0)
+
+system Mingle for (id: entity, v: Villager, t: Transform3d) every 3s {
+    let at = t.position;
+    for other: entity, o: Villager, p: Transform3d {
+        if other == id || distance(p.position, at) > 3.5 { continue; }
+        let gain: f32 = if id.has(Cheerful) || other.has(Cheerful) { 2 } else if id.has(Sullen) { 0.4 } else { 1 };
+        if let &mut b = id[(Bond, other)] {
+            let was = b.strength;
+            b.strength = min(b.strength + gain, 100);
+            if was < 30 && b.strength >= 30 { tell("{v.name} and {o.name} became friends."); }
+        } else {
+            id.add((Bond, other), {gain});
+        }
+    }
+}
+
+on Killed(k) before Bury {
+    let dead = k.target[Villager] else { return; };
+    tell("{dead.name} died.");
+    for id: entity, b: (Bond, = k.target) {
+        if b.strength >= 30 { id.add(Grieving); id.add(Expires<Grieving>, {240s}); }
+    }
+}

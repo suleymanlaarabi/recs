@@ -3,6 +3,25 @@ use "./land/terrain.ecs";
 use "./land/forest.ecs";
 use "./land/sky.ecs";
 use "./player/walk.ecs";
+use "./stock/goods.ecs";
+use "./work/harvest.ecs";
+use "./work/tools.ecs";
+use "./build/pieces.ecs";
+use "./build/place.ecs";
+use "./ui/hud.ecs";
+use "./season/calendar.ecs";
+use "./camp/fire.ecs";
+use "./people/needs.ecs";
+use "./people/villagers.ecs";
+use "./ui/clan.ecs";
+use "./ui/screens.ecs";
+use "./game/audio.ecs";
+use "./game/save.ecs";
+use "./work/craft.ecs";
+use "./saga/happenings.ecs";
+use "./people/bonds.ecs";
+use "./danger/creatures.ecs";
+use "./voyage/voyage.ecs";
 
 screen : Window {
     (View, player.eye)
@@ -10,4 +29,34 @@ screen : Window {
     size: {1280, 720}
     clear: #a9c4d8
     relative_mouse: true
+    hud : Root {
+        background: #00000000 padding: 18 justify: SpaceBetween align: Stretch hit: None
+        Row {
+            gap: 18
+            Text { value: bind "Wood {Hud.carried}/24" size: 20 weight: 700 color: #ffffff }
+            Text { value: bind "Pile {Hud.stored}" size: 20 weight: 700 color: #ffd166 }
+            Text { value: bind "Stone {Hud.stones}" size: 20 weight: 700 color: #c8ccd4 }
+            Text { value: bind "Silver {Hud.silver}" size: 20 weight: 700 color: #cfe0ff }
+            Text { value: bind "Life {Hud.life}" size: 20 weight: 700 color: #ff8a80 }
+        }
+        ClanBoard {}
+        Column {
+            align: Center gap: 6
+            Text { value: "+" size: 22 color: #ffffff }
+            Text { value: bind Hud.prompt size: 18 color: #ffffff }
+        }
+        Asking {}
+        Column {
+            align: Center gap: 4
+            Text { value: bind "{Build.name}  {Build.cost}" shown: bind Hud.building size: 20 weight: 700 color: bind if Build.fits { #a8ffb0 } else { #ff9080 } }
+            Text { value: bind Build.why shown: bind Hud.building size: 15 color: #ff9080 }
+            Text { value: bind if Hud.building { "Wheel  R turn  X undo  B axe" } else { "B  Build" } size: 15 color: #dde3ee }
+        }
+    }
+    sheet : Root {
+        background: #00000000 hit: None
+        Chronicle {}
+        Workshop {}
+        Curtain {}
+    }
 }

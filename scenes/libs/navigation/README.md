@@ -16,7 +16,7 @@ on Arrived(e) { println("home"); }
 | `NavPath` | A walkway between two points: a pavement, a corridor, a patrol. It connects to walkways its ends touch and to areas it enters. |
 | `NavGate` | On an area or a walkway. Walkers wait before it while it is closed: a crossing, a drawbridge, a locked door. |
 | `Navigator` | Walks its entity to `goal`, in the plane of its parent, by the shortest way. |
-| `NavGround` | Beside a `HeightField` ([ground](../ground/README.md)): the faces up to `slope` (40°) are open ground, in squares of `cell` metres. Walkers keep `clearance` around blockers and follow the height of the relief. |
+| `NavGround` | Beside a `HeightField` ([ground](../ground/README.md)): the faces up to `slope` (40°) are open ground, in squares of `cell` metres. Walkers keep `clearance` around blockers and follow the height of the relief. `lowest` closes the ground below a world height, such as the bed under a `Water` sheet: `NavGround: {lowest: -0.4}`. A goal there is off the ground. |
 | `NavBlocker` | A rectangle of `size` that no walker crosses on a `NavGround`: a wall, a tree, a house. |
 
 ```ecs

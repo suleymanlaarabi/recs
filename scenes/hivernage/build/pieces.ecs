@@ -1,0 +1,215 @@
+// The pieces of a house and their plans. A plan is one entity: what it builds,
+// what it costs, where it snaps. It draws the piece as its own preview.
+use engine;
+use physique;
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+use "../camp/fire.ecs";
+use "../people/needs.ecs";
+use "../season/snow.ecs";
+use navigation;
+
+const CELL: f32 = 3;
+
+// Where a piece goes on the grid.
+enum Snap { Floor, Edge, Roof, Inside }
+// `goods` is what it is paid with. A `free` piece stands on bare ground.
+struct Plan(makes: prefab<Piece>, cost: u32, snap: Snap, label: string, index: u32, goods: entity = wood, free: bool = false)
+// What stands on the grid. `at` is its place, one piece for each place and snap.
+struct Placed(at: Vec2 = Vec2 {}, snap: Snap = Floor, level: f32 = 0, cost: u32 = 0, order: u32 = 0, gable: bool = false, paid: entity = wood)
+
+mesh FloorShape {
+    Cube { position: {-1, -0.1, 0} scale: {1, 0.2, 3} color: #9a7048 }
+    Cube { position: {0, -0.1, 0} scale: {1, 0.2, 3} color: #8d6540 }
+    Cube { position: {1, -0.1, 0} scale: {1, 0.2, 3} color: #9a7048 }
+    Cube { position: {0, -0.8, 0} scale: {2.9, 1.2, 2.9} color: #6f6a66 }
+}
+mesh WallShape {
+    for i in 0..5 {
+        Cube { position: {0, i as f32 * 0.52 + 0.26, 0} scale: {3, 0.52, 0.24} color: if i % 2 == 0 { #7d5836 } else { #6d4b2e } }
+    }
+}
+mesh DoorShape {
+    for side in [-1, 1] {
+        Cube { position: {side * 1.05, 1.3, 0} scale: {0.9, 2.6, 0.24} color: #7d5836 }
+        Cube { position: {side * 0.675, 1.056, 0} scale: {0.16, 2.1, 0.34} color: #4d3420 }
+    }
+    Cube { position: {0, 2.35, 0} scale: {1.2, 0.5, 0.24} color: #6d4b2e }
+}
+mesh RoofShape {
+    Cube { position: {0, 3.62, 0} rotation: {33.69deg, 0, 0} scale: {3, 0.16, 3.75} color: #a8893f }
+    Cube { position: {0, 4.6, -1.45} scale: {2.98, 0.16, 0.2} color: #4d3420 }
+}
+mesh GableShape {
+    Extrude { outline: [{-1.5, 2.6}, {1.5, 2.6}, {-1.5, 4.6}] depth: 0.22 color: #755132 }
+}
+
+prefab Piece : Spatial { Placed: {} }
+prefab Floor : Piece {
+    FloorShape {}
+    Solid(size: {3, 0.2, 3}) { position: {0, -0.1, 0} }
+}
+prefab Wall : Piece {
+    WallShape {}
+    Solid(size: {3, 2.6, 0.24}) { position: {0, 1.3, 0} }
+    NavBlocker: {{2.9, 0.1}}
+}
+prefab Doorway : Piece {
+    DoorShape {}
+    Solid(size: {0.9, 2.6, 0.24}) { position: {-1.05, 1.3, 0} }
+    Solid(size: {0.9, 2.6, 0.24}) { position: {1.05, 1.3, 0} }
+    Solid(size: {1.2, 0.5, 0.24}) { position: {0, 2.35, 0} }
+    Spatial { NavBlocker: {{0.3, 0.1}} position: {-1.25, 0, 0} }
+    Spatial { NavBlocker: {{0.3, 0.1}} position: {1.25, 0, 0} }
+}
+prefab Roof : Piece { RoofShape { Snowy: {} } }
+prefab Gable : Piece { GableShape {} }
+
+mesh WindowShape {
+    Cube { position: {0, 0.55, 0} scale: {3, 1.1, 0.24} color: #7d5836 }
+    Cube { position: {0, 2.3, 0} scale: {3, 0.6, 0.24} color: #6d4b2e }
+    for x in [-1.05, 1.05] { Cube { position: {x, 1.55, 0} scale: {0.9, 0.9, 0.24} color: #7d5836 } }
+    Cube { position: {0, 1.55, 0} scale: {0.1, 0.9, 0.18} color: #4d3420 }
+}
+mesh RailShape {
+    for x in [-1.4, 0, 1.4] { Cube { position: {x, 0.55, 0} scale: {0.16, 1.1, 0.16} color: #5b402a } }
+    Cube { position: {0, 1.15, 0} scale: {3, 0.12, 0.2} color: #7d5836 }
+}
+mesh PostShape {
+    Cylinder { position: {0, 1.3, 0} scale: {0.34, 2.6, 0.34} color: #6d4b2e facets: 7 }
+    Torus { position: {0, 2.3, 0} scale: {0.46, 0.5, 0.46} color: #c9a24a }
+}
+mesh StoneFloorShape {
+    Cube { position: {0, -0.1, 0} scale: {3, 0.2, 3} color: #8a8580 }
+    Cube { position: {0, -0.8, 0} scale: {2.9, 1.2, 2.9} color: #6f6a66 }
+}
+mesh StoneWallShape {
+    for i in 0..4 {
+        Cube { position: {0, i as f32 * 0.65 + 0.325, 0} scale: {3, 0.65, 0.4} color: if i % 2 == 0 { #837e78 } else { #726d68 } }
+    }
+}
+mesh BedShape {
+    Cube { position: {0, 0.2, 0} scale: {1.1, 0.4, 2} color: #6d4b2e }
+    Cube { position: {0, 0.48, 0.2} scale: {1, 0.16, 1.4} color: #8a3f33 }
+    Cube { position: {0, 0.5, -0.72} scale: {0.8, 0.18, 0.4} color: #e6ddc8 }
+}
+mesh TableShape {
+    Cube { position: {0, 0.8, 0} scale: {1.8, 0.12, 1} color: #8d6540 }
+    for x in [-0.75, 0.75] { for z in [-0.38, 0.38] { Cube { position: {x, 0.37, z} scale: {0.12, 0.74, 0.12} color: #5b402a } } }
+}
+mesh BenchShape {
+    Cube { position: {0, 0.45, 0} scale: {1.8, 0.12, 0.45} color: #8d6540 }
+    for x in [-0.75, 0.75] { Cube { position: {x, 0.2, 0} scale: {0.12, 0.4, 0.4} color: #5b402a } }
+}
+mesh ChestShape {
+    Cube { position: {0, 0.3, 0} scale: {1, 0.6, 0.6} color: #6d4b2e bevel: 0.04 }
+    for x in [-0.3, 0.3] { Cube { position: {x, 0.31, 0} scale: {0.1, 0.64, 0.64} color: #3d3b40 } }
+}
+mesh BarrelShape {
+    Lathe { profile: [{0, 0}, {0.35, 0}, {0.45, 0.5}, {0.35, 1}, {0, 1}] color: #7a5536 curve: true }
+    Torus { position: {0, 0.5, 0} scale: {0.96, 0.4, 0.96} color: #3d3b40 }
+}
+mesh TorchShape {
+    Cylinder { position: {0, 0.8, 0} scale: {0.12, 1.6, 0.12} color: #4d3420 facets: 6 }
+    Cone { position: {0, 1.8, 0} scale: {0.26, 0.4, 0.26} color: #ffb13d facets: 5 }
+}
+mesh BannerShape {
+    Cylinder { position: {0, 1.5, 0} scale: {0.14, 3, 0.14} color: #4d3420 facets: 6 }
+    Cube { position: {0.45, 2.4, 0} scale: {0.75, 1, 0.05} color: #b4423a }
+    Cube { position: {0.45, 2.4, 0} scale: {0.2, 0.7, 0.07} color: #e6cf8e }
+}
+mesh PalisadeShape {
+    for i in 0..8 {
+        Cylinder { position: {i as f32 * 0.375 - 1.31, 1, 0} scale: {0.34, 2.4, 0.34} color: #6a4a30 facets: 6 }
+        Cone { position: {i as f32 * 0.375 - 1.31, 2.38, 0} scale: {0.34, 0.4, 0.34} color: #8a6038 facets: 6 }
+    }
+}
+mesh HiveShape {
+    Lathe { profile: [{0, 0}, {0.45, 0}, {0.5, 0.35}, {0.35, 0.8}, {0, 0.95}] color: #c9a24a facets: 9 }
+    Cube { position: {0, 0.2, 0.48} scale: {0.18, 0.1, 0.1} color: #3d2c1c }
+}
+mesh RackShape {
+    for x in [-1, 1] { Cube { position: {x, 0.75, 0} scale: {0.12, 1.5, 0.12} color: #5b402a } }
+    Cube { position: {0, 1.52, 0} scale: {2.2, 0.08, 0.08} color: #5b402a }
+    for i in 0..5 { Cube { position: {i as f32 * 0.4 - 0.8, 1.2, 0} scale: {0.16, 0.55, 0.06} color: #c8876a } }
+}
+mesh PenShape {
+    for x in [-1.3, 1.3] { Cube { position: {x, 0.4, 0} scale: {0.1, 0.8, 2.6} color: #7d5836 } }
+    Cube { position: {0, 0.45, 0} scale: {0.9, 0.55, 0.7} color: #e9e4d8 bevel: 0.2 }
+    Cube { position: {0.55, 0.65, 0} scale: {0.3, 0.3, 0.3} color: #3b3530 bevel: 0.06 }
+}
+mesh BenchworkShape {
+    Cube { position: {0, 0.75, 0} scale: {1.8, 0.25, 0.9} color: #7a5536 }
+    for x in [-0.7, 0.7] { Cube { position: {x, 0.31, 0} scale: {0.25, 0.62, 0.7} color: #4d3420 } }
+    Cube { position: {0.45, 0.98, 0} scale: {0.45, 0.2, 0.3} color: #55565c }
+}
+mesh IndoorHearth {
+    Cube { position: {0, 0.15, 0} scale: {1.2, 0.3, 1.2} color: #6f6a66 }
+    Cone { position: {0, 0.65, 0} scale: {0.55, 0.7, 0.55} color: #ff9a2e facets: 6 }
+}
+
+// Where a villager would rather sleep.
+tag Bed()
+tag Workbench()
+// Puts one `kind` in the pile every `every`.
+struct Makes_(kind: entity, period: duration = 30s, left: duration = 30s)
+
+prefab Window_ : Piece { WindowShape {} Solid(size: {3, 2.6, 0.24}) { position: {0, 1.3, 0} } NavBlocker: {{2.9, 0.1}} }
+prefab Rail : Piece { RailShape {} Solid(size: {3, 1.2, 0.2}) { position: {0, 0.6, 0} } NavBlocker: {{2.9, 0.1}} }
+prefab Post : Piece { PostShape {} Solid(size: {0.34, 2.6, 0.34}) { position: {0, 1.3, 0} } }
+prefab StoneFloor : Floor_ { StoneFloorShape {} }
+prefab Floor_ : Piece { Solid(size: {3, 0.2, 3}) { position: {0, -0.1, 0} } }
+prefab StoneWall : Piece { StoneWallShape { Snowy: {} } Solid(size: {3, 2.6, 0.4}) { position: {0, 1.3, 0} } NavBlocker: {{2.9, 0.2}} }
+prefab BedPiece : Piece { Bed BedShape {} }
+prefab Hearth : Piece {
+    Fire: {4}
+    IndoorHearth { Bloom: {color: #ff8a20, intensity: 3} }
+    PointLight { color: #ffab55 intensity: 1.8 range: 9 position: {0, 1.2, 0} }
+}
+prefab Table_ : Piece { TableShape {} }
+prefab Bench_ : Piece { BenchShape {} }
+prefab Chest : Piece { ChestShape {} }
+prefab Barrel : Piece { BarrelShape {} }
+prefab Torch : Piece { TorchShape { Bloom: {color: #ffb13d, intensity: 3} } PointLight { color: #ffbb66 intensity: 1.4 range: 8 position: {0, 1.9, 0} } }
+prefab Banner : Piece { BannerShape {} }
+prefab Palisade : Piece { PalisadeShape { Snowy: {} } Solid(size: {3, 2.4, 0.4}) { position: {0, 1.2, 0} } NavBlocker: {{2.9, 0.2}} }
+prefab Hive : Piece { Makes_: {food, 45s, 45s} HiveShape { Snowy: {} } }
+prefab Rack : Piece { Makes_: {food, 60s, 60s} RackShape {} }
+prefab Pen : Piece { Makes_: {wool, 80s, 80s} PenShape { Snowy: {} } }
+prefab Bench2 : Piece { Workbench BenchworkShape {} Solid(size: {1.8, 0.9, 0.9}) { position: {0, 0.45, 0} } }
+
+plan0 : Spatial { Plan: {Floor, 2, Snap.Floor, "Floor", 0, wood, false} FloorShape {} Visible: {false} }
+plan1 : Spatial { Plan: {Wall, 3, Snap.Edge, "Wall", 1, wood, false} WallShape {} Visible: {false} }
+plan2 : Spatial { Plan: {Doorway, 3, Snap.Edge, "Door", 2, wood, false} DoorShape {} Visible: {false} }
+plan3 : Spatial { Plan: {Roof, 3, Snap.Roof, "Roof", 3, wood, false} RoofShape {} Visible: {false} }
+plan4 : Spatial { Plan: {Gable, 2, Snap.Edge, "Gable", 4, wood, false} GableShape {} Visible: {false} }
+plan5 : Spatial { Plan: {Window_, 3, Snap.Edge, "Window", 5, wood, false} WindowShape {} Visible: {false} }
+plan6 : Spatial { Plan: {Rail, 1, Snap.Edge, "Rail", 6, wood, false} RailShape {} Visible: {false} }
+plan7 : Spatial { Plan: {Post, 1, Snap.Inside, "Post", 7, wood, false} PostShape {} Visible: {false} }
+plan8 : Spatial { Plan: {StoneFloor, 2, Snap.Floor, "Stone floor", 8, stone, false} StoneFloorShape {} Visible: {false} }
+plan9 : Spatial { Plan: {StoneWall, 4, Snap.Edge, "Stone wall", 9, stone, false} StoneWallShape {} Visible: {false} }
+plan10 : Spatial { Plan: {BedPiece, 3, Snap.Inside, "Bed", 10, wood, false} BedShape {} Visible: {false} }
+plan11 : Spatial { Plan: {Hearth, 4, Snap.Inside, "Hearth", 11, stone, false} IndoorHearth {} Visible: {false} }
+plan12 : Spatial { Plan: {Table_, 2, Snap.Inside, "Table", 12, wood, false} TableShape {} Visible: {false} }
+plan13 : Spatial { Plan: {Bench_, 1, Snap.Inside, "Bench", 13, wood, false} BenchShape {} Visible: {false} }
+plan14 : Spatial { Plan: {Chest, 2, Snap.Inside, "Chest", 14, wood, false} ChestShape {} Visible: {false} }
+plan15 : Spatial { Plan: {Barrel, 2, Snap.Inside, "Barrel", 15, wood, false} BarrelShape {} Visible: {false} }
+plan16 : Spatial { Plan: {Torch, 1, Snap.Inside, "Torch", 16, wood, true} TorchShape {} Visible: {false} }
+plan17 : Spatial { Plan: {Banner, 2, Snap.Inside, "Banner", 17, wool, true} BannerShape {} Visible: {false} }
+plan18 : Spatial { Plan: {Palisade, 4, Snap.Edge, "Palisade", 18, wood, true} PalisadeShape {} Visible: {false} }
+plan19 : Spatial { Plan: {Hive, 6, Snap.Inside, "Beehive", 19, wood, true} HiveShape {} Visible: {false} }
+plan20 : Spatial { Plan: {Rack, 5, Snap.Inside, "Drying rack", 20, wood, true} RackShape {} Visible: {false} }
+plan21 : Spatial { Plan: {Pen, 10, Snap.Inside, "Sheep pen", 21, wood, true} PenShape {} Visible: {false} }
+plan22 : Spatial { Plan: {Bench2, 6, Snap.Inside, "Workbench", 22, wood, true} BenchworkShape {} Visible: {false} }
+
+system Produce for (m: Makes_) every 1s {
+    if m.left > 1s { m.left -= 1s; return; }
+    m.left = m.period;
+    emit Give {woodpile, m.kind, 1};
+}
+
+// Whether a roof covers the cell at `at`.
+fn roofed(at: Vec2) -> bool {
+    return any for p: Placed where p.snap == Snap.Roof && distance(p.at, at) < 0.1;
+}

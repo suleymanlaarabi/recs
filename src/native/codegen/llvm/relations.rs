@@ -260,6 +260,7 @@ impl Gen<'_> {
                     g.call("recs_grow_sources", &[graph, count, site]);
                 });
             }
+            g.persist_pairs_changed(id);
             let count = g.load(g.arrow(graph, "count"));
             if plan.data {
                 let values = g.get(&format!("r{id}_values"));
@@ -302,6 +303,7 @@ impl Gen<'_> {
         let name = format!("recs_remove_pair_{id}");
         self.func(&name, VOID, &[U32], attr::INLINE);
         self.define(&name, |g, [row]| {
+            g.persist_pairs_changed(id);
             let graph = g.graph(id);
             if module.host.projection_membership_relations.contains(&id) {
                 let source = g.pair_endpoint(graph, row, 0);
@@ -392,6 +394,7 @@ impl Gen<'_> {
                 });
             }
             g.if_(present, |g| {
+                g.persist_pairs_changed(id);
                 if module.host.versioned_pairs.contains(&id) {
                     let versions = g.g(&format!("r{id}_versions"));
                     let versions = g.addr(versions);

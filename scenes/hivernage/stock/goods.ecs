@@ -1,0 +1,19 @@
+// What the clan owns: the kinds of goods and the places that hold them.
+use "../../libs/kit/stock.ecs";
+
+wood { Item }
+stone { Item }
+food { Item }
+silver { Item }
+hide { Item }
+bone { Item }
+iron { Item }
+wool { Item }
+herb { Item }
+fish { Item }
+meal { Item }
+mead { Item }
+spear { Item }
+shield { Item }
+cloak { Item }
+amulet { Item }

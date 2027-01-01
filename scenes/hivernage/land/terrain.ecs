@@ -1,5 +1,7 @@
 // The home valley: its relief, what covers it and the fjord.
 use ground;
+use navigation;
+use "../season/calendar.ecs";
 
 surface Land(sand: Color = #b3a383, grass: Color = #627c3c, meadow: Color = #7f9446,
              rock: Color = #736d68, snow: Color = #e8eef4) {
@@ -10,7 +12,8 @@ surface Land(sand: Color = #b3a383, grass: Color = #627c3c, meadow: Color = #7f9
     let cliff = 1 - smoothstep(0.72, 0.84, p.normal.y + noise(p, 4) * 0.05);
     let stone = lerp(shore, rock, max(cliff, smoothstep(38, 55, height)));
     let white = smoothstep(55, 70, height) * smoothstep(0.55, 0.8, p.normal.y);
-    return Material {color: lerp(stone, snow, white) * (1 + noise(p, 1.3) * 0.08),
+    let winter = Weather.snow * smoothstep(0.45, 0.8, p.normal.y) * smoothstep(-0.2, 0.3, height);
+    return Material {color: lerp(lerp(stone, snow, white), snow, winter) * (1 + noise(p, 1.3) * 0.08),
                      bump: detail(p, 0.5) * 0.04};
 }
 
@@ -18,9 +21,10 @@ prefab LandTile : GroundTile { Land: {} }
 
 const VALLEY: f32 = 512;
 
-valley : Ground { size: {VALLEY, VALLEY} spacing: 2 tile: LandTile SolidGround }
+valley : Ground { size: {VALLEY, VALLEY} spacing: 2 tile: LandTile SolidGround NavGround: {lowest: -0.5} }
 
 Water {
+    Visible: {bind Weather.ice < 0.8}
     scale: {VALLEY, 1, VALLEY}
     shallow_color: #4f9a94
     deep_color: #1c4458
@@ -45,7 +49,9 @@ fn relief(x: f32, z: f32) -> f32 {
     let dry = floor_height + hills + peaks;
     // The bed of the fjord sinks from its shores.
     let sea = (1 - smoothstep(wide - 16, wide + 1, off)) * smoothstep(0, 12, wide);
-    return lerp(dry, -7, sea);
+    // The landing is nearly level: the first house stands there.
+    let landing = 1 - smoothstep(22, 45, length(Vec2 {x, z - 10}));
+    return lerp(lerp(dry, 1.6 + noise(Vec3 {x / 14, 17, z / 14}) * 0.15, landing), -7, sea);
 }
 
 system ShapeValley in Startup {

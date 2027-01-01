@@ -288,7 +288,16 @@ impl<T: TokenStream> Parser<'_, T> {
             }
         }
         self.settings_actions(anchor, &actions);
-        self.kept_prefabs(anchor, actions["__persist_restore"]);
+        self.ast.persist_kept = Some((anchor, actions["__persist_restore"]));
+    }
+
+    /// Generate what `persist Name;` keeps in a save. This waits for the
+    /// engine declarations: a saved prefab can inherit from `Spatial` and keep
+    /// its `Transform3d`.
+    pub(super) fn expand_kept(&mut self) {
+        if let Some((anchor, restore)) = self.ast.persist_kept.take() {
+            self.kept_prefabs(anchor, restore);
+        }
     }
 
     fn settings_actions(&mut self, span: Span, actions: &HashMap<&str, BlockId>) {

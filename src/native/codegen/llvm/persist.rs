@@ -2,7 +2,7 @@
 use super::{Gen, cg::*};
 use crate::ir::Type;
 use crate::native::{
-    low::{Address, Temp},
+    low::{Address, Storage, Temp},
     publication::Signal,
 };
 
@@ -46,6 +46,14 @@ impl Gen<'_> {
             self.ret(Some(bits));
             return true;
         }
+        if let Some(&(relation, _)) = p.relations.iter().find(|r| r.1.index() == index) {
+            let revision = self.pair_revision(relation);
+            self.ret(Some(self.load(revision)));
+            return true;
+        }
+        if self.persist_text(index, function) {
+            return true;
+        }
         let profile = p.api["__profile_at"].index() == index;
         if !profile && p.api["__save_at"].index() != index {
             return false;
@@ -60,6 +68,50 @@ impl Gen<'_> {
             &[self.u32(profile as u64), arg, self.cast(ptr, PVOID)],
         );
         self.ret(Some(self.load(result)));
+        true
+    }
+
+    /// The bodies of `__kept_text_length`, `__kept_text_byte` and
+    /// `__kept_text_read`, which take their text or bytes by reference.
+    fn persist_text(&mut self, index: usize, function: &crate::native::low::Function) -> bool {
+        let m = self.module;
+        let is = |key| m.persist.api.get(key).is_some_and(|id| id.index() == index);
+        let (length, byte, read) = (
+            is("__kept_text_length"),
+            is("__kept_text_byte"),
+            is("__kept_text_read"),
+        );
+        if !(length || byte || read) {
+            return false;
+        }
+        let first = function.parameters.start as usize;
+        let value = if m.storage[first] == Storage::Value {
+            let place = self.addr(self.lp(first));
+            self.cast(place, PVOID)
+        } else {
+            let place = self.load(self.lp(first));
+            self.cast(place, PVOID)
+        };
+        if length {
+            self.runtime("recs_text_length", U32, &[PVOID]);
+            let count = self.call("recs_text_length", &[value]);
+            self.ret(Some(count));
+        } else if byte {
+            self.runtime("recs_text_byte", I8, &[PVOID, U32]);
+            let at = self.load(self.lp(first + 1));
+            let byte = self.call("recs_text_byte", &[value, at]);
+            self.ret(Some(byte));
+        } else {
+            self.runtime("recs_text_read", VOID, &[PVOID, U32, U32, PVOID]);
+            let from = self.load(self.lp(first + 1));
+            let to = self.load(self.lp(first + 2));
+            let result = self.temp(self.named("recs_string"));
+            self.clear(result);
+            let out = self.addr(result);
+            let out = self.cast(out, PVOID);
+            self.call("recs_text_read", &[value, from, to, out]);
+            self.ret(Some(self.load(result)));
+        }
         true
     }
 
@@ -251,7 +303,34 @@ impl Gen<'_> {
         );
     }
 
+    fn pair_revision(&mut self, relation: usize) -> L {
+        let name = format!("r{relation}_revision");
+        if self.has_global(&name) {
+            self.g(&name)
+        } else {
+            self.global(&name, U32, None)
+        }
+    }
+
+    /// Count a change of the pairs of a saved relation.
+    pub(super) fn persist_pairs_changed(&mut self, relation: usize) {
+        if self
+            .module
+            .persist
+            .relations
+            .iter()
+            .any(|r| r.0 == relation)
+        {
+            let revision = self.pair_revision(relation);
+            let next = self.add(self.load(revision), self.u32(1));
+            self.store(revision, next);
+        }
+    }
+
     pub(super) fn persist_before_store(&mut self, place: usize, address: L) {
+        if let Some(&relation) = self.module.host.persist_pair_writes.get(&place) {
+            self.persist_pairs_changed(relation);
+        }
         if let Some(ids) = self.module.host.persist_writes.get(&place) {
             let addr = self.addr(address);
             // A record with text or buffers holds several stored fields.

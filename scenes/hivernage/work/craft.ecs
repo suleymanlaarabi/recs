@@ -1,0 +1,32 @@
+// What the workbench makes. A recipe is an entity: its needs and what comes out.
+use engine;
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../build/pieces.ecs";
+use "./tools.ecs";
+use "../saga/saga.ecs";
+
+struct Recipe(label: string, key: u32)
+
+stew : Spatial { Recipe: {"Stew: 2 food, 1 herb", 1} (Needs, food): {2} (Needs, herb): {1} (Makes, meal): {3} }
+smoked : Spatial { Recipe: {"Smoked fish: 2 fish, 1 wood", 2} (Needs, fish): {2} (Needs, wood): {1} (Makes, meal): {2} }
+brew : Spatial { Recipe: {"Mead: 3 food, 1 herb", 3} (Needs, food): {3} (Needs, herb): {1} (Makes, mead): {1} }
+spears : Spatial { Recipe: {"Spear: 4 wood, 2 iron", 4} (Needs, wood): {4} (Needs, iron): {2} (Makes, spear): {1} }
+shields : Spatial { Recipe: {"Shield: 6 wood, 1 iron, 1 hide", 5} (Needs, wood): {6} (Needs, iron): {1} (Needs, hide): {1} (Makes, shield): {1} }
+cloaks : Spatial { Recipe: {"Cloak: 2 hide, 2 wool", 6} (Needs, hide): {2} (Needs, wool): {2} (Makes, cloak): {1} }
+charm : Spatial { Recipe: {"Amulet: 3 bone, 1 silver", 7} (Needs, bone): {3} (Needs, silver): {1} (Makes, amulet): {1} }
+
+resource Crafting(open: bool = false)
+
+// C opens the list near a workbench, a number makes one.
+system Work_ {
+    let at = player[Transform3d].position ?? Vec3 {};
+    let near = any for b: Placed, Workbench, t: Transform3d where distance(t.position, at) < 5;
+    if key_pressed(Key.C) { Crafting.open = near && !Crafting.open; }
+    if Crafting.open && !near { Crafting.open = false; }
+    if !Crafting.open || Hand.mode == HandMode.Build { return; }
+    for id: entity, r: Recipe {
+        if key_pressed(Key.Digit1 + (r.key - 1) as u16) { emit Craft {woodpile, id}; }
+    }
+}
+on Crafted(c) { if c.recipe == charm { tell("An amulet was carved against the dark."); } }

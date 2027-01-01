@@ -905,6 +905,10 @@ pub struct Ast<'source> {
     /// The fields of the resources, with their path: `Match.score`.
     pub(crate) resources: Vec<(DeclId, String)>,
     pub(crate) persist_api: Vec<(String, DeclId)>,
+    /// The restore function that waits for the engine, and its import.
+    pub(crate) persist_kept: Option<(Span, BlockId)>,
+    /// Each saved relation, with the function that counts its changes.
+    pub(crate) persist_pairs: Vec<(Name, DeclId)>,
     /// The program calls `save.mark()`.
     pub(crate) persist_steps: bool,
     /// The components of each `exclusive(...)`: an entity has one at most.

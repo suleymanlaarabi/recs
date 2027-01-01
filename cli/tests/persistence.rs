@@ -143,7 +143,8 @@ fn reject_invalid_declarations() {
         "use persist; object {} save Game { owner: entity = object }",
         "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist P; }",
         "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist A.x; persist P; }",
-        "use persist; struct A(x: string = \"\") prefab P { A } save Game { persist A; persist P; }",
+        "use persist; struct N(x: string = \"\") struct A(n: N = {}) prefab P { A } save Game { persist A; persist P; }",
+        "use persist; struct A(x: Buffer<string>, y: u32 = 0) prefab P { A } save Game { persist A; persist P; }",
         "use persist; struct A(x: i32 = 0) prefab P { A } save Game { persist A; persist P; } p : P {}",
     ] {
         let source = Source::new(FileId(0), "invalid.ecs", text).unwrap();

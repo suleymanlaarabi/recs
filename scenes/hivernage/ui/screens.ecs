@@ -1,0 +1,43 @@
+// The chronicle, the choices, and the screens of the start and the end.
+use ui;
+use "../saga/saga.ecs";
+use "../saga/happenings.ecs";
+use "../game/state.ecs";
+use "../work/craft.ecs";
+
+query Deeds(id: entity, d: Deed)
+
+prefab Chronicle : Column {
+    position: Absolute top: 60 left: 18 width: 420 padding: 16 gap: 4 radius: 10 background: #101426e6
+    shown: bind Saga.open
+    Text { value: "Saga" size: 22 weight: 700 color: #ffd166 }
+    for id, d in Deeds order by d.order {
+        Text { value: bind "Year {d.year}  {d.text}" size: 14 color: #ffffff shown: bind d.order + 12 > Saga.count }
+    }
+}
+
+prefab Curtain : Column {
+    position: Absolute top: 0 left: 0 right: 0 bottom: 0 align: Center justify: Center gap: 12 background: #0a0d1acc
+    shown: bind Tale.stage != Stage.Playing
+    Text { value: bind if Tale.stage == Stage.Won { "Six winters" } else if Tale.stage == Stage.Lost { "The hall is silent" } else { "HIVERNAGE" } size: 54 weight: 700 color: #ffd166 }
+    Text { value: bind if Tale.stage == Stage.Title { "Enter  Begin or resume" } else { "Saga: J" } size: 20 color: #ffffff }
+    Text { value: "ZQSD walk   Shift run   Space jump   Click strike   E take, store, sail" size: 14 color: #b9c4e6 shown: bind Tale.stage == Stage.Title }
+    Text { value: "B build   Right click order   C craft   T pass time   J saga   F5 save   P pause" size: 14 color: #b9c4e6 shown: bind Tale.stage == Stage.Title }
+}
+
+query Recipes(id: entity, r: Recipe)
+prefab Workshop : Column {
+    position: Absolute top: 60 left: 18 width: 340 padding: 16 gap: 4 radius: 10 background: #101426e6
+    shown: bind Crafting.open
+    Text { value: "Workbench" size: 22 weight: 700 color: #ffd166 }
+    for id, r in Recipes order by r.key {
+        Text { value: bind "{r.key}  {r.label}" size: 15 color: #ffffff }
+    }
+}
+
+prefab Asking : Column {
+    align: Center gap: 4 hit: None
+    Text { value: bind Saga.latest size: 15 color: #dde3ee }
+    Text { value: bind Happening.text size: 20 weight: 700 color: #ffd166 shown: bind Happening.text != "" }
+    Text { value: "Y  yes     N  no" size: 15 color: #ffffff shown: bind Happening.text != "" }
+}

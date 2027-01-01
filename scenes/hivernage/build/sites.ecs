@@ -1,0 +1,32 @@
+// A piece ordered and not yet built: stakes on the ground.
+use engine;
+use navigation;
+use "./pieces.ecs";
+use "../stock/goods.ecs";
+
+struct Site(makes: prefab<Piece> = Floor, cost: u32 = 0, at: Vec2 = Vec2 {}, level: f32 = 0, yaw: f32 = 0,
+            snap: Snap = Floor, gable: bool = false, work: u32 = 0, goods: entity = wood)
+
+mesh StakeShape {
+    for x in [-1.3, 1.3] {
+        Cube { position: {x, 0.35, 0} scale: {0.12, 0.7, 0.12} color: #e0b44c }
+    }
+    Cube { position: {0, 0.6, 0} scale: {2.5, 0.05, 0.05} color: #d8d0b8 }
+}
+prefab Stakes : Spatial { Site StakeShape {} }
+
+resource Orders(count: u32 = 0)
+
+fn raise_(makes: prefab<Piece>, at: Vec2, snap: Snap, level: f32, cost: u32, gable: bool, yaw: f32, paid: entity) {
+    Orders.count += 1;
+    // Crossed walls must not share their top face.
+    let thin = if abs(sin(yaw)) > 0.5 { 0.996f32 } else { 1.0f32 };
+    spawn makes {
+        Placed: {at, snap, level, cost, Orders.count, gable, paid}
+        position: from_xz(at, level) rotation: rotation_y(yaw) scale: Vec3 {1, thin, 1}
+    };
+}
+fn raise_site(id: entity, s: Site) {
+    raise_(s.makes, s.at, s.snap, s.level, s.cost, s.gable, s.yaw, s.goods);
+    id.despawn_tree();
+}

@@ -1,0 +1,82 @@
+// The hands of the player: striking, taking and storing.
+use engine;
+use std;
+use "../../libs/arcade/sounds.ecs";
+use picking;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "./harvest.ecs";
+
+const ARMFUL: u32 = 24;
+enum HandMode { Axe, Build }
+resource Hand(mode: HandMode = Axe, ready: duration = 0ns)
+
+mesh AxeShape {
+    Cylinder { position: {0, 0.18, 0} scale: {0.05, 0.62, 0.05} color: #7a5536 facets: 6 }
+    Cube { position: {0, 0.44, -0.09} scale: {0.045, 0.16, 0.2} color: #aab2ba bevel: 0.01 }
+}
+mesh MalletShape {
+    Cylinder { position: {0, 0.15, 0} scale: {0.05, 0.54, 0.05} color: #7a5536 facets: 6 }
+    Cube { position: {0, 0.42, 0} scale: {0.14, 0.14, 0.28} color: #9b7448 bevel: 0.02 }
+}
+
+// The logs of the pile show how much it holds.
+struct Stacked(index: u32)
+mesh PileLog {
+    Cylinder { rotation: {90deg, 0, 0} scale: {0.3, 1.5, 0.3} color: #8a6038 facets: 7 }
+}
+woodpile : Spatial {
+    Bag: {}
+    Pickable
+    Collider: cuboid(Vec3 {2.6, 2, 1.8})
+    position: {6, 0, 12}
+    for i in 0..40 {
+        _ : Spatial {
+            Stacked: {i}
+            Visible: {false}
+            PileLog {}
+            position: {(i % 8) as f32 * 0.31 - 1.1, 0.15 + (i / 8) as f32 * 0.29, 0}
+        }
+    }
+}
+
+system Strike after Look_ {
+    if Hand.mode != HandMode.Axe || !mouse_pressed(screen, MouseButton.Left) || time.elapsed < Hand.ready { return; }
+    Hand.ready = time.elapsed + 450ms;
+    let pose = world_pose(player.eye);
+    player.eye.hand.add(Tween<Transform3d.rotation>, {to: rotation_euler(-80deg, 0, 10deg), over: 160ms, ease: Ease.In, back: true});
+    if !Aim.target.has(Health) { return; }
+    emit Harm {Aim.target, if held(woodpile, spear) > 0 { 2.0 } else { 1.0 }};
+    emit SpawnParticleBurst {ParticleBurst {
+        position: pose.position + pose.rotation * Vec3 {0, -0.2, -1.8}, count: 14, spread: 2,
+        acceleration: Vec3 {0, -9, 0}, lifetime: 0.5, color: #c9a675, size: 0.07}};
+}
+
+system PickUp after Look_ {
+    if !key_pressed(Key.E) { return; }
+    // The one aimed at, and those that lie beside it.
+    if let &aimed, Loot = Aim.target[Transform3d, Loot] {
+        mut room = ARMFUL - min(filled(player), ARMFUL);
+        for id: entity, loot: Loot, t: Transform3d where distance(t.position, aimed.position) < 2.2 {
+            if room == 0 { break; }
+            room -= 1;
+            emit Give {player, loot.kind, 1};
+            id.despawn();
+        }
+        sfx(Sfx.Pickup);
+        return;
+    }
+    if Aim.target == woodpile {
+        let kinds = [wood, stone, food, silver, hide, bone, iron, herb, fish];
+        for kind in kinds {
+            let count = held(player, kind);
+            if count > 0 { emit Pass {player, woodpile, kind, count}; }
+        }
+    }
+}
+
+system ShowPile for (s: Stacked, v: Visible) {
+    let shown = s.index < held(woodpile, wood);
+    if v.shown != shown { v.shown = shown; }
+}

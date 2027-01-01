@@ -13,9 +13,11 @@ struct NavArea(size: Vec2, layer: u32 = 1)
 struct NavPath(from: Vec2, to: Vec2, width: f32 = 1.2, layer: u32 = 1)
 // Open ground: the faces of the `HeightField` of this entity up to `slope`, in
 // squares of `cell` metres, without what blockers cover. `clearance` is the
-// room a walker keeps around them. `walk` and `blocked` hold one value a square.
+// room a walker keeps around them. Squares below the world height `lowest`, such
+// as the bed under a water sheet, are closed. `walk` and `blocked` hold one value
+// a square.
 struct NavGround(slope: f32 = 40deg, cell: f32 = 1, clearance: f32 = 0.3, layer: u32 = 1,
-                 walk: Buffer<bool>, blocked: Buffer<u16>)
+                 lowest: f32 = -1e30, walk: Buffer<bool>, blocked: Buffer<u16>)
 // A rectangle of `size` on the XZ plane around its entity that no walker
 // crosses on a `NavGround`: a wall, a tree, a house. `__lo` and `__hi` are the
 // world bounds it covers now.
@@ -142,8 +144,9 @@ private inline fn navSquares(size: f32, cell: f32) -> u32 { return max(1, ceil(s
 private inline fn navExtent(f: &HeightField) -> Vec2 {
     return Vec2 {(ground_columns(&f) - 1) as f32, (ground_rows(&f) - 1) as f32} * f.spacing;
 }
-// Read the slope of the squares of a ground within bounds, in its own space.
-private fn navSlopes(f: &HeightField, nav: &mut NavGround, lo: Vec2, hi: Vec2) {
+// Read the slope and height of the squares of a ground within bounds, in its own
+// space. `base` is the world height of the ground.
+private fn navSlopes(f: &HeightField, nav: &mut NavGround, base: f32, lo: Vec2, hi: Vec2) {
     let size = navExtent(&f);
     let across = navSquares(size.x, nav.cell);
     let down = navSquares(size.y, nav.cell);
@@ -157,6 +160,7 @@ private fn navSlopes(f: &HeightField, nav: &mut NavGround, lo: Vec2, hi: Vec2) {
     let first = navClamp((lo + size*0.5)/nav.cell, Vec2 {}, Vec2 {(across - 1) as f32, (down - 1) as f32});
     let last = navClamp((hi + size*0.5)/nav.cell, Vec2 {}, Vec2 {(across - 1) as f32, (down - 1) as f32});
     let flat = cos(nav.slope);
+    let low = nav.lowest - base;
     mut j = floor(first.y) as u32;
     while j <= floor(last.y) as u32 {
         mut i = floor(first.x) as u32;
@@ -166,7 +170,7 @@ private fn navSlopes(f: &HeightField, nav: &mut NavGround, lo: Vec2, hi: Vec2) {
             mut k: u32 = 0;
             while k < 4 {
                 let p = middle + Vec2 {if k & 1 == 0 { -0.25 } else { 0.25 }, if k & 2 == 0 { -0.25 } else { 0.25 }}*nav.cell;
-                walkable = walkable && ground_normal(&f, p.x, p.y).y >= flat;
+                walkable = walkable && ground_normal(&f, p.x, p.y).y >= flat && ground_height(&f, p.x, p.y) >= low;
                 k += 1;
             }
             if nav.walk[j*across + i] != walkable {
@@ -251,7 +255,7 @@ on exit Blockers(id) as BlockerRemoved before BlockerPlaced { navUnblock(id); }
 on enter OpenGrounds(id) as OpenGroundPlaced before BlockerPlaced {
     if let &f, &mut nav, &t = id[HeightField, NavGround, Transform3d] {
         let half = navExtent(&f)*0.5;
-        navSlopes(&f, &mut nav, -half, copy(half));
+        navSlopes(&f, &mut nav, t.position.y, -half, copy(half));
         mut k: u32 = 0;
         while k < NavMap.stamps.count {
             navMark(&f, &mut nav, to_xz(t.position), NavMap.stamps[k].lo, NavMap.stamps[k].hi, true);
@@ -262,11 +266,11 @@ on enter OpenGrounds(id) as OpenGroundPlaced before BlockerPlaced {
 }
 on exit OpenGrounds(id) as OpenGroundLeft before OpenGroundPlaced { NavMap.reshaped = true; }
 on GroundEdited(edit) as OpenGroundEdited before MapGround {
-    if let &f, &mut nav = edit.target[HeightField, NavGround] {
+    if let &f, &mut nav, &t = edit.target[HeightField, NavGround, Transform3d] {
         let half = navExtent(&f)*0.5;
         // A corner also tilts the faces of its neighbours.
         let reach = Vec2 {f.spacing, f.spacing};
-        navSlopes(&f, &mut nav, navMax(edit.low - reach, -half), navMin(edit.high + reach, copy(half)));
+        navSlopes(&f, &mut nav, t.position.y, navMax(edit.low - reach, -half), navMin(edit.high + reach, copy(half)));
     }
 }
 

@@ -1,0 +1,42 @@
+// What is to be done. A task is an entity: its kind is a tag, its object a
+// relation, and one villager at a time holds it.
+use ground;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../land/forest.ecs";
+use "./harvest.ecs";
+
+tag Task()
+tag FellTask()
+tag HaulTask()
+tag BuildTask()
+// One task for each thing.
+relation Of_() exclusive unique
+relation Claims() exclusive unique
+
+// A task whose object is gone is over.
+system Moot for (id: entity, Task, !(Of_, _)) { id.despawn(); }
+
+on enter Loot(id) as LootSeen {
+    // What lies on the isle waits for the one who sails there.
+    if (id[Transform3d].position.x ?? 0.0) > 600 { return; }
+    spawn Spatial { Task HaulTask (Of_, id) };
+}
+
+// Where the clan lives, and how far it goes for wood on its own.
+const CAMP: Vec2 = Vec2 {2, 14};
+
+// Without orders, the clan keeps its stocks up.
+system Provide every 2s {
+    if held(woodpile, wood) < 30 && count for t: Task, FellTask, !(Claims, from _) == 0u32 {
+        if let id = first for id: entity, Standing, t: Transform3d, d: Drops, !(Of_, from _) where d.kind == wood by distance(to_xz(t.position), CAMP) {
+            spawn Spatial { Task FellTask (Of_, id) };
+        }
+    }
+    if held(woodpile, food) < 12 && count for t: Task, FellTask, !(Claims, from _) < 3u32 {
+        if let id = first for id: entity, t: Transform3d, d: Drops, !(Of_, from _) where d.kind == food by distance(to_xz(t.position), CAMP) {
+            spawn Spatial { Task FellTask (Of_, id) };
+        }
+    }
+}

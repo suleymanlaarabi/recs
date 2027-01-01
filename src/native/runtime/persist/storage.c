@@ -114,6 +114,19 @@ static void string_set(String *s, const void *data, size_t size)
         free(s->refs);
     *s = (String){(const char *)(p + 1), size, p};
 }
+// A saved prefab keeps the text of its components as bytes.
+uint32_t recs_text_length(const String *s)
+{
+    return s->length;
+}
+uint8_t recs_text_byte(const String *s, uint32_t at)
+{
+    return s->data[at];
+}
+void recs_text_read(const Buffer *bytes, uint32_t from, uint32_t to, String *out)
+{
+    string_set(out, (const char *)bytes->base + from, to - from);
+}
 static Bytes view(Field *f)
 {
     // The entity of a world field is gone.

@@ -219,7 +219,7 @@ impl<T: TokenStream> Parser<'_, T> {
             expansion.exhausted = true;
             return;
         }
-        let anonymous = self.anonymous_base(expansion, scene);
+        let anonymous = self.anonymous_base(|name| expansion.prefabs.contains_key(&name), scene);
         let base = if anonymous {
             Some(scene.name)
         } else {
@@ -366,7 +366,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     && group.base.is_none()
                 {
                     if let Some(slot) = slots.get(&group.name.symbol) {
-                        if self.anonymous_base(expansion, group)
+                        if self.anonymous_base(|name| expansion.prefabs.contains_key(&name), group)
                             || !group.args.is_empty()
                             || !group.handlers.is_empty()
                             || !self.ast.entries(group.entries).is_empty()
@@ -380,7 +380,7 @@ impl<T: TokenStream> Parser<'_, T> {
                         }
                         continue;
                     }
-                    if !self.anonymous_base(expansion, group) && !self.is(group.name, "_") {
+                    if !self.anonymous_base(|name| expansion.prefabs.contains_key(&name), group) && !self.is(group.name, "_") {
                         self.issue(group.span, "unknown named slot group");
                         continue;
                     }

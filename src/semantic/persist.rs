@@ -12,6 +12,8 @@ pub(crate) struct Plan {
     /// The program steps back in its edits.
     pub steps: bool,
     pub api: BTreeMap<String, DeclId>,
+    /// Each saved relation, with the function that counts its changes.
+    pub relations: Vec<(usize, DeclId)>,
     pub variants: BTreeMap<usize, String>,
     pub world: Vec<WorldField>,
     pub member_names: BTreeMap<usize, String>,
@@ -184,7 +186,9 @@ pub(super) fn plan(
         }
     };
     for (id, node) in ast.declarations() {
-        if let crate::syntax::ast::Decl::Struct { fields, .. } = node.kind {
+        if let crate::syntax::ast::Decl::Struct { fields, .. }
+        | crate::syntax::ast::Decl::Relation { fields, .. } = node.kind
+        {
             for (field, raw) in ast
                 .fields(fields)
                 .iter()
@@ -198,6 +202,15 @@ pub(super) fn plan(
         }
     }
     plan.api = ast.persist_api.iter().cloned().collect();
+    for &(name, revision) in &ast.persist_pairs {
+        let relation = ast.declarations().find(|(_, node)| {
+            matches!(node.kind, crate::syntax::ast::Decl::Relation { name: other, .. }
+                if other.symbol == name.symbol)
+        });
+        if let Some((id, _)) = relation {
+            plan.relations.push((id.index(), revision));
+        }
+    }
     for field in &ast.persist {
         let decl = &hir.declarations[field.id.index()];
         let ty = decl.result.unwrap();

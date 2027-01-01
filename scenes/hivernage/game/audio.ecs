@@ -1,0 +1,18 @@
+// What the camp sounds like.
+use engine;
+use "../../libs/arcade/sounds.ecs";
+use "../../libs/kit/life.ecs";
+use "../work/harvest.ecs";
+use "../build/pieces.ecs";
+use "../danger/creatures.ecs";
+use "./state.ecs";
+
+on Harmed(h) { sfx(if h.target.has(Loot) || h.target.has(Drops) { Sfx.Hit } else { Sfx.Hurt }); }
+query Pieces(id: entity, Placed)
+on enter Pieces(id) as PiecePlaced { sfx(Sfx.Place); }
+query Beasts(id: entity, Creature)
+on enter Beasts(id) as BeastCame { sfx(Sfx.Alarm); }
+on changed(Tale.stage) {
+    if Tale.stage == Stage.Lost { sfx(Sfx.Lose); }
+    if Tale.stage == Stage.Won { sfx(Sfx.Win); }
+}

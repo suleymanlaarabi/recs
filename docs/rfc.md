@@ -49,7 +49,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
 - **Bitwise**: `~ & | ^ << >>` (+ compound) on matching int types. Shift `< 0` or `>= bit_width` -> `N101`. `>>` is arithmetic (signed) / logical (unsigned).
 - **Loops over ranges and elements**:
   - `for i in start..end`: `i: u32` is immutable, both bounds are read once, and nothing runs if `start >= end`.
-  - `for v in items`, `for &mut v in items`, `for i, v in items`: `items` is a buffer or a `[T; N]` in a variable or a field. `v` is the element itself, not a copy: `copy(v)` keeps one. The length is read once.
+  - `for v in items`, `for &mut v in items`, `for i, v in items`: `items` is a buffer in a variable or a field, or any `[T; N]`: a variable, a field, or a value such as `for v in [a, b]`, which is read once and cannot be written. `v` is the element itself, not a copy: `copy(v)` keeps one. The length is read once.
   - A call that changes the length of `items` in the loop, or lends it with `&mut`, is `E320`. A function called by the loop must not shorten it: the next access would be out of range.
   - A lone name after `in` is a variable if one has this name, else a query.
 - **Buffer checks & multi-borrows**:
@@ -78,7 +78,7 @@ RECS is a closed-world ECS language compiled AOT to native code (`source -> type
   - `&&` chains conditions and `let`s from left to right, in `if` and `else if`: `if let q = g.till[Till] && q.ready && let s = q.server[Staff] { ... }`. Each sees the names of the earlier ones. The `else` runs when one fails. `||` next to a `let` is `E201`.
   - `let x = e[Comp] else { ... }` and `let a, &mut b = e[A, B] else { ... }` keep the names for the rest of the block. The `else` block must end with `return`, `break` or `continue` (`E310`).
   - `e.has(Comp)` tests presence and reads no field. Tags count.
-  - `e[Comp].field ?? value` reads a field, or gives `value` for a dead entity or an absent component. `e[Comp] ?? value` copies the whole component. Both sides are always evaluated. A pair reads the same way: `e[(Holds, coal)].count ?? 0u32`, `e.has((Holds, coal))`.
+  - `e[Comp].field ?? value` reads a field, or gives `value` for a dead entity or an absent component. `e[Comp] ?? value` copies the whole component. Both sides are always evaluated. A pair reads the same way: `e[(Holds, coal)].count ?? 0u32`, `e.has((Holds, coal))`. `e.has((Holds, _))` is whether `e` has any pair of the relation: it reads only the pairs of `e`, and is `false` for a dead entity.
 - **Functions**:
   - Params: `T` (value copy), `&T` (read borrow), `&mut T` (exclusive write borrow). Borrows cannot be returned or stored past the call.
   - Return types & effects inferred through borrows (recursive fns must annotate `-> Type`; omitted return = `unit`; all paths must match).
@@ -482,6 +482,10 @@ A numeric `range(min, max)` requires a default in range and clamps assignments. 
 
 Settings are shared by all profiles. The selected profile (initially `default`) and settings load before Startup. Each profile has an independent slot catalog. One slot can be active. A save group participates in every slot. `persist Component;` selects all supported fields and `persist Component.field;` selects one. They apply to static entities carrying that component and a unique nonempty `Persistent.id`. These entities may be changed, moved between tables or despawned by commands. A despawned entity is saved with its initial values and is not recreated by a load. Loading replaces selected fields, uses defaults for missing fields and leaves unselected data intact. Closing resets selected data to initial values.
 
+`persist Resource;` saves the fields of a resource and `persist Resource.field;` saves one, without `Persistent`: `save Career { persist Calendar; persist Weather.wind; }`. A load, an undo and a redo write them, and a new slot has their first values. The fields take the types of persisted group fields: text and buffers of plain elements are allowed, entities are not. `persist Resource;` skips bound fields. A state cannot be selected (`E209`).
+
+`persist Relation;` saves the pairs of a relation, with their data. An end of a saved pair is a top-level named entity of the scene, which needs no component or `Persistent`, or a spawned instance of a saved prefab. A pair with any other end is neither saved nor removed by a load. A static entity is saved under its name, so renaming it breaks its saved pairs. A load, an undo and a redo replace all the saveable pairs of the relation. A new slot has the pairs declared by the scene. The data can hold numbers, booleans, enums, structs and saveable entities, but no text or buffers. The pairs are gathered again only in a tick that changed the relation.
+
 `persist Prefab;` saves the spawned instances of a prefab:
 
 ```rust
@@ -491,7 +495,7 @@ save Career { persist Hire; persist Cook; }
 on SaveCreated { spawn Cook { Hire: {face: 3} }; }
 ```
 
-An instance keeps its components that a group selects whole, own or inherited from a base prefab. Such a component can hold buffers of plain elements beside its other fields, and name an `entity`, also in a nested record. A name follows a saved instance across a load or a step. Any other entity comes back as one that does not exist, so test it with `if let`. Text, and entities inside arrays and buffers, are refused (`E209`).
+An instance keeps its components that a group selects whole, own or inherited from a base prefab. Such a component can hold `string` fields and buffers of plain elements, and name an `entity`, also in a nested record. A name follows a saved instance across a load or a step. Any other entity comes back as one that does not exist, so test it with `if let`. Text inside a nested struct, array or buffer, and entities inside arrays and buffers, are refused (`E209`).
 
 `create`, `load` and `close` despawn the living instances with their descendants, then spawn those of the slot with the default parameters of the prefab, before `SaveCreated`, `SaveLoaded` or `SaveClosed` is delivered. `undo` and `redo` keep the instances that remain: they write the components that differ, so handles stay valid, and only spawn or despawn the others before `SaveRestored`. Other components and relations take the values of the prefab, so attach the instances from their saved fields. A scene cannot declare an instance of such a prefab. Changes are read once per tick after `Update`, from the instances that changed.
 

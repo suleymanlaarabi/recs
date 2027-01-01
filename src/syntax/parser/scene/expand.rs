@@ -187,6 +187,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 .iter()
                 .any(|(i, _)| matches!(self.ast.declarations[*i].kind, Decl::Prefab { .. }))
         {
+            self.number_statics(&mut scenes.roots, |_| false);
             self.route_pairs();
             return scenes;
         }
@@ -224,7 +225,7 @@ impl<T: TokenStream> Parser<'_, T> {
         // A constant evaluated during the expansion sees every declaration.
         // `Cube {}` does not declare a second `Cube`.
         for &(index, ref scene) in &scenes.roots {
-            if self.anonymous_base(&expansion, scene)
+            if self.anonymous_base(|name| expansion.prefabs.contains_key(&name), scene)
                 && matches!(self.ast.declarations[index].kind, Decl::Entity { .. })
             {
                 let fresh = self.fresh(scene.name.span);
@@ -233,6 +234,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 }
             }
         }
+        self.number_statics(&mut scenes.roots, |name| expansion.prefabs.contains_key(&name));
         for &(index, ref scene) in &scenes.roots {
             if !matches!(self.ast.declarations[index].kind, Decl::Prefab { .. }) {
                 let mut entities = Vec::new();

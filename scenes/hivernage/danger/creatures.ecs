@@ -1,0 +1,155 @@
+// What prowls. Anything with `Health` can be struck, by an axe or a fang.
+use engine;
+use std;
+use ground;
+use navigation;
+use picking;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/harvest.ecs";
+use "../work/tools.ecs";
+use "../land/terrain.ecs";
+use "../season/calendar.ecs";
+use "../season/snow.ecs";
+use "../people/needs.ecs";
+use "../people/villagers.ecs";
+use "../saga/saga.ecs";
+use "../game/state.ecs";
+
+struct Creature(name: string = "wolf", bite: f32 = 2, sight: f32 = 70, next: duration = 0ns, spoil: entity = hide)
+relation Hunts() exclusive
+// Sent for the great ones.
+tag Great()
+
+mesh WolfShape {
+    Cube { position: {0, 0.55, 0} scale: {0.42, 0.4, 1.05} color: #6c6a6e bevel: 0.08 }
+    Cube { position: {0, 0.78, 0.62} scale: {0.34, 0.32, 0.4} color: #77757a bevel: 0.05 }
+    Cube { position: {0, 0.72, 0.9} scale: {0.16, 0.14, 0.22} color: #3d3b40 }
+    for x in [-0.12, 0.12] { Cone { position: {x, 1.03, 0.55} scale: {0.11, 0.18, 0.11} color: #55535a facets: 4 } }
+    for x in [-0.15, 0.15] {
+        for z in [-0.38, 0.38] { Cube { position: {x, 0.2, z} scale: {0.12, 0.42, 0.12} color: #55535a } }
+    }
+    Cube { position: {0, 0.62, -0.66} rotation: {-30deg, 0, 0} scale: {0.14, 0.14, 0.45} color: #77757a }
+}
+
+prefab Beast : Spatial {
+    Creature: {}
+    Health: {4}
+    Navigator: {speed: 3.4}
+    Pickable
+    Collider: sphere(0.8)
+}
+prefab Wolf : Beast { WolfShape { Snowy: {} } }
+prefab Bear : Beast {
+    Creature: {"bear", 5}
+    Health: {26}
+    Navigator: {speed: 2.8}
+    Great
+    Spatial { scale: {2.4, 2.1, 1.9} WolfShape { color: #5a4030 } }
+}
+
+mesh BoarShape {
+    Cube { position: {0, 0.55, 0} scale: {0.65, 0.6, 1.05} color: #5a4636 bevel: 0.15 }
+    Cube { position: {0, 0.52, 0.7} scale: {0.42, 0.4, 0.4} color: #6a5442 bevel: 0.08 }
+    for x in [-0.16, 0.16] { Cone { position: {x, 0.46, 0.95} scale: {0.08, 0.22, 0.08} color: #e8e0cc facets: 4 } }
+    for x in [-0.22, 0.22] { for z in [-0.34, 0.34] { Cube { position: {x, 0.15, z} scale: {0.14, 0.32, 0.14} color: #3d2f24 } } }
+}
+mesh DraugrShape {
+    Cube { position: {0, 1.15, 0} scale: {0.55, 0.75, 0.3} color: #56706a }
+    Sphere { position: {0, 1.74, 0} scale: 0.36 color: #9fb5a8 facets: 7 smooth: 0 }
+    for x in [-0.08, 0.08] { Cube { position: {x, 1.76, 0.17} scale: {0.06, 0.05, 0.04} color: #7ff0ff } }
+    for x in [-0.38, 0.38] { Cube { position: {x, 1.1, 0.15} rotation: {-35deg, 0, 0} scale: {0.14, 0.8, 0.14} color: #7f9a90 } }
+    for x in [-0.15, 0.15] { Cube { position: {x, 0.39, 0} scale: {0.18, 0.78, 0.2} color: #3f4a46 } }
+}
+mesh AdderShape {
+    Sweep { path: [{0, 0.08, -0.7}, {0.2, 0.08, -0.35}, {-0.2, 0.08, 0}, {0.15, 0.1, 0.35}, {0, 0.25, 0.55}] radius: 0.08 curve: true color: #5c7a34 }
+}
+
+prefab Boar : Beast { Creature: {"boar", 3, 14} Health: {7} Navigator: {speed: 3} BoarShape { Snowy: {} } }
+prefab Draugr : Beast { Creature: {"draugr", 3, 60, 0ns, bone} Health: {8} Navigator: {speed: 2} DraugrShape {} }
+prefab Adder : Beast { Creature: {"adder", 1, 10, 0ns, herb} Health: {2} Navigator: {speed: 1.6} AdderShape {} }
+prefab Troll : Beast {
+    Creature: {"frost troll", 7, 80, 0ns, iron} Health: {45} Navigator: {speed: 2.2} Great
+    Spatial { scale: {2.6, 2.4, 2.6} DraugrShape { color: #8fa9c4 } }
+}
+prefab DraugrJarl : Beast {
+    Creature: {"drowned jarl", 6, 90, 0ns, silver} Health: {60} Navigator: {speed: 2.6} Great
+    Spatial { scale: {1.9, 1.9, 1.9} DraugrShape {} }
+    PointLight { color: #7ff0ff intensity: 2 range: 8 position: {0, 2, 0} }
+}
+
+// A dry place at some distance from `center`.
+fn lair(center: Vec2, far: f32, seed: u32, ground: entity) -> Vec3 {
+    for i in 0..16u32 {
+        let turn = rand01(seed * 31 + i) * TAU;
+        let at = Vec2 {center.x + cos(turn) * far, center.y + sin(turn) * far};
+        let height = height_at(ground, at.x, at.y);
+        if height > 0.8 && height < 25 { return from_xz(at, height); }
+    }
+    return from_xz(center, height_at(ground, center.x, center.y));
+}
+
+// Winter nights bring them to the camp, more each year.
+system Prowl every 15s {
+    if Tale.stage != Stage.Playing || Calendar.season != Season.Winter || !Calendar.night { return; }
+    if count for id: entity, Creature >= Calendar.year + 1 { return; }
+    let at = lair(Vec2 {2, 14}, 45, (Calendar.seconds as u32) + 7, valley);
+    // The dead walk from the second winter.
+    let kind: prefab<Beast> = if Calendar.year > 1 && hash(Calendar.seconds as u32) % 3 == 0u32 { Draugr } else { Wolf };
+    spawn kind { position: at };
+}
+
+on changed(Calendar.season) {
+    if Calendar.season != Season.Winter { return; }
+    tell("Winter {Calendar.year} begins.");
+    if Calendar.year % 2 == 0 {
+        let at = lair(Vec2 {2, 14}, 70, Calendar.year, valley);
+        let great: prefab<Beast> = if Calendar.year == 2 { Bear } else if Calendar.year == 4 { Troll } else { DraugrJarl };
+        spawn great { position: at };
+        tell("Something great stirs in the dark.");
+    }
+}
+
+// They go for the closest of the clan, and stay clear of a burning fire.
+system Hunt for (id: entity, c: Creature, t: Transform3d, n: Navigator) every 400ms {
+    let from = t.position;
+    for f: Fire, p: Transform3d where f.fuel > 0 && !id.has(Great) {
+        if distance(to_xz(p.position), to_xz(from)) < f.reach {
+            let away = to_xz(from) - to_xz(p.position);
+            n.goal = to_xz(p.position) + normalize(away + Vec2 {0.01, 0}) * (f.reach + 4);
+            return;
+        }
+    }
+    mut best = c.sight;
+    mut prey = id;
+    for other: entity, Villager, p: Transform3d { let d = distance(p.position, from); if d < best { best = d; prey = other; } }
+    if let &p = player[Transform3d] { let d = distance(p.position, from); if d < best { best = d; prey = player; } }
+    if prey == id { return; }
+    id.add((Hunts, prey));
+    if let &p = prey[Transform3d] { n.goal = to_xz(p.position); }
+}
+
+system Maul for (id: entity, c: Creature, t: Transform3d, (Hunts, as prey)) {
+    if time.elapsed < c.next { return; }
+    if let &p = prey[Transform3d] {
+        if distance(p.position, t.position) < 1.9 {
+            c.next = time.elapsed + 1500ms;
+            emit Harm {prey, c.bite};
+        }
+    }
+}
+
+on Killed(k) {
+    let beast = k.target[Creature] else { return; };
+    let &t = k.target[Transform3d] else { return; };
+    if k.target.has(Great) { tell("The {beast.name} is slain."); }
+    let meat = if k.target.has(Great) { 12u32 } else { 2u32 };
+    let trophies = if k.target.has(Great) { 6u32 } else { 1u32 };
+    for i in 0..trophies { spawn Basket { Loot: {beast.spoil} position: t.position + Vec3 {0, 0.1, 0.7 + i as f32 * 0.2} }; }
+    for i in 0..meat {
+        let at = t.position + rotation_y(i as f32 * 2.1) * Vec3 {0.6 + i as f32 * 0.08, 0.1, 0};
+        spawn Basket { Loot: {food} position: at };
+    }
+    k.target.despawn_tree();
+}

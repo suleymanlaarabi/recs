@@ -1,0 +1,225 @@
+// The clan: five people who take tasks, carry, eat and sleep.
+use engine;
+use std;
+use ground;
+use navigation;
+use characters;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/harvest.ecs";
+use "../work/tools.ecs";
+use "../work/tasks.ecs";
+use "../build/pieces.ecs";
+use "../build/sites.ecs";
+use "../season/calendar.ecs";
+use "./needs.ecs";
+use "./traits.ecs";
+use "../camp/fire.ecs";
+use "../voyage/voyage.ecs";
+use "../danger/creatures.ecs";
+
+struct Villager(name: string, next: duration = 0ns, doing: string = "Idle")
+tag Asleep()
+// A place under a roof that one villager has made their own.
+relation Sleeps() exclusive unique
+
+private const VIKINGS: [Look; 5] = [
+    Look {#e7ab79, #b8742f, #7a4b32, #4b4034, #3c5a6b, Outfit.Scarf, 1.06, 1.1, 1.3},
+    Look {#f4c39d, #e6cf8e, #4f6b46, #43362c, #a8452f, Outfit.Bun, 0.98, 0.95, 1.4},
+    Look {#c88559, #3a2a22, #8a3f33, #3e4450, #c9a24a, Outfit.Courier, 1.02, 1.08, 1.2},
+    Look {#ffd3ac, #9a9a96, #566178, #3b3530, #7c6a4a, Outfit.Pack, 0.95, 1.0, 1.1},
+    Look {#f0b593, #7d3d24, #8c7b55, #33302c, #5b7b80, Outfit.Bun, 0.92, 0.92, 1.5}
+];
+
+prefab Person(const look: Look, name: string, pace: f32 = 2.4, pack: u32 = 8) : Spatial {
+    Villager: {name}
+    Health: {30}
+    Bag: {pack}
+    Navigator: {speed: pace, space: 0.7}
+    Hunger: {}
+    Weariness: {}
+    Cold: {}
+    Pickable
+    Collider: cylinder(0.35, 2)
+    body : Figure(look: look) {
+        Stride: {beat: bind if Navigator.arrived { 0 } else { Navigator.walked * 3.1 }}
+    }
+}
+
+prefab Astrid : Person(look: VIKINGS[1], name: "Astrid") { Cheerful Hardy }
+prefab Bjorn : Person(look: VIKINGS[0], name: "Bjorn", pack: 14) { Strong Glutton }
+prefab Eira : Person(look: VIKINGS[4], name: "Eira", pace: 3) { Swift Cheerful }
+prefab Knut : Person(look: VIKINGS[2], name: "Knut") { Hardy Sullen }
+prefab Sigrid : Person(look: VIKINGS[3], name: "Sigrid") { Sullen Swift }
+
+fn gather_clan() {
+    spawn Astrid { position: {2, 2, 13} };
+    spawn Bjorn { position: {-1, 2, 15} };
+    spawn Eira { position: {4, 2, 16} };
+    spawn Knut { position: {1, 2, 17} };
+    spawn Sigrid { position: {-3, 2, 12} };
+}
+
+// A beast this close is fought before anything else.
+private const ALARM: f32 = 12;
+
+// Walk to within `reach` of a place. True once there. The goal stops short of
+// it, since the thing itself stands on ground that cannot be walked.
+private fn go(t: Transform3d, n: &mut Navigator, at: Vec3, reach: f32) -> bool {
+    let from = to_xz(t.position);
+    let to = to_xz(at);
+    let far = distance(from, to);
+    let goal = if far <= reach { from } else { to + (from - to) * (reach * 0.75 / far) };
+    if distance(n.goal, goal) > 0.6 { n.goal = goal; }
+    return far <= reach + 0.15;
+}
+
+// Only once every so often: the blows of a villager.
+private fn ready(v: &mut Villager, every_: duration) -> bool {
+    if time.elapsed < v.next { return false; }
+    v.next = time.elapsed + every_;
+    return true;
+}
+
+private fn say(v: &mut Villager, doing: string) { if v.doing != doing { v.doing = copy(doing); } }
+
+private fn hungry(h: Hunger) -> bool { return h.value > 60 && held(woodpile, food) + held(woodpile, meal) > 0; }
+private fn sleepy(w: Weariness) -> bool { return w.value > 85 || Calendar.night && w.value > 25; }
+private fn laden(id: entity) -> bool { return held(id, wood) + held(id, stone) + held(id, food) > 0; }
+
+system Claim for (id: entity, Villager, t: Transform3d, h: Hunger, w: Weariness, !Asleep, !(Claims, _), !Crew) every 500ms {
+    // Full arms go to the pile before anything else.
+    if hungry(h) || sleepy(w) || filled(id) >= 6 { return; }
+    // Building first, then what lies on the ground, then felling.
+    let at = t.position;
+    if let task = first for task: entity, Task, (Of_, as thing), p: Transform3d of Of_, !(Claims, from _) by distance(p.position, at) + (if task.has(BuildTask) { 0.0 } else if task.has(HaulTask) { 40.0 } else { 80.0 }) {
+        id.add((Claims, task));
+    }
+}
+
+// What the body asks for comes before the task.
+system Eat for (id: entity, v: Villager, t: Transform3d, n: Navigator, h: Hunger, !Asleep, !Crew) {
+    if !hungry(h) { return; }
+    say(&mut v, "Eating");
+    for (Claims, as task) from id { id.remove((Claims, task)); }
+    let &pile = woodpile[Transform3d] else { return; };
+    if go(copy(t), &mut n, pile.position, 2.2) {
+        // A cooked meal also heals.
+        if held(woodpile, meal) > 0 { emit Take {woodpile, meal, 1}; emit Heal {id, 10}; }
+        else { emit Take {woodpile, food, 1}; }
+        h.value = 0;
+    }
+}
+
+system Lie for (id: entity, v: Villager, t: Transform3d, n: Navigator, w: Weariness, h: Hunger, !Asleep, !Crew) {
+    if !sleepy(w) || hungry(h) { return; }
+    say(&mut v, "Going to bed");
+    for (Claims, as task) from id { id.remove((Claims, task)); }
+    mut bed = copy(campfire[Transform3d].position ?? Vec3 {});
+    mut housed = false;
+    for (Sleeps, as mine) from id {
+        housed = true;
+        if let &p = mine[Transform3d] { bed = p.position; }
+    }
+    if !housed {
+        if let b = first for b: entity, Placed, Bed, !(Sleeps, from _) { id.add((Sleeps, b)); housed = true; }
+    }
+    if !housed {
+        if let f = first for f: entity, p: Placed, !(Sleeps, from _) where p.snap == Snap.Floor && roofed(p.at)
+            by distance(from_xz(p.at, p.level), t.position) { id.add((Sleeps, f)); }
+    }
+    if go(copy(t), &mut n, bed, 2.4) { id.add(Asleep); }
+}
+
+system Doze for (id: entity, v: Villager, w: Weariness, Asleep) every 1s {
+    say(&mut v, "Sleeping");
+    w.value = max(w.value - 100.0 / (DAY * 0.22), 0);
+    if w.value <= 0 || !Calendar.night && w.value < 30 { id.remove(Asleep); }
+}
+
+// Whoever lies under a roof is out of the weather.
+system Cover for (id: entity, Villager, t: Transform3d) every 1s {
+    let at = to_xz(t.position);
+    let under = any for p: Placed where p.snap == Snap.Roof && abs(p.at.x - at.x) < 1.6 && abs(p.at.y - at.y) < 1.6;
+    if under && !id.has(Sheltered) { id.add(Sheltered); }
+    if !under && id.has(Sheltered) { id.remove(Sheltered); }
+}
+
+system Fell for (id: entity, v: Villager, t: Transform3d, n: Navigator, (Claims, as task), !Asleep, !Crew) {
+    if !task.has(FellTask) { return; }
+    for (Of_, as thing) from task {
+        // Felled already: the fall finishes the task.
+        if !thing.has(Health) || thing.has(Felled) { task.despawn(); return; }
+        let &at = thing[Transform3d] else { return; };
+        say(&mut v, "Chopping");
+        if go(copy(t), &mut n, at.position, 1.6) && ready(&mut v, if id.has(Grieving) { 2s } else { 900ms }) { emit Harm {thing, 1}; }
+    }
+}
+
+system Haul for (id: entity, v: Villager, t: Transform3d, n: Navigator, (Claims, as task), !Asleep, !Crew) {
+    if !task.has(HaulTask) { return; }
+    for (Of_, as thing) from task {
+        let &at = thing[Transform3d] else { return; };
+        say(&mut v, "Fetching");
+        if go(copy(t), &mut n, at.position, 1.4) {
+            if let loot = thing[Loot] { emit Give {id, loot.kind, 1}; }
+            thing.despawn();
+            task.despawn();
+        }
+    }
+}
+
+system Defend for (id: entity, v: Villager, t: Transform3d, n: Navigator, !Asleep) {
+    let at = t.position;
+    if let beast, p = first for beast: entity, Creature, p: Transform3d where distance(p.position, at) < ALARM by distance(p.position, at) {
+        say(&mut v, "Fighting");
+        if go(copy(t), &mut n, p.position, 1.7) && ready(&mut v, 1s) { emit Harm {beast, if held(woodpile, spear) > 0 { 2.0 } else { 1.0 }}; }
+    }
+}
+
+// With nothing to do, or full arms: what they carry goes to the pile.
+system Store for (id: entity, v: Villager, t: Transform3d, n: Navigator, !Asleep, !(Claims, _), !Crew) {
+    if !laden(id) {
+        say(&mut v, "Resting");
+        // By the fire, when the air bites.
+        if Calendar.night || Calendar.season == Season.Winter {
+            if let &fire = campfire[Transform3d] { let near = go(copy(t), &mut n, fire.position, 2.6); }
+        }
+        return;
+    }
+    say(&mut v, "Storing");
+    let &pile = woodpile[Transform3d] else { return; };
+    if go(copy(t), &mut n, pile.position, 2.2) {
+        let kinds = [wood, stone, food, silver, hide, bone, iron, herb, fish];
+        for kind in kinds {
+            let count = held(id, kind);
+            if count > 0 { emit Pass {id, woodpile, kind, count}; }
+        }
+    }
+}
+
+system Raise_ for (id: entity, v: Villager, t: Transform3d, n: Navigator, (Claims, as task), !Asleep, !Crew) {
+    if !task.has(BuildTask) { return; }
+    for (Of_, as thing) from task {
+        let &mut site = thing[Site] else { return; };
+        say(&mut v, "Building");
+        if held(id, site.goods) < site.cost {
+            let &pile = woodpile[Transform3d] else { return; };
+            if held(woodpile, site.goods) + held(id, site.goods) < site.cost { id.remove((Claims, task)); return; }
+            if go(copy(t), &mut n, pile.position, 2.2) { emit Pass {woodpile, id, site.goods, min(site.cost - held(id, site.goods), held(woodpile, site.goods))}; }
+        } else if go(copy(t), &mut n, from_xz(site.at, site.level), 2.4) && ready(&mut v, 700ms) {
+            site.work += 1;
+            if site.work >= 4 {
+                emit Take {id, site.goods, site.cost};
+                raise_site(thing, copy(site));
+                task.despawn();
+            }
+        }
+    }
+}
+
+on Killed(k) as Bury {
+    if !k.target.has(Villager) { return; }
+    k.target.despawn_tree();
+}

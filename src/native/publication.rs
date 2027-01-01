@@ -547,6 +547,8 @@ pub(super) struct Plan {
     pub point_version_locals: BTreeSet<u32>,
     pub point_version_components: BTreeSet<usize>,
     pub persist_writes: BTreeMap<usize, BTreeSet<usize>>,
+    /// The places that write the data of a pair of a saved relation.
+    pub persist_pair_writes: BTreeMap<usize, usize>,
     pub persist_signals: BTreeMap<u32, BTreeSet<Signal>>,
     pub writes: BTreeMap<usize, Vec<Write>>,
     pub global_groups: BTreeSet<usize>,

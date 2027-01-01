@@ -1,0 +1,139 @@
+// Building by hand: aim, turn, place, take back.
+use engine;
+use ground;
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+use "./pieces.ecs";
+use "./sites.ecs";
+use "../work/tasks.ecs";
+
+resource Build(chosen: u32 = 0, turn: u32 = 0,
+               // Where the chosen piece would go.
+               at: Vec2 = Vec2 {}, level: f32 = 0, yaw: f32 = 0, fits: bool = false, why: string = "", name: string = "Floor", cost: u32 = 2)
+
+// A gable shares its edge with the wall below it.
+private fn takes(snap: Snap, gable: bool, other: Placed) -> bool {
+    return other.snap == snap && (snap != Snap.Edge || gable == other.gable);
+}
+
+system Choose {
+    if key_pressed(Key.B) {
+        Hand.mode = if Hand.mode == HandMode.Axe { HandMode.Build } else { HandMode.Axe };
+    }
+    if Hand.mode != HandMode.Build { return; }
+    let plans = count for id: entity, Plan;
+    let wheel = scene_wheel(screen);
+    if wheel != 0 { Build.chosen = (Build.chosen + (if wheel > 0 { plans - 1 } else { 1u32 })) % plans; }
+    for i in 0..5u32 { if key_pressed(Key.Digit1 + i as u16) { Build.chosen = i; } }
+    if key_pressed(Key.R) { Build.turn = (Build.turn + 1) % 4; }
+}
+
+// Snaps the aimed point and says whether the piece can go there.
+system Aim_ after Choose after Walk {
+    if Hand.mode != HandMode.Build { return; }
+    let pose = world_pose(player.eye);
+    let forward = pose.rotation * Vec3 {0, 0, -1};
+    mut reach: f32 = 5;
+    if let &f = valley[HeightField] {
+        let along = ground_ray(&f, pose.position, forward);
+        if along >= 0 { reach = min(along, 7); }
+    }
+    let point = pose.position + forward * reach;
+    for plan: Plan where plan.index == Build.chosen {
+        let cell = Vec2 {(floor(point.x / CELL) + 0.5) * CELL, (floor(point.z / CELL) + 0.5) * CELL};
+        mut at = cell;
+        mut yaw = (Build.turn % 4) as f32 * 90deg;
+        if plan.snap == Snap.Edge {
+            let off = Vec2 {point.x - cell.x, point.z - cell.y};
+            let along_x = abs(off.y) >= abs(off.x);
+            at = if along_x { Vec2 {cell.x, cell.y + (if off.y > 0 { CELL } else { -CELL }) * 0.5} }
+                 else { Vec2 {cell.x + (if off.x > 0 { CELL } else { -CELL }) * 0.5, cell.y} };
+            yaw = (if along_x { 0.0 } else { 90deg }) + (if Build.turn >= 2 { 180deg } else { 0.0 });
+        }
+        // A floor continues its neighbours. The rest stands on a floor.
+        let reached = if plan.snap == Snap.Floor { CELL * 1.05 } else { CELL * 0.6 };
+        mut level: f32 = 0;
+        mut grounded = false;
+        if let p = first for p: Placed where p.snap == Snap.Floor && distance(p.at, at) < reached by distance(p.at, at) {
+            level = p.level;
+            grounded = true;
+        } else if let p = first for p: Site where p.snap == Snap.Floor && distance(p.at, at) < reached by distance(p.at, at) {
+            // A floor still to build already carries what will stand on it.
+            level = p.level;
+            grounded = true;
+        }
+        mut fits = grounded;
+        if plan.free && !grounded {
+            level = height_at(valley, at.x, at.y);
+            fits = level > 0.5;
+        }
+        if plan.snap == Snap.Floor {
+            let corners = [Vec2 {0, 0}, Vec2 {-1.5, -1.5}, Vec2 {1.5, -1.5}, Vec2 {-1.5, 1.5}, Vec2 {1.5, 1.5}];
+            // The first floor stands on the highest ground under it.
+            if !grounded {
+                for corner in corners { level = max(level, height_at(valley, at.x + corner.x, at.y + corner.y) + 0.12); }
+            }
+            fits = level > 0.5 && !any for s: Standing, t: Transform3d where distance(to_xz(t.position), at) < 2.2;
+            for corner in corners {
+                let ground = height_at(valley, at.x + corner.x, at.y + corner.y);
+                if ground > level + 0.15 || ground < level - 1.4 { fits = false; }
+            }
+        }
+        let gable = plan.makes == Gable;
+        let snap = plan.snap;
+        if any for p: Placed where takes(snap, gable, p) && distance(p.at, at) < 0.1 { fits = false; }
+        mut why = if fits { "" } else if plan.snap == Snap.Floor { "Ground unfit" } else { "Needs a floor" };
+        if any for p: Site where p.snap == snap && p.gable == gable && distance(p.at, at) < 0.1 { fits = false; }
+        if held(player, plan.goods) + held(woodpile, plan.goods) < plan.cost { fits = false; why = "Not enough goods"; }
+        if Build.why != why { Build.why = why; }
+        Build.at = at;
+        Build.level = level;
+        Build.yaw = yaw;
+        Build.fits = fits;
+        Build.cost = plan.cost;
+        if Build.name != plan.label { Build.name = copy(plan.label); }
+    }
+}
+
+system Preview for (id: entity, plan: Plan, t: Transform3d, v: Visible) after Aim_ {
+    let shown = Hand.mode == HandMode.Build && plan.index == Build.chosen;
+    if v.shown != shown { v.shown = shown; }
+    if !shown { return; }
+    // Proud of the ground, so that a floor in place of nothing reads.
+    t.position = from_xz(Build.at, if Build.level == 0 { height_at(valley, Build.at.x, Build.at.y) } else { Build.level } + 0.02);
+    t.rotation = rotation_y(Build.yaw);
+    id.add(Bloom, {color: if Build.fits { #3dff8a } else { #ff4030 }, intensity: 2});
+}
+
+// Left click builds it now, right click stakes it out for the clan.
+system Raise after Aim_ {
+    if Hand.mode != HandMode.Build || !Build.fits { return; }
+    let now = mouse_pressed(screen, MouseButton.Left);
+    if !now && !mouse_pressed(screen, MouseButton.Right) { return; }
+    for plan: Plan where plan.index == Build.chosen {
+        if now {
+            let own = min(held(player, plan.goods), plan.cost);
+            if own > 0 { emit Take {player, plan.goods, own}; }
+            if plan.cost > own { emit Take {woodpile, plan.goods, plan.cost - own}; }
+            raise_(plan.makes, Build.at, plan.snap, Build.level, plan.cost, plan.makes == Gable, Build.yaw, plan.goods);
+        } else {
+            spawn Stakes {
+                Site: {plan.makes, plan.cost, Build.at, Build.level, Build.yaw, plan.snap, plan.makes == Gable, 0, plan.goods}
+                position: from_xz(Build.at, Build.level) rotation: rotation_y(Build.yaw)
+            };
+        }
+    }
+}
+
+system TakeBack {
+    if Hand.mode != HandMode.Build || !key_pressed(Key.X) { return; }
+    if let id, p = first for id: entity, p: Placed by -(p.order as i32) {
+        emit Give {woodpile, p.paid, p.cost};
+        id.despawn_tree();
+    }
+}
+
+// Stakes call for a builder, those of a loaded game as well.
+query Staked(id: entity, Site)
+on enter Staked(id) { spawn Spatial { Task BuildTask (Of_, id) }; }

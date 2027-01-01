@@ -86,7 +86,7 @@ When RECS lacks something, work stops on that point and RECS is fixed first.
 
 To measure: frame time at 2880 × 1800 in a window (not done), and wind in trees and grass, since surfaces do not move points.
 
-**Where the code stands.** Milestone 1 is built: `land/` and `player/`. Headless, the player stands, walks and stops at deep water.
+**Where the code stands.** Milestones 1 to 8 have a first playable form, saved at each dawn: 23 building pieces, 7 recipes, 7 beasts of which 3 are great, 5 island kinds, 30 choices. Still short of section 2: pieces, items, traits, and a real combat feel. Not done: a settings menu, play in a window, frame time at 2880 × 1800, balance over full years.
 
 ## 5. Milestones
 

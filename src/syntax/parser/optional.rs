@@ -12,6 +12,8 @@ pub(super) struct Reader {
     path: Option<Vec<Name>>,
     /// `component` is a relation, read towards a target.
     pair: bool,
+    /// Any pair of the relation: `has((R, _))`.
+    any: bool,
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -70,6 +72,7 @@ impl<T: TokenStream> Parser<'_, T> {
         variant: Option<Name>,
         path: Option<Vec<Name>>,
         pair: bool,
+        any: bool,
     ) -> Name {
         let tag = |variant: Option<Name>| variant.map(|name| name.symbol);
         let same = |a: &Option<Vec<Name>>| match (a, &path) {
@@ -82,6 +85,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(reader) = (self.readers.iter()).find(|r| {
             r.component.symbol == component.symbol
                 && r.pair == pair
+                && r.any == any
                 && tag(r.variant) == tag(variant)
                 && same(&r.path)
         }) {
@@ -97,6 +101,7 @@ impl<T: TokenStream> Parser<'_, T> {
             variant,
             path,
             pair,
+            any,
         });
         function
     }
@@ -104,8 +109,11 @@ impl<T: TokenStream> Parser<'_, T> {
     /// Give `call` its function when it is `base.has(Component)`.
     pub(super) fn presence_call(&mut self, start: u32, call: ExprId) -> ExprId {
         if let Some((base, relation, target)) = self.pair_presence(call) {
-            let function = self.reader(relation, None, None, true);
-            return self.reader_call(start, function, vec![base, target]);
+            let any = matches!(self.ast.expression(target).kind,
+                Expr::Name(name) if &self.source[name.span.range()] == "_");
+            let function = self.reader(relation, None, None, true, any);
+            let args = if any { vec![base] } else { vec![base, target] };
+            return self.reader_call(start, function, args);
         }
         let Some((base, component, variant)) = self.presence_parts(call) else {
             return call;
@@ -113,7 +121,7 @@ impl<T: TokenStream> Parser<'_, T> {
         if let Some(variant) = variant {
             self.tag(component, variant, None, None);
         }
-        let function = self.reader(component, variant, None, false);
+        let function = self.reader(component, variant, None, false, false);
         (self.ast.optional).push((component.span, component, Vec::new()));
         self.reader_call(start, function, vec![base])
     }
@@ -172,7 +180,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     key: WorldKey::Component(component),
                 } => {
                     (self.ast.optional).push((component.span, component, path.clone()));
-                    let function = self.reader(component, None, Some(path), false);
+                    let function = self.reader(component, None, Some(path), false, false);
                     return Ok(self.reader_call(start, function, vec![base, default]));
                 }
                 Expr::Access {
@@ -180,7 +188,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     key: WorldKey::Pair { relation, target },
                 } if !path.is_empty() => {
                     (self.ast.optional).push((relation.span, relation, path.clone()));
-                    let function = self.reader(relation, None, Some(path), true);
+                    let function = self.reader(relation, None, Some(path), true, false);
                     return Ok(self.reader_call(start, function, vec![base, target, default]));
                 }
                 Expr::Index { base, index }
@@ -193,7 +201,7 @@ impl<T: TokenStream> Parser<'_, T> {
                     self.tag(machine, variant, None, None);
                     // The payload has no other use for this index.
                     self.ast.expressions[at.index()].kind = Expr::Zero;
-                    let function = self.reader(machine, Some(variant), Some(path), false);
+                    let function = self.reader(machine, Some(variant), Some(path), false, false);
                     return Ok(self.reader_call(start, function, vec![base, default]));
                 }
                 _ => {
@@ -273,6 +281,60 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// `for (Relation, _) from id { return true; } return false;`
+    fn any_pair(&mut self, function: Name, relation: Name, entity: TypeRef) {
+        let span = relation.span;
+        let result = TypeRef {
+            name: self.known_name("bool", span),
+            ..entity
+        };
+        let id = self.fresh(span);
+        let source = self.node(span, Expr::Name(id));
+        let term = |selector| QueryTerm {
+            span,
+            binding: None,
+            borrow: None,
+            filter: Filter::Required,
+            selector,
+        };
+        let terms = self.ast.terms.store([
+            term(Selector::Pair {
+                relation,
+                target: QueryTarget::Any,
+            }),
+            term(Selector::From(source)),
+        ]);
+        let yes = self.node(span, Expr::Bool(true));
+        let no = self.node(span, Expr::Bool(false));
+        let found = self.bind_block(span, vec![Stmt::Return(Some(yes))]);
+        let each = Stmt::For {
+            terms,
+            query: None,
+            source: None,
+            filter: None,
+            body: found,
+        };
+        let body = self.bind_block(span, vec![each, Stmt::Return(Some(no))]);
+        let params = self.ast.fields.store([Field {
+            name: id,
+            ty: entity,
+            default: None,
+            constant: false,
+        }]);
+        self.ast.declarations.push(Node {
+            span,
+            kind: Decl::Function {
+                name: function,
+                constant: false,
+                inline: true,
+                operator: None,
+                params,
+                result: Some(result),
+                body,
+            },
+        });
+    }
+
     /// Declare the functions, once every struct is known.
     pub(super) fn expand_optional(&mut self) {
         for reader in std::mem::take(&mut self.readers) {
@@ -320,6 +382,10 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             }
             let entity = named(self.known_name("entity", span));
+            if reader.any {
+                self.any_pair(reader.function, reader.component, entity);
+                continue;
+            }
             let [id, alias, default] = [(); 3].map(|()| self.fresh(span));
             let mut params = vec![(id, entity)];
             let key = if reader.pair {

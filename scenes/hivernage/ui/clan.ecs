@@ -1,0 +1,30 @@
+// The date, and how each of the clan fares.
+use ui;
+use "../../libs/kit/life.ecs";
+use "../season/calendar.ecs";
+use "../people/needs.ecs";
+use "../people/villagers.ecs";
+
+query Clan(id: entity, v: Villager, hunger: Hunger, cold: Cold, life: Health)
+
+prefab ClanBoard : Column {
+    align: End gap: 3 hit: None
+    Text { value: bind "Year {Calendar.year}  {season_name(Calendar.season)}" size: 20 weight: 700 color: #ffffff }
+    Text { value: bind if Calendar.night { "Night" } else { "Day" } size: 14 color: #dde3ee }
+    Column {
+        gap: 2 align: End
+        for id, v, hunger, cold, life in Clan order by v.name {
+            Text { value: bind "{v.name}  {v.doing}{ill(hunger.value, cold.value, life.value)}" size: 14 color: #ffffff }
+        }
+    }
+}
+
+fn season_name(s: Season) -> string {
+    return match s { Spring => "Spring", Summer => "Summer", Autumn => "Autumn", Winter => "Winter" };
+}
+private fn ill(hunger: f32, cold: f32, life: f32) -> string {
+    if life < 10 { return "  ! dying"; }
+    if cold > 70 { return "  ! freezing"; }
+    if hunger > 70 { return "  ! starving"; }
+    return "";
+}

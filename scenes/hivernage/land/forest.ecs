@@ -1,7 +1,18 @@
 // What grows and lies in the valley at the start.
 use physique;
+use "../season/snow.ecs";
 use ground;
 use "./terrain.ecs";
+use picking;
+use "../../libs/kit/life.ecs";
+use "../stock/goods.ecs";
+use "../work/harvest.ecs";
+use "../work/tasks.ecs";
+use "../work/tools.ecs";
+use "../people/villagers.ecs";
+use persist;
+use "../camp/fire.ecs";
+use navigation;
 
 mesh PineShape {
     Cylinder { position: {0, 1.1, 0} scale: {0.4, 2.2, 0.4} color: #5a3f2c facets: 6 }
@@ -25,14 +36,39 @@ tag Boulder()
 
 prefab Tree : Spatial {
     Standing
+    NavBlocker: {{0.5, 0.5}}
+    Health: {4}
+    Drops: {wood, 4, Log}
+    Pickable
+    Collider: cylinder(0.35, 6)
     Solid(size: {0.4, 3, 0.4}) { position: {0, 1.5, 0} }
 }
-prefab Pine : Tree { PineShape {} }
-prefab Birch : Tree { BirchShape {} }
+mesh BushShape {
+    Sphere { position: {0, 0.4, 0} scale: {1.2, 0.85, 1.2} color: #456b34 facets: 7 smooth: 0 }
+    for i in 0..7 {
+        Sphere { position: {cos(i as f32 * 0.9) * 0.52, 0.45 + (i % 3) as f32 * 0.14, sin(i as f32 * 0.9) * 0.52} scale: 0.13 color: #b8324a facets: 5 }
+    }
+}
+tag Herbs()
+prefab Bush : Spatial {
+    Health: {2}
+    Drops: {food, 5, Basket}
+    Herbs
+    Pickable
+    Collider: cylinder(0.7, 1.6)
+    BushShape {Snowy: {} }
+}
+prefab Pine : Tree { PineShape {Snowy: {} } }
+prefab Birch : Tree { BirchShape {Snowy: {} } }
 prefab Rock : Spatial {
     Boulder
+    NavBlocker: {{1.4, 1.1}}
+    Health: {6}
+    Drops: {stone, 3, Stone}
+    Pickable
+    Collider: cylinder(0.9, 1.8)
     Solid(size: {1.4, 0.8, 1.1}) { position: {0, 0.4, 0} }
-    BoulderShape {}
+    BoulderShape {Snowy: {} }
 }
 
 // Metres between two places where something can stand.
@@ -40,8 +76,25 @@ private const SPACING: f32 = 4.5;
 // Where the clan lands: kept clear.
 const LANDING: Vec2 = Vec2 {0, 10};
 
-system Grow in Startup after ShapeValley {
+// The first wood and stone, a few steps from where the clan lands.
+private const NEAR: [Vec2; 7] = [Vec2 {0, 6}, Vec2 {-4, 2}, Vec2 {5, 3}, Vec2 {9, -3}, Vec2 {-8, 8}, Vec2 {12, 6}, Vec2 {3, -8}];
+
+on SaveCreated as Grow {
+    gather_clan();
     if let &f = valley[HeightField] {
+        for i, at in NEAR {
+            let place = Vec3 {at.x, ground_height(&f, at.x, at.y) - 0.1, at.y};
+            if i == 2u32 { spawn Rock { position: place }; } else { spawn Pine { position: place }; }
+        }
+        for i in 0..40u32 {
+            let turn = i as f32 * 2.4;
+            let far = 18 + rand01(i + 900) * 45;
+            let at = Vec2 {CAMP.x + cos(turn) * far, CAMP.y + sin(turn) * far};
+            let height = ground_height(&f, at.x, at.y);
+            if height > 1.2 && height < 20 { spawn Bush { position: from_xz(at, height) }; }
+        }
+        if let &mut fire = campfire[Transform3d] { fire.position.y = ground_height(&f, fire.position.x, fire.position.z); }
+        if let &mut pile = woodpile[Transform3d] { pile.position.y = ground_height(&f, pile.position.x, pile.position.z); }
         let side = (VALLEY / SPACING) as u32;
         for i in 0..side * side {
             let x = (i % side) as f32 * SPACING - VALLEY * 0.5 + rand01(i * 7 + 1) * SPACING;

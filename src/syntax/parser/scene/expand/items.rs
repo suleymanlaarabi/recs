@@ -355,9 +355,15 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
-    pub(super) fn anonymous_base(&self, expansion: &Expansion, scene: &Scene) -> bool {
+    /// `Cube { ... }` and `Water { ... }`: the name is what the entity is made
+    /// of, not a name of its own.
+    pub(in crate::syntax::parser) fn anonymous_base(
+        &self,
+        is_prefab: impl Fn(Symbol) -> bool,
+        scene: &Scene,
+    ) -> bool {
         scene.base.is_none()
-            && (expansion.prefabs.contains_key(&scene.name.symbol)
+            && (is_prefab(scene.name.symbol)
                 || self.ast.engine.is_some()
                     && !scene_properties(|key| self.is(scene.name, key)).is_empty())
     }
@@ -367,7 +373,8 @@ impl<T: TokenStream> Parser<'_, T> {
         items.iter().all(|item| match item {
             Item::Slot(_) => false,
             Item::Entity(scene) => {
-                self.is(scene.name, "_") || self.anonymous_base(expansion, scene)
+                self.is(scene.name, "_")
+                    || self.anonymous_base(|name| expansion.prefabs.contains_key(&name), scene)
             }
             Item::With(_, children) | Item::Repeat(_, _, children) => {
                 self.anonymous(expansion, children)

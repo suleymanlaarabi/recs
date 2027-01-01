@@ -3,12 +3,14 @@
 //! module repeats them for each prefab, each saved component and each buffer.
 use super::*;
 
+mod relations;
+
 const TEMPLATE: &str = crate::syntax::engine::PERSIST_SPAWN;
 
 /// A component of a saved prefab.
 struct Saved {
     component: Name,
-    /// Its buffers have tables of their own.
+    /// Its buffers and texts have tables of their own.
     buffers: Vec<Field>,
     /// The fields left in the row.
     plain: Vec<Field>,
@@ -22,6 +24,10 @@ enum Section {
     Prefab,
     Component,
     Buffer,
+    Text,
+    Relation,
+    Pairs,
+    Links,
 }
 
 impl Section {
@@ -37,6 +43,16 @@ impl Section {
                 .find("// Repeated for each saved component")
                 .unwrap(),
             TEMPLATE.find("// Repeated for each buffer").unwrap(),
+            TEMPLATE.find("// Repeated for each text").unwrap(),
+            TEMPLATE
+                .find("// Repeated for each saved relation")
+                .unwrap(),
+            TEMPLATE
+                .find("// The rows and links of a relation with data")
+                .unwrap(),
+            TEMPLATE
+                .find("// The rows and links of a relation without data")
+                .unwrap(),
             TEMPLATE.len(),
         ];
         start + marks[self as usize]..start + marks[self as usize + 1]
@@ -51,10 +67,28 @@ impl<T: TokenStream> Parser<'_, T> {
             .filter(|(_, (id, _))| matches!(self.ast.declarations[*id].kind, Decl::Prefab { .. }))
             .map(|(root, (_, scene))| (scene.name.symbol, root))
             .collect();
-        let (kept, selections): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ast.selections)
-            .into_iter()
-            .partition(|(_, name, field)| field.is_none() && prefabs.contains_key(&name.symbol));
-        self.ast.selections = selections;
+        let relations: std::collections::HashSet<Symbol> = (self.ast.declarations.iter())
+            .filter_map(|node| match node.kind {
+                Decl::Relation { name, .. } => Some(name.symbol),
+                _ => None,
+            })
+            .collect();
+        let (mut kept, mut pairs, mut selections) = (Vec::new(), Vec::new(), Vec::new());
+        for selection in std::mem::take(&mut self.ast.selections) {
+            let (_, name, field) = selection;
+            if field.is_none() && prefabs.contains_key(&name.symbol) {
+                kept.push(selection);
+            } else if relations.contains(&name.symbol) {
+                if field.is_some() {
+                    self.persist_error(name.span, "a saved relation keeps whole pairs");
+                } else {
+                    pairs.push(selection);
+                }
+            } else {
+                selections.push(selection);
+            }
+        }
+        self.ast.selections = self.kept_resources(selections);
         let hierarchy = self.ast.engine.is_some() && self.needs_hierarchy();
         let mut spawns = Vec::new();
         let mut fills = Vec::new();
@@ -70,20 +104,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 continue;
             };
             if spawns.is_empty() {
-                let whole = Section::Shared.range();
-                if hierarchy {
-                    self.persist_template(anchor, whole, &[]);
-                } else {
-                    let text = &crate::syntax::engine::SOURCE[whole.clone()];
-                    let tree = whole.start + text.find("fn __kept_tree").unwrap();
-                    let alone = whole.start + text.find("fn __kept_alone").unwrap();
-                    self.persist_template(anchor, whole.start..tree, &[]);
-                    self.persist_template(anchor, alone..whole.end, &[]);
-                }
-                for key in ["__kept_bits", "__kept_handle"] {
-                    let id = self.kept_declaration(self.symbols[key]);
-                    self.ast.persist_api.push((key.to_owned(), id));
-                }
+                self.kept_shared(anchor, hierarchy);
             }
             let [spawn, fill] = self.kept_prefab(
                 anchor,
@@ -96,6 +117,10 @@ impl<T: TokenStream> Parser<'_, T> {
             spawns.push(spawn);
             fills.push(fill);
         }
+        if spawns.is_empty() && !pairs.is_empty() {
+            self.kept_shared(anchor, hierarchy);
+        }
+        let applies = self.kept_relations(anchor, &pairs);
         // Every instance exists before a component names one.
         let whole = Name {
             symbol: self.known_name("whole", anchor).symbol,
@@ -107,11 +132,36 @@ impl<T: TokenStream> Parser<'_, T> {
             let call = self.kept_call(anchor, spawn, vec![whole]);
             calls.push(self.kept_statement(anchor, Stmt::Expr(call)));
         }
-        for fill in fills {
+        // Then every component is there, and the pairs can be linked.
+        for fill in fills.into_iter().chain(applies) {
             let call = self.kept_call(anchor, fill, vec![]);
             calls.push(self.kept_statement(anchor, Stmt::Expr(call)));
         }
         self.ast.blocks[restore.index()].kind = self.ast.instructions.store(calls);
+    }
+
+    /// What the saved prefabs and relations have in common, once.
+    fn kept_shared(&mut self, anchor: Span, hierarchy: bool) {
+        let whole = Section::Shared.range();
+        if hierarchy {
+            self.persist_template(anchor, whole, &[]);
+        } else {
+            let text = &crate::syntax::engine::SOURCE[whole.clone()];
+            let tree = whole.start + text.find("fn __kept_tree").unwrap();
+            let alone = whole.start + text.find("fn __kept_alone").unwrap();
+            self.persist_template(anchor, whole.start..tree, &[]);
+            self.persist_template(anchor, alone..whole.end, &[]);
+        }
+        for key in [
+            "__kept_bits",
+            "__kept_handle",
+            "__kept_text_length",
+            "__kept_text_byte",
+            "__kept_text_read",
+        ] {
+            let id = self.kept_declaration(self.symbols[key]);
+            self.ast.persist_api.push((key.to_owned(), id));
+        }
     }
 
     /// Repeat the templates for one prefab. Returns the functions that spawn
@@ -164,7 +214,18 @@ impl<T: TokenStream> Parser<'_, T> {
                 saved.component.symbol
             } else {
                 let part = self.fresh(saved.component.span);
-                let fields = self.ast.fields.store(saved.plain.iter().copied());
+                let mut plain = saved.plain.clone();
+                // A row needs a field, also when all of them have tables.
+                if plain.is_empty() {
+                    let value = self.node(anchor, Expr::Bool(false));
+                    plain.push(Field {
+                        name: self.fresh(saved.component.span),
+                        ty: self.kept_value_type(anchor, "bool"),
+                        default: Some(value),
+                        constant: false,
+                    });
+                }
+                let fields = self.ast.fields.store(plain);
                 self.ast.declarations.push(Node {
                     span: anchor,
                     kind: Decl::Struct { name: part, fields },
@@ -333,6 +394,16 @@ impl<T: TokenStream> Parser<'_, T> {
                         value,
                     });
                 }
+                // The texts follow the record, from their own tables.
+                for field in &saved.buffers {
+                    if function == "__kept_unpack" && self.is_text(&field.ty) {
+                        let value = self.node(span, Expr::String(List::default()));
+                        values.push(ValueField {
+                            name: Some(field.name),
+                            value,
+                        });
+                    }
+                }
                 let fields = self.ast.values.store(values);
                 self.ast.expressions[value.index()].kind = Expr::Record {
                     ty: Some(Name { symbol: ty, span }),
@@ -371,6 +442,7 @@ impl<T: TokenStream> Parser<'_, T> {
             .map(|key| (key, self.fresh(prefab.span).symbol))
             .to_vec();
             let new = |key| symbols.iter().find(|(name, _)| *name == key).unwrap().1;
+            let text = self.is_text(&field.ty);
             let [items, ends, same, gather, pour] = [
                 "__kept_items",
                 "__kept_ends",
@@ -381,12 +453,15 @@ impl<T: TokenStream> Parser<'_, T> {
             .map(new);
             symbols.push(("__field", field.name.symbol));
             symbols.extend(own);
-            self.persist_template(span, Section::Buffer.range(), &symbols);
-            let table = self.kept_declaration(items);
-            let Decl::Global { ty, .. } = &mut self.ast.declarations[table.index()].kind else {
-                unreachable!()
-            };
-            *ty = Some(field.ty);
+            let section = if text { Section::Text } else { Section::Buffer };
+            self.persist_template(span, section.range(), &symbols);
+            if !text {
+                let table = self.kept_declaration(items);
+                let Decl::Global { ty, .. } = &mut self.ast.declarations[table.index()].kind else {
+                    unreachable!()
+                };
+                *ty = Some(field.ty);
+            }
             let name = |parser: &Self, name: Name| parser.source[name.span.range()].to_owned();
             let key = format!(
                 ".{}.{}",
@@ -552,6 +627,23 @@ impl<T: TokenStream> Parser<'_, T> {
         self.node(span, Expr::Call { callee, args })
     }
 
+    fn is_text(&self, ty: &TypeRef) -> bool {
+        !ty.buffer && self.symbols.get("string") == Some(&ty.name.symbol)
+    }
+
+    fn kept_value_type(&mut self, span: Span, name: &'static str) -> TypeRef {
+        TypeRef {
+            span,
+            name: Name {
+                symbol: self.known_name(name, span).symbol,
+                span,
+            },
+            mode: PassMode::Value,
+            dims: List::default(),
+            buffer: false,
+        }
+    }
+
     fn persist_error(&mut self, span: Span, message: &'static str) {
         self.diagnostics
             .push(Diagnostic::new("E209", span, message));
@@ -615,7 +707,9 @@ impl<T: TokenStream> Parser<'_, T> {
             .declarations
             .iter()
             .find_map(|node| match node.kind {
-                Decl::Struct { name, fields } if name.symbol == symbol => {
+                Decl::Struct { name, fields } | Decl::Relation { name, fields, .. }
+                    if name.symbol == symbol =>
+                {
                     Some(self.ast.fields(fields).to_vec())
                 }
                 _ => None,
@@ -625,7 +719,7 @@ impl<T: TokenStream> Parser<'_, T> {
     fn kept_layout(&mut self, prefab: Name, component: Name) -> Option<Saved> {
         let (mut buffers, mut plain) = (Vec::new(), Vec::new());
         for field in self.struct_fields(component.symbol).unwrap_or_default() {
-            if field.ty.buffer {
+            if field.ty.buffer || (self.is_text(&field.ty) && field.ty.dims == List::default()) {
                 buffers.push(field);
             } else {
                 plain.push(field);
@@ -637,23 +731,17 @@ impl<T: TokenStream> Parser<'_, T> {
             plain,
             links: Vec::new(),
         };
-        let refused = if !saved.buffers.is_empty() && saved.plain.is_empty() {
-            Some((
-                component.span,
-                "a saved component needs a field beside its buffers",
-            ))
-        } else {
-            let buffers = saved.buffers.clone();
-            let plain = saved.plain.clone();
-            (buffers.iter())
-                .find_map(|field| self.kept_type(&field.ty, None, 0))
-                .or_else(|| {
-                    plain.iter().find_map(|field| {
-                        let mut path = vec![field.name];
-                        self.kept_type(&field.ty, Some((&mut path, &mut saved.links)), 0)
-                    })
+        let buffers = saved.buffers.clone();
+        let plain = saved.plain.clone();
+        let refused = (buffers.iter())
+            .filter(|field| !self.is_text(&field.ty))
+            .find_map(|field| self.kept_type(&field.ty, None, 0))
+            .or_else(|| {
+                plain.iter().find_map(|field| {
+                    let mut path = vec![field.name];
+                    self.kept_type(&field.ty, Some((&mut path, &mut saved.links)), 0)
                 })
-        };
+            });
         if let Some((span, message)) = refused {
             self.diagnostics.push(
                 Diagnostic::new("E209", span, message)
@@ -674,7 +762,10 @@ impl<T: TokenStream> Parser<'_, T> {
     ) -> Option<(Span, &'static str)> {
         let is = |name| self.symbols.get(name) == Some(&ty.name.symbol);
         if is("string") {
-            return Some((ty.span, "a saved prefab cannot keep text"));
+            return Some((
+                ty.span,
+                "text is saved only as a field of the component itself",
+            ));
         }
         if is("entity") {
             return match links {

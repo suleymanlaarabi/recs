@@ -1,0 +1,42 @@
+// The fire of the camp. It burns the wood of the pile.
+use engine;
+use persist;
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+use "../people/needs.ecs";
+use "../season/calendar.ecs";
+
+mesh HearthShape {
+    for i in 0..8 {
+        Sphere { position: {cos(i as f32 * 0.785) * 0.7, 0.1, sin(i as f32 * 0.785) * 0.7} scale: {0.36, 0.26, 0.36} color: #6f6a66 facets: 5 smooth: 0 }
+    }
+    Cylinder { position: {0, 0.16, 0} rotation: {0, 30deg, 90deg} scale: {0.16, 0.9, 0.16} color: #4d3420 }
+    Cylinder { position: {0, 0.24, 0} rotation: {0, 120deg, 90deg} scale: {0.16, 0.9, 0.16} color: #4d3420 }
+}
+mesh FlameShape {
+    Cone { position: {0, 0.55, 0} scale: {0.55, 0.8, 0.55} color: #ff9a2e facets: 6 }
+    Cone { position: {0.14, 0.42, 0.1} scale: {0.3, 0.55, 0.3} color: #ffd05a facets: 5 }
+}
+
+campfire : Spatial {
+    Persistent: {id: "campfire"}
+    Fire: {}
+    position: {1, 0, 13.5}
+    HearthShape {}
+    flames : Spatial {
+        Visible: {bind Fire.fuel > 0}
+        FlameShape { Bloom: {color: #ff8a20, intensity: 5} NoShadowCast }
+        PointLight { color: #ffab55 intensity: 2.2 range: 11 position: {0, 1, 0} }
+    }
+}
+
+// It is fed only when someone needs it: at night and in winter.
+system Burn for (f: Fire) every 1s {
+    let needed = Calendar.night || Calendar.season == Season.Winter;
+    f.fuel = max(f.fuel - 1, 0);
+    if needed && f.fuel <= 0 && held(woodpile, wood) > 0 {
+        emit Take {woodpile, wood, 1};
+        f.fuel = 30;
+    }
+}

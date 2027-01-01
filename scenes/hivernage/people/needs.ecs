@@ -1,0 +1,36 @@
+// What a body asks for: food, rest and warmth. Neglected, it wounds.
+use engine;
+use "../../libs/kit/life.ecs";
+use "../season/calendar.ecs";
+use "./traits.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+
+// Each goes from zero, content, to a hundred.
+struct Hunger(value: f32 = 20)
+struct Weariness(value: f32 = 10)
+struct Cold(value: f32 = 0)
+tag Sheltered()
+// A place that warms those around it while it burns.
+struct Fire(reach: f32 = 5, fuel: f32 = 60)
+
+// A full day without food brings hunger from nothing to the top.
+system Starve for (id: entity, h: Hunger) every 1s { h.value = min(h.value + (if id.has(Glutton) { 150.0 } else { 100.0 }) / DAY, 100); }
+system Tire for (w: Weariness) every 1s { w.value = min(w.value + 100.0 / DAY, 100); }
+
+system Chill for (id: entity, c: Cold, t: Transform3d) every 1s {
+    let winter = Calendar.season == Season.Winter;
+    mut drift: f32 = if winter { if Calendar.night { 2.0 } else { 0.9 } } else { -4.0 };
+    if id.has(Sheltered) { drift -= 1.4; }
+    if id.has(Hardy) && drift > 0 { drift *= 0.5; }
+    if held(woodpile, cloak) > 0 && drift > 0 { drift *= 0.6; }
+    let at = t.position;
+    if any for f: Fire, p: Transform3d where f.fuel > 0 && distance(to_xz(p.position), to_xz(at)) < f.reach { drift = -6; }
+    c.value = clamp(c.value + drift, 0, 100);
+}
+
+system Suffer for (id: entity, h: Hunger, c: Cold, Health) every 2s {
+    if h.value >= 100 || c.value >= 100 { emit Harm {id, 2}; }
+    else if h.value < 60 && c.value < 40 { emit Heal {id, 1}; }
+}

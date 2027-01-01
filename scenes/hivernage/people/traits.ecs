@@ -1,0 +1,9 @@
+// What makes each one different. A trait is a tag: the system it concerns reads it.
+tag Hardy()
+tag Glutton()
+tag Strong()
+tag Swift()
+tag Cheerful()
+tag Sullen()
+// Mourning a friend: work goes slowly.
+tag Grieving()

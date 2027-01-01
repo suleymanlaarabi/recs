@@ -1,0 +1,10 @@
+// Whether the tale is still being told.
+use engine;
+
+enum Stage { Title, Playing, Lost, Won }
+resource Tale(stage: Stage = Title)
+
+system Begin {
+    if Tale.stage == Stage.Title && key_pressed(Key.Enter) { Tale.stage = Stage.Playing; }
+    if Tale.stage == Stage.Playing && key_pressed(Key.P) { Tale.stage = Stage.Title; }
+}

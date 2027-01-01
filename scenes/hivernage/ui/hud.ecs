@@ -1,0 +1,23 @@
+// What the next decision needs, in the corners.
+use ui;
+use "../../libs/kit/stock.ecs";
+use "../../libs/kit/life.ecs";
+use "../stock/goods.ecs";
+use "../work/tools.ecs";
+use "../voyage/voyage.ecs";
+use "../build/place.ecs";
+
+resource Hud(carried: u32 = 0, stones: u32 = 0, stored: u32 = 0, building: bool = false, life: u32 = 30, silver: u32 = 0, prompt: string = "")
+
+system Tell after PickUp {
+    Hud.carried = held(player, wood);
+    Hud.stones = held(player, stone) + held(woodpile, stone);
+    Hud.stored = held(woodpile, wood);
+    Hud.life = (player[Health].value ?? 0.0) as u32;
+    Hud.silver = held(woodpile, silver) + held(player, silver);
+    Hud.building = Hand.mode == HandMode.Build;
+    let prompt = if Aim.target.has(Loot) { "E  Take" } else if Aim.target == woodpile { "E  Store" }
+                 else if Aim.target.has(Ship) { "E  Sail" }
+                 else if Aim.target.has(Health) { "Click  Strike" } else { "" };
+    if Hud.prompt != prompt { Hud.prompt = prompt; }
+}

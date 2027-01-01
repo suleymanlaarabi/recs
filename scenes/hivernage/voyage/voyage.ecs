@@ -1,0 +1,148 @@
+// The longship and the island it reaches: silver and food, and what guards them.
+use engine;
+use ground;
+use navigation;
+use picking;
+use physique;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../work/harvest.ecs";
+use "../work/tools.ecs";
+use "../land/terrain.ecs";
+use "../season/calendar.ecs";
+use "../people/villagers.ecs";
+use "../danger/creatures.ecs";
+use "../saga/saga.ecs";
+
+const ISLE: Vec2 = Vec2 {1200, 0};
+
+isle : Ground { size: {128, 128} spacing: 2 tile: LandTile SolidGround NavGround: {lowest: -0.5} position: {1200, 0, 0} }
+Water { position: {1200, 0, 0} scale: {400, 1, 400} shallow_color: #4f9a94 deep_color: #1c4458 wave_height: 0.08 wave_length: 7 }
+
+system ShapeIsle in Startup {
+    if let &mut f = isle[HeightField] {
+        ground_ready(&mut f);
+        let columns = ground_columns(&f);
+        for j in 0..ground_rows(&f) {
+            for i in 0..columns {
+                let p = ground_corner(&f, i, j);
+                let rim = smoothstep(30, 60, length(p) + fbm(Vec3 {p.x, 1, p.y}, 25) * 14);
+                f.heights[j * columns + i] = lerp(2.5 + fbm(Vec3 {p.x, 2, p.y}, 30) * 5, -6, rim);
+            }
+        }
+    }
+    emit GroundEdited {isle};
+}
+
+mesh ShipShape {
+    Extrude { outline: [{-4.5, 1.1}, {-3.2, 0}, {3.2, 0}, {4.5, 1.1}] depth: 2.2 color: #6a4527 }
+    Cylinder { position: {0, 2.8, 0} scale: {0.22, 4.4, 0.22} color: #4d3420 facets: 7 }
+    Cube { position: {0, 3.6, 0} scale: {0.08, 2.4, 3.2} color: #b4423a }
+    Cube { position: {4.6, 1.7, 0} scale: {0.3, 1.5, 0.3} color: #4d3420 }
+}
+tag Ship()
+prefab Longship : Spatial { Ship Pickable Collider: cuboid(Vec3 {9, 3, 2.4}) ShipShape {} }
+home_ship : Longship { position: {-14, 0, 22} }
+isle_ship : Longship { position: {1200, 0, 40} }
+
+// Those who sail with the player.
+tag Crew()
+resource Voyage(away: bool = false, count: u32 = 0)
+
+// The shore west of the landing, and south of the isle.
+system Moor in Startup after ShapeValley after ShapeIsle {
+    if let &mut t = home_ship[Transform3d] {
+        mut x: f32 = 0;
+        while x > -120 && height_at(valley, x, t.position.z) > 0.1 { x -= 1; }
+        t.position.x = x - 1;
+    }
+    if let &mut t = isle_ship[Transform3d] {
+        mut z: f32 = 0;
+        while z < 62 && height_at(isle, ISLE.x, z) > 0.1 { z += 1; }
+        t.position.z = z + 1;
+    }
+}
+
+private fn land_at(ship: entity, ground: entity, toward: Vec2) -> Vec3 {
+    let &t = ship[Transform3d] else { return Vec3 {}; };
+    let at = to_xz(t.position) + toward * 5;
+    return Vec3 {at.x, height_at(ground, at.x, at.y) + 1.1, at.y};
+}
+
+prefab Treasure : Loose { Loot: {silver} Cylinder { position: {0, 0.12, 0} scale: {0.5, 0.2, 0.5} color: #dfe4ea } Bloom: {color: #cfe0ff, intensity: 1} }
+
+// A fresh island each time: what lies there and what guards it.
+// A kind of island: who guards it and what it holds.
+struct Biome(name: string, guard: prefab<Beast>, first_: entity, second: entity, guards: u32 = 2)
+skerry : Spatial { Biome: {"a wolf skerry", Wolf, silver, food, 2} }
+forest_isle : Spatial { Biome: {"a boar wood", Boar, food, herb, 3} }
+barrows : Spatial { Biome: {"the barrow isle", Draugr, silver, iron, 3} }
+iron_isle : Spatial { Biome: {"the iron holm", Wolf, iron, stone, 3} }
+fen : Spatial { Biome: {"an adder fen", Adder, herb, fish, 6} }
+
+private fn fill_isle() {
+    for id: entity, t: Transform3d, Creature where t.position.x > 600 { id.despawn_tree(); }
+    for id: entity, t: Transform3d, Loot where t.position.x > 600 { id.despawn_tree(); }
+    let seed = Voyage.count * 97;
+    let pick = Voyage.count % 5;
+    mut k: u32 = 0;
+    for b: Biome {
+        if k == pick {
+            for i in 0..10u32 {
+                let at = lair(ISLE, 6 + rand01(seed + i) * 20, seed + i, isle);
+                let goods = if i % 2 == 0u32 { b.first_ } else { b.second };
+                spawn Treasure { Loot: {goods} position: at + Vec3 {0, 0.1, 0} };
+            }
+            for i in 0..b.guards + Calendar.year / 2 {
+                let at = lair(ISLE, 18, seed + 50 + i, isle);
+                spawn b.guard { position: at };
+            }
+            tell("Land ho: {b.name}.");
+        }
+        k += 1;
+    }
+}
+
+system Sail after Look_ {
+    if !key_pressed(Key.E) || !Aim.target.has(Ship) { return; }
+    let &mut body = player[RigidBody] else { return; };
+    if !Voyage.away {
+        if Calendar.season == Season.Winter { tell("The ice holds the ship."); return; }
+        Voyage.away = true;
+        Voyage.count += 1;
+        fill_isle();
+        let shore = land_at(isle_ship, isle, Vec2 {0, -1});
+        let &from = home_ship[Transform3d] else { return; };
+        // Whoever stands by the ship sails too.
+        mut aboard: u32 = 0;
+        for id: entity, Villager, t: Transform3d where distance(to_xz(t.position), to_xz(from.position)) < 14 {
+            if aboard == 2u32 { break; }
+            aboard += 1;
+            t.position = shore + Vec3 {aboard as f32 * 1.5, -1, 0};
+            id.add(Crew);
+            for (Claims, as task) from id { id.remove((Claims, task)); }
+        }
+        body.position = shore;
+        tell("The ship sails with {aboard} of the clan.");
+    } else {
+        Voyage.away = false;
+        let shore = land_at(home_ship, valley, Vec2 {1, 0});
+        mut k: u32 = 0;
+        for id: entity, Villager, t: Transform3d, Crew {
+            k += 1;
+            t.position = shore + Vec3 {0, -1, k as f32 * 1.5};
+            id.remove(Crew);
+        }
+        body.position = shore;
+        tell("The ship is home.");
+    }
+}
+
+system FollowLeader for (Villager, t: Transform3d, n: Navigator, Crew) every 300ms {
+    let &lead = player[Transform3d] else { return; };
+    let from = to_xz(t.position);
+    let to = to_xz(lead.position);
+    let far = distance(from, to);
+    n.goal = if far < 3.5 { from } else { to + (from - to) * (2.5 / far) };
+}

@@ -420,6 +420,71 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
     }
 
     fn append_engine(&mut self) {
+        self.engine_declarations();
+        let generated = self.ast.declarations.len();
+        self.expand_kept();
+        if self.ast.engine.is_some() {
+            self.precede_engine(generated);
+        }
+    }
+
+    /// Move the declarations from `generated` on before those of the engine:
+    /// what a save keeps belongs to the program.
+    fn precede_engine(&mut self, generated: usize) {
+        let first = self.ast.engine_start;
+        let added = self.ast.declarations.len() - generated;
+        if added == 0 {
+            return;
+        }
+        self.ast.declarations[first..].rotate_right(added);
+        self.ast.engine_start += added;
+        let moved = |id: DeclId| {
+            let index = id.index();
+            DeclId::from_index(if index < first {
+                index
+            } else if index < generated {
+                index + added
+            } else {
+                index - (generated - first)
+            })
+        };
+        let ast = &mut self.ast;
+        for node in &mut ast.declarations {
+            if let Decl::Handler {
+                trigger: Trigger::Membership { event, .. },
+                ..
+            } = &mut node.kind
+            {
+                *event = moved(*event);
+            }
+        }
+        for (root, _) in &mut self.scenes.roots {
+            *root = moved(DeclId::from_index(*root)).index();
+        }
+        for field in &mut ast.persist {
+            field.id = moved(field.id);
+        }
+        for (_, id) in &mut ast.persist_api {
+            *id = moved(*id);
+        }
+        for (_, id) in &mut ast.persist_pairs {
+            *id = moved(*id);
+        }
+        for surface in &mut ast.surfaces {
+            surface.shade = moved(surface.shade);
+            surface.paint = moved(surface.paint);
+        }
+        for (id, _) in &mut ast.resources {
+            *id = moved(*id);
+        }
+        for id in &mut ast.kept {
+            *id = moved(*id);
+        }
+        ast.kept_tables = ast.kept_tables.iter().map(|&id| moved(id)).collect();
+        ast.hidden = ast.hidden.iter().map(|&id| moved(id)).collect();
+    }
+
+    fn engine_declarations(&mut self) {
         let Some(anchor) = self.ast.engine else {
             return;
         };

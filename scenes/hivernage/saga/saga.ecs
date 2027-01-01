@@ -1,0 +1,15 @@
+// The chronicle of the clan: one entity for each deed worth telling.
+use engine;
+use "../season/calendar.ecs";
+
+struct Deed(text: string = "", order: u32 = 0, year: u32 = 1)
+prefab Note : Spatial { Deed: {""} }
+resource Saga(count: u32 = 0, latest: string = "", open: bool = false)
+
+fn tell(text: string) {
+    Saga.count += 1;
+    Saga.latest = copy(text);
+    spawn Note { Deed: {text, Saga.count, Calendar.year} };
+}
+
+system OpenSaga { if key_pressed(Key.J) { Saga.open = !Saga.open; } }

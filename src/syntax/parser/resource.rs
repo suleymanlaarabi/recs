@@ -8,6 +8,8 @@ struct Member {
     field: Name,
     /// The variable that holds it.
     global: Name,
+    /// The declaration of that variable.
+    declaration: DeclId,
     first: ExprId,
 }
 
@@ -73,6 +75,7 @@ impl<T: TokenStream> Parser<'_, T> {
                 group,
                 field: field.name,
                 global,
+                declaration: DeclId::from_index(self.ast.declarations.len()),
                 first,
             });
             let id = DeclId::from_index(self.ast.declarations.len());
@@ -104,9 +107,7 @@ impl<T: TokenStream> Parser<'_, T> {
     /// The name of `Match.round` where a state is meant.
     pub(super) fn state_field(&mut self, group: Name, field: Name) -> Name {
         let stand_in = self.fresh(field.span);
-        self.resources
-            .states
-            .push((stand_in.symbol, group, field));
+        self.resources.states.push((stand_in.symbol, group, field));
         stand_in
     }
 
@@ -176,6 +177,78 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// Save the resource fields that `persist Match;` and `persist
+    /// Match.score;` select, and return the other selections.
+    pub(super) fn kept_resources(
+        &mut self,
+        selections: Vec<(Name, Name, Option<Name>)>,
+    ) -> Vec<(Name, Name, Option<Name>)> {
+        let mut others = Vec::new();
+        for (group, resource, field) in selections {
+            if !(self.resources.groups.iter()).any(|g| g.symbol == resource.symbol) {
+                others.push((group, resource, field));
+                continue;
+            }
+            let span = field.map_or(resource.span, |field| field.span);
+            let members: Vec<_> = (self.resources.members.iter())
+                .filter(|m| {
+                    m.group.symbol == resource.symbol
+                        && field.is_none_or(|field| field.symbol == m.field.symbol)
+                })
+                .map(|m| (m.field, m.declaration))
+                .collect();
+            if members.is_empty() {
+                self.diagnostics.push(Diagnostic::new(
+                    "E308",
+                    span,
+                    "this resource has no such field",
+                ));
+            }
+            for (member, id) in members {
+                let refused = match self.ast.declarations[id.index()].kind {
+                    // What is bound follows what it reads.
+                    Decl::Derive { .. } if field.is_none() => continue,
+                    Decl::Derive { .. } => Some("a bound field is computed, not saved"),
+                    Decl::State { .. } => Some("a state is not saved: select plain fields"),
+                    _ => None,
+                };
+                if let Some(message) = refused {
+                    self.diagnostics
+                        .push(Diagnostic::new("E209", span, message));
+                    continue;
+                }
+                let text = |name: Name| &self.source[name.span.range()];
+                let key = format!("{}.{}.{}", text(group), text(resource), text(member));
+                if (self.ast.persist.iter()).any(|saved| saved.storage_key == key) {
+                    self.diagnostics.push(Diagnostic::new(
+                        "E209",
+                        span,
+                        "duplicate persistent field",
+                    ));
+                    continue;
+                }
+                self.ast.persist.push(PersistField {
+                    scope: 2,
+                    group,
+                    field: Name {
+                        symbol: member.symbol,
+                        span,
+                    },
+                    storage_key: key.clone(),
+                    key,
+                    id,
+                    path: Vec::new(),
+                    range: None,
+                    bounds: None,
+                    step: None,
+                    label: None,
+                    description: None,
+                });
+            }
+        }
+        others
+    }
+
     /// The variable of `Match.score`.
     pub(super) fn resource_field(&self, group: Name, field: Name) -> Option<Name> {
         (self.resources.members.iter())
@@ -241,12 +314,16 @@ impl<T: TokenStream> Parser<'_, T> {
                 let span = global.span;
                 let empty = matches!(self.ast.expression(first).kind, Expr::Array(items)
                     if self.ast.args(items).is_empty());
-                let state = self.ast.declarations.iter().find_map(|node| match node.kind {
-                    Decl::State { name, initial, .. } if name.symbol == global.symbol => {
-                        Some(initial)
-                    }
-                    _ => None,
-                });
+                let state = self
+                    .ast
+                    .declarations
+                    .iter()
+                    .find_map(|node| match node.kind {
+                        Decl::State { name, initial, .. } if name.symbol == global.symbol => {
+                            Some(initial)
+                        }
+                        _ => None,
+                    });
                 statements.push(if let Some(variant) = state {
                     Stmt::Transition {
                         state: global,

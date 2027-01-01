@@ -1,0 +1,26 @@
+// Winter on the things of the world, in the air and on the fjord.
+use engine;
+use physique;
+use "./calendar.ecs";
+
+// Snow lies on what faces the sky, over the color of the part.
+surface Snowy() {
+    let white = Weather.snow * smoothstep(0.15, 0.75, p.normal.y + noise(p, 0.7) * 0.2);
+    return Material {color: lerp(p.color, #e9eff6, white)};
+}
+
+// The fjord freezes into a road.
+const ICE_HOLDS: f32 = 0.8;
+ice : Solid(size: {512, 0.4, 512}) { position: {0, -0.16, 0} enabled: false }
+Cube { position: {0, -0.16, 0} scale: {512, 0.4, 512} color: #c4dbe6 Visible: {bind Weather.ice >= ICE_HOLDS} NoShadowCast }
+
+on changed(Weather.ice) {
+    let holds = Weather.ice >= ICE_HOLDS;
+    if let &mut c = ice[Collider] { if c.enabled != holds { c.enabled = holds; } }
+}
+
+Spatial {
+    ParticleVolume: {count: 4000, velocity: {0.4, -1.3, 0.2}, turbulence: 0.5, size: 0.05, color: #ffffff, follow_view: true}
+    Visible: {bind Calendar.season == Season.Winter}
+    scale: {40, 20, 40}
+}

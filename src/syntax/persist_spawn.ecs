@@ -10,8 +10,38 @@ fn __kept_name(id: entity) -> entity {
     if let k = id[__KeptId] { return __kept_handle(k.id as u64, id); }
     return __kept_handle(0, id);
 }
+// Static entities that pairs can name, by their numbers in increasing order.
+// A number of a static entity has its high bit, from its name.
+mut __kept_static_ids: Buffer<u32> = [];
+mut __kept_static_entities: Buffer<entity> = [];
+fn __kept_static(value: entity, id: u32) {
+    __kept_static_ids.push(id);
+    __kept_static_entities.push(value);
+}
+system __kept_statics in Startup {}
+// A text is saved as its bytes. Native code replaces the three bodies.
+fn __kept_text_length(text: &string) -> u32 { return 0; }
+fn __kept_text_byte(text: &string, at: u32) -> u8 { return 0; }
+fn __kept_text_read(bytes: &Buffer<u8>, from: u32, to: u32) -> string { return ""; }
+fn __kept_of(id: u32, type: entity) -> entity {
+    if id >= 2147483648 {
+        mut low: u32 = 0;
+        mut high = __kept_static_ids.count;
+        while low < high {
+            let middle = (low + high) / 2;
+            if __kept_static_ids[middle] < id { low = middle + 1; } else { high = middle; }
+        }
+        if low < __kept_static_ids.count {
+            if __kept_static_ids[low] == id { return copy(__kept_static_entities[low]); }
+        }
+        return __kept_handle(0, type);
+    }
+    if id < __kept_living.count { return copy(__kept_living[id]); }
+    return __kept_handle(0, type);
+}
 fn __kept_instance(name: entity) -> entity {
     let id = __kept_bits(name);
+    if id >= 2147483648 { return __kept_of(id as u32, name); }
     return if id < __kept_living.count as u64 { copy(__kept_living[id as u32]) } else { name };
 }
 fn __kept_lives(id: u32) -> bool {
@@ -164,4 +194,153 @@ fn __kept_pour(at: u32, value: &mut __Component) {
     if at >= __kept_ends.count { return; }
     value.__field.clear();
     for i in __kept_from(at)..__kept_ends[at] { value.__field.push(copy(__kept_items[i])); }
+}
+// Repeated for each text of a saved component.
+mut __kept_items: Buffer<u8> = [];
+mut __kept_ends: Buffer<u32> = [];
+mut __kept_seen: u32 = 0;
+fn __kept_from(at: u32) -> u32 { if at == 0 { return 0; } return __kept_ends[at - 1]; }
+fn __kept_same(at: u32, value: &__Component) -> bool {
+    if at >= __kept_ends.count { return false; }
+    let from = __kept_from(at);
+    let length = __kept_text_length(&value.__field);
+    if length != __kept_ends[at] - from { return false; }
+    for i in 0..length {
+        if __kept_items[from + i] != __kept_text_byte(&value.__field, i) { return false; }
+    }
+    return true;
+}
+fn __kept_gather(some: bool) {
+    if !some && __kept_seen == __kept_moved { return; }
+    __kept_seen = __kept_moved;
+    if __kept_ends.count == __kept_ids.count {
+        mut same = true;
+        for at, id in __kept_ids {
+            if let value = __kept_living[id][__Component] { same = same && __kept_same(at, &value); }
+        }
+        if same { return; }
+    }
+    __kept_items.clear();
+    __kept_ends.clear();
+    for id in __kept_ids {
+        if let value = __kept_living[id][__Component] {
+            for i in 0..__kept_text_length(&value.__field) {
+                __kept_items.push(__kept_text_byte(&value.__field, i));
+            }
+        }
+        __kept_ends.push(__kept_items.count);
+    }
+}
+fn __kept_pour(at: u32, value: &mut __Component) {
+    if at >= __kept_ends.count { return; }
+    value.__field = __kept_text_read(&__kept_items, __kept_from(at), __kept_ends[at]);
+}
+// Repeated for each saved relation. Its pairs between numbered entities are
+// rows, gathered again only after the relation changed.
+mut __kept_pairs: Buffer<__KeptPair> = [];
+mut __kept_written: bool = false; // `false`: the pairs declared by the scene
+mut __kept_initial: Buffer<__KeptPair> = [];
+mut __kept_seen: u32 = 0;
+fn __kept_revision() -> u32 { return 0; } // counts the changes of the relation
+fn __kept_slot(from: u32, to: u32, size: u32) -> u32 {
+    let mixed = from as u64 * 2654435761 + to as u64 * 40503;
+    return ((mixed >> 16) & (size - 1) as u64) as u32;
+}
+// The rows that stay keep their places, so that the same pairs write nothing.
+fn __kept_merge(now: &Buffer<__KeptPair>) {
+    mut size: u32 = 16;
+    while size < now.count * 2 { size *= 2; }
+    mut table: Buffer<u32> = [];
+    while table.count < size { table.push(0); }
+    mut used: Buffer<bool> = [];
+    for at in 0..now.count {
+        mut slot = __kept_slot(now[at].from, now[at].to, size);
+        while table[slot] != 0 { slot = (slot + 1) & (size - 1); }
+        table[slot] = at + 1;
+        used.push(false);
+    }
+    mut kept: u32 = 0;
+    for at in 0..__kept_pairs.count {
+        let from = __kept_pairs[at].from;
+        let to = __kept_pairs[at].to;
+        mut slot = __kept_slot(from, to, size);
+        while table[slot] != 0 {
+            let found = table[slot] - 1;
+            if now[found].from == from && now[found].to == to {
+                used[found] = true;
+                if kept != at || __kept_pairs[at] != now[found] { __kept_pairs[kept] = copy(now[found]); }
+                kept += 1;
+                break;
+            }
+            slot = (slot + 1) & (size - 1);
+        }
+    }
+    while __kept_pairs.count > kept { __kept_pairs.remove(__kept_pairs.count - 1); }
+    for at in 0..now.count { if !used[at] { __kept_pairs.push(copy(now[at])); } }
+}
+system __kept_start in Startup {
+    __kept_scan(&mut __kept_initial);
+    __kept_seen = __kept_revision();
+}
+system __kept_watch in __kept_phase {
+    let revision = __kept_revision();
+    if revision == __kept_seen { return; }
+    __kept_seen = revision;
+    mut now: Buffer<__KeptPair> = [];
+    __kept_scan(&mut now);
+    __kept_merge(&now);
+    if !__kept_written { __kept_written = true; }
+}
+fn __kept_apply() {
+    for a: entity, k: __KeptId, (__Component, as b) {
+        if k.id == 0 { continue; }
+        if let n = b[__KeptId] { if n.id != 0 { a.remove((__Component, b)); } }
+    }
+    // Without a numbered entity there is nothing to link.
+    for any: entity, __KeptId {
+        if __kept_written {
+            for row in __kept_pairs { __kept_link(&row, any); }
+        } else {
+            for row in __kept_initial { __kept_link(&row, any); }
+        }
+        break;
+    }
+}
+// The rows and links of a relation with data.
+struct __KeptPair(from: u32, to: u32, __Data: __Component)
+fn __kept_pack(value: &__Component) -> __Component {
+    mut part = copy(value);
+    return part;
+}
+fn __kept_unpack(row: &__KeptPair) -> __Component {
+    mut value = copy(row.__Data);
+    return value;
+}
+fn __kept_scan(out: &mut Buffer<__KeptPair>) {
+    for a: entity, k: __KeptId, d: (__Component, as b) {
+        if k.id == 0 { continue; }
+        if let n = b[__KeptId] {
+            if n.id != 0 { out.push(__KeptPair { from: k.id, to: n.id, __Data: __kept_pack(&d) }); }
+        }
+    }
+}
+fn __kept_link(row: &__KeptPair, any: entity) {
+    let a = __kept_of(row.from, any);
+    let b = __kept_of(row.to, a);
+    if __kept_bits(a) != 0 && __kept_bits(b) != 0 { a.add((__Component, b), __kept_unpack(&row)); }
+}
+// The rows and links of a relation without data.
+struct __KeptPair(from: u32, to: u32)
+fn __kept_scan(out: &mut Buffer<__KeptPair>) {
+    for a: entity, k: __KeptId, (__Component, as b) {
+        if k.id == 0 { continue; }
+        if let n = b[__KeptId] {
+            if n.id != 0 { out.push(__KeptPair { from: k.id, to: n.id }); }
+        }
+    }
+}
+fn __kept_link(row: &__KeptPair, any: entity) {
+    let a = __kept_of(row.from, any);
+    let b = __kept_of(row.to, any);
+    if __kept_bits(a) != 0 && __kept_bits(b) != 0 { a.add((__Component, b)); }
 }

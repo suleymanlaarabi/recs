@@ -1,0 +1,47 @@
+// The clock of the clan: days, seasons, and what the sky does with them.
+use engine;
+use "../game/state.ecs";
+
+// Seconds of one day.
+const DAY: f32 = 240;
+enum Season { Spring, Summer, Autumn, Winter }
+
+resource Calendar(seconds: f32 = 80, day: u32 = 0, season: Season = Spring, year: u32 = 1, night: bool = false)
+// What lies on the world. Surfaces read it.
+resource Weather(snow: f32 = 0, ice: f32 = 0)
+
+// Days of spring, summer, autumn, winter.
+private const DAYS: [u32; 4] = [2, 4, 2, 4];
+private fn season_of(day: u32) -> Season {
+    let in_year = day % (DAYS[0] + DAYS[1] + DAYS[2] + DAYS[3]);
+    if in_year < DAYS[0] { return Season.Spring; }
+    if in_year < DAYS[0] + DAYS[1] { return Season.Summer; }
+    if in_year < DAYS[0] + DAYS[1] + DAYS[2] { return Season.Autumn; }
+    return Season.Winter;
+}
+
+system Pass_ {
+    // Held down, the days go by.
+    let pace: f32 = if Tale.stage != Stage.Playing { 0 } else if key_down(Key.T) { 8 } else { 1 };
+    if time.scale != pace { time.scale = pace; }
+    Calendar.seconds += time.dt;
+    let day = (Calendar.seconds / DAY) as u32;
+    let night = Calendar.seconds % DAY > DAY * 0.72;
+    if night != Calendar.night { Calendar.night = night; }
+    if day != Calendar.day {
+        Calendar.day = day;
+        Calendar.year = 1 + day / (DAYS[0] + DAYS[1] + DAYS[2] + DAYS[3]);
+        let season = season_of(day);
+        if season != Calendar.season { Calendar.season = season; }
+    }
+}
+
+// Snow settles and melts over half a day.
+system Settle every 200ms after Pass_ {
+    let winter = Calendar.season == Season.Winter;
+    let step = time.step.seconds() as f32 / (DAY * 0.5);
+    let snow = clamp(Weather.snow + (if winter { step } else { -step }), 0, 1);
+    let ice = clamp(Weather.ice + (if winter { step * 0.8 } else { -step }), 0, 1);
+    if snow != Weather.snow { Weather.snow = snow; }
+    if ice != Weather.ice { Weather.ice = ice; }
+}

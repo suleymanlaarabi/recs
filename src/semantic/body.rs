@@ -580,9 +580,11 @@ impl Checker<'_, '_> {
         body: BlockId,
         after: FlowId,
     ) -> Flow {
-        let base = self.expression(source, None);
+        let mut base = self.expression(source, None);
         let input = self.get(base);
         let (ty, at, place) = (input.ty, input.span, input.place);
+        // A temporary array, such as a literal, is kept in a hidden local.
+        let temporary = matches!(ty, Type::Array(_)) && place == Place::Owned;
         let mut names = Vec::new();
         for term in self.ast.terms(terms) {
             match term.selector {
@@ -604,7 +606,7 @@ impl Checker<'_, '_> {
         };
         let end = match ty {
             Type::Error => return Flow::Jump(after),
-            _ if !self.repeatable(base) => {
+            _ if !temporary && !self.repeatable(base) => {
                 self.error(
                     "E306",
                     at,
@@ -633,17 +635,44 @@ impl Checker<'_, '_> {
             self.error("E306", at, "expected a mutable place");
         }
         let zero = self.value(at, U32, Place::Owned, Operation::Literal(Constant::Int(0)));
+        let mut exit = after;
+        let mut held = None;
+        if temporary {
+            let fixed = Place::Addressable {
+                mutable: false,
+                alias: false,
+            };
+            let scopes = self.scope.marks.len();
+            self.scope.enter();
+            let id = LocalId(self.hir.locals.len() as u32);
+            self.hir.locals.push(Local {
+                previous: None,
+                ty,
+                place: fixed,
+                span: at,
+                origin: Origin::Owned,
+            });
+            self.install_hidden(item.symbol, id);
+            exit = self.leaving(span, after, scopes);
+            held = Some((id, base));
+            base = self.value(at, ty, fixed, Operation::Local(id));
+        }
         self.iterated.push(base);
-        let flow = self.counted(
+        let mut flow = self.counted(
             span,
             index.unwrap_or(item),
             Some((index.map(|_| item), base, mutable)),
             zero,
             end,
             (filter, body),
-            after,
+            exit,
         );
         self.iterated.pop();
+        if let Some((id, value)) = held {
+            self.scope.leave();
+            let next = self.flow(span, flow);
+            flow = Flow::Bind(id, value, next);
+        }
         flow
     }
 

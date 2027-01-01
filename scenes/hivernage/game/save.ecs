@@ -1,0 +1,63 @@
+// The clan is written down at each dawn and found again at the next launch.
+use persist;
+use "../../libs/kit/life.ecs";
+use "../../libs/kit/stock.ecs";
+use "../stock/goods.ecs";
+use "../land/forest.ecs";
+use "../work/harvest.ecs";
+use "../work/tools.ecs";
+use "../build/pieces.ecs";
+use "../build/sites.ecs";
+use "../camp/fire.ecs";
+use "../people/needs.ecs";
+use "../people/villagers.ecs";
+use "../people/bonds.ecs";
+use "../saga/saga.ecs";
+use "../season/calendar.ecs";
+use "../voyage/voyage.ecs";
+use "./state.ecs";
+
+save Clan {
+    persist Calendar;
+    persist Weather;
+    persist Saga.count;
+    persist Saga.latest;
+    persist Voyage.count;
+    persist Orders.count;
+    persist Holds;
+    persist Bond;
+    persist Sleeps;
+    persist Transform3d;
+    persist Health;
+    persist Hunger;
+    persist Weariness;
+    persist Cold;
+    persist Fire;
+    persist Loot;
+    persist Placed;
+    persist Site;
+    persist Deed;
+    persist Astrid; persist Bjorn; persist Eira; persist Knut; persist Sigrid;
+    persist Pine; persist Birch; persist Rock; persist Bush;
+    persist Log; persist Stone; persist Basket; persist Treasure;
+    persist Floor; persist Wall; persist Doorway; persist Roof; persist Gable; persist Stakes;
+    persist Window_; persist Rail; persist Post; persist StoneFloor; persist StoneWall; persist BedPiece; persist Hearth;
+    persist Table_; persist Bench_; persist Chest; persist Barrel; persist Torch; persist Banner; persist Palisade;
+    persist Hive; persist Rack; persist Pen; persist Bench2;
+    persist Makes_;
+    persist Note;
+}
+
+system Open in Startup {
+    if save.exists("clan") { save.load("clan"); }
+    else { save.create("clan"); }
+}
+on SaveCreated after Grow { save.commit(); }
+on changed(Calendar.day) { if Tale.stage == Stage.Playing && save.active && !Voyage.away { save.commit(); } }
+system Keep { if Tale.stage == Stage.Playing && key_pressed(Key.F5) && !Voyage.away { save.commit(); } }
+
+// A tale that ends is not resumed: the next launch begins another.
+on changed(Tale.stage) {
+    if Tale.stage == Stage.Lost || Tale.stage == Stage.Won { save.discard(); }
+}
+on SaveClosed { save.delete("clan"); }
