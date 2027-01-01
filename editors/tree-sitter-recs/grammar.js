@@ -90,7 +90,8 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   supertypes: ($) => [$._declaration, $._statement],
-  conflicts: ($) => [[$.field_path], [$.field_path, $._type], [$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
+  conflicts: ($) => [
+    [$.relation_declaration],[$.field_path], [$.field_path, $._type], [$._type, $.generic_name], [$.generic_name, $.query_term], [$._type_name, $.loop_bindings], [$._type_name, $.entity_declaration], [$._type_name, $._atom],
     [$.match_statement, $.match_expression], [$._arm_statement, $.match_value_arm], [$.phase_declaration], [$._type_name, $.payload_pattern, $._atom], [$.search_expression, $._atom], [$.query_term, $.state_path, $.field_path], [$.state_path, $.field_path]],
 
   rules: {
@@ -102,6 +103,7 @@ module.exports = grammar({
         $.struct_declaration,
         $.tag_declaration,
         $.relation_declaration,
+        $.exclusive_declaration,
         $.event_declaration,
         $.global_declaration,
         $.resource_declaration,
@@ -161,6 +163,8 @@ module.exports = grammar({
     relation_declaration: ($) =>
       seq('relation', field('name', $._declared_name), field('fields', $.field_list), repeat($.relation_modifier)),
 
+    exclusive_declaration: ($) =>
+      seq('exclusive', '(', commaSep1($._type_name), ')', ';'),
     relation_modifier: (_) => choice('exclusive', 'acyclic', 'unique'),
 
     event_declaration: ($) => seq('event', field('name', $._declared_name), field('fields', $.field_list)),

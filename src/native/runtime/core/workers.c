@@ -59,6 +59,36 @@ static _Alignas(64) _Atomic uint32_t epoch;
 static _Atomic uint32_t workers_sleeping;
 static _Thread_local bool in_worker;
 
+// A range that a system of a graph offers to the idle participants.
+typedef struct {
+    // The generation, with the next block in the low bits.
+    _Alignas(64) _Atomic uint64_t claim;
+    _Atomic uint32_t done, start, count, blocks;
+    _Atomic(recs_range_kernel) fn;
+    _Atomic(void *) ctx;
+} recs_share;
+
+typedef void (*recs_task)(uint32_t);
+enum { NODES = 256 };
+
+typedef struct {
+    recs_task task;
+    // Node i is awaited by next[first[i] .. first[i + 1]].
+    const uint32_t *first, *next;
+    uint32_t count;
+    _Atomic uint32_t waits[NODES];
+    // The ready nodes plus one, in the order they became ready.
+    _Atomic uint32_t queue[NODES];
+    _Alignas(64) _Atomic uint32_t head, tail, finished;
+    // Advances whenever an idle participant has something new to look at.
+    _Alignas(64) _Atomic uint32_t signal, sleeping;
+    recs_share shares[LIMIT];
+} recs_graph;
+
+// Set while a system of a graph runs on this thread.
+static _Thread_local recs_graph *sharing;
+static _Thread_local recs_share *offer;
+
 static inline void cpu_pause(void)
 {
 #if defined(__x86_64__) || defined(__i386__)
@@ -233,12 +263,164 @@ static unsigned ensure_workers(unsigned parts)
     return running < parts ? running : parts;
 }
 
+static void graph_signal(recs_graph *graph)
+{
+    atomic_fetch_add_explicit(&graph->signal, 1, memory_order_seq_cst);
+    if (atomic_load_explicit(&graph->sleeping, memory_order_seq_cst))
+        futex_wake(&graph->signal, INT_MAX);
+}
+
+// Run one block of a shared range, if one is left.
+static bool help_share(recs_share *share)
+{
+    uint64_t claim = atomic_load_explicit(&share->claim, memory_order_acquire);
+    for (;;) {
+        uint32_t id = (uint32_t)claim;
+        uint32_t blocks = atomic_load_explicit(&share->blocks, memory_order_acquire);
+        if (id >= blocks)
+            return false;
+        recs_range_kernel fn = atomic_load_explicit(&share->fn, memory_order_acquire);
+        void *ctx = atomic_load_explicit(&share->ctx, memory_order_acquire);
+        uint32_t start = atomic_load_explicit(&share->start, memory_order_acquire);
+        uint32_t count = atomic_load_explicit(&share->count, memory_order_acquire);
+        // A claim of the same generation proves the fields belong to it.
+        if (!atomic_compare_exchange_weak_explicit(&share->claim, &claim, claim + 1,
+                memory_order_acq_rel, memory_order_acquire))
+            continue;
+        recs_graph *graph = sharing;
+        sharing = NULL;
+        fn(start + (uint32_t)((uint64_t)count * id / blocks),
+           start + (uint32_t)((uint64_t)count * (id + 1) / blocks), ctx);
+        sharing = graph;
+        atomic_fetch_add_explicit(&share->done, 1, memory_order_release);
+        return true;
+    }
+}
+
+// A range met inside a system: idle participants take blocks of it.
+static void share_range(
+    recs_range_kernel body, uint32_t start, uint32_t count, uint32_t grain, void *ctx)
+{
+    recs_share *share = offer;
+    uint32_t blocks = count / grain;
+    if (blocks > LIMIT * 4)
+        blocks = LIMIT * 4;
+    uint64_t generation = (atomic_load_explicit(&share->claim, memory_order_relaxed) >> 32) + 1;
+    // Closed until every field is written.
+    atomic_store_explicit(&share->claim, generation << 32 | UINT32_MAX, memory_order_release);
+    atomic_store_explicit(&share->fn, body, memory_order_release);
+    atomic_store_explicit(&share->ctx, ctx, memory_order_release);
+    atomic_store_explicit(&share->start, start, memory_order_release);
+    atomic_store_explicit(&share->count, count, memory_order_release);
+    atomic_store_explicit(&share->blocks, blocks, memory_order_release);
+    atomic_store_explicit(&share->done, 0, memory_order_relaxed);
+    atomic_store_explicit(&share->claim, generation << 32, memory_order_release);
+    graph_signal(sharing);
+    while (help_share(share)) {}
+    for (unsigned s = 0; atomic_load_explicit(&share->done, memory_order_acquire) != blocks; ++s) {
+        if (s < SPIN_ITERS)
+            cpu_pause();
+        else
+            sched_yield();
+    }
+}
+
+// One participant of a graph: run ready systems, else help a large one.
+static void run_graph(uint32_t first, uint32_t end, void *ctx)
+{
+    (void)end;
+    recs_graph *graph = ctx;
+    for (;;) {
+        uint32_t signal = atomic_load_explicit(&graph->signal, memory_order_seq_cst);
+        if (atomic_load_explicit(&graph->finished, memory_order_acquire) == graph->count)
+            return;
+        uint32_t head = atomic_load_explicit(&graph->head, memory_order_relaxed);
+        if (head < atomic_load_explicit(&graph->tail, memory_order_acquire)) {
+            uint32_t node = atomic_load_explicit(&graph->queue[head], memory_order_acquire);
+            if (!node || !atomic_compare_exchange_strong_explicit(&graph->head, &head, head + 1,
+                    memory_order_relaxed, memory_order_relaxed)) {
+                cpu_pause();
+                continue;
+            }
+            --node;
+            sharing = graph;
+            offer = &graph->shares[first];
+            graph->task(node);
+            sharing = NULL;
+            bool woke = false;
+            for (uint32_t i = graph->first[node]; i < graph->first[node + 1]; ++i) {
+                uint32_t next = graph->next[i];
+                if (atomic_fetch_sub_explicit(&graph->waits[next], 1, memory_order_acq_rel) != 1)
+                    continue;
+                uint32_t at = atomic_fetch_add_explicit(&graph->tail, 1, memory_order_relaxed);
+                atomic_store_explicit(&graph->queue[at], next + 1, memory_order_release);
+                woke = true;
+            }
+            if (atomic_fetch_add_explicit(&graph->finished, 1, memory_order_acq_rel) + 1
+                    == graph->count || woke)
+                graph_signal(graph);
+            continue;
+        }
+        bool helped = false;
+        for (unsigned i = 0; i < LIMIT; ++i)
+            helped |= help_share(&graph->shares[i]);
+        if (helped)
+            continue;
+        unsigned s = 0;
+        while (s < SPIN_ITERS
+               && atomic_load_explicit(&graph->signal, memory_order_relaxed) == signal) {
+            cpu_pause();
+            ++s;
+        }
+        if (s == SPIN_ITERS) {
+            atomic_fetch_add_explicit(&graph->sleeping, 1, memory_order_seq_cst);
+            futex_wait(&graph->signal, signal);
+            atomic_fetch_sub_explicit(&graph->sleeping, 1, memory_order_relaxed);
+        }
+    }
+}
+
+void recs_parallel_range(
+    recs_range_kernel body, uint32_t start, uint32_t end, uint32_t grain, void *ctx);
+
+// Run `count` systems, each once the ones it waits for are done. They are
+// numbered in their serial order, which is what one thread follows.
+void recs_parallel_graph(recs_task task, uint32_t count, const uint32_t *waits,
+    const uint32_t *first, const uint32_t *next, uint32_t parts)
+{
+    pthread_once(&topology, read_topology);
+    if (available < 2 || in_worker || count > NODES) {
+        for (uint32_t i = 0; i < count; ++i)
+            task(i);
+        return;
+    }
+    recs_graph graph;
+    memset(&graph, 0, sizeof(graph));
+    graph.task = task;
+    graph.first = first;
+    graph.next = next;
+    graph.count = count;
+    uint32_t ready = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        atomic_init(&graph.waits[i], waits[i]);
+        if (!waits[i])
+            atomic_init(&graph.queue[ready++], i + 1);
+    }
+    atomic_init(&graph.tail, ready);
+    // A participant without a ready system helps a large one.
+    recs_parallel_range(run_graph, 0, parts < available ? parts : available, 1, &graph);
+}
+
 void recs_parallel_range(
     recs_range_kernel body, uint32_t start, uint32_t end, uint32_t grain, void *ctx)
 {
     if (end <= start)
         return;
     uint32_t count = end - start;
+    if (sharing && grain && count >= grain * 2) {
+        share_range(body, start, count, grain, ctx);
+        return;
+    }
     if (in_worker || grain == 0 || count < grain * 2) {
         body(start, end, ctx);
         return;

@@ -1,11 +1,12 @@
 //! What a body reads and writes, and whether its rows can run in any order.
 use crate::ir::{AccessMode, BufferOp, Engine, Known, Site, Type};
 use crate::native::low::{Address, Exit, Module, Op, PlaceId, Presence, Storage};
+use crate::native::publication::Signal;
 use crate::native::world::Binding;
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 enum Domain {
     Global,
     Elements(u32, u32),
@@ -13,7 +14,7 @@ enum Domain {
     Entity { table: usize, row: u32 },
 }
 
-#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 struct Access {
     resource: usize,
     domain: Domain,
@@ -37,26 +38,34 @@ impl Access {
             (Domain::Entity { .. }, Domain::Entity { .. }) => return self.domain == other.domain,
             _ => return true,
         };
+        let filters =
+            |i: usize| &m.world_use.query_matches[m.world_use.scans[i].query_match].filters;
+        let both: Vec<_> = filters(a).iter().chain(filters(b)).copied().collect();
+        if m.commands.excluded(&both) {
+            return false;
+        }
         if !m.commands.creates_tables() {
             return m.scans[a]
                 .tables
                 .iter()
                 .any(|t| m.scans[b].tables.contains(t));
         }
-        // New archetypes may appear. Only contradictory membership requirements
-        // prove disjointness for the lifetime of the program.
-        let filters =
-            |i: usize| &m.world_use.query_matches[m.world_use.scans[i].query_match].filters;
-        !filters(a).iter().any(|&(id, f)| {
+        // New archetypes may appear. Disjointness must hold for every table
+        // that the commands of the program can ever build.
+        let contradiction = filters(a).iter().any(|&(id, f)| {
             filters(b)
                 .iter()
                 .any(|&(key, g)| key == id && (f == Filter::Excluded) != (g == Filter::Excluded))
-        })
+        });
+        if contradiction {
+            return false;
+        }
+        m.commands.can_match(&m.world, &both)
     }
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Effects {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::native) struct Effects {
     accesses: BTreeSet<Access>,
     pub(super) ranges: bool,
     render_changes: bool,
@@ -81,6 +90,23 @@ impl Effects {
         Ok(())
     }
 
+    /// The first data that keeps two whole bodies in their order: one of
+    /// them writes bytes of it that the other reads or writes.
+    pub(in crate::native) fn conflict(&self, other: &Self, m: &Module<'_>) -> Option<DeclId> {
+        self.accesses.iter().find_map(|a| {
+            other
+                .accesses
+                .iter()
+                .any(|&b| a.resource == b.resource && a.conflicts(b, m))
+                .then(|| DeclId::from_index(a.resource))
+        })
+    }
+
+    /// Whether the body writes components that the renderer follows.
+    pub(in crate::native) fn render_changes(&self) -> bool {
+        self.render_changes
+    }
+
     fn merge(&mut self, other: &Self) {
         self.accesses.extend(&other.accesses);
         self.ranges |= other.ranges;
@@ -93,10 +119,25 @@ impl Effects {
         mut p: PlaceId,
         write: bool,
         stored: bool,
+        system: bool,
     ) -> Option<()> {
         // A store that only marks its own row keeps the rows independent.
-        let marks = stored && write && m.host.scan_marks(p.0).is_some();
+        let scanned = stored && write && m.host.scan_marks(p.0).is_some();
+        // A whole system can also mark rows it does not scan: it owns the
+        // column of marks for the time it runs.
+        let versioned = system
+            && write
+            && m.host.writes.get(&p.0).is_some_and(|writes| {
+                writes
+                    .iter()
+                    .all(|w| matches!(w.signal, Signal::Version(_)))
+            });
+        let marks = scanned || versioned;
         if write && !marks && m.host.writes.contains_key(&p.0) {
+            return None;
+        }
+        // Saves record what changes in one shared list.
+        if system && write && m.host.persist_writes.contains_key(&p.0) {
             return None;
         }
         let f = m.functions[owner].as_ref()?;
@@ -191,7 +232,10 @@ impl Effects {
                             // the component, regardless of the source query.
                             (!write && m.target_presences.contains(&local))
                                 .then_some(Domain::Global)
-                        })?;
+                        })
+                        // A whole system may reach any row: it then waits for
+                        // every other access to the component.
+                        .or(system.then_some(Domain::Global))?;
                     if write && let Some(engine) = m.engine {
                         if engine.bindings.iter().any(|b| b.component == component)
                             || Some(component) == engine.id(Known::Color)
@@ -226,6 +270,17 @@ impl Effects {
             end: start + size,
             write,
         });
+        // Two systems that write different fields of a tracked component
+        // still share its marks, kept past the last byte.
+        if system && write && m.host.versioned.contains(&resource.index()) {
+            self.accesses.insert(Access {
+                resource: resource.index(),
+                domain,
+                start: u64::MAX - 1,
+                end: u64::MAX,
+                write,
+            });
+        }
         Some(())
     }
 }
@@ -237,28 +292,44 @@ pub(super) fn checked(m: &Module<'_>, site: Site, local: Option<crate::ir::Local
             .any(|&mode| m.loans.checks.contains_key(&(site, mode, local)))
 }
 
-pub(super) type Summaries = BTreeMap<usize, Result<Effects, &'static str>>;
+/// Effects of the callees met so far.
+#[derive(Default)]
+pub(super) struct Summaries {
+    /// Summarize whole systems rather than the rows of one scan.
+    system: bool,
+    callees: BTreeMap<usize, Result<Effects, &'static str>>,
+}
+
+impl Summaries {
+    pub fn systems() -> Self {
+        Self {
+            system: true,
+            ..Self::default()
+        }
+    }
+}
 
 fn summary<'a>(
     m: &Module<'_>,
     cache: &'a mut Summaries,
     id: usize,
 ) -> Result<&'a Effects, &'static str> {
-    if !cache.contains_key(&id) {
+    if !cache.callees.contains_key(&id) {
         // A recursive call encounters the in-progress entry and fences the caller.
-        cache.insert(id, Err("recursive call"));
+        cache.callees.insert(id, Err("recursive call"));
         // Opening a tracked column belongs to the thread that starts the scan.
-        let tracked = m.functions[id]
-            .as_ref()
-            .is_some_and(|f| f.scans.clone().any(|s| m.host.scans[s].writes_versions()));
+        let tracked = !cache.system
+            && m.functions[id]
+                .as_ref()
+                .is_some_and(|f| f.scans.clone().any(|s| m.host.scans[s].writes_versions()));
         let result = if tracked {
             Err("callee scan requires change tracking")
         } else {
             row_effects(m, cache, id)
         };
-        cache.insert(id, result);
+        cache.callees.insert(id, result);
     }
-    cache[&id].as_ref().map_err(|reason| *reason)
+    cache.callees[&id].as_ref().map_err(|reason| *reason)
 }
 
 /// The effects of a body whose caller evaluates its guard and activation.
@@ -288,6 +359,7 @@ pub(super) fn row_effects(
     if m.engine.is_some_and(|e| e.rotation(work).is_some()) {
         return Ok(Effects::default());
     }
+    let system = cache.system;
     let mut effects = Effects::default();
     for s in f.scans.clone() {
         let q = &m.scans[s];
@@ -324,12 +396,19 @@ pub(super) fn row_effects(
                 input: Presence::Dynamic(_),
                 alias,
                 ..
-            } if m.target_presences.contains(&alias)
+            } if (system || m.target_presences.contains(&alias))
                 && !checked(m, Site::Flow(b.origin), Some(alias))
                 && !h.point_version_locals.contains(&alias.0)
                 && matches!(m.local_types[alias.index()], Type::Record(c) if
                         !m.projections.contains_key(&c.index())
                         && !h.point_version_components.contains(&c.index())) => {}
+            // Structural changes, which move rows, never run beside a system.
+            Exit::Present {
+                input: Presence::OptionalLocal { .. } | Presence::Pair { .. },
+                ..
+            }
+            | Exit::StaticPresence { .. }
+                if system => {}
             Exit::Present { .. } => return Err("unsupported entity lookup"),
             Exit::StaticPresence { .. } => {
                 return Err("tracked point access");
@@ -371,7 +450,7 @@ fn analyze_steps(
                 }
                 let stored = matches!(m.steps[i].op, Op::Store(..));
                 effects
-                    .access(m, id, place, stored, stored)
+                    .access(m, id, place, stored, stored, cache.system)
                     .ok_or("unproved store or alias")?;
             }
             Op::Borrow(out, place, site) => {
@@ -385,6 +464,7 @@ fn analyze_steps(
                         place,
                         m.references[out.0] == Storage::Exclusive,
                         false,
+                        cache.system,
                     )
                     .ok_or("unproved borrow")?;
             }

@@ -10,6 +10,7 @@ enum Mode { Idle, Chase, Flee }                   // 1 byte; `Mode.Chase`, check
 event Impact(a: entity, b: entity, speed: f32)    // pair event (supports component filters)
 event Hit(target: entity, amount: u32)            // `target: entity` enables per-entity handlers
 relation DrivenBy() exclusive                     // exclusive = one target; `acyclic` forbids cycles
+exclusive(Idle, Moving);                          // one at most per entity: `add` replaces the other
 relation Carries(count: u32 = 1)                  // pair with data
 relation Claims() exclusive unique                // one target each, one source per target: a new claim takes it
 enum GameState { Title, Playing, Paused, Over }

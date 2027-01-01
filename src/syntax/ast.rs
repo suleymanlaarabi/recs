@@ -907,6 +907,8 @@ pub struct Ast<'source> {
     pub(crate) persist_api: Vec<(String, DeclId)>,
     /// The program calls `save.mark()`.
     pub(crate) persist_steps: bool,
+    /// The components of each `exclusive(...)`: an entity has one at most.
+    pub(crate) exclusions: Vec<Vec<Name>>,
     pub(crate) subscriptions: std::collections::HashSet<Symbol>,
     pub(crate) surfaces: Vec<Surface>,
     pub machines: Vec<Machine>,

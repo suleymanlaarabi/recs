@@ -873,7 +873,11 @@ impl Checker<'_, '_> {
                 op,
                 value,
             } => self.assign_statement(span, place, op, value, after),
-            Stmt::Expr(expr) => Flow::Evaluate(self.owned(expr, None, false), after),
+            Stmt::Expr(expr) => {
+                let value = self.owned(expr, None, false);
+                let add = Flow::Evaluate(value, after);
+                self.remove_excluded(span, expr, value, add)
+            }
             Stmt::If {
                 condition,
                 body,

@@ -71,7 +71,8 @@ impl<T: TokenStream> Parser<'_, T> {
                 let mut unique = false;
                 loop {
                     let flag = match self.current.kind {
-                        Kind::Exclusive => &mut exclusive,
+                        // `exclusive(A, B);` is the next declaration.
+                        Kind::Exclusive if self.next.kind != Kind::LParen => &mut exclusive,
                         Kind::Acyclic => &mut acyclic,
                         // Not a keyword: a program can name a thing `unique`.
                         Kind::Name if self.word("unique") && self.next.kind != Kind::Colon && self.next.kind != Kind::LBrace => &mut unique,

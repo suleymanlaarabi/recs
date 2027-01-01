@@ -421,6 +421,11 @@ struct Gen<'a> {
     pub profile: Option<profile::Plan<'a>>,
     pub profile_function: bool,
     pub deferred_render_changes: bool,
+    /// Other systems may mark the renderer while this one runs.
+    pub shared_render_changes: bool,
+    /// Systems that have their `recs_system_N`, and graphs emitted so far.
+    pub system_tasks: std::collections::BTreeSet<usize>,
+    pub graphs: usize,
     /// Row fields held in registers while a kernel body runs.
     pub row_fields: Vec<((crate::ir::LocalId, Vec<crate::ir::FieldId>), L)>,
     /// The overflow checks of the current kernel loop: the scan, then the

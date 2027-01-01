@@ -392,7 +392,7 @@ pub(in crate::native) fn field_path(
 }
 
 /// Relative cost of a step list. One unit is about one arithmetic operation.
-fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usize) -> usize {
+pub(super) fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usize) -> usize {
     module.steps[code]
         .iter()
         .map(|step| match step.op {

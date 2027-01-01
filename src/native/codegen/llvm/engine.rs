@@ -1139,9 +1139,31 @@ impl Gen<'_> {
         if self.deferred_render_changes {
             let dirty = self.var("recs_render_changes");
             self.compound(Arith::Or, dirty, flags);
+        } else if self.shared_render_changes {
+            // Most stores find the flags already set.
+            let dirty = self.get("eng_dirty");
+            let set = self.band(dirty, flags);
+            let missing = self.ne(set, flags);
+            self.if_(missing, |g| g.mark_dirty_atomically(flags));
         } else {
             let dirty = self.g("eng_dirty");
             self.compound(Arith::Or, dirty, flags);
+        }
+    }
+
+    /// `eng_dirty |= flags` while other threads may do the same.
+    pub(super) fn mark_dirty_atomically(&mut self, flags: V) {
+        use llvm_sys::{LLVMAtomicOrdering::*, LLVMAtomicRMWBinOp::*};
+        let dirty = self.g("eng_dirty");
+        unsafe {
+            llvm_sys::core::LLVMBuildAtomicRMW(
+                self.builder(),
+                LLVMAtomicRMWBinOpOr,
+                dirty.p,
+                flags.v,
+                LLVMAtomicOrderingMonotonic,
+                0,
+            );
         }
     }
 

@@ -54,6 +54,9 @@ pub(super) fn emit(
         profile,
         profile_function: false,
         deferred_render_changes: false,
+        shared_render_changes: false,
+        system_tasks: Default::default(),
+        graphs: 0,
         deferred_overflows: None,
         row_fields: Vec::new(),
         parallel_function: 0,
@@ -256,7 +259,14 @@ impl Gen<'_> {
                 self.expression(index, function, expr);
             }
             if !function.blocks.is_empty() {
+                self.shared_render_changes = self
+                    .module
+                    .execution
+                    .systems
+                    .get(&index)
+                    .is_some_and(|system| system.effects.render_changes());
                 self.function(index, function);
+                self.shared_render_changes = false;
             }
         }
         if let Some(profile) = &mut self.profile {

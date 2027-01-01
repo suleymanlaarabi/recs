@@ -7,7 +7,7 @@ use transitions::Transition;
 
 use super::{ecs, layout, world};
 use crate::ir::{ConstantId, Flow, Key, Operation, Site, StaticKey, Type, ValueId};
-use crate::syntax::ast::DeclId;
+use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,6 +136,7 @@ pub(super) struct Plan {
     payloads: bool,
     owned: bool,
     creates_tables: bool,
+    exclusive: Vec<Vec<DeclId>>,
     unstable_components: HashSet<DeclId>,
     mutated: HashSet<DeclId>,
     /// Tables whose first rows a command can move, rewrite or erase.
@@ -152,11 +153,14 @@ impl Plan {
         bindings: &[Option<ValueId>],
         sources: &world::Sources,
     ) -> Result<Self, layout::Error> {
-        if sites.is_empty() {
-            return Ok(Self::default());
-        }
         let hir = ecs.hir;
-        let mut plan = Self::default();
+        let mut plan = Self {
+            exclusive: hir.exclusions.clone(),
+            ..Self::default()
+        };
+        if sites.is_empty() {
+            return Ok(plan);
+        }
         let can_despawn = sites.iter().any(|site| matches!(site, Site::Flow(_)));
         let check = |value| {
             can_despawn
@@ -506,6 +510,61 @@ impl Plan {
 
     pub fn creates_tables(&self) -> bool {
         self.creates_tables
+    }
+
+    /// Whether `filters` require two components that exclude each other.
+    pub fn excluded(&self, filters: &[(DeclId, Filter)]) -> bool {
+        self.exclusive.iter().any(|group| {
+            group
+                .iter()
+                .filter(|&&component| {
+                    filters.iter().any(|&(key, filter)| {
+                        key == component && !matches!(filter, Filter::Excluded | Filter::Optional)
+                    })
+                })
+                .count()
+                > 1
+        })
+    }
+
+    /// Whether some entity can ever pass all of `filters`. An entity starts in
+    /// an initial or spawned table and only gains what a command adds.
+    pub fn can_match(&self, world: &world::World, filters: &[(DeclId, Filter)]) -> bool {
+        let mut added = HashSet::new();
+        let mut removed = HashSet::new();
+        for command in &self.commands {
+            match command.action {
+                Action::Mutate { component, add } => {
+                    if add {
+                        added.insert(component);
+                    } else {
+                        removed.insert(component);
+                    }
+                }
+                Action::Pair { relation, add, .. } => {
+                    if add {
+                        added.insert(relation);
+                    } else {
+                        removed.insert(relation);
+                    }
+                }
+                Action::Spawn { ref pairs, .. } => {
+                    added.extend(pairs.iter().map(|pair| match *pair {
+                        SpawnPair::Prepared(relation, ..) | SpawnPair::Override(relation, ..) => {
+                            relation
+                        }
+                    }));
+                }
+                Action::Despawn => {}
+            }
+        }
+        world.tables.iter().any(|table| {
+            filters.iter().all(|&(component, filter)| match filter {
+                Filter::Excluded => !table.contains(component) || removed.contains(&component),
+                Filter::Optional => true,
+                _ => table.contains(component) || added.contains(&component),
+            })
+        })
     }
 
     pub fn has_spawn(&self) -> bool {

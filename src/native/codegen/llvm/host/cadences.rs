@@ -1,6 +1,7 @@
 //! Bind phase steps and cadence groups to deadline queues and typed work.
 use super::super::cg::*;
 use super::super::{Gen, profile::Series};
+use crate::native::execution::system_graph::{self, Part};
 use crate::ir::Phase;
 use crate::native::publication::{Activation, StateTest};
 use std::ops::Range;
@@ -197,6 +198,24 @@ impl Gen<'_> {
     }
 
     pub(in super::super) fn tick_phases(&mut self, tick: Tick) {
+        // The profile times each phase on its own.
+        if self.profile.is_some() {
+            self.profiled_phases(tick);
+            return;
+        }
+        for part in system_graph::frame(self.module) {
+            match part {
+                Part::Slots(slots) => self.run_slots(slots, Some(tick)),
+                Part::Cadence {
+                    group,
+                    phase,
+                    slots,
+                } => self.cadence_group(group, Some((phase, slots)), tick),
+            }
+        }
+    }
+
+    fn profiled_phases(&mut self, tick: Tick) {
         let module = self.module;
         let plan = &module.host;
         let facts = module.schedule.facts;

@@ -3,7 +3,6 @@ use super::super::Gen;
 use super::super::cg::*;
 use crate::ir::Type;
 use crate::native::execution::row_kernels::{Loop, field_path};
-use llvm_sys::core::LLVMBuildAtomicRMW;
 
 impl Gen<'_> {
     pub(in super::super) fn row_kernel(&mut self, kernel: &Loop) {
@@ -128,20 +127,7 @@ impl Gen<'_> {
         if self.module.engine_graphics {
             let changes = self.get("recs_render_changes");
             let changed = self.ne(changes, self.u32(0));
-            self.if_(changed, |g| {
-                use llvm_sys::{LLVMAtomicOrdering::*, LLVMAtomicRMWBinOp::*};
-                let dirty = g.g("eng_dirty");
-                unsafe {
-                    LLVMBuildAtomicRMW(
-                        g.builder(),
-                        LLVMAtomicRMWBinOpOr,
-                        dirty.p,
-                        changes.v,
-                        LLVMAtomicOrderingMonotonic,
-                        0,
-                    );
-                }
-            });
+            self.if_(changed, |g| g.mark_dirty_atomically(changes));
         }
     }
 }

@@ -37,9 +37,14 @@ static void recs_link_lane(recs_changed_column *column, uint32_t lane)
 {
     if (column->next[lane])
         return;
+    // Systems that run at the same time mark different columns, which share
+    // this list.
     recs_changed_column **head = recs_lane_head(column, lane);
-    column->next[lane] = *head ? *head : RECS_END;
-    *head = column;
+    recs_changed_column *first = __atomic_load_n(head, __ATOMIC_RELAXED);
+    do
+        column->next[lane] = first ? first : RECS_END;
+    while (!__atomic_compare_exchange_n(
+        head, &first, column, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
 }
 
 static recs_changed_column *recs_unlink_lane(recs_changed_column *column, uint32_t lane)

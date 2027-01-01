@@ -8,6 +8,7 @@ mod collect;
 mod constants;
 mod declarations;
 pub(crate) mod engine;
+mod exclusion;
 pub(crate) mod eval;
 mod expr;
 mod gltf;
@@ -153,6 +154,7 @@ fn start_of(source: &Source<'_>) -> Span {
 fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     let mut checker = checker(source, ast);
     checker.collect();
+    checker.exclusions();
     checker.collect_projections();
     for (id, node) in ast.declarations() {
         if let Decl::Query { terms, locals, .. } = node.kind {
@@ -209,6 +211,7 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
     eval::bake_spawns(&mut checker);
     eval::fold_calls(&mut checker);
     engine::validate_initial_scene(&checker.hir, &mut checker.diagnostics);
+    checker.validate_exclusions();
     if checker.diagnostics.is_empty() {
         checker.hir.persist = persist::plan(source, ast, &checker.hir, &mut checker.diagnostics);
     }

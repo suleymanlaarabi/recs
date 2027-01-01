@@ -240,7 +240,12 @@ impl Gen<'_> {
         let plan = &module.host;
         let mut pending = None;
         let mut observed = false;
+        // The ranks before this one ran in a graph.
+        let mut done = slots.start;
         for rank in slots.clone() {
+            if rank < done {
+                continue;
+            }
             let slot = facts.slots[rank as usize].kind;
             // A loop changes what the next reactions read.
             if let SlotKind::Work(id) = slot
@@ -289,7 +294,15 @@ impl Gen<'_> {
             }
             match slot {
                 SlotKind::Work(id) if self.state_dispatch.contains(id.index()) => {}
-                SlotKind::Work(id) => self.invocation(id),
+                SlotKind::Work(id) => {
+                    let run = crate::native::execution::system_graph::run(module, rank, slots.end);
+                    let end = rank + run.len() as u32;
+                    if self.system_graph(&run, rank..end) {
+                        done = end;
+                    } else {
+                        self.invocation(id);
+                    }
+                }
                 SlotKind::CadenceGroup => self.cadence_group(
                     plan.slot_groups[&rank],
                     None,

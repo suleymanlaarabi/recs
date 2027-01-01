@@ -20,6 +20,10 @@
         "named": true
       },
       {
+        "type": "exclusive_declaration",
+        "named": true
+      },
+      {
         "type": "function_declaration",
         "named": true
       },
@@ -9498,6 +9502,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "exclusive_declaration",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "type_identifier",
+          "named": true
+        }
+      ]
     }
   },
   {

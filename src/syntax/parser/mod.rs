@@ -313,6 +313,10 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                     Ok(group) => self.scenes.groups.push(group),
                     Err(_) => self.recover_declaration(),
                 }
+            } else if self.at(Kind::Exclusive) {
+                if self.exclusion().is_err() {
+                    self.recover_declaration();
+                }
             } else if self.resource_word() && self.next.kind == Kind::Name {
                 if self.resource().is_err() {
                     self.recover_declaration();
@@ -339,6 +343,20 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
                 self.recover_declaration();
             }
         }
+    }
+
+    /// `exclusive(A, B);`
+    fn exclusion(&mut self) -> Parsed<()> {
+        self.bump();
+        self.require(Kind::LParen, "write exclusive(A, B);")?;
+        let mut components = vec![self.name()?];
+        while self.eat(Kind::Comma) && !self.at(Kind::RParen) {
+            components.push(self.name()?);
+        }
+        self.require(Kind::RParen, "expected ) to close the list")?;
+        self.statement_end("end the declaration with ;")?;
+        self.ast.exclusions.push(components);
+        Ok(())
     }
 
     fn use_directive(

@@ -652,6 +652,8 @@ impl SceneFloat {
 
 #[derive(Default)]
 pub struct Hir {
+    /// The components and tags of each `exclusive(...)`.
+    pub(crate) exclusions: Vec<Vec<DeclId>>,
     /// Reports that do not prevent the program from running.
     pub warnings: Vec<crate::source::Diagnostic>,
     /// The variable that the host multiplies the length of a frame by.

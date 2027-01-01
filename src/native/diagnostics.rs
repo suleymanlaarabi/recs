@@ -8,6 +8,8 @@ use crate::{
 use std::fmt::Write;
 use std::path::{Component, Path};
 
+use super::execution::system_graph::{self, Graph, Part};
+
 pub(super) fn quote(text: &str) -> String {
     let mut json = String::from("\"");
     for ch in text.chars() {
@@ -76,6 +78,25 @@ pub(super) fn declaration(source: &Source<'_>, hir: &Hir, id: DeclId) -> String 
     format!(r#"{{{position},"declaration":{}}}"#, quote(name))
 }
 
+/// The runs of isolated systems of the frame, with their waits.
+fn graphs(module: &super::low::Module<'_>) -> Vec<(Vec<DeclId>, Graph)> {
+    let mut graphs = Vec::new();
+    for part in system_graph::frame(module) {
+        let (Part::Slots(slots) | Part::Cadence { slots, .. }) = part;
+        let mut rank = slots.start;
+        while rank < slots.end {
+            let works = system_graph::run(module, rank, slots.end);
+            rank += works.len().max(1) as u32;
+            if works.len() > 1 {
+                let graph = Graph::new(module, &works);
+                // Chains are listed too: their causes tell what to separate.
+                graphs.push((works, graph));
+            }
+        }
+    }
+    graphs
+}
+
 pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) -> String {
     let module = verified.module();
     let hir = verified.hir();
@@ -128,12 +149,46 @@ pub(super) fn explain(source: &Source<'_>, verified: Verified<'_>, level: &str) 
             .into_iter()
             .collect();
         let reason = super::execution::serial_reason(module, work);
+        let beside = super::execution::system_reason(module, work);
         write!(
             json,
-            r#"{separator}{{"source":{source},"kernels":{kernels:?},"reason":{}}}"#,
-            quote(reason)
+            r#"{separator}{{"source":{source},"kernels":{kernels:?},"reason":{},"beside":{}}}"#,
+            quote(reason),
+            quote(beside)
         )
         .unwrap();
+        separator = ",";
+    }
+    // Systems that run at the same time, and what each one waits for.
+    json.push_str("],\"systems\":[");
+    let mut separator = "";
+    for graph in graphs(module) {
+        json.push_str(separator);
+        json.push('[');
+        let (works, graph) = graph;
+        for (index, work) in works.iter().enumerate() {
+            let mut waits = String::new();
+            for &(earlier, data) in &graph.causes[index] {
+                if !waits.is_empty() {
+                    waits.push(',');
+                }
+                write!(
+                    waits,
+                    r#"{{"work":{},"data":{}}}"#,
+                    declaration(source, hir, works[earlier]),
+                    declaration(source, hir, data)
+                )
+                .unwrap();
+            }
+            let comma = if index == 0 { "" } else { "," };
+            write!(
+                json,
+                r#"{comma}{{"source":{},"waits":[{waits}]}}"#,
+                declaration(source, hir, *work)
+            )
+            .unwrap();
+        }
+        json.push(']');
         separator = ",";
     }
     json.push_str("],\"functions\":[");
