@@ -377,9 +377,12 @@ pub enum Decl {
         ty: TypeRef,
         default: ExprId,
     },
+    /// A resource field of an `enum` that changes by `transition`: `ty` is
+    /// the enum and `initial` the variant it starts in.
     State {
         name: Name,
-        variants: List<Name>,
+        ty: TypeRef,
+        initial: Name,
     },
     Enum {
         name: Name,
@@ -1014,7 +1017,8 @@ impl Ast<'_> {
 
     pub fn grouped_global(&self, symbol: Symbol) -> Option<DeclId> {
         self.grouped().map(|(id, _)| id).find(|&id| {
-            matches!(self.declaration(id).kind, Decl::Global { name, .. } if name.symbol == symbol)
+            matches!(self.declaration(id).kind,
+                Decl::Global { name, .. } | Decl::State { name, .. } if name.symbol == symbol)
         })
     }
 

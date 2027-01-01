@@ -92,15 +92,8 @@ impl<'a> Printer<'a> {
                 rows(out, name, &binding, &format!(" {value}"));
             }
             Some(Decl::Tag { .. }) => rows(out, name, name, ""),
-            Some(Decl::State { variants, .. }) => {
-                for &variant in self.ast.variants(*variants) {
-                    let variant = self.text(variant);
-                    writeln!(
-                        out,
-                        "    if {name}.{variant} {{ println(\"{name} = {variant}\"); }}"
-                    )
-                    .unwrap();
-                }
+            Some(Decl::State { .. }) => {
+                writeln!(out, "    println(\"{name} = {{{name}}}\");").unwrap();
             }
             // A bound field of a resource is read like the others.
             Some(Decl::Global { ty, .. } | Decl::Derive { ty, .. }) => {

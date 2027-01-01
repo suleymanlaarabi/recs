@@ -16,7 +16,7 @@ prefab Turret(kind: Kind, p: Vec2) : Spatial {
     Cube { RoundPiece position: {0, 1.02, 0} rotation: {0, 45deg, 45deg} scale: 0.38 color: GUNS[kind].tint }
 }
 query Locked(id: entity, t: Tower, (Targets, as victim))
-system AcquireTarget in Battle when Game.Playing after Regenerate {
+system AcquireTarget in Battle when Game.state == Playing after Regenerate {
     for id: entity, &mut t: Tower {
         if t.cooldown > 0 { t.cooldown -= 1; }
         if t.cooldown == 0 {
@@ -36,7 +36,7 @@ system AcquireTarget in Battle when Game.Playing after Regenerate {
         }
     }
 }
-system Attack in Battle when Game.Playing after AcquireTarget {
+system Attack in Battle when Game.state == Playing after AcquireTarget {
     for id, &mut t, victim in Locked {
         if let &path = victim[PathFollower] {
             let gun = GUNS[t.kind];

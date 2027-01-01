@@ -149,13 +149,14 @@ system Show {
 fn state_dispatch_keeps_the_transition_boundary_between_slots() {
     let source = source(
         r#"
-resource enum Mode { First, Second, Third }
-system A when Mode.First { print("A"); }
-system B when Mode.Second after A { print("B"); }
-system C when Mode.Third after B { print("C"); }
-system Advance when Mode.First after C { transition Mode.Second; }
-system Continue when Mode.Second after Advance { print("next"); transition Mode.Third; }
-system Finish when Mode.Third after Continue { println("done"); }
+enum ModeState { First, Second, Third }
+resource Mode(state: ModeState = First)
+system A when Mode.state == First { print("A"); }
+system B when Mode.state == Second after A { print("B"); }
+system C when Mode.state == Third after B { print("C"); }
+system Advance when Mode.state == First after C { transition Mode.state -> Second; }
+system Continue when Mode.state == Second after Advance { print("next"); transition Mode.state -> Third; }
+system Finish when Mode.state == Third after Continue { println("done"); }
 "#,
     );
     let hir = crate::lower(&source).unwrap();

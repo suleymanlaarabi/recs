@@ -1,5 +1,5 @@
 resource Waves(delay: u32 = 0)
-system SpawnWave in Battle when Game.Playing {
+system SpawnWave in Battle when Game.state == Playing {
     if Match.pending > 0 {
         if Waves.delay > 0 { Waves.delay -= 1; }
         else {
@@ -21,10 +21,10 @@ system SpawnWave in Battle when Game.Playing {
         }
     }
 }
-system FinishWave in Movement when Game.Playing after Breach {
-    if Match.lives == 0 { transition Game.Defeat; }
+system FinishWave in Movement when Game.state == Playing after Breach {
+    if Match.lives == 0 { transition Game.state -> Defeat; }
     else if Match.pending == 0 && Foes.count == 0u32 {
-        if Match.wave == 10 { transition Game.Victory; }
-        else { Match.gold += 20; transition Game.Building; }
+        if Match.wave == 10 { transition Game.state -> Victory; }
+        else { Match.gold += 20; transition Game.state -> Building; }
     }
 }

@@ -496,6 +496,8 @@ pub(super) struct Plan {
     pub initial: Stages,
     pub transition: Stages,
     pub machines: BTreeSet<usize>,
+    /// The variant that each state starts in.
+    pub initial_states: BTreeMap<usize, u32>,
     pub events: BTreeMap<usize, Vec<DeclId>>,
     /// One entry per declaration.
     pub works: Vec<WorkPlan>,
@@ -644,6 +646,14 @@ impl Plan {
                 .declarations
                 .iter()
                 .map(|_| WorkPlan::default())
+                .collect(),
+            initial_states: (0..ecs.hir.declarations.len())
+                .filter(|&index| {
+                    matches!(ecs.hir.declaration_info[index].kind, DeclarationKind::State)
+                })
+                .map(|index| {
+                    (index, ecs.hir.initial_variant(DeclId::from_index(index)))
+                })
                 .collect(),
             ..Self::default()
         };

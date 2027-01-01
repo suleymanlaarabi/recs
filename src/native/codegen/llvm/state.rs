@@ -63,6 +63,9 @@ impl Gen<'_> {
                 self.func(&name, VOID, &[], 0);
                 fields.push(("committed", self.fn_addr(&name)));
             }
+            let initial = module.host.initial_states[&machine];
+            fields.push(("active", self.u32(initial.into())));
+            fields.push(("effective", self.u32(initial.into())));
             let init = self.const_fields(machine_ty, &fields);
             self.global(&format!("recs_state_{machine}"), machine_ty, Some(init));
         }

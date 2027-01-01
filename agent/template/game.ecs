@@ -1,11 +1,12 @@
 // State of the game, shared by every module
 use ui;
 
-resource enum Game { Playing, Over }
+enum GameState { Playing, Over }
+resource Game(state: GameState = Playing)
 // On what a game spawns
 tag Round()
 
-fn restart() { for id: entity, Round { id.despawn_tree(); } transition Game.Playing; }
-fn finish() { transition Game.Over; }
+fn restart() { for id: entity, Round { id.despawn_tree(); } transition Game.state -> Playing; }
+fn finish() { transition Game.state -> Over; }
 
 system Quit { if key_pressed(Key.Escape) { stop; } }

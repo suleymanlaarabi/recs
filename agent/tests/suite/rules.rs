@@ -14,7 +14,8 @@ fn world(name: &str, files: &[(&str, &str)]) -> World {
 }
 
 const LINKS: &str = "use \"./game.ecs\";\nuse \"./coins.ecs\";\nuse \"./hud.ecs\";\n";
-const GAME: &str = "use ui;\nresource enum Game { Playing, Over }\ntag Round()\nfn again() { transition Game.Playing; }\n";
+const GAME: &str = "use ui;\nenum GameState { Playing, Over }
+resource Game(state: GameState = Playing)\ntag Round()\nfn again() { transition Game.state -> Playing; }\n";
 const COINS: &str =
     "resource Coins(score: u32 = 0)\nevent Lost()\nfn gain() { Coins.score += 1; }\n";
 const HUD: &str = "resource Hud(label: string = bind \"{Coins.score}\")\n";
@@ -67,14 +68,14 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
                 "hudstate",
                 "",
                 "",
-                "system Cheat { transition Game.Over; }\n",
+                "system Cheat { transition Game.state -> Over; }\n",
                 Some("R4 hud.Cheat game.Game"),
             ),
             (
                 "reset",
                 "",
                 "",
-                "on enter Game.Over as Wipe { Coins.score = 0; }\n",
+                "on enter Game.state.Over as Wipe { Coins.score = 0; }\n",
                 Some("R3 hud.Wipe coins.Coins"),
             ),
             (
@@ -130,9 +131,9 @@ fn a_clean_game_breaks_nothing_and_each_rule_refuses_its_case() {
             (
                 "unnamed",
                 "",
-                "on enter Game.Over { Coins.score = 1; }\n",
+                "on enter Game.state.Over { Coins.score = 1; }\n",
                 "",
-                Some("R10 coins.on enter Game.Over"),
+                Some("R10 coins.on enter Game.state.Over"),
             ),
         ] {
             scope.spawn(move || {

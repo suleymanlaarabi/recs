@@ -187,7 +187,7 @@ impl Pass<'_> {
                 let old = current
                     .get(&request.machine)
                     .copied()
-                    .or(initial.then_some(0));
+                    .or(initial.then(|| self.hir.initial_variant(request.machine)));
                 let Some(old) = old else {
                     // An unknown old variant can select additional exit hooks.
                     return;
@@ -251,7 +251,7 @@ impl Pass<'_> {
             let active = current
                 .get(&request.machine)
                 .copied()
-                .or(initial.then_some(0));
+                .or(initial.then(|| self.hir.initial_variant(request.machine)));
             if active == Some(request.destination) {
                 continue;
             }

@@ -17,6 +17,9 @@ pub(super) struct Resources {
     pub(super) bound: std::collections::HashSet<u32>,
     groups: Vec<Name>,
     members: Vec<Member>,
+    /// Stand-ins of the `Match.round` of transitions and hooks, until every
+    /// resource is known.
+    states: Vec<(Symbol, Name, Name)>,
 }
 
 impl<T: TokenStream> Parser<'_, T> {
@@ -98,6 +101,81 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(())
     }
 
+    /// The name of `Match.round` where a state is meant.
+    pub(super) fn state_field(&mut self, group: Name, field: Name) -> Name {
+        let stand_in = self.fresh(field.span);
+        self.resources
+            .states
+            .push((stand_in.symbol, group, field));
+        stand_in
+    }
+
+    /// Make a state of each resource field that has a transition or a hook.
+    fn expand_states(&mut self) {
+        let states = std::mem::take(&mut self.resources.states);
+        let mut targets: HashMap<Symbol, Symbol> = HashMap::default();
+        for (stand_in, group, field) in states {
+            match self.resource_field(group, field) {
+                Some(global) => {
+                    targets.insert(stand_in, global.symbol);
+                }
+                None => self.diagnostics.push(Diagnostic::new(
+                    "E308",
+                    field.span,
+                    "this resource has no such field",
+                )),
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let used: std::collections::HashSet<Symbol> = targets.values().copied().collect();
+        for index in 0..self.ast.declarations.len() {
+            let Decl::Global {
+                name,
+                ty: Some(ty),
+                value,
+                ..
+            } = self.ast.declarations[index].kind
+            else {
+                continue;
+            };
+            if !used.contains(&name.symbol) {
+                continue;
+            }
+            let initial = match self.ast.expression(value).kind {
+                Expr::Name(variant) => Some(variant),
+                Expr::Member { field, .. } => Some(field),
+                _ => None,
+            };
+            let Some(initial) = initial else {
+                self.diagnostics.push(
+                    Diagnostic::new("E205", name.span, "a state starts in one variant")
+                        .help("write round: Round = Ready"),
+                );
+                continue;
+            };
+            self.ast.declarations[index].kind = Decl::State { name, ty, initial };
+        }
+        for index in 0..self.ast.statements.len() {
+            if let Stmt::Transition { state, .. } = &mut self.ast.statements[index].kind
+                && let Some(&symbol) = targets.get(&state.symbol)
+            {
+                state.symbol = symbol;
+            }
+        }
+        for node in &mut self.ast.declarations {
+            if let Decl::Handler {
+                trigger: Trigger::State { state, .. },
+                ..
+            } = &mut node.kind
+                && let Some(&symbol) = targets.get(&state.symbol)
+            {
+                state.symbol = symbol;
+            }
+        }
+    }
+
     /// The variable of `Match.score`.
     pub(super) fn resource_field(&self, group: Name, field: Name) -> Option<Name> {
         (self.resources.members.iter())
@@ -107,6 +185,7 @@ impl<T: TokenStream> Parser<'_, T> {
 
     /// Give each `Match.score` its variable and each `Match.reset()` its function.
     pub(super) fn expand_resources(&mut self) {
+        self.expand_states();
         if self.resources.groups.is_empty() {
             return;
         }
@@ -162,7 +241,18 @@ impl<T: TokenStream> Parser<'_, T> {
                 let span = global.span;
                 let empty = matches!(self.ast.expression(first).kind, Expr::Array(items)
                     if self.ast.args(items).is_empty());
-                statements.push(if empty {
+                let state = self.ast.declarations.iter().find_map(|node| match node.kind {
+                    Decl::State { name, initial, .. } if name.symbol == global.symbol => {
+                        Some(initial)
+                    }
+                    _ => None,
+                });
+                statements.push(if let Some(variant) = state {
+                    Stmt::Transition {
+                        state: global,
+                        variant,
+                    }
+                } else if empty {
                     let clear = self.known_name("clear", span);
                     Stmt::Expr(self.method(span, global, clear, List::default()))
                 } else {

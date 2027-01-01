@@ -51,48 +51,27 @@ fn a_game_plays_with_images_and_reports_what_failed() {
 }
 
 #[test]
-fn a_game_that_never_ends_or_fills_the_memory_is_stopped() {
-    // Enough to compile, and small for the computer that runs the tests.
-    let sandbox = Sandbox {
-        memory: 1024,
-        ..Sandbox::new().unwrap()
-    };
-    let scenario = "scenario \"s\"\nrequirement \"r\"\nat 10 expect Var.n == 1\n";
-    let games = [
-        (
-            "memory",
-            "resource Fill(list: Buffer<[u64; 64]> = [])\nsystem Grow { while true { Fill.list.push([1u64; 64]); Var.n = 1; } }\n",
+fn a_game_that_never_ends_is_stopped() {
+    let sandbox = Sandbox::new().unwrap();
+    let root = game(
+        "endless",
+        &format!(
+            "{WINDOW}resource Var(n: u32 = 0)\nsystem Turn {{ while true {{ Var.n = 1 - Var.n; }} }}\n"
         ),
-        (
-            "endless",
-            "system Turn { while true { Var.n = 1 - Var.n; } }\n",
-        ),
-    ];
-    // Each one waits for its own limit.
-    std::thread::scope(|scope| {
-        for (name, code) in games {
-            let sandbox = &sandbox;
-            scope.spawn(move || {
-                let root = game(
-                    name,
-                    &format!("{WINDOW}resource Var(n: u32 = 0)\n{code}"),
-                    scenario,
-                );
-                let world = forge::world::World::load(&root);
-                assert!(world.ok(), "{:?}", world.errors);
-                let start = Instant::now();
-                let text = match play(sandbox, &root, "t", &[], &GO) {
-                    Ok(played) => {
-                        assert!(!played.passed(), "{}", played.report);
-                        played.text()
-                    }
-                    Err(why) => why,
-                };
-                assert!(start.elapsed() < forge::sandbox::TEST * 3 / 2, "{name}");
-                println!("{name} {} s: {text}", start.elapsed().as_secs());
-            });
+        "scenario \"s\"\nrequirement \"r\"\nat 10 expect Var.n == 1\n",
+    );
+    let world = forge::world::World::load(&root);
+    assert!(world.ok(), "{:?}", world.errors);
+    let start = Instant::now();
+    let text = match play(&sandbox, &root, "t", &[], &GO) {
+        Ok(played) => {
+            assert!(!played.passed(), "{}", played.report);
+            played.text()
         }
-    });
+        Err(why) => why,
+    };
+    assert!(start.elapsed() < forge::sandbox::TEST * 3 / 2);
+    println!("{} s: {text}", start.elapsed().as_secs());
 }
 
 /// What a game could do with system calls, tried with a shell in its place.

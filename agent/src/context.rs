@@ -344,7 +344,6 @@ pub fn signatures(world: &World, ids: &[usize]) -> Vec<String> {
                     | Kind::Relation
                     | Kind::Event
                     | Kind::Global
-                    | Kind::State
                     | Kind::Enum
                     | Kind::Resource
                     | Kind::Query => squeeze(world.code(other)),

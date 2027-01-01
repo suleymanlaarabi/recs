@@ -27,7 +27,7 @@ resource Palier(
 
 tag Butin()
 
-on enter Game.Playing as Oubli { Reliques.reset(); }
+on enter Game.state.Playing as Oubli { Reliques.reset(); }
 
 fn deposer(at: Vec3) {
     let sol = Vec3 {at.x,0,at.z};
@@ -70,14 +70,14 @@ system Elevation when Veille.actif after Attirer {
 
 event Prendre(index: i32)
 
-system Raccourcis when Mode.Choix after Commandes {
+system Raccourcis when Mode.state == Choix after Commandes {
     if key_pressed(Key.Digit1) { emit Prendre {0}; }
     else if key_pressed(Key.Digit2) { emit Prendre {1}; }
     else if key_pressed(Key.Digit3) { emit Prendre {2}; }
 }
 
 on Prendre(p) as Recevoir {
-    if !Mode.Choix || p.index >= Reliques.offres { return; }
+    if Mode.state != Choix || p.index >= Reliques.offres { return; }
     let d = Reliques.tirage[p.index];
     Reliques.dons[d] += 1;
     Reliques.offres = 0;

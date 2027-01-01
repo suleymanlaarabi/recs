@@ -166,15 +166,16 @@ on changed(Var.Doubled) as Watch {
         (
             "timed reactions keep changes while inactive until the next deadline",
             r#"
-resource enum Mode { Active, Paused }
+enum ModeState { Active, Paused }
+resource Mode(state: ModeState = Active)
 resource Var(tick: i32 = 0, input: i32 = 0, Display: i32 = bind Var.input * 2)
 system Edit before DisplayAtDeadline {
     Var.tick += 1;
-    if Var.tick == 2 { transition Mode.Paused; }
+    if Var.tick == 2 { transition Mode.state -> Paused; }
     if Var.tick == 2 || Var.tick == 3 { Var.input += 1; }
-    if Var.tick == 4 { transition Mode.Active; }
+    if Var.tick == 4 { transition Mode.state -> Active; }
 }
-on changed(Var.Display) as DisplayAtDeadline every 5ns when Mode.Active {
+on changed(Var.Display) as DisplayAtDeadline every 5ns when Mode.state == Active {
     println("{time.elapsed}:{Var.Display}");
 }
 "#,
@@ -210,7 +211,8 @@ on Step(step) {
             r#"
 struct Data(value: u32)
 item { Data: {0} }
-resource enum Gate { Open, Closed }
+enum GateState { Open, Closed }
+resource Gate(state: GateState = Open)
 query Updates(data: changed Data)
 phase Draw after Update
 event Request(value: u32)
@@ -220,8 +222,8 @@ resource Var(tick: u32 = 0u32, trace: string = "")
 fn accept() -> bool {
     mut ready = false;
     for data in Updates { ready = true; }
-    if ready && Gate.Open {
-        transition Gate.Closed;
+    if ready && Gate.state == Open {
+        transition Gate.state -> Closed;
         emit Report {2};
     }
     return ready;
@@ -238,10 +240,10 @@ system Produce {
 on Request(message) as Apply in Draw when accept() {
     Var.trace = "{Var.trace} request={message.value}";
 }
-on Report(message) as OpenReport in Draw when Gate.Open after Apply {
+on Report(message) as OpenReport in Draw when Gate.state == Open after Apply {
     Var.trace = "{Var.trace} open={message.value}";
 }
-on Report(message) as ClosedReport in Draw when Gate.Closed after OpenReport {
+on Report(message) as ClosedReport in Draw when Gate.state == Closed after OpenReport {
     Var.trace = "{Var.trace} closed={message.value}";
 }
 "#,
@@ -279,8 +281,10 @@ system End in Shutdown { Var.trace = "{Var.trace} shutdown"; }
         ),
         (
             r#"
-resource enum Game { Menu, Loading, Running, Committed, Paused }
-resource enum Link { Down, Up }
+enum GameState { Menu, Loading, Running, Committed, Paused }
+resource Game(state: GameState = Menu)
+enum LinkState { Down, Up }
+resource Link(state: LinkState = Down)
 resource Var(trace: string = "", tick: i32 = 0)
 struct Health(value: i32)
 struct Permit()
@@ -290,23 +294,23 @@ gate {}
 event Hit(target: entity, damage: i32, label: string)
 phase Render after Update
 
-on enter Game.Menu as Initial { transition Game.Loading; transition Link.Up; }
-on exit Game.Menu as ExitGame { Var.trace = "{Var.trace} exit:{Game.Menu}/{Link.Down}"; }
-on exit Link.Down as ExitLink after ExitGame { Var.trace = "{Var.trace} link:{Game.Menu}"; }
-on enter Game.Loading as Load {
-    Var.trace = "{Var.trace} load:{Link.Up}";
-    transition Game.Running;
+on enter Game.state.Menu as Initial { transition Game.state -> Loading; transition Link.state -> Up; }
+on exit Game.state.Menu as ExitGame { Var.trace = "{Var.trace} exit:{Game.state == Menu}/{Link.state == Down}"; }
+on exit Link.state.Down as ExitLink after ExitGame { Var.trace = "{Var.trace} link:{Game.state == Menu}"; }
+on enter Game.state.Loading as Load {
+    Var.trace = "{Var.trace} load:{Link.state == Up}";
+    transition Game.state -> Running;
     emit Hit {player, 2, "{Var.trace}"};
 }
-on enter Link.Up as LinkReady after Load {}
-on enter Game.Running as Launch { Var.trace = "{Var.trace} launch"; }
-on enter Game.Committed as Confirm {
+on enter Link.state.Up as LinkReady after Load {}
+on enter Game.state.Running as Launch { Var.trace = "{Var.trace} launch"; }
+on enter Game.state.Committed as Confirm {
     if let permit = gate[Permit] { gate.add(Confirmed); }
 }
 
 fn eligible() -> bool {
-    if Game.Running { return true; }
-    if let confirmed = gate[Confirmed] { return Game.Committed; }
+    if Game.state == Running { return true; }
+    if let confirmed = gate[Confirmed] { return Game.state == Committed; }
     return false;
 }
 
@@ -315,18 +319,18 @@ system Produce in Update after Mirror {
         emit Hit {player, 3, "first"};
         emit Hit {player, 1, "second"};
         gate.add(Permit);
-        transition Game.Committed;
+        transition Game.state -> Committed;
     }
     Var.tick += 1;
 }
-on Hit(hit) as Apply in Render when eligible() && Link.Up {
+on Hit(hit) as Apply in Render when eligible() && Link.state == Up {
     if let life = hit.target[Health] {
         life.value -= hit.damage;
         Var.trace = "{Var.trace} HP={life.value}";
     }
     if hit.label == "first" {
         emit Hit {player, 1, "deferred"};
-        transition Game.Paused;
+        transition Game.state -> Paused;
     }
 }
 on Hit(hit) as Mirror in Update when eligible() {
@@ -382,20 +386,22 @@ system Sample in Shutdown {
         ),
         (
             r#"
-resource enum Run { Active, Paused }
-resource enum StartupOnly { Entry }
+enum RunState { Active, Paused }
+resource Run(state: RunState = Active)
+enum StartupOnlyState { Entry }
+resource StartupOnly(state: StartupOnlyState = Entry)
 resource Var(tick: i32 = 0, score: i32 = 0, trace: string = "")
-on enter StartupOnly.Entry { Var.trace = "initial"; }
-fn running() -> bool { return Run.Active; }
+on enter StartupOnly.state.Entry { Var.trace = "initial"; }
+fn running() -> bool { return Run.state == Active; }
 fn active() -> bool {
     let running_now = running();
     return running_now && running_now;
 }
 system Edit {
     Var.tick += 1;
-    if Var.tick == 2 { transition Run.Paused; }
+    if Var.tick == 2 { transition Run.state -> Paused; }
     if Var.tick == 3 { Var.score += 1; }
-    if Var.tick == 4 { transition Run.Active; }
+    if Var.tick == 4 { transition Run.state -> Active; }
 }
 on changed(Var.score) as Sample every 2ns when active() after Edit {
     Var.trace = "{Var.trace} {time.elapsed.seconds()}:{Var.score}";
@@ -407,22 +413,23 @@ on changed(Var.score) as Sample every 2ns when active() after Edit {
         ),
         (
             r#"
-resource enum Mode { Running, Paused, ResumeInHook }
+enum ModeState { Running, Paused, ResumeInHook }
+resource Mode(state: ModeState = Running)
 resource Var(tick: u32 = 0u32, trace: string = "")
 
-on enter Mode.ResumeInHook { transition Mode.Running; }
+on enter Mode.state.ResumeInHook { transition Mode.state -> Running; }
 system Pause {
     Var.tick += 1;
-    if Var.tick == 2 { transition Mode.Paused; }
-    if Var.tick == 4 { transition Mode.ResumeInHook; }
+    if Var.tick == 2 { transition Mode.state -> Paused; }
+    if Var.tick == 4 { transition Mode.state -> ResumeInHook; }
 }
 system Resume after Pause {
-    if Var.tick == 2 { transition Mode.Running; }
+    if Var.tick == 2 { transition Mode.state -> Running; }
 }
-system Physics every 16ms when Mode.Running after Resume {
+system Physics every 16ms when Mode.state == Running after Resume {
     Var.trace = "{Var.trace} S{time.elapsed}/{time.delta}";
 }
-system Observe every 16ms when Mode.Running after Physics {
+system Observe every 16ms when Mode.state == Running after Physics {
     Var.trace = "{Var.trace} R{time.elapsed}/{time.delta}";
 }
 "#,
@@ -432,13 +439,14 @@ system Observe every 16ms when Mode.Running after Physics {
         ),
         (
             r#"
-resource enum Mode { Paused, Running }
+enum ModeState { Paused, Running }
+resource Mode(state: ModeState = Paused)
 resource Var(trace: string = "")
-system Resume every 10ms when Mode.Paused {
+system Resume every 10ms when Mode.state == Paused {
     Var.trace = "{Var.trace} resume:{time.elapsed}/{time.delta}";
-    transition Mode.Running;
+    transition Mode.state -> Running;
 }
-system Physics every 16ms when Mode.Running after Resume {
+system Physics every 16ms when Mode.state == Running after Resume {
     Var.trace = "{Var.trace} physics:{time.elapsed}/{time.delta}";
 }
 "#,
@@ -831,18 +839,19 @@ fn publication_and_deadline_faults_preserve_prior_effects_and_skip_shutdown() {
     for (text, code, at, period, remaining) in [
         (
             r#"
-resource enum Mode { A, B, C }
+enum ModeState { A, B, C }
+resource Mode(state: ModeState = A)
 resource Var(conflict: bool = true, trace: string = "initial")
-on exit Mode.A { Var.trace = "unexpected exit"; }
+on exit Mode.state.A { Var.trace = "unexpected exit"; }
 system Work {
-    transition Mode.B;
-    if Var.conflict { transition Mode.C; }
+    transition Mode.state -> B;
+    if Var.conflict { transition Mode.state -> C; }
     Var.trace = "body completed";
 }
 system End in Shutdown { Var.trace = "unexpected shutdown"; }
 "#,
             "R012",
-            "transition Mode.C",
+            "transition Mode.state -> C",
             "1ns",
             "body completed",
         ),
@@ -928,7 +937,8 @@ first : Seed {}
 resource Var(selected: entity = later, trace: string = "")
 second : Seed {}
 later { Data: {"later", first} }
-resource enum Mode { Initial }
+enum ModeState { Initial }
+resource Mode(state: ModeState = Initial)
 fn observe() {
     if let a = first[Data] { if let b = second[Data] {
         if let target = a.target[Data] {
@@ -939,7 +949,7 @@ fn observe() {
         }
     } }
 }
-on enter Mode.Initial {
+on enter Mode.state.Initial {
     observe();
     if let a = first[Data] { a.text = "changed"; }
     if let link = first[(Link, later)] { link.weight = 9; }

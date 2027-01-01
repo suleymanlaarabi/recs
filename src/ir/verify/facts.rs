@@ -184,7 +184,7 @@ impl Verify<'_, '_> {
                             | (AccessMode::Write, Operation::Unary(Unary::BorrowMut, _))
                     ),
                     EffectKind::State(id) => {
-                        matches!(value.operation, Operation::Variant { state, .. } if state == id)
+                        matches!(value.operation, Operation::Variant { state, .. } | Operation::Current(state) if state == id)
                     }
                     EffectKind::Print => matches!(value.operation, Operation::Print { .. }),
                     EffectKind::Time { elapsed } => {

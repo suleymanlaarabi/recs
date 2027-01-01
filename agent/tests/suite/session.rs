@@ -66,7 +66,7 @@ fn a_request_becomes_an_accepted_change() {
         Expect("coins.Score"),
         Call("finish", json!({"summary": "x"})),
         Expect("does not compile"),
-        edit("on Collected(e) as Score { Coins.score += 3; transition Game.Over; }"),
+        edit("on Collected(e) as Score { Coins.score += 3; transition Game.state -> Over; }"),
         Expect("R2: `coins.Score` writes `game.Game`"),
         test("red_coin", "scenario \"x\"\nend 2\n"),
         Expect("needs at least one `at N expect condition`"),

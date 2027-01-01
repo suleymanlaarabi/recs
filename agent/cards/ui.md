@@ -23,5 +23,5 @@ on StartAsked as Begin { Menu.started += 1; Menu.playing = true; }
 
 - `Slider(bind: place)`, `Switch(bind: place)`, `Select(bind: place)` show and write any place.
 - `IconButton { icon: IconName.X accessible_name: "Close" on Activate { ... } }`: the name is required.
-- A focused button also reacts to Space: gate gameplay keys with `when Game.Playing`.
+- A focused button also reacts to Space: gate gameplay keys with `when Game.state == Playing`.
 - A choice of the game with an effect is a `Card` of `arcade`.

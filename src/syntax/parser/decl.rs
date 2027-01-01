@@ -36,10 +36,6 @@ impl<T: TokenStream> Parser<'_, T> {
         if self.at(Kind::Enum) {
             return self.enum_declaration();
         }
-        if self.resource_word() {
-            self.bump();
-            return self.resource_enum();
-        }
         if self.word("bind") && self.next.kind == Kind::Name {
             self.bump();
             return self.bind_declaration();
@@ -589,10 +585,17 @@ impl<T: TokenStream> Parser<'_, T> {
                 let entering = keyword.kind == Kind::Enter;
                 let query = self.name()?;
                 if self.eat(Kind::Dot) {
+                    let mut state = query;
+                    let mut variant = self.name()?;
+                    // `on enter Match.round.Playing`
+                    if self.eat(Kind::Dot) {
+                        state = self.state_field(query, variant);
+                        variant = self.name()?;
+                    }
                     Trigger::State {
                         entering,
-                        state: query,
-                        variant: self.name()?,
+                        state,
+                        variant,
                     }
                 } else {
                     self.require(Kind::LParen, "name the entity: on enter Slowed(id)")?;

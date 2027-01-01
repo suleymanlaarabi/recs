@@ -105,8 +105,7 @@ module.exports = grammar({
         $.surface_declaration,
         $.function_declaration,
         $.query_declaration,
-        $.state_declaration,
-        $.track_declaration,
+          $.track_declaration,
         $.private_declaration,
         $.enum_declaration,
         $.operator_declaration,
@@ -114,8 +113,7 @@ module.exports = grammar({
         $.system_declaration,
         $.handler_declaration,
         $.hook_declaration,
-        $.derive_declaration,
-        $.projection_declaration,
+        $.change_declaration,
       ),
 
     use_directive: ($) => seq('use', field('module', choice($.identifier, $.string)), ';'),
@@ -163,7 +161,7 @@ module.exports = grammar({
         field('name', alias($.identifier, $.field_identifier)),
         ':',
         field('type', $._type),
-        optional(seq('=', field('default', $._expression))),
+        optional(seq('=', optional('bind'), field('default', $._expression))),
       ),
 
     // ----- globals ----------------------------------------------------------------
@@ -194,7 +192,7 @@ module.exports = grammar({
       ),
 
     // `resource Match(score: u32 = 0)`: what exists once.
-    resource_declaration: ($) => seq('resource', field('name', $._type_name), field('fields', $.field_list)),
+    resource_declaration: ($) => seq('resource', field('name', $._declared_name), field('fields', $.field_list)),
 
     // ----- entities and prefabs -----------------------------------------------------
 
@@ -315,16 +313,13 @@ module.exports = grammar({
 
     // ----- states and phases ------------------------------------------------------------
 
-    state_declaration: ($) =>
-      seq('resource', 'enum', field('name', $._type_name), '{', commaSep1(alias($.identifier, $.state_variant)), '}'),
-
     // `private fn step() { }` belongs to its file.
     private_declaration: ($) =>
       seq('private', field('declaration', choice(
         $.struct_declaration, $.tag_declaration, $.relation_declaration, $.event_declaration, $.global_declaration,
         $.prefab_declaration, $.mesh_declaration, $.surface_declaration, $.function_declaration, $.query_declaration,
-        $.state_declaration, $.resource_declaration, $.track_declaration, $.enum_declaration, $.phase_declaration,
-        $.system_declaration, $.derive_declaration))),
+        $.resource_declaration, $.track_declaration, $.enum_declaration, $.phase_declaration,
+        $.system_declaration))),
 
     // `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`: a value by time.
     track_declaration: ($) =>
@@ -344,6 +339,8 @@ module.exports = grammar({
     enum_variant: ($) => seq(field('name', alias($.identifier, $.state_variant)), optional(field('fields', $.field_list))),
 
     state_path: ($) => seq(field('state', $._type_name), '.', field('variant', alias($.identifier, $.state_variant))),
+    // `Match.round.Playing`: a variant of a resource field.
+    hook_path: ($) => seq(field('resource', $._type_name), '.', field('field', $.identifier), '.', field('variant', alias($.identifier, $.state_variant))),
 
     phase_declaration: ($) => seq('phase', field('name', $._type_name), optional($.cadence), repeat($.order)),
 
@@ -403,19 +400,15 @@ module.exports = grammar({
         field('body', $.block),
       ),
 
+    // `on changed(a, b.c) as Name`: once at the start, then after a change.
+    change_declaration: ($) =>
+      seq('on', 'changed', '(', commaSep1($.change_path), ')', optional($.handler_name), optional($.phase_clause),
+        optional($.cadence), optional($.condition), repeat($.order), field('body', $.block)),
+
     hook_declaration: ($) =>
-      seq('on', field('trigger', choice('enter', 'exit')), field('state', $.state_path), optional($.hook_names), optional($.handler_name), repeat($.order), field('body', $.block)),
+      seq('on', field('trigger', choice('enter', 'exit')), field('state', choice($.state_path, $.hook_path)), optional($.hook_names), optional($.handler_name), repeat($.order), field('body', $.block)),
 
     hook_names: ($) => seq('(', field('entity', $.identifier), optional(seq(',', field('payload', $.identifier))), ')'),
-
-    // ----- derivations ------------------------------------------------------------------
-
-    derive_declaration: ($) => seq('bind', field('name', $.identifier), '=', field('value', $._expression), ';'),
-
-    projection_declaration: ($) =>
-      seq('bind', field('name', $._type_name), 'for', field('terms', $.query_terms), '{', repeat($.projection_field), '}'),
-
-    projection_field: ($) => seq(field('name', alias($.identifier, $.field_identifier)), '=', field('value', $._expression), ';'),
 
     // ----- statements -------------------------------------------------------------------
 
@@ -549,8 +542,8 @@ module.exports = grammar({
     continue_statement: (_) => seq('continue', ';'),
     stop_statement: (_) => seq('stop', ';'),
     emit_statement: ($) => seq('emit', field('event', $._declared_name), optional(field('fields', $.record)), ';'),
-    transition_statement: ($) => seq('transition', choice(field('state', $.state_path),
-      seq(field('entity', $._expression), '->', field('state', $.state_path), optional(field('fields', $.record)))), ';'),
+    transition_statement: ($) => seq('transition', field('target', $._expression), '->',
+      field('variant', alias($.identifier, $.state_variant)), optional(field('fields', $.record)), ';'),
 
     // ----- expressions ------------------------------------------------------------------
 

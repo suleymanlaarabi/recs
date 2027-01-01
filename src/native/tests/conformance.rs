@@ -12,9 +12,10 @@ fn stop_finishes_the_current_stage_from_every_origin() {
         let stop = |site| if origin == site { "stop; stop;" } else { "" };
         let text = format!(
             r#"
-resource enum Mode {{ Initial }}
+enum ModeState {{ Initial }}
+resource Mode(state: ModeState = Initial)
 event Ping()
-on enter Mode.Initial {{ println("hook"); {} }}
+on enter Mode.state.Initial {{ println("hook"); {} }}
 system Start in Startup {{ println("start"); {} }}
 system Frame {{ println("frame"); emit Ping; {} }}
 on Ping(p) as Handle after Frame {{ println("event"); {} }}
@@ -45,22 +46,23 @@ system Last in Shutdown after End {{ println("last"); }}
 fn transition_waves_count_the_budget_and_reject_conflicts() {
     let mut text = String::from(
         r#"
-resource enum Mode { A, B, C }
+enum ModeState { A, B, C }
+resource Mode(state: ModeState = A)
 tag Row()
 resource Var(enabled: bool = true)
-on enter Mode.A { transition Mode.A; transition Mode.B; }
-on exit Mode.A { println("exit A"); }
-on enter Mode.B { transition Mode.C; }
-on exit Mode.B { println("exit B"); }
-on enter Mode.C { println("enter C"); }
-system Start in Startup { if Var.enabled { transition Mode.B; } }
-system End in Shutdown { if Var.enabled { transition Mode.B; } }
+on enter Mode.state.A { transition Mode.state -> A; transition Mode.state -> B; }
+on exit Mode.state.A { println("exit A"); }
+on enter Mode.state.B { transition Mode.state -> C; }
+on exit Mode.state.B { println("exit B"); }
+on enter Mode.state.C { println("enter C"); }
+system Start in Startup { if Var.enabled { transition Mode.state -> B; } }
+system End in Shutdown { if Var.enabled { transition Mode.state -> B; } }
 on changed(Var.enabled) as Visit { for Row { println("row"); } }
 "#,
     );
     for n in 0..16 {
         writeln!(text, "row{n} {{ Row }}").unwrap();
-        writeln!(text, "on enter Mode.C as Hook{n} {{}}").unwrap();
+        writeln!(text, "on enter Mode.state.C as Hook{n} {{}}").unwrap();
     }
     let source = source(&text);
     for limit in [1, 2, 3] {
@@ -101,17 +103,18 @@ on changed(Var.enabled) as Visit { for Row { println("row"); } }
     // Ordered exit hooks may request conflicting targets in one wave.
     check_run(
         r#"
-resource enum Mode { A, B, C, D }
+enum ModeState { A, B, C, D }
+resource Mode(state: ModeState = A)
 resource Var(active: bool = true)
-system Start in Startup { transition Mode.B; }
-on exit Mode.A as First { if Var.active { transition Mode.C; } println("first"); }
-on exit Mode.A as Second after First { if Var.active { transition Mode.D; } println("second"); }
-on exit Mode.B { println("unexpected"); }
+system Start in Startup { transition Mode.state -> B; }
+on exit Mode.state.A as First { if Var.active { transition Mode.state -> C; } println("first"); }
+on exit Mode.state.A as Second after First { if Var.active { transition Mode.state -> D; } println("second"); }
+on exit Mode.state.B { println("unexpected"); }
 "#,
         0,
         1,
         "first\nsecond\n",
-        Some(("R012", "transition Mode.D")),
+        Some(("R012", "transition Mode.state -> D")),
     );
 }
 
@@ -275,21 +278,22 @@ system Draw in Render { println("draw"); }
         (
             "derived_readers_and_ui_keep_their_order_across_pause",
             r#"
-resource enum Mode { Menu, Playing, Paused }
+enum ModeState { Menu, Playing, Paused }
+resource Mode(state: ModeState = Menu)
 resource Var(tick: i32 = 0, raw: i32 = 0, draws: i32 = 0, Score: i32 = bind Var.raw * 2)
 event Frame(value: i32)
 system Before { println("before {Var.Score}"); }
 system Produce after Before {
     Var.tick += 1;
     Var.raw += 1; Var.raw += 2;
-    if Var.tick == 1 || Var.tick == 4 { transition Mode.Playing; }
-    if Var.tick == 2 { transition Mode.Paused; }
+    if Var.tick == 1 || Var.tick == 4 { transition Mode.state -> Playing; }
+    if Var.tick == 2 { transition Mode.state -> Paused; }
     emit Frame {Var.tick};
 }
-on changed(Var.Score) as UI when Mode.Playing after Produce {
+on changed(Var.Score) as UI when Mode.state == Playing after Produce {
     Var.draws += 1; println("ui {Var.Score}");
 }
-on Frame(f) as Active when Mode.Playing after UI { println("event {f.value}"); }
+on Frame(f) as Active when Mode.state == Playing after UI { println("event {f.value}"); }
 system Render after Active { println("draw {Var.draws}/{Var.Score}"); }
 "#,
             4,

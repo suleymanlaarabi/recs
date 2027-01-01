@@ -412,6 +412,8 @@ pub enum Role {
     EntityTrigger,
     EntityChildren(DefId),
     State,
+    /// The target of `transition`.
+    Transition,
     Variant {
         state: Option<DefId>,
     },

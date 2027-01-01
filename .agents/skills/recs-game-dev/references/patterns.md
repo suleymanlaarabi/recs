@@ -2,19 +2,20 @@
 
 ## P1. States, owned cleanup (`despawn_tree`) & cancelable quit
 ```ecs
-resource enum Game { Ready, Playing, Over }
+enum GameState { Ready, Playing, Over }
+resource Game(state: GameState = Ready)
 tag Round()
 resource Match(score: u32 = 0)
 prefab Level : Spatial { Round /* board, actors ... */ }
-on enter Game.Ready {
+on enter Game.state.Ready {
     Match.reset();
     for id: entity, Round { id.despawn_tree(); }   // with their children
     spawn Level {};
 }
-system Launch when Game.Ready { if key_pressed(Key.Space) { transition Game.Playing; } }
-system Retry when Game.Over after Launch { if key_pressed(Key.Space) { transition Game.Ready; } }
+system Launch when Game.state == Ready { if key_pressed(Key.Space) { transition Game.state -> Playing; } }
+system Retry when Game.state == Over after Launch { if key_pressed(Key.Space) { transition Game.state -> Ready; } }
 on WindowCloseRequested(e) {
-    if Game.Playing { if let w = e.window[Window] { w.close_on_request = false; } time.scale = 0; }
+    if Game.state == Playing { if let w = e.window[Window] { w.close_on_request = false; } time.scale = 0; }
 }
 ```
 
@@ -24,7 +25,7 @@ struct Intent(dir: Vec2 = Vec2 {})
 struct Body(pos: Vec2 = Vec2 {}, vel: Vec2 = Vec2 {}, speed: f32 = 5)
 phase Sim every 16ms after Update
 
-system ReadKeys for (i: Intent, Player) when Game.Playing {
+system ReadKeys for (i: Intent, Player) when Game.state == Playing {
     let x = (if key_down(Key.D) { 1.0 } else { 0.0 }) - (if key_down(Key.A) { 1.0 } else { 0.0 });
     let z = (if key_down(Key.S) { 1.0 } else { 0.0 }) - (if key_down(Key.W) { 1.0 } else { 0.0 });
     let d = Vec2 {x as f32, z as f32};
@@ -76,7 +77,7 @@ const SPECS: [Spec; Kind] = [Spec {3, 20, #c04040}, Spec {6, 8, #e0c040}, Spec {
 prefab Mob(const kind: Kind) : Cube {
     Health: {SPECS[kind].hp} Walk: {SPECS[kind].speed} Hostile color: SPECS[kind].tint
 }
-system SpawnWave every 5s when Game.Playing {
+system SpawnWave every 5s when Game.state == Playing {
     wave += 1;
     mut n: u32 = 0;
     while n < 3 + wave {

@@ -70,7 +70,8 @@ fn putting_back_every_declaration_changes_no_byte() {
     });
 }
 
-const MAIN: &str = "use engine;\nuse \"./a.ecs\";\n\n// The state\nresource enum Game { Playing, Over }\n\nlamp : Cube {}\nCube {}\nCube { scale: 2 }\n";
+const MAIN: &str = "use engine;\nuse \"./a.ecs\";\n\n// The state\nenum GameState { Playing, Over }
+resource Game(state: GameState = Playing)\n\nlamp : Cube {}\nCube {}\nCube { scale: 2 }\n";
 const A: &str = "// Coins and score\nconst GAIN: u32 = 1;\nprivate resource Hidden(hidden: u32 = 0)\nresource Score(score: u32 = 0) // points\n\nsystem Count { Score.score += GAIN; }\n";
 
 fn small(name: &str) -> World {
@@ -185,11 +186,12 @@ fn every_refusal_says_what_to_do() {
         (put("a", "// nothing"), "no declaration"),
         (put("../x", "tag T()"), "is not a module name"),
         (
-            put("a", "resource enum Game { One, Two }"),
+            put("a", "enum GameState { One, Two }
+resource Game(state: GameState = One)"),
             "exists as `main.Game`",
         ),
         (
-            put("a", "on enter Game.Over { score = 0; }"),
+            put("a", "on enter Game.state.Over { score = 0; }"),
             "R10: name the handler",
         ),
         (put("a", "Sphere { scale: 3 }"), "give this entity a name"),

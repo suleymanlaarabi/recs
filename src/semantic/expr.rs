@@ -625,6 +625,18 @@ impl Checker<'_, '_> {
                 Operation::Literal(Constant::Int(index.into())),
             );
         }
+        // `Ready` where the enum is expected.
+        if let Some(Type::Enum(owner)) = expected
+            && self.scope.get(name.symbol).is_none()
+            && let Some(&index) = self.members.get(&(owner, name.symbol))
+        {
+            return self.value(
+                span,
+                Type::Enum(owner),
+                Place::Owned,
+                Operation::Literal(Constant::Int(index.into())),
+            );
+        }
         let value = self.name_value(name);
         if let Some(float @ Type::Float { .. }) = expected
             && self.counts(name)

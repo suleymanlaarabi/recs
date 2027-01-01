@@ -1462,6 +1462,7 @@ impl Lower<'_, '_> {
                 Op::Derived(out, *global, id)
             }
             Operation::Variant { state, index } => Op::State(out, *state, *index, id),
+            Operation::Current(state) => Op::Current(out, *state, id),
             Operation::Time { elapsed, since } => Op::Time(out, *elapsed, *since, id),
             Operation::Spent => Op::Spent(out, id),
             Operation::Changed(args) => {

@@ -24,7 +24,7 @@ private tag Carillon()
 tag Choeur()
 tag Office()
 
-on enter Game.Playing as Calendrier {
+on enter Game.state.Playing as Calendrier {
     spawn { RoundPiece Cortege Nuee Stream: {left: 100, gap: 12s, wait: 1s * ENVOL} };
     spawn { RoundPiece Cortege Carillon Stream: {left: 100, gap: 10s, wait: 1s * NOCE} };
     spawn { RoundPiece Cortege Choeur Stream: {left: 100, gap: 17s, wait: 1s * MESSE} };
@@ -84,7 +84,7 @@ on Expired<TraceVol>(t) as Effacer { t.target.despawn(); }
 
 system Plonger for (id: entity, t: Transform3d, b: Pique, e: Ennemi) when Veille.actif after Croissant {
     match b {
-        Arme(a) => { if b.age >= 1s * ELAN { transition id -> Pique.Vol {a.direction}; } },
+        Arme(a) => { if b.age >= 1s * ELAN { transition id[Pique] -> Vol {a.direction}; } },
         Vol(v) => {
             t.position += v.direction * (e.pas * time.dt);
             if length(t.position) > RAYON + 3 { id.despawn_tree(); }

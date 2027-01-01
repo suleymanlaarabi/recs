@@ -7,7 +7,7 @@ event ApplyPoison(target: entity)
 event ApplySlow(target: entity)
 event ApplyStun(target: entity)
 
-system TickPoison in Battle when Game.Playing after SpawnWave {
+system TickPoison in Battle when Game.state == Playing after SpawnWave {
     for id: entity, &mut p: Poisoned {
         p.ticks -= 1;
         if p.ticks == 0 { emit Hit {id, p.damage, true}; p.ticks = 5; }
@@ -26,5 +26,5 @@ on ApplyStun(e) as Stun in Battle after Attack {
     e.target.add(Stunned);
     e.target.add(Expires<Stunned>, {800ms});
 }
-on enter Game.Paused { for id: entity, Species { id.add(Paused); } }
-on enter Game.Playing { for id: entity, Paused { id.remove(Paused); } }
+on enter Game.state.Paused { for id: entity, Species { id.add(Paused); } }
+on enter Game.state.Playing { for id: entity, Paused { id.remove(Paused); } }

@@ -25,16 +25,16 @@ prefab Votive(const place:i32) : Column {
  } }
 }
 
-prefab Triptyque : Root { shown:bind Mode.Choix background:bind Panels.skin.veil align:Center justify:Center gap:22
+prefab Triptyque : Root { shown:bind Mode.state == Choix background:bind Panels.skin.veil align:Center justify:Center gap:22
  Column {align:Center padding:{12,30} radius:6 background:bind Panels.skin.panel border:bind edged(&Panels.skin) gap:4
  Text {color:#5effe1 size:14 weight:700 value:bind "NIVEAU  {Reliques.niveau}"}
  Text {color:#fff1cd size:34 weight:700 value:"Reliques"} }
  Row {gap:18 Votive(place:0) {} Votive(place:1) {} Votive(place:2) {} }
 }
 
-on Continuer as Retour { if Mode.Pause { reprendre(); } }
+on Continuer as Retour { if Mode.state == Pause { reprendre(); } }
 
-on Rejouer as Encore { if Game.Over { restart(); } }
+on Rejouer as Encore { if Game.state == Over { restart(); } }
 
 private fn email(d:Don,x:i32,y:i32)->UiPaint {
  let dessin=match d {

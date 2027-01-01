@@ -71,7 +71,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "Declares a named query: `query Movable(pos: Position, vel: Velocity, !Frozen)`.\n\n`!` excludes, `?` makes optional, `changed` keeps changed rows. Loop with `for pos, vel in Movable { ... }`."
         }
         "resource" => {
-            "Declares what exists once.\n\n`resource Match(score: u32 = 0, lives: u32 = 3)`: read and write `Match.score`; `Match.reset();` gives every field its first value.\n\n`resource enum Game { Menu, Playing }`: one variant is active, the first at the start. Read `Game.Playing` as a `bool`, change it with `transition Game.Playing;`, react with `on enter Game.Playing { ... }`."
+            "Declares what exists once.\n\n`resource Match(score: u32 = 0, lives: u32 = 3)`: read and write `Match.score`; `Match.reset();` gives every field its first value.\n\nA field of an `enum` without fields is a state once it has a transition or a hook: `resource Match(round: Round = Menu)`, `transition Match.round -> Playing;`, `on enter Match.round.Playing { ... }`."
         }
         "track" => {
             "Declares a value that follows time: `track Lift(cycle: 50s) -> f32 { 1s: 0, 4.8s: 5.2 ease Smooth }`.\n\nIt needs `use std;`. `Lift(t)` takes seconds as an `f32`, or a `duration`. The value holds before the first key and after the last one."
@@ -83,7 +83,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "`for need: (Needs, as kind) from recipe { ... }` follows only the pairs of one source."
         }
         "enum" => {
-            "Declares one value among several: `enum Kind { Coal, Iron }`.\n\nA variant can have fields: `enum Trip { Home, Waiting(till: entity, ticket: i32) }`. As a component, read it with `match trip { Waiting(w) => ... }` or `if let w = id[Trip.Waiting]`, change it with `transition id -> Trip.Home;`, react with `on enter Trip.Home(id)` and `on exit Trip.Waiting(id, w)`. `trip.age` is the time in the variant."
+            "Declares one value among several: `enum Kind { Coal, Iron }`.\n\nA variant can have fields: `enum Trip { Home, Waiting(till: entity, ticket: i32) }`. As a component, read it with `match trip { Waiting(w) => ... }` or `if let w = id[Trip.Waiting]`, change it with `transition id[Trip] -> Home;`, react with `on enter Trip.Home(id)` and `on exit Trip.Waiting(id, w)`. `trip.age` is the time in the variant."
         }
         "phase" => {
             "Declares a phase: `phase Physics every 16ms after Update`.\n\nStandard phases run `Startup` → `Update` → `Shutdown`. A periodic phase repeats its whole graph at each deadline."
@@ -92,13 +92,13 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "Declares a system: `system Name [in Phase] [for (...)] [every D] [when C] [before|after X] { ... }`.\n\nBy default a system runs once per pass of `Update`. Clauses appear in this order."
         }
         "on" => {
-            "Declares an event handler or a state hook.\n\n`on Hit(hit) [as Name] [in Phase] [when C] { ... }` runs once per event.\n`on enter Game.Menu { ... }` and `on exit Game.Menu { ... }` run on transitions."
+            "Declares an event handler or a state hook.\n\n`on Hit(hit) [as Name] [in Phase] [when C] { ... }` runs once per event.\n`on enter Match.round.Menu { ... }` and `on exit Match.round.Menu { ... }` run on transitions."
         }
         "enter" => {
-            "`on enter Game.Playing { ... }` runs when the variant becomes active, including the first one at startup.\n\n`on enter Trip.Home(id)` does it for an entity, `on enter Slowed(id)` when an entity gets a component, `on enter Movers(id)` when it enters a query."
+            "`on enter Match.round.Playing { ... }` runs when the variant becomes active, including the first one at startup.\n\n`on enter Trip.Home(id)` does it for an entity, `on enter Slowed(id)` when an entity gets a component, `on enter Movers(id)` when it enters a query."
         }
         "exit" => {
-            "`on exit Game.Playing { ... }` runs when the variant stops being active. `on exit Slowed(id)` runs when an entity loses a component or leaves a query."
+            "`on exit Match.round.Playing { ... }` runs when the variant stops being active. `on exit Slowed(id)` runs when an entity loses a component or leaves a query."
         }
         "bind" => {
             "Follows other values: `width: bind health.value` in a scene, or a field of a resource: `resource Hud(alive: bool = bind health() > 0)`.\n\nPure, read-only and recomputed on demand. Unchanged results do not wake subscribers."
@@ -116,7 +116,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "`every D` runs a system or phase periodically on the simulation timeline. `D` is a positive constant duration such as `16ms`."
         }
         "when" => {
-            "`when Condition` activates a system or handler only while the condition holds: `when Game.Playing && changed score`."
+            "`when Condition` activates a system or handler only while the condition holds: `when Match.round == Playing && changed score`."
         }
         "before" => "`before X` orders this work before the system, handler or phase `X`.",
         "after" => "`after X` orders this work after the system, handler or phase `X`.",
@@ -141,7 +141,7 @@ pub fn keyword(word: &str) -> Option<&'static str> {
             "`emit Hit {target, 3};` buffers an event. Handlers receive it after the producer publishes."
         }
         "transition" => {
-            "`transition State.Variant;` requests a state change, applied at the end of the system or batch.\n\nOrder: exit hooks → state change → enter hooks → notifications."
+            "`transition Match.round -> Playing;` or `transition id[Trip] -> Home;` requests a state change, applied at the end of the system or batch.\n\nOrder: exit hooks → state change → enter hooks → notifications."
         }
         "despawn" => {
             "`entity.despawn();` removes an entity at publication. Its relations are removed too. A repeated despawn has no effect."

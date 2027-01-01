@@ -90,7 +90,6 @@ pub fn violations(world: &World) -> Vec<Violation> {
                             | Kind::Relation
                             | Kind::Global
                             | Kind::Resource
-                            | Kind::State
                             | Kind::Enum
                     )
                 {
@@ -279,6 +278,16 @@ pub fn idle(world: &World) -> Vec<Violation> {
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .any(|word| word == name)
     };
+    // `transition Match.round -> Over` names the variant alone.
+    let arrows: Vec<_> = (world.own())
+        .flat_map(|(_, module)| module.text.split("->").skip(1))
+        .filter_map(|rest| {
+            rest.trim_start()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+        })
+        .collect();
+    let entered = |name: &str| arrows.contains(&name);
     let none = Vec::new();
     let mut out = Vec::new();
     for (_, module) in world.own() {
@@ -328,7 +337,7 @@ pub fn idle(world: &World) -> Vec<Violation> {
                         add(format!("nothing has the tag `{name}`"));
                     }
                 }
-                Kind::Enum | Kind::State => {
+                Kind::Enum => {
                     if others.is_empty() {
                         add(format!("nothing uses `{name}`"));
                         continue;
@@ -336,41 +345,34 @@ pub fn idle(world: &World) -> Vec<Violation> {
                     let whole = all.iter().any(|mention| {
                         mention.before.ends_with(" in") || mention.before.ends_with(" as")
                     });
-                    if item.kind == Kind::Enum && whole {
+                    if whole {
                         continue;
                     }
                     let body = &module.text[item.head.end..item.span.end];
                     for (index, variant) in variants(body).into_iter().enumerate() {
-                        // It is the first value of a component or of a game.
-                        if index == 0 || tested(&variant) {
+                        // It is the first value of a component, a test reads it
+                        // or a transition goes there.
+                        if index == 0 || tested(&variant) || entered(&variant) {
                             continue;
                         }
                         let path = format!(". {variant}");
                         let mut uses = all.iter().filter(|mention| {
                             mention.after == path || mention.after.starts_with(&format!("{path} "))
                         });
-                        let made = if item.kind == Kind::Enum {
-                            uses.any(|mention| {
-                                let rest = mention.after[path.len()..].trim_start();
-                                let compared = |text: &str| {
-                                    ["==", "!=", "= =", "! ="]
-                                        .iter()
-                                        .any(|sign| text.starts_with(sign) || text.ends_with(sign))
-                                };
-                                let read = ["enter", "exit", "[", "has ("];
-                                !read.iter().any(|word| mention.before.ends_with(word))
-                                    && !compared(&mention.before)
-                                    && !compared(rest)
-                                    && !rest.starts_with("=>")
-                                    && !rest.starts_with("= >")
-                            })
-                        } else {
-                            uses.any(|mention| {
-                                mention.before.ends_with("transition")
-                                    || mention.before.ends_with('>')
-                                    || mention.before.ends_with(':')
-                            })
-                        };
+                        let made = uses.any(|mention| {
+                            let rest = mention.after[path.len()..].trim_start();
+                            let compared = |text: &str| {
+                                ["==", "!=", "= =", "! ="]
+                                    .iter()
+                                    .any(|sign| text.starts_with(sign) || text.ends_with(sign))
+                            };
+                            let read = ["enter", "exit", "[", "has ("];
+                            !read.iter().any(|word| mention.before.ends_with(word))
+                                && !compared(&mention.before)
+                                && !compared(rest)
+                                && !rest.starts_with("=>")
+                                && !rest.starts_with("= >")
+                        });
                         if !made {
                             add(format!("the game never reaches `{name}.{variant}`"));
                         }

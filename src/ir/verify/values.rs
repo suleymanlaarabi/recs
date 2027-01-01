@@ -43,6 +43,10 @@ impl Verify<'_, '_> {
                 };
                 ty == Some(value.ty) && place == value.place
             }
+            Operation::Current(state) => {
+                self.variant(at, *state, 0)?;
+                Some(value.ty) == hir.declarations[state.index()].result
+            }
             Operation::Variant { state, index } => {
                 self.variant(at, *state, *index)?;
                 value.ty == Type::Bool

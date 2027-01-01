@@ -6,7 +6,7 @@ cendres : ParticleVolume { position: {0,-4,0} scale: {62,8,62} count: 290 veloci
 
 pendule : Spatial { position: {0,1.1,0} PointLight: {color: #ff9445, intensity: 0.2, range: 3.2} }
 
-system Battement every 1s when Game.Playing {
+system Battement every 1s when Game.state == Playing {
  sfx(Sfx.Click);
  if let l = pendule[PointLight] { l.intensity = 1.65; pendule.add(Tween<PointLight.intensity>, {to: 0.2, over: 480ms}); }
 }

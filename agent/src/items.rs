@@ -19,7 +19,6 @@ pub enum Kind {
     Mesh,
     Function,
     Query,
-    State,
     Enum,
     Phase,
     System,
@@ -48,7 +47,6 @@ impl Kind {
             Self::Mesh => "mesh",
             Self::Function => "fn",
             Self::Query => "query",
-            Self::State => "resource enum",
             Self::Enum => "enum",
             Self::Phase => "phase",
             Self::System => "system",
@@ -75,7 +73,6 @@ impl Kind {
                 | Self::Relation
                 | Self::Event
                 | Self::Enum
-                | Self::State
                 | Self::Resource
         )
     }
@@ -217,9 +214,6 @@ impl Scanner<'_> {
             }
             K::Prefab => (Kind::Prefab, named(self, 1), End::Brace),
             K::Query => (Kind::Query, named(self, 1), End::Paren),
-            K::Name if word == "resource" && self.kind(1) == K::Enum => {
-                (Kind::State, named(self, 2), End::Brace)
-            }
             K::Name if contextual && word == "resource" => {
                 (Kind::Resource, named(self, 1), End::Paren)
             }
@@ -424,7 +418,7 @@ mod tests {
     fn declarations_without_an_end_mark_and_copies_keep_their_own_text() {
         let text = "use ui;\n\n// Beat\nphase Sim every 16ms after Update\nphase Next\n    after Sim\nCube {}\nCube { scale: 2 }\n\
                     query Q(a: A) { local v: f32 = 0; }\nbind low = if a { 1 } else { 2 };\nbind Bar for (h: H) { frac = h.v; }\n\
-                    on enter Game.Playing { x(); }\non Hit(h) as Hurt { }\nrelation Of() exclusive\nprivate const fn f() -> u32 { return 1; }\n\
+                    on enter Game.state.Playing { x(); }\non Hit(h) as Hurt { }\nrelation Of() exclusive\nprivate const fn f() -> u32 { return 1; }\n\
                     const operator + (a: V, b: V) -> V { return a; }\nmut a = V {1};";
         let items = scan(text).unwrap();
         let names: Vec<_> = items.iter().map(|i| &*i.name).collect();
@@ -439,7 +433,7 @@ mod tests {
                 "Q",
                 "low",
                 "Bar",
-                "on enter Game.Playing",
+                "on enter Game.state.Playing",
                 "Hurt",
                 "Of",
                 "f",

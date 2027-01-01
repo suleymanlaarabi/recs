@@ -30,6 +30,16 @@ impl Verifier<'_, '_> {
                     )?;
                     self.sequence.see(Event::HostValue(*id))?;
                 }
+                Op::Current(out, machine, id) => {
+                    let value = get(&self.ecs.hir.values, id.index())?;
+                    require(
+                        self.define(*out)? == value.ty
+                            && value.span == step.span
+                            && matches!(value.operation, Operation::Current(state) if state == *machine),
+                        "state value origin",
+                    )?;
+                    self.sequence.see(Event::HostValue(*id))?;
+                }
                 Op::Spent(out, id) => {
                     let value = get(&self.ecs.hir.values, id.index())?;
                     require(

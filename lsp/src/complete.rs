@@ -295,7 +295,8 @@ fn fallback(
         Some(K::Before | K::After) => Role::OrderTarget,
         Some(K::On) if depth > 0 => Role::EntityTrigger,
         Some(K::On) => Role::OnTrigger,
-        Some(K::Enter | K::Exit | K::Transition) => Role::State,
+        Some(K::Enter | K::Exit) => Role::State,
+        Some(K::Transition) => Role::Transition,
         Some(K::Emit) => Role::Event,
         Some(K::Spawn) => Role::Prefab,
         Some(K::As) if header => Role::NewName,
@@ -821,12 +822,17 @@ impl Collector<'_> {
                 }
                 self.members(Type::Entity, None, false);
             }
-            Role::State => {
+            state @ (Role::State | Role::Transition) => {
+                let joint = if matches!(state, Role::Transition) {
+                    " -> "
+                } else {
+                    "."
+                };
                 for def in self.defs(&[DefKind::State]) {
                     let name = self.ix.def(def).name.clone();
                     self.def_item(def, 800);
                     for &variant in &self.ix.def(def).members.clone() {
-                        let label = format!("{name}.{}", self.ix.def(variant).name);
+                        let label = format!("{name}{joint}{}", self.ix.def(variant).name);
                         let item = self.add(label, CompletionItemKind::ENUM_MEMBER, 700);
                         item.description = Some("state variant".into());
                     }
@@ -980,13 +986,6 @@ impl Collector<'_> {
             "resource ${1:Name}(${2:value}: ${3:u32} = ${4:0})",
             945,
         );
-        self.snippet(
-            "resource enum",
-            k,
-            "resource enum ${1:Name} {\n\t${2:Variant},\n}".into(),
-            945,
-        )
-        .description = Some("state of the game".into());
         self.keyword("enum", "enum ${1:Name} {\n\t${2:Variant},\n}", 944);
         self.keyword(
             "track",
@@ -1580,7 +1579,7 @@ impl Collector<'_> {
                 self.function_item(def, name, name.to_owned(), score, parens);
             }
         }
-        // State variants read as booleans: `Game.Playing`.
+        // The tests of the states: `Game.state == Playing`.
         for def in self.defs(&[DefKind::State]) {
             let state = self.ix.def(def).name.clone();
             let base = if condition || expect == Type::Bool {
@@ -1589,7 +1588,7 @@ impl Collector<'_> {
                 380
             };
             for &variant in &self.ix.def(def).members.clone() {
-                let label = format!("{state}.{}", self.ix.def(variant).name);
+                let label = format!("{state} == {}", self.ix.def(variant).name);
                 let doc = self.def_doc(def);
                 let item = self.add(label, CompletionItemKind::ENUM_MEMBER, base);
                 item.description = Some("state is active".into());
@@ -1776,7 +1775,7 @@ impl Collector<'_> {
         let while_body = block("while ${1:condition}");
         self.keyword("while", &while_body, 600);
         self.keyword("emit", "emit ${1:Event} {$2};", 660);
-        self.keyword("transition", "transition ${1:State}.${2:Variant};", 560);
+        self.keyword("transition", "transition ${1:Match}.${2:state} -> ${3:Variant};", 560);
         if in_fn {
             self.keyword("return", "return $0;", 670);
         }

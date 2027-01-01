@@ -310,12 +310,12 @@ system End in Shutdown { println("{time.elapsed}/{time.delta}"); }
 
 #[test]
 fn cascading_transition_budget_and_trace() {
-    let text = r#"resource enum Mode { A, B, C }
-on enter Mode.A { transition Mode.B; }
-on exit Mode.A { println("exit A"); }
-on enter Mode.B { transition Mode.C; }
-on exit Mode.B { println("exit B"); }
-on enter Mode.C { println("enter C"); }
+    let text = r#"enum ModeState { A, B, C } resource Mode(state: ModeState = A)
+on enter Mode.state.A { transition Mode.state -> B; }
+on exit Mode.state.A { println("exit A"); }
+on enter Mode.state.B { transition Mode.state -> C; }
+on exit Mode.state.B { println("exit B"); }
+on enter Mode.state.C { println("enter C"); }
 "#;
     for opt in LEVELS {
         for limit in 1..=3 {
@@ -329,18 +329,18 @@ on enter Mode.C { println("enter C"); }
                 1 => (
                     "",
                     "error[R014] — state transition wave limit exceeded
-  --> fixture.ecs:2:19
-  transition requested at fixture.ecs:2:19
+  --> fixture.ecs:2:25
+  transition requested at fixture.ecs:2:25
   via state hook at fixture.ecs:2:1
 ",
                 ),
                 2 => (
                     "exit A\n",
                     "error[R014] — state transition wave limit exceeded
-  --> fixture.ecs:4:19
-  transition requested at fixture.ecs:4:19
+  --> fixture.ecs:4:25
+  transition requested at fixture.ecs:4:25
   via state hook at fixture.ecs:4:1
-  transition requested at fixture.ecs:2:19
+  transition requested at fixture.ecs:2:25
   via state hook at fixture.ecs:2:1
 ",
                 ),

@@ -54,7 +54,7 @@ system Marteler for (id: entity, b: Bedeau, e: Ennemi, t: Transform3d) when Veil
     match b {
         Approche => {
             if r > 1.3 { t.position += normalize(d) * (time.dt * e.pas); t.rotation = turned(t.rotation, d, 0.12); }
-            if b.age >= 3650ms { transition id -> Bedeau.Leve; }
+            if b.age >= 3650ms { transition id[Bedeau] -> Leve; }
         },
         Leve => {
             if b.age < 1350ms { return; }
@@ -62,7 +62,7 @@ system Marteler for (id: entity, b: Bedeau, e: Ennemi, t: Transform3d) when Veil
             for i in 0..16 { burst(t.position + rotation_y(i as f32 * 22.5deg) * Vec3 {4.5,0,0}, #ff922b); }
             shake(0.22);
             sfx(Sfx.Explosion);
-            transition id -> Bedeau.Approche;
+            transition id[Bedeau] -> Approche;
         },
     }
 }

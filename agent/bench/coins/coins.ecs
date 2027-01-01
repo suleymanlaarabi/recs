@@ -20,11 +20,11 @@ fn place(n: u32) -> Vec3 {
     return Vec3 {(rand01(n * 2) * 2 - 1) * room, 0, (rand01(n * 2 + 1) * 2 - 1) * room};
 }
 
-on enter Game.Playing as FirstCoin after ClearRound {
+on enter Game.state.Playing as FirstCoin after ClearRound {
     Coins.score = 0;
     spawn CoinPiece(at: Vec3 {3, 0, 0}) {};
 }
-system Collect for (id: entity, coin: Transform3d, Coin) when Game.Playing after Move {
+system Collect for (id: entity, coin: Transform3d, Coin) when Game.state == Playing after Move {
     for &p: Transform3d, Player {
         if distance(p.position, coin.position) < REACH { emit Collected {id}; }
     }

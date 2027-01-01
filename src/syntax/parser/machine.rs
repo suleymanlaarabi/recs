@@ -102,25 +102,6 @@ impl<T: TokenStream> Parser<'_, T> {
         Ok(self.variant_component(name, variants))
     }
 
-    /// `resource enum Game { Playing, Over }`, from `enum`.
-    pub(super) fn resource_enum(&mut self) -> Parsed<Decl> {
-        let (name, variants) = self.enum_parts()?;
-        if let Some((variant, _)) = variants.iter().find(|(_, payload)| payload.is_some()) {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E304",
-                    variant.span,
-                    "a variant of a resource has no fields",
-                )
-                .help(
-                    "keep these values in a resource of their own: resource Match(score: u32 = 0)",
-                ),
-            );
-        }
-        let variants = self.ast.variants.store(variants.iter().map(|v| v.0));
-        Ok(Decl::State { name, variants })
-    }
-
     fn enum_parts(&mut self) -> Parsed<(Name, Vec<(Name, Option<Name>)>)> {
         self.bump();
         let name = self.name()?;
@@ -465,32 +446,55 @@ impl<T: TokenStream> Parser<'_, T> {
         }
     }
 
+    /// `transition Match.round -> Playing;` or `transition e[Trip] -> Home;`
     pub(super) fn transition(&mut self) -> Parsed<Stmt> {
         self.bump();
         let start = self.current.start;
-        const HELP: &str = "write a state and variant as State.Variant";
+        const HELP: &str =
+            "write transition Match.round -> Playing or transition entity[Trip] -> Home";
         if !self.at(Kind::Name) {
             return self.expected(HELP);
         }
         let target = self.header_expr(false)?;
         if !self.eat(Kind::Arrow) {
-            return match self.named_variant(target) {
-                Some((state, variant)) => Ok(Stmt::Transition { state, variant }),
-                None => self.expected(HELP),
-            };
+            return self.expected(HELP);
         }
         let value_start = self.current.start;
-        let (machine, variant) = self.state_variant()?;
-        let fields = if self.at(Kind::LBrace) {
-            Some(self.record()?)
-        } else {
-            None
-        };
-        let span = self.span_from(value_start);
-        let value = self.machine_value(span, machine, variant, fields);
-        let go = self.request(machine);
-        let span = self.span_from(start);
-        Ok(Stmt::Expr(self.call(span, go, vec![target, value])))
+        let variant = self.name()?;
+        match self.ast.expression(target).kind {
+            // Only the templates name a state without its resource.
+            Expr::Name(state) => Ok(Stmt::Transition { state, variant }),
+            Expr::Member { base, field } => match self.ast.expression(base).kind {
+                Expr::Name(group) => Ok(Stmt::Transition {
+                    state: self.state_field(group, field),
+                    variant,
+                }),
+                _ => self.expected(HELP),
+            },
+            _ => {
+                let (base, machine) = match self.ast.expression(target).kind {
+                    Expr::Access {
+                        base,
+                        key: WorldKey::Component(machine),
+                    } => (base, machine),
+                    Expr::Index { base, index } => match self.ast.expression(index).kind {
+                        Expr::Name(machine) => (base, machine),
+                        _ => return self.expected(HELP),
+                    },
+                    _ => return self.expected(HELP),
+                };
+                let fields = if self.at(Kind::LBrace) {
+                    Some(self.record()?)
+                } else {
+                    None
+                };
+                let span = self.span_from(value_start);
+                let value = self.machine_value(span, machine, variant, fields);
+                let go = self.request(machine);
+                let span = self.span_from(start);
+                Ok(Stmt::Expr(self.call(span, go, vec![base, value])))
+            }
+        }
     }
 
     pub(super) fn call(&mut self, span: Span, function: Name, args: Vec<ExprId>) -> ExprId {
@@ -1243,6 +1247,7 @@ impl<T: TokenStream> Parser<'_, T> {
             &[
                 "__Request",
                 "__Pump",
+                "__Side",
                 "__Even",
                 "__Odd",
                 "__requests",
@@ -1276,6 +1281,24 @@ impl<T: TokenStream> Parser<'_, T> {
             symbols.iter().find(|(name, _)| *name == key).unwrap().1
         };
         let first = self.machine_template(Section::Machine, &symbols);
+        let side = Name {
+            symbol: of(&symbols, "__Side"),
+            span,
+        };
+        self.hide(
+            span,
+            Decl::State {
+                name: Name {
+                    symbol: of(&symbols, "__Pump"),
+                    span,
+                },
+                ty: self.plain_type(side),
+                initial: Name {
+                    symbol: of(&symbols, "__Even"),
+                    span,
+                },
+            },
+        );
         if ages || hooks.iter().any(|hook| !matches!(hook.when, When::Exit)) {
             self.machine_template(Section::Living, &symbols);
         }

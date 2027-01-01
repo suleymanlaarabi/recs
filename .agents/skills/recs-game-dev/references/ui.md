@@ -12,4 +12,4 @@
 - **Custom widgets with slots:** `prefab Card : Column { Heading {...} Column { slot children } Row { slot actions } }`.
 - **Live query lists:** `for id, c in Q order by c.name { ... }` (use `key (id, target)` for relation rows). `VirtualList`/`Table` take fixed literal `row_height`, `overscan`, `filter`, `descending`. Generated rows expose read-only `UiRowSource(source, target)`.
 - **Debug:** press `F12` in a running UI window to log the picked node, ancestors, constraints, geometry, paint, and invalidation info.
-- A focused button activates on Space/Enter — gate gameplay with `when Game.Playing`.
+- A focused button activates on Space/Enter — gate gameplay with `when Game.state == Playing`.

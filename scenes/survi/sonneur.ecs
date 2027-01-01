@@ -24,7 +24,7 @@ resource Cloche(
     vieMax: u32 = bind (sonneur[Health].most ?? 0) as u32,
 )
 
-on enter Game.Playing as Reveil {
+on enter Game.state.Playing as Reveil {
     if let &mut vie, &mut grace, &mut t = sonneur[Health, Grace, Transform3d] {
         vie = Health {SANTE};
         grace.ends = 0ns;

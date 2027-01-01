@@ -1,23 +1,23 @@
 # Language
 
-- Declarations: `struct Lamp(oil: u32 = 3)`, `tag Lit()`, `enum Trip { Home, Away(day: u32) }`, `event Opened(target: entity)`, `relation Follows() exclusive`, `resource enum Game { Playing, Over }`, `const SPEED: f32 = 4;`, `resource Match(score: u32 = 0)`, `query Lamps(id: entity, l: Lamp, Lit, !Broken)`, `fn f(x: f32) -> f32 { return x; }`, `prefab Name(at: Vec3) : Cube { ... }`, `mesh`, `surface`, `phase Sim every 16ms after Update`.
-- `let` is constant, `mut` variable, only in a body: no `let mut`, no globals.
+- Declarations: `struct Lamp(oil: u32 = 3)`, `tag Lit()`, `enum Trip { Home, Away(day: u32) }`, `event Opened(target: entity)`, `relation Follows() exclusive`, `const SPEED: f32 = 4;`, `resource Game(state: Phase = Playing)`, `query Lamps(id: entity, l: Lamp, Lit, !Broken)`, `fn f(x: f32) -> f32 { return x; }`, `prefab Name(at: Vec3) : Cube { ... }`, `phase Sim every 16ms after Update`.
+- `let` constant, `mut` variable, only in a body.
 - Literals are `i32` and `f64`, no implicit conversion: `mut t: f32 = 0;`, `x as f32`, `Lamps.count > 0u32`. `16ms`, `2s`, `30deg`, `#ff8040`.
 - An entity: `name : Base(args) { Tag Comp: {1, 2} (Rel, other) prop: value child : Cube { ... } }`. No commas between entries, commas inside records.
 - Clause order: `system Name in Phase for (id: entity, a: Comp, Tag) where cond every 200ms when Cond after X before Y { ... }`. Rows of `for (...)` are writable; `return` ends one.
 - In a body: `for id: entity, &a: Comp, &mut b: Other, Tag { ... }`, `if let &mut l = id[Lamp] { ... }`, `let l = id[Lamp] else { return; };`, `id.has(Tag)`, `id.add(Comp, {1})`, `id.remove(Tag)`.
 - Search: `if let id, &t = first Lamps where cond by key { ... }`, `any for l: Lamp where cond`, `count for l: Lamp where cond`.
 - `if`, `match` are expressions: `let x: f32 = if a { 1 } else { 2 };`, `match kind { A => 1, B | C => 2 }`. Loops: `for i in 0..n`, `for v in list`, `while`.
-- Writes are immediate; `spawn`, `despawn`, `add`, `remove`, `transition`, `emit` apply when the system ends.
-- A timed component: `id.add(Busy); id.add(Expires<Busy>, {2s});`, or `Busy Expires<Busy>: {2s}` on the entity. `!Busy` finds the ready ones.
+- Writes are immediate; `spawn`, `despawn`, `add`, `remove`, `transition`, `emit` apply when the system ends. A state: `transition Game.state -> Over;`, `when Game.state == Over`.
+- A timed component: `id.add(Busy); id.add(Expires<Busy>, {2s});`, or `Busy Expires<Busy>: {2s}` on the entity.
 - `spawn Name(args) { extra entries };` returns it. `id.despawn();`, `id.despawn_tree();` with children.
 - `time.dt` is the `f32` step of the system, `time.elapsed` a `duration`, `d.seconds()` an `f64`.
-- `resource Match(left: u32 = 3)`: `Match.left -= 1;`, `Match.reset();`. Derived field: `low: bool = bind Match.left < 3`. `on changed(Match.left) as N {}`; rows: `changed Health`.
-- `time.scale = 0;` pauses simulation and libraries (not input or interface), `0.5` slows.
+- `resource Match(left: u32 = 3)`: `Match.left -= 1;`, `Match.reset();`, derived: `low: bool = bind Match.left < 3`. `on changed(Match.left) as N {}`; rows: `changed Health`.
+- `time.scale = 0;` pauses, `0.5` slows.
 - Pairs of one entity: `for n: (Needs, as kind) from recipe { ... }`, `id[(Holds, coal)].count ?? 0u32`.
-- `struct Tank(most: f32 = 5, left: f32 = most)`: `Tank: {8}` fills both. Durations: `1s * x`, `4s / rate`.
+- `struct Tank(most: f32 = 5, left: f32 = most)`: `Tank: {8}` fills both.
 - `key_down(Key.A)`, `key_pressed(Key.Space)`: read a press in `Update`, never in a periodic phase.
 - `world_pose(id).position`, `distance`, `length`, `normalize`, `lerp`, `clamp`, `rotation_y(a)`, `rand01(seed)`, `hash(n)`. `id.add(Tween<Color>, {to: #ff0000, over: 120ms});` with `use std;`.
-- Your names go before those of a library (`kit.Health`). Those of the engine are taken: `Text`, `Color`, `Row`, `Window`, `Scene`. So are `after`, `before`, `in`, `for`, `every`, `when`.
+- Your names go before those of a library (`kit.Health`). The engine takes `Text`, `Color`, `Row`, `Window`, `Scene`, and `after`, `before`, `in`, `for`, `every`, `when`.
 - These stop the game: `u32` below zero, index out of range, `normalize` of zero, division by zero, a cast that does not fit.
 - Coplanar faces flicker: a part overhangs its support or stands 5 mm proud.

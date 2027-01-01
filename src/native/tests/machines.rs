@@ -34,11 +34,11 @@ fn log(id: entity, what: string) { println("{Var.n} {if id == a { "a" } else { "
 on enter Trip.Eating(id, e) { log(id, "sits"); if let &mut d = e.desk[Desk] { d.taken = true; } }
 on exit Trip.Eating(id, e) { log(id, "leaves"); if let &mut d = e.desk[Desk] { d.taken = false; } }
 on enter Trip.Home(id) { log(id, "home"); }
-system Leave for (id: entity, trip: Trip) where trip == Trip.Home && trip.age >= 30ms { transition id -> Trip.Waiting {desk, 1}; }
-system Rise for (id: entity, trip: Trip) where trip == Trip.Eating && trip.age >= 40ms { transition id -> Trip.Home; }
+system Leave for (id: entity, trip: Trip) where trip == Trip.Home && trip.age >= 30ms { transition id[Trip] -> Waiting {desk, 1}; }
+system Rise for (id: entity, trip: Trip) where trip == Trip.Eating && trip.age >= 40ms { transition id[Trip] -> Home; }
 system Serve for (id: entity, trip: Trip) {
     match trip {
-        Waiting(w) => { if trip.age >= 20ms { transition id -> Trip.Eating {w.desk}; } }
+        Waiting(w) => { if trip.age >= 20ms { transition id[Trip] -> Eating {w.desk}; } }
         _ => {}
     }
 }
@@ -99,8 +99,8 @@ on exit Trip.Home(id) { println("out {Var.n}"); }
 system Run {
     Var.n += 1;
     if Var.n == 1 { Var.late = spawn { Trip: Home }; }
-    if Var.n == 3 { transition Var.late -> Trip.Home; }
-    if Var.n == 7 { transition Var.late -> Trip.Home; transition Var.late -> Trip.Waiting {Var.late, 1}; }
+    if Var.n == 3 { transition Var.late[Trip] -> Home; }
+    if Var.n == 7 { transition Var.late[Trip] -> Home; transition Var.late[Trip] -> Waiting {Var.late, 1}; }
     if Var.n == 8 { Var.late.add(Trip, Trip.Home); }
     if Var.n == 9 { Var.late.remove(Trip); }
     if Var.n == 11 { stop; }
@@ -154,18 +154,18 @@ on Expired<Slowed>(e) after Run { print("{e.target == b} "); }
 fn machines_refuse_what_they_cannot_keep() {
     let show = |body: &str| format!("{TRIP}a {{ Trip }}\nsystem S {{ {body} }}");
     refused(
-        &show("transition a -> Trip.Gone;"),
+        &show("transition a[Trip] -> Gone;"),
         "E308",
         "unknown variant",
     );
-    refused(&show("transition a -> Desk.Home;"), "E303", "enum Trip {");
+    refused(&show("transition a[Desk] -> Home;"), "E303", "enum Trip {");
     refused(
-        &show("transition a -> Trip.Waiting {desk};"),
+        &show("transition a[Trip] -> Waiting {desk};"),
         "E313",
         "missing",
     );
     refused(
-        &show("transition a -> Trip.Home {desk};"),
+        &show("transition a[Trip] -> Home {desk};"),
         "E313",
         "no field",
     );

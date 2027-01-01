@@ -9,10 +9,10 @@ const RADIUS: f32 = 0.4;
 const TURN: f32 = 12;
 tag Player()
 
-on enter Game.Playing as PlacePlayer after ClearRound {
+on enter Game.state.Playing as PlacePlayer after ClearRound {
     spawn RobotModel { RoundPiece Player Followed color: #ff7a45 };
 }
-system Move for (t: Transform3d, Player) when Game.Playing {
+system Move for (t: Transform3d, Player) when Game.state == Playing {
     let way = axis(ARROWS_OR_WASD);
     let step = Vec3 {way.x, 0, -way.y};
     t.position = inside(t.position + step * (SPEED * time.dt), RADIUS);

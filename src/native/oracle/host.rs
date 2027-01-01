@@ -52,7 +52,9 @@ fn host_fault(code: &'static str) -> Fault {
 impl Host {
     pub fn new(hir: &Hir) -> Self {
         Self {
-            states: vec![0; hir.declarations.len()],
+            states: (0..hir.declarations.len())
+                .map(|index| hir.initial_variant(DeclId::from_index(index)))
+                .collect(),
             effective: vec![0; hir.declarations.len()],
             timers: vec![cadences::Timer::default(); hir.declarations.len()],
             reactions: reactions::Reactions::new(hir),

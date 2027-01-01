@@ -11,7 +11,8 @@ event Impact(a: entity, b: entity, speed: f32)    // pair event (supports compon
 event Hit(target: entity, amount: u32)            // `target: entity` enables per-entity handlers
 relation DrivenBy() exclusive                     // exclusive = one target; `acyclic` forbids cycles
 relation Carries(count: u32 = 1)                  // pair with data
-resource enum Game { Title, Playing, Paused, Over }       // starts in first variant
+enum GameState { Title, Playing, Paused, Over }
+resource Game(state: GameState = Title)       // starts in first variant
 const SPECS: [f32; Mode] = [0, 4, 7];             // enum-indexed array
 const RING: [Vec3; 8] = [for i in 0..8 { Vec3 {sin(i as f32 * 45deg), 0, cos(i as f32 * 45deg)} }];
 ```
@@ -58,13 +59,13 @@ system Setup in Startup { ... }                   // also `in Shutdown`
 - Computed durations: `1s * x`, `4s / rate` with any number.
 - `time.scale = 0;` pauses everything that follows the time (cadences, `time.dt`, delays, libraries), `0.5` slows it down. Input, interface and `on changed` still run.
 - `resource Match(score: u32 = 0, lives: u32 = 3)` is the only global data: `Match.score += 1;`, and `Match.reset();` gives every field its first value. A derived value is a field, read only: `resource Match(score: u32 = 0, label: string = bind "Score {Match.score}")`.
-- `on changed(Match.score, Match.lives) as Name when Game.Playing { }` runs when one changes, and once at the start. A handler cannot write what it watches. Per row, take changed rows: `for (h: changed Health)`.
+- `on changed(Match.score, Match.lives) as Name when Game.state == Playing { }` runs when one changes, and once at the start. A handler cannot write what it watches. Per row, take changed rows: `for (h: changed Health)`.
 - `for need: (Needs, as kind) from recipe { ... }`: only the pairs of one source. `any` and `count` take it too.
 - `recs guide <file> [library]` prints what the imported libraries offer. Read it, not their code.
 - Input edges (`key_pressed`) repeat on every catch-up step: latch one-shot input in `Update` and consume it in the fixed step.
-- `when` accepts any bool expr: `Game.Playing && !paused`, `Foes.count > 0u32`.
-- States: `transition Game.Over;` publishes at wave end. Hooks: `on enter Game.Playing as Build after Other { ... }` / `on exit ...`. Initial-state entry hooks run at startup. Hooks must clean up explicitly; conflicting transitions in one wave halt the program.
-- The stage of an entity is an `enum` it has as a component: `transition id -> Trip.Home;`, `trip.age`, `on enter Trip.Home(id)`.
+- `when` accepts any bool expr: `Game.state == Playing && !paused`, `Foes.count > 0u32`.
+- States: `transition Game.state -> Over;` publishes at wave end. Hooks: `on enter Game.state.Playing as Build after Other { ... }` / `on exit ...`. Initial-state entry hooks run at startup. Hooks must clean up explicitly; conflicting transitions in one wave halt the program.
+- The stage of an entity is an `enum` it has as a component: `transition id[Trip] -> Home;`, `trip.age`, `on enter Trip.Home(id)`.
 
 **Derived values** are `bind` fields (pure, lazy, notify only on value change; cannot mutate or emit):
 ```ecs

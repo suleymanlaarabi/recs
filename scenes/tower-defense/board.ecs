@@ -66,7 +66,7 @@ system SelectTile after Controls {
     if key_pressed(Key.Digit5) { Match.choice = Kind.Cannon; }
     Cursor.buildable = false;
     let ground = pick(0);
-    if Game.Building && ground.ok {
+    if Game.state == Building && ground.ok {
         let x = floor(ground.point.x + 8);
         let z = floor(ground.point.y + 6);
         if x >= 0 && x < 16 && z >= 0 && z < 12 {
@@ -81,7 +81,7 @@ system SelectTile after Controls {
             let tower = spawn Turret(kind: Match.choice, p: Cursor.cursor) {};
             tower.add(Play<Transform3d.scale.y, Construct>);
             Cursor.buildable = false;
-        } else if Game.Playing || Game.Paused {
+        } else if Game.state == Playing || Game.state == Paused {
             let hit = pick(0.3);
             Match.selected = nobody;
             if let id = first Foes where hit.ok && distance(path.pos, hit.point) < 0.65 by distance(path.pos, hit.point) { Match.selected = id; }

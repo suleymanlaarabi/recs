@@ -142,6 +142,7 @@ impl Gen<'_> {
                 }
                 Op::Store(place, temp) => self.store_place(*place, *temp, step.span),
                 Op::State(out, machine, variant, _) => self.state_test(*out, *machine, *variant),
+                Op::Current(out, machine, _) => self.current_state(*out, *machine),
                 Op::Time(out, _, Some(system), _) => self.time_since(*out, *system),
                 Op::Time(out, elapsed, None, _) => {
                     let field = if *elapsed { "elapsed" } else { "delta" };
@@ -543,9 +544,25 @@ impl Gen<'_> {
             let same = self.eq(active, self.u32((variant).into()));
             self.put(out, same);
         } else {
-            let v = self.bool(variant == 0);
+            let initial = self.module.host.initial_states[&machine];
+            let v = self.bool(variant == initial);
             self.put(out, v);
         }
+    }
+
+    fn current_state(&mut self, out: Temp, machine: DeclId) {
+        let active = if self.module.host.machines.contains(&machine.index()) {
+            let state = self.var(&format!("recs_state_{}", machine.index()));
+            self.load(self.member(state, "active"))
+        } else {
+            self.u32(self.module.host.initial_states[&machine.index()].into())
+        };
+        let ty = self.rty(crate::ir::Type::Int {
+            signed: false,
+            bits: 8,
+        });
+        let v = self.cast(active, ty);
+        self.put(out, v);
     }
 
     /// Time since the last deadline of `system`.

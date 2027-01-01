@@ -539,7 +539,8 @@ later { Data: {x: 2.0} }
 last : Seed {}
 alone { Active }
 query Scan(e: entity, d: Data, opt: ?Text)
-resource enum Mode { Ready }
+enum ModeState { Ready }
+resource Mode(state: ModeState = Ready)
 resource Var(snapshot: string = "", total: f64 = 0.0, initial: string = "")
 fn add(x: &mut f64, y: &i32) { x += y as f64; }
 fn reborrow(d: &mut Data) { add(&mut d.x, &d.y); }
@@ -557,7 +558,7 @@ fn unreachable_scan(target: entity) {
 }
 fn observe(value: string) -> string { return value; }
 fn change(value: &mut string) -> string { value = "changed"; return "append"; }
-on enter Mode.Ready {
+on enter Mode.state.Ready {
     if let d = first[Data] { Var.initial = find(d.target); }
     let other = find(last);
     Var.initial = "{Var.initial}:{other}";

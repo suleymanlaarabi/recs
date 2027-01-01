@@ -447,6 +447,7 @@ impl<'a> Machine<'a> {
             Operation::Variant { state, index } => {
                 Value::Scalar(Constant::Bool(self.host.state(*state) == *index))
             }
+            Operation::Current(state) => Value::Scalar(Constant::Int(self.host.state(*state).into())),
             Operation::Time {
                 since: Some(system),
                 ..

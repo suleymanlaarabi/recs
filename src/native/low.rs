@@ -181,6 +181,8 @@ pub(super) enum Op {
     Drop(Temp),
     EndLocal(LocalId),
     State(Temp, DeclId, u32, ValueId),
+    /// The variant that a state is in.
+    Current(Temp, DeclId, ValueId),
     Time(Temp, bool, Option<DeclId>, ValueId),
     Spent(Temp, ValueId),
     Observe(Temp, ValueId),

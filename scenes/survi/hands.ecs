@@ -25,7 +25,7 @@ mesh Presage(const teinte:Color,const pas:f32) {
 
 system Monter in Startup { let id=cadran.pivot.cuivre; id.add(Balancier,{-360deg/CUIVRE,0}); spawn Presage(teinte:#d57512,pas:-360deg/CUIVRE) { (ChildOf,id) position:{0,-0.248,0} Bloom:{color:#ff930c,intensity:0.52} }; }
 
-on enter Game.Playing as Remonter { for id:entity,(SousLame,as lame) { id.remove((SousLame,lame)); } }
+on enter Game.state.Playing as Remonter { for id:entity,(SousLame,as lame) { id.remove((SousLame,lame)); } }
 
 private tag Inverse()
 

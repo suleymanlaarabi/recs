@@ -81,6 +81,24 @@ const READABLE: [&str; 7] = ["u32", "i32", "f32", "f64", "u64", "i64", "bool"];
 /// entities each query holds. The variables, the states among them, the counts.
 fn values(world: &World) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut plain, mut states, mut counts) = (Vec::new(), Vec::new(), Vec::new());
+    let enums: Vec<_> = (world.own())
+        .flat_map(|(_, module)| {
+            (world.decls[module.items.clone()].iter())
+                .filter(|decl| decl.item.kind == Kind::Enum)
+                .map(|decl| {
+                    let code = squeeze(&module.text[decl.item.span.clone()]);
+                    let inside = code
+                        .split_once('{')
+                        .and_then(|(_, rest)| rest.split_once('}'))
+                        .map_or("", |(inside, _)| inside);
+                    let variants: Vec<String> = (inside.split(',').map(str::trim))
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    (decl.item.name.clone(), variants)
+                })
+        })
+        .collect();
     for (_, module) in world.own() {
         for decl in &world.decls[module.items.clone()] {
             let (item, code) = (&decl.item, squeeze(&module.text[decl.item.span.clone()]));
@@ -102,23 +120,19 @@ fn values(world: &World) -> (Vec<String>, Vec<String>, Vec<String>) {
                             continue;
                         };
                         let kind = rest.split(['=', ')']).next().unwrap_or("").trim();
+                        let field = format!("{}.{}", item.name, name.trim());
                         if READABLE.contains(&kind) {
-                            plain.push(format!("{}.{}", item.name, name.trim()));
+                            plain.push(field);
+                        } else if let Some((_, variants)) =
+                            enums.iter().find(|(name, _)| name == kind)
+                        {
+                            states.extend(
+                                variants
+                                    .iter()
+                                    .map(|variant| format!("{field} == {variant}")),
+                            );
                         }
                     }
-                }
-                Kind::State => {
-                    let inside = code
-                        .split_once('{')
-                        .and_then(|(_, rest)| rest.split_once('}'))
-                        .map_or("", |(inside, _)| inside);
-                    states.extend(
-                        inside
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|name| !name.is_empty())
-                            .map(|name| format!("{}.{name}", item.name)),
-                    );
                 }
                 // A pair or a changed term has no count.
                 Kind::Query

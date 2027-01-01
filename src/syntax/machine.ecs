@@ -2,7 +2,7 @@
 // that changes at each publication with a request: its hook serves the queue.
 // __state is the variant, __since the time of entry, __serial counts entries.
 struct __Request(id: entity, to: __Machine, at: duration, last: bool)
-resource enum __Pump { __Even, __Odd }
+enum __Side { __Even, __Odd }
 mut __requests: Buffer<__Request> = [];
 mut __served: u32 = 0;
 mut __waiting: bool = false;
@@ -10,7 +10,7 @@ fn __ask(id: entity, to: __Machine, at: duration, last: bool) {
     __requests.push(__Request {id, to, at, last});
     if __waiting { return; }
     __waiting = true;
-    if __Pump.__Even { transition __Pump.__Odd; } else { transition __Pump.__Even; }
+    if __Pump == __Even { transition __Pump -> __Odd; } else { transition __Pump -> __Even; }
 }
 fn __go(id: entity, to: __Machine) { __ask(id, to, time.elapsed, false); }
 fn __put(id: entity, to: __Machine) {
@@ -52,7 +52,7 @@ fn __serve() {
     if __served == __requests.count { __requests.clear(); __served = 0; }
     else {
         __waiting = true;
-        if __Pump.__Even { transition __Pump.__Odd; } else { transition __Pump.__Even; }
+        if __Pump == __Even { transition __Pump -> __Odd; } else { transition __Pump -> __Even; }
     }
 }
 on enter __Pump.__Even { __serve(); }

@@ -1,7 +1,7 @@
 # Architecture
 
 - One feature is one module, a file of at most 12 KB. A body has at most 60 lines.
-- A component, state or global has one owner, the module that declares it: only it writes it. What starts again with a game is in a `resource`: `on enter Game.Playing as Again { Walk.reset(); }`. Others read it, emit an event, or call a public function of the owner.
+- A component, state or global has one owner, the module that declares it: only it writes it. What starts again with a game is in a `resource`: `on enter Game.state.Playing as Again { Walk.reset(); }`. Others read it, emit an event, or call a public function of the owner.
 - `hud` modules read the game and emit events. `main` holds the window, cameras, lights, phases and the assembly, and no module uses its names, except a phase. Shared states live in `game`.
 - What exists is an entity, even a tile, a slot or an order. A fixed object of many parts is a `mesh`. A behavior is one small component and one system for all.
 - "Belongs to, targets, stands on, comes after" is a relation: `(On, tile)`, read with `for id: entity, (On, = tile)`. No global list of entities, no `Buffer` passed to a function, no loop over all pairs.

@@ -403,7 +403,8 @@ impl Pass<'_> {
                     .extend(result.iter().copied().filter(|id| {
                         matches!(
                             self.hir.declarations[id.index()].trigger,
-                            Some(Trigger::State { variant: 0, .. })
+                            Some(Trigger::State { state, variant, .. })
+                                if variant == self.hir.initial_variant(state)
                         )
                     }));
                 self.out.enter_hooks = result;

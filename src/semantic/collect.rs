@@ -287,11 +287,11 @@ impl Checker<'_, '_> {
     fn collect_variants(&mut self) {
         let ast = self.ast;
         for (id, node) in ast.declarations() {
-            let (Decl::Enum { variants, .. } | Decl::State { variants, .. }) = node.kind else {
+            let Decl::Enum { variants, .. } = node.kind else {
                 continue;
             };
             let variants = ast.variants(variants);
-            if matches!(node.kind, Decl::Enum { .. }) && variants.len() > 256 {
+            if variants.len() > 256 {
                 self.error(
                     "E345",
                     variants[256].span,
@@ -306,6 +306,50 @@ impl Checker<'_, '_> {
                 self.hir.variant_names.push(text);
             }
             self.hir.declarations[id.index()].variants = start..self.hir.variants.len() as u32;
+        }
+        self.collect_states();
+    }
+
+    /// A state has the variants of its enum.
+    fn collect_states(&mut self) {
+        for (id, node) in self.ast.declarations() {
+            let Decl::State { ty, initial, .. } = node.kind else {
+                continue;
+            };
+            let declared = self.type_ref(ty, false);
+            let Type::Enum(of) = declared else {
+                if declared != Type::Error {
+                    self.error(
+                        "E303",
+                        ty.span,
+                        "only an enum without fields changes by transition",
+                    );
+                }
+                continue;
+            };
+            self.hir.declarations[id.index()].result = Some(declared);
+            let variants = self.hir.declarations[of.index()].variants.clone();
+            self.hir.declarations[id.index()].variants = variants.clone();
+            let symbols: Vec<_> = self
+                .members
+                .iter()
+                .filter(|((owner, _), _)| *owner == of)
+                .map(|(&(_, symbol), &index)| (symbol, index))
+                .collect();
+            for (symbol, index) in symbols {
+                self.members.insert((id, symbol), index);
+            }
+            let first = self.members.get(&(id, initial.symbol)).copied();
+            if first.is_none() {
+                self.error("E308", initial.span, "unknown variant of this enum");
+            }
+            let value = self.value(
+                initial.span,
+                declared,
+                Place::Owned,
+                Operation::Literal(Constant::Int(first.unwrap_or(0).into())),
+            );
+            self.hir.declarations[id.index()].value = Some(value);
         }
     }
 
@@ -493,7 +537,7 @@ impl Checker<'_, '_> {
                 entry.insert(index);
             }
             Entry::Occupied(entry) => {
-                let previous = if let Decl::State { variants, .. } | Decl::Enum { variants, .. } =
+                let previous = if let Decl::Enum { variants, .. } =
                     self.ast.declaration(id).kind
                 {
                     self.ast.variants(variants)[*entry.get() as usize].span

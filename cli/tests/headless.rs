@@ -18,7 +18,8 @@ use ui;
 struct Inner(lit: bool = true, label: string = "a")
 struct Seen(presses: u32 = 0, held: u32 = 0, clicks: u32 = 0, turn: f32 = 0, inner: Inner = Inner {}, list: [u32; 2] = [1, 2])
 tag Marked()
-resource enum Mode { Idle, Active }
+enum ModeState { Idle, Active }
+resource Mode(state: ModeState = Idle)
 resource Var(activated: u32 = 0)
 probe { Seen: {} Marked }
 prefab Extra { Marked }
@@ -34,7 +35,7 @@ screen : Window {
 }
 system Read {
     if let s = probe[Seen] {
-        if key_pressed(Key.LeftShift) { s.presses += 1; transition Mode.Active; }
+        if key_pressed(Key.LeftShift) { s.presses += 1; transition Mode.state -> Active; }
         if key_down(Key.LeftShift) { s.held += 1; }
         if mouse_pressed(screen, MouseButton.Left) { s.clicks += 1; }
         if let w = screen[WindowInput] { if w.x > 200 { s.turn += w.dx; } }
@@ -71,13 +72,13 @@ fn scripted_input_reaches_gameplay_and_ui_and_state_is_printed() {
             "--input",
             script,
             "--state",
-            "Mode,Seen,Marked,Var.activated",
+            "Mode.state,Seen,Marked,Var.activated",
         ],
     );
     let errors = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{errors}");
     let text = String::from_utf8(result.stdout).unwrap();
-    assert!(text.starts_with("Mode = Active\nSeen:\n  #"), "{text}");
+    assert!(text.starts_with("Mode.state = Active\nSeen:\n  #"), "{text}");
     let seen =
         r#"{presses: 2, held: 6, clicks: 1, turn: 206, inner: {lit: true, label: "a"}, list: …}"#;
     assert!(text.contains(seen), "{text}");

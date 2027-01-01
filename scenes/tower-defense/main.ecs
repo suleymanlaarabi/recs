@@ -9,7 +9,8 @@ use "./waves.ecs";
 use "./visuals.ecs";
 use "./hud.ecs";
 
-resource enum Game { Building, Playing, Paused, Victory, Defeat }
+enum GameState { Building, Playing, Paused, Victory, Defeat }
+resource Game(state: GameState = Building)
 phase Battle every 100ms after Update
 phase Movement every 16ms after Battle
 tag RoundPiece()
@@ -35,13 +36,13 @@ sun : DirectionalLight { rotation: {-55deg, 35deg, 0} ambient: 0.55 shadows: tru
 system Controls {
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.Space) {
-        if Game.Building {
+        if Game.state == Building {
             Match.wave += 1;
             Waves.delay = 0;
             Match.pending = 5 + Match.wave * 2;
-            transition Game.Playing;
-        } else if Game.Playing { transition Game.Paused; }
-        else if Game.Paused { transition Game.Playing; }
+            transition Game.state -> Playing;
+        } else if Game.state == Playing { transition Game.state -> Paused; }
+        else if Game.state == Paused { transition Game.state -> Playing; }
         else {
             for id: entity, RoundPiece { id.despawn(); }
             Match.gold = 180;
@@ -50,7 +51,7 @@ system Controls {
             Match.pending = 0;
             Match.selected = nobody;
             Match.choice = Kind.Archer;
-            transition Game.Building;
+            transition Game.state -> Building;
         }
     }
 }

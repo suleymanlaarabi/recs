@@ -1158,7 +1158,15 @@ impl Checker<'_, '_> {
         after: FlowId,
     ) -> Flow {
         let target = self.expression(place, None);
-        self.writable(target);
+        if matches!(self.get(target).operation, Operation::Current(_)) {
+            self.error(
+                "E315",
+                span,
+                "a state changes by transition: transition Match.round -> Playing",
+            );
+        } else {
+            self.writable(target);
+        }
         let ty = self.get(target).ty;
         if !matches!(op, Assign::Set) && matches!(ty, Type::Record(_)) {
             self.record_update(span, place, target, op, value, after)

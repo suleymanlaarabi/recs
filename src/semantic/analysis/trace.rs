@@ -467,7 +467,9 @@ impl Pass<'_> {
                 }
                 return;
             }
-            Operation::Variant { state, .. } => EffectKind::State(state),
+            Operation::Variant { state, .. } | Operation::Current(state) => {
+                EffectKind::State(state)
+            }
             Operation::Time { elapsed, .. } => EffectKind::Time { elapsed },
             Operation::Spent => EffectKind::WallClock,
             Operation::QueryIndex { query, .. } | Operation::QueryRows { query, .. } => {

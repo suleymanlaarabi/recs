@@ -1,7 +1,7 @@
 # Language redesign, steps 1 to 4
 
-Status: steps 1 and 2 are implemented for the language and the `.ecs`
-programs. Steps 3 and 4 are not. Each step is a breaking change: all `.ecs` files, the RFC, the LSP, the grammar and the
+Status: steps 1 and 2 and the syntax of step 3 are implemented. The native
+transitions of step 3 and step 4 are not. Each step is a breaking change: all `.ecs` files, the RFC, the LSP, the grammar and the
 skill change with it, and the old form is removed.
 
 ## Principles
@@ -195,16 +195,28 @@ and the syntax part of 2 should give identical native code.
 | 4a | annotations, field loop, inference | one compile test per feature |
 | 4b | persistence and tracks in `std` | the persistence example, port-soleil |
 
-## Handoff (2026-12-31)
+## Handoff (2027-01-01)
 
-- **Done**: steps 1 and 2 everywhere: compiler, `.ecs` programs, the generated
-  code of `--inspect` and `recs play`, the film of Forge, its cards and prompt,
-  the skill, the docs and every Rust test.
-- **Verified**: compiler, CLI, LSP and Forge tests pass; `recs check` of every
-  program as before (3 miss a dependency); CPU time of pyramid, port-soleil,
-  pizza and tower-defense within noise.
-- **Known**: a bound field settles after `Update`, where the removed projections
-  refreshed on read. A query declaration cannot target `Match.entity` (E209).
-  Forge addresses a resource, not its fields.
-- **Next**: step 3.
-- The baseline compiler and timing scripts are in `~/.cache/recs-refonte/`.
+- **Done**: steps 1 and 2. Of step 3, the syntax: `enum` plus
+  `resource Match(round: Round = Ready)`, `transition Match.round -> Playing`,
+  `transition entity[Trip] -> Home`, `on enter Match.round.Playing`, bare
+  variants where the enum is expected. `resource enum` is gone. Any variant can
+  be the first one. Updated: `.ecs` programs, LSP, Forge, cards, skill, RFC and
+  tests.
+- **Verified**: compiler, CLI, LSP and Forge tests pass (the last three Forge
+  failures were fixed and rerun alone); `recs check` of every program as before
+  (3 miss a dependency). No screenshot, no timing.
+- **Not done**: the native queue of transitions. `parser/machine.rs` and
+  `machine.ecs` remain, so two different destinations of one resource state in
+  a wave still stop the program.
+- **To decide**: reading `machine.rs`, most of it handles the source forms of
+  variants with fields (patterns, payload views, tests, values). A native queue
+  replaces the template and about 400 lines around it, not the 1,500 lines
+  announced above.
+- **Grammar**: `parser.c` is regenerated (`tree-sitter generate`, CLI 0.25 in
+  `~/.local`). It reads 158 of 200 `.ecs` files (151 before steps 1 to 3); the
+  other 42 were already unread.
+- **Known**: A bound field settles after
+  `Update`. A query declaration cannot target `Match.entity` (E209). Forge
+  addresses a resource, not its fields.
+- The baseline compiler and scripts are in `~/.cache/recs-refonte/`.

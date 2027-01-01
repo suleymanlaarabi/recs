@@ -180,7 +180,7 @@ impl Verify<'_, '_> {
             let at = row("enter_hooks", id.index(), None);
             if matches!(
                 at.get(&hir.declarations, id.index())?.trigger,
-                Some(Trigger::State { variant: 0, .. })
+                Some(Trigger::State { state, variant, .. }) if variant == hir.initial_variant(state)
             ) {
                 at.check(
                     initial.next() == Some(id),

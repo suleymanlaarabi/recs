@@ -181,6 +181,29 @@ impl Checker<'_, '_> {
                     }
                 }
             };
+            // `state == Variant` is a test of the state, which selects systems.
+            if matches!(op, Binary::Equal | Binary::NotEqual)
+                && let Operation::Current(state) = self.get(value).operation
+                && let Operation::Literal(Constant::Int(index)) = self.get(right).operation
+            {
+                let index = index as u32;
+                let test = Operation::Variant { state, index };
+                value = self.value(span, Type::Bool, Place::Owned, test);
+                if op == Binary::NotEqual {
+                    value = self.value(
+                        span,
+                        Type::Bool,
+                        Place::Owned,
+                        Operation::Unary(Unary::Not, value),
+                    );
+                }
+                if self.binary_stack.len() > mark
+                    && let Some(expected) = self.binary_stack.last().unwrap().3
+                {
+                    self.require(span, ty, expected);
+                }
+                continue;
+            }
             let operation = if matches!(op, Binary::And | Binary::Or) {
                 Operation::ShortCircuit {
                     left: value,

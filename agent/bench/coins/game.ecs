@@ -1,16 +1,17 @@
 // State of a round, shared by every module
 use ui;
 
-resource enum Game { Playing, Over }
+enum GameState { Playing, Over }
+resource Game(state: GameState = Playing)
 // An entity that lives for one round
 tag RoundPiece()
 
 // Start again from any module: the owner of the state changes it.
-fn restart() { transition Game.Playing; }
-fn finish() { transition Game.Over; }
+fn restart() { transition Game.state -> Playing; }
+fn finish() { transition Game.state -> Over; }
 
-on enter Game.Playing as ClearRound {
+on enter Game.state.Playing as ClearRound {
     for id: entity, RoundPiece { id.despawn_tree(); }
 }
 system Quit { if key_pressed(Key.Escape) { stop; } }
-system Retry when Game.Over { if key_pressed(Key.Space) { restart(); } }
+system Retry when Game.state == Over { if key_pressed(Key.Space) { restart(); } }

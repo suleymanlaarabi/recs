@@ -10,8 +10,8 @@ resource Till(served: u32 = 0)
 prefab Visitor : Sphere { Guest Visit: Visit.Coming {} }
 system Arrive for (id: entity, t: Transform3d, v: Visit) {
     match v {
-        Coming => { t.position.x += time.dt; if t.position.x > 3 { transition id -> Visit.Waiting {1}; } },
-        Waiting(w) => { if v.age > 5s { transition id -> Visit.Leaving; } },
+        Coming => { t.position.x += time.dt; if t.position.x > 3 { transition id[Visit] -> Waiting {1}; } },
+        Waiting(w) => { if v.age > 5s { transition id[Visit] -> Leaving; } },
         Leaving => { t.position.x -= time.dt; },
     }
 }

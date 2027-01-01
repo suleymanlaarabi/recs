@@ -1,8 +1,10 @@
 // State of the game and clock of the night, shared by every module
 use ui;
 
-resource enum Game { Playing, Over }
-resource enum Mode { Marche, Pause, Choix }
+enum GameState { Playing, Over }
+resource Game(state: GameState = Playing)
+enum ModeState { Marche, Pause, Choix }
+resource Mode(state: ModeState = Marche)
 // An entity that lives for one round
 tag RoundPiece()
 
@@ -12,31 +14,31 @@ const MINUIT: f32 = 300;
 resource Nuit(temps: f32 = 0)
 
 resource Veille(
-    actif: bool = bind Game.Playing && Mode.Marche,
+    actif: bool = bind Game.state == Playing && Mode.state == Marche,
     reste: u32 = bind whole(max(0, MINUIT - Nuit.temps)),
 )
 
 // Start again from any module: the owner of the state changes it.
-fn restart() { transition Game.Playing; }
-fn finish() { transition Game.Over; }
-fn choisir() { transition Mode.Choix; }
-fn reprendre() { transition Mode.Marche; }
+fn restart() { transition Game.state -> Playing; }
+fn finish() { transition Game.state -> Over; }
+fn choisir() { transition Mode.state -> Choix; }
+fn reprendre() { transition Mode.state -> Marche; }
 
 // The whole time of the game stops with the pause and the choice of a relic
-on enter Mode.Pause as Figer { time.scale = 0; }
-on enter Mode.Choix as Mediter { time.scale = 0; }
-on enter Mode.Marche as Degeler { time.scale = 1; }
+on enter Mode.state.Pause as Figer { time.scale = 0; }
+on enter Mode.state.Choix as Mediter { time.scale = 0; }
+on enter Mode.state.Marche as Degeler { time.scale = 1; }
 
-on enter Game.Playing as ClearRound {
+on enter Game.state.Playing as ClearRound {
     for id: entity, RoundPiece { id.despawn_tree(); }
     Nuit.reset();
     reprendre();
 }
 
 system Commandes {
-    if Game.Over { if key_pressed(Key.R) { restart(); } return; }
+    if Game.state == Over { if key_pressed(Key.R) { restart(); } return; }
     if key_pressed(Key.Escape) {
-        if Mode.Marche { transition Mode.Pause; } else if Mode.Pause { reprendre(); }
+        if Mode.state == Marche { transition Mode.state -> Pause; } else if Mode.state == Pause { reprendre(); }
     }
 }
 

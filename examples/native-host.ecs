@@ -3,7 +3,8 @@ prefab Marker { Position: {} }
 point : Marker {}
 query Points(p: Position)
 
-resource enum Mode { Idle, Running }
+enum ModeState { Idle, Running }
+resource Mode(state: ModeState = Idle)
 resource Counter(total: i32 = 0, elapsed: duration = 0ns, display: string = "", trace: string = "")
 
 resource Readout(
@@ -19,23 +20,23 @@ fn sample() -> duration {
     return time.elapsed;
 }
 
-on enter Mode.Idle {
+on enter Mode.state.Idle {
     Counter.trace = "idle";
 }
 
-on exit Mode.Idle {
+on exit Mode.state.Idle {
     Counter.trace = "{Counter.trace}/exit";
 }
 
-on enter Mode.Running {
+on enter Mode.state.Running {
     Counter.trace = "{Counter.trace}/run";
 }
 
 system Begin in Startup {
-    transition Mode.Running;
+    transition Mode.state -> Running;
 }
 
-system Advance every 4ms when Mode.Running before Display {
+system Advance every 4ms when Mode.state == Running before Display {
     for p in Points {
         increment(&mut p.x);
         Counter.total += p.x;
@@ -43,7 +44,7 @@ system Advance every 4ms when Mode.Running before Display {
     Counter.elapsed = sample();
 }
 
-on changed(Readout.Label) as Display when Mode.Running {
+on changed(Readout.Label) as Display when Mode.state == Running {
     Counter.display = Readout.Label;
 }
 

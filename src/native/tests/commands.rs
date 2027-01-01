@@ -226,20 +226,21 @@ struct Data(value: i32 = 7)
 tag Published()
 prefab Seed { Data }
 placeholder {}
-resource enum Mode { First, Last }
+enum ModeState { First, Last }
+resource Mode(state: ModeState = First)
 resource Var(previous: entity = placeholder, latest: entity = placeholder, answer: i32 = 0)
 fn make() -> entity { let e = spawn Seed {}; e.add(Published); return e; }
 fn skip() -> bool { Var.latest = make(); return false; }
-on enter Mode.First as Initial { Var.previous = make(); }
-on enter Mode.First as CheckInitial after Initial {
+on enter Mode.state.First as Initial { Var.previous = make(); }
+on enter Mode.state.First as CheckInitial after Initial {
     for e: entity, d: Data, Published { if e == Var.previous { Var.answer += d.value; } }
 }
-on exit Mode.First { Var.previous.despawn(); }
-on enter Mode.Last {
+on exit Mode.state.First { Var.previous.despawn(); }
+on enter Mode.state.Last {
     if let d = Var.previous[Data] { Var.answer += 100; }
     else { Var.answer += 1; }
 }
-system Start in Startup { transition Mode.Last; }
+system Start in Startup { transition Mode.state -> Last; }
 system Skip in Startup when skip() after Start { Var.answer += 100; }
 system Read in Startup after Skip {
     for e: entity, d: Data, Published { if e == Var.latest { Var.answer += d.value; } }

@@ -3,7 +3,7 @@ use kit;
 
 resource Veillee(victimes: u32 = 0, premierPas: bool = false)
 
-on enter Game.Playing as NouvelleVeille { Veillee.reset(); }
+on enter Game.state.Playing as NouvelleVeille { Veillee.reset(); }
 
 on Killed(k) as Decompte before Fracasser { if k.target.has(Ennemi) { Veillee.victimes += 1; } }
 
@@ -47,7 +47,7 @@ prefab Veille : HudLayer { shown:bind Veille.actif justify:SpaceBetween
  Icon {name:IconName.ArrowUp color:#5effe1 width:20 height:20} Text {size:18 color:#fff1cd weight:700 value:"Marcher"} Text {size:18 color:#5effe1 value:"ZQSD   /   WASD   /   Flèches"} } }
 }
 
-prefab Intermede : Root {shown:bind Mode.Pause background:bind Panels.skin.veil justify:Center align:Center
+prefab Intermede : Root {shown:bind Mode.state == Pause background:bind Panels.skin.veil justify:Center align:Center
  Column {width:380 background:bind Panels.skin.panel border:bind edged(&Panels.skin) radius:6 padding:30 gap:18 align:Center
  Icon {name:IconName.Moon width:36 height:36 color:#eac691}
  Text {value:"Pause" size:34 weight:700 color:#fff1cd}
@@ -56,7 +56,7 @@ prefab Intermede : Root {shown:bind Mode.Pause background:bind Panels.skin.veil 
 
 prefab Compte(const nom:string) : Row { expose total.value as nombre justify:SpaceBetween Text {size:18 color:#eac691 value:nom} total:Text {size:18 color:#fff1cd weight:700} }
 
-prefab Bilan : Root {shown:bind Game.Over background:bind Panels.skin.veil justify:Center align:Center
+prefab Bilan : Root {shown:bind Game.state == Over background:bind Panels.skin.veil justify:Center align:Center
  Column {width:380 background:bind Panels.skin.panel border:bind edged(&Panels.skin) radius:6 padding:30 gap:16
  Column {align:Center gap:10 Icon {name:bind if Cloche.coeurs>0u32 {IconName.Sun} else {IconName.Moon} width:42 height:42 color:#eac691}
  Text {size:34 weight:700 value:bind if Cloche.coeurs>0u32 {"Victoire"} else {"Défaite"} color:bind if Cloche.coeurs>0u32 {#5effe1} else {#ff6287}}

@@ -265,7 +265,8 @@ impl Sequence {
             Operation::Changed(_)
             | Operation::Time { .. }
             | Operation::Spent
-            | Operation::Variant { .. } => {
+            | Operation::Variant { .. }
+            | Operation::Current(_) => {
                 self.pending.push(Visit::Emit(Event::HostValue(id)));
             }
             Operation::Global(decl)

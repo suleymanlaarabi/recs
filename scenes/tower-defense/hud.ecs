@@ -1,8 +1,8 @@
 fn instruction() -> string {
-    if Game.Victory { return "Victory!    Space to play again"; }
-    if Game.Defeat { return "The keep has fallen    /    Space to retry"; }
-    if Game.Paused { return "Paused    /    Click an enemy to inspect    /    Space to resume"; }
-    if Game.Playing { return "Click an enemy to inspect    /    Space to pause"; }
+    if Game.state == Victory { return "Victory!    Space to play again"; }
+    if Game.state == Defeat { return "The keep has fallen    /    Space to retry"; }
+    if Game.state == Paused { return "Paused    /    Click an enemy to inspect    /    Space to resume"; }
+    if Game.state == Playing { return "Click an enemy to inspect    /    Space to pause"; }
     if Match.gold < GUNS[Match.choice].price { return "Not enough gold    /    Space to start wave"; }
     return "Click grass to build    /    Space to start wave";
 }
@@ -71,7 +71,7 @@ prefab Dashboard : Root {
     Column {
         position: Absolute bottom: 14 left: 0 width: 100% align: Center gap: 8
         Row { gap: 6
-            shown: bind Game.Building
+            shown: bind Game.state == Building
             Offer(kind: Kind.Archer, label: "1  Archer   45") {}
             Offer(kind: Kind.Venom, label: "2  Venom   55") {}
             Offer(kind: Kind.Frost, label: "3  Frost   55") {}

@@ -13,7 +13,9 @@ struct Position(x: f32, y: f32)
 struct Velocity(x: f32, y: f32)
 tag Enemy()
 event Hit(target: entity, damage: u32)
-resource enum Game { Menu, Playing }
+enum GameState { Menu, Playing }
+resource Game(state: GameState = Menu)
+on enter Game.state.Playing { }
 prefab Monster { Health: {50} Enemy }
 player { Health: {100u32} }
 query Movable(pos: Position, vel: Velocity, !Enemy)
@@ -227,7 +229,7 @@ fn completion_follows_role_expected_type_and_incomplete_code() {
     assert!(
         condition
             .iter()
-            .any(|l| l == "Game.Playing" || l == "Playing"),
+            .any(|l| l == "Game.state == Playing" || l == "Playing"),
         "{condition:?}"
     );
     assert!(!condition.iter().any(|l| l == "score"), "{condition:?}");

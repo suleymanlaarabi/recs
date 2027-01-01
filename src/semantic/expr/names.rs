@@ -101,6 +101,13 @@ impl Checker<'_, '_> {
                         },
                     )
                 }
+                Decl::State { .. } => {
+                    if self.initial != Initial::Runtime {
+                        self.world_read(name.span);
+                    }
+                    let ty = self.result(id);
+                    return self.value(name.span, ty, Place::Owned, Operation::Current(id));
+                }
                 Decl::Derive { .. } => {
                     if self.initial != Initial::Runtime {
                         self.world_read(name.span);
@@ -269,22 +276,6 @@ impl Checker<'_, '_> {
                 Place::Owned,
                 Operation::Literal(Constant::Int(index.into())),
             ));
-        }
-        if let Some(state) = self.find(name)
-            && matches!(self.ast.declaration(state).kind, Decl::State { .. })
-        {
-            if self.initial != Initial::Runtime {
-                self.world_read(span);
-            }
-            if let Some(index) = self.variant(state, field) {
-                return Some(self.value(
-                    span,
-                    Type::Bool,
-                    Place::Owned,
-                    Operation::Variant { state, index },
-                ));
-            }
-            return Some(self.bad(span));
         }
         None
     }

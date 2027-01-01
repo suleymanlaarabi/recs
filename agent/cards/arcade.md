@@ -3,7 +3,8 @@ words: arcade, model, look, sound, music, shake, feedback, camera, panel
 
 ```ecs
 use arcade;
-resource enum Game { Title, Playing, Over }
+enum GameState { Title, Playing, Over }
+resource Game(state: GameState = Title)
 enum Way { Left, Right }
 event Begin()
 event Choose(way: Way)
@@ -18,17 +19,17 @@ screen : Window { title: "Game" size: {1280, 720} clear: #2b2438
             Card(icon: IconName.ArrowUp) { title: "Right" key: "2" selected: bind Walk.way == Way.Right on Activate { emit Choose {Way.Right}; } }
         }
     }
-    start : Screen { title: "Title" detail: "One line" shown: bind Game.Title Button { label: "Begin" variant: Primary on Activate { emit Begin; } } }
-    end : Screen { title: "The end" shown: bind Game.Over Fact { label: "Steps" value: bind "{Walk.steps}" } }
+    start : Screen { title: "Title" detail: "One line" shown: bind Game.state == Title Button { label: "Begin" variant: Primary on Activate { emit Begin; } } }
+    end : Screen { title: "The end" shown: bind Game.state == Over Fact { label: "Steps" value: bind "{Walk.steps}" } }
 }
 system Dress in Startup { Panels.skin = Skin {panel: #f3e9d8f5, ink: #2b2438, soft: #7a6b80, accent: #d9573f, veil: #2b2438cc, radius: 3}; }
 air : Sky(haze: #2b2438, light: #ffb27a, height: 25deg) {}
 floor : LandMass(half: Vec2 {9, 7}, top: #6d5a72, side: #3d3047, seed: 3) {}
 stone : RockModel { position: {2, 0, -3} color: #d9573f }
-on Begin as Start { transition Game.Playing; }
+on Begin as Start { transition Game.state -> Playing; }
 on Choose(c) as Turn { Walk.way = c.way; Walk.steps += 1; }
 system Ring { if key_pressed(Key.Space) { sfx(Sfx.Place); burst(Vec3 {2, 1, -3}, #ffd166); pop(stone); } }
-system Close { if Walk.steps > 20 { transition Game.Over; } }
+system Close { if Walk.steps > 20 { transition Game.state -> Over; } }
 ```
 
 - Interface, all optional: `HudStat` a number, `Gauge` a level, `Card(icon) { title price key ready selected disabled }` a choice, `Sheet { title }` with `Fact { label value }` one object, `Screen { title detail }` over the window, `say(IconName.X, "Found")` news. Page `interface` for the rest.

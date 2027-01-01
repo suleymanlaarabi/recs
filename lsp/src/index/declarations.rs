@@ -39,6 +39,22 @@ impl<'a, 's> Walk<'a, 's> {
         model::Span::new(node.span.start, node.span.start + head.len() as u32)
     }
 
+    /// A state has the variants of its enum.
+    pub(super) fn state_members(&mut self, count: usize) {
+        for index in 0..count {
+            let Decl::State { ty, .. } = self.ast.declaration(DeclId::from_index(index)).kind else {
+                continue;
+            };
+            let of = (0..count).find(|&other| {
+                matches!(self.ast.declaration(DeclId::from_index(other)).kind,
+                    Decl::Enum { name, .. } if name.symbol == ty.name.symbol)
+            });
+            if let Some(of) = of {
+                self.ix.defs[index].members = self.ix.defs[of].members.clone();
+            }
+        }
+    }
+
     pub(super) fn members(&mut self, index: usize) {
         let node = self.ast.declaration(DeclId::from_index(index));
         let owner = index as DefId;
@@ -83,7 +99,7 @@ impl<'a, 's> Walk<'a, 's> {
                 }
                 return;
             }
-            Decl::State { variants, .. } | Decl::Enum { variants, .. } => {
+            Decl::Enum { variants, .. } => {
                 for &variant in self.ast.variants(variants) {
                     let def = self.member_def(
                         owner,
@@ -279,7 +295,13 @@ impl<'a, 's> Walk<'a, 's> {
                 self.decl_ref(id);
                 self.terms(terms, None);
             }
-            Decl::State { name, .. } | Decl::Enum { name, .. } => {
+            Decl::State { name, ty, initial } => {
+                decl_name(self, name, Role::NewName);
+                self.decl_ref(id);
+                self.type_ref(ty, false);
+                self.state_variant(name, initial);
+            }
+            Decl::Enum { name, .. } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
                 for member in self.ix.defs[id as usize].members.clone() {

@@ -428,6 +428,7 @@ fn analyze_steps(
             | Op::EndLocal(..)
             | Op::Time(..)
             | Op::State(..)
+            | Op::Current(..)
             | Op::Bind(..) => {}
             // Includes aliases, side effects and nested step lists.
             Op::ShortCircuit {

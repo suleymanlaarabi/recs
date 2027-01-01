@@ -247,6 +247,8 @@ pub enum Operation {
         state: DeclId,
         index: u32,
     },
+    /// The variant that a state is in, as a value of its enum.
+    Current(DeclId),
     /// `time.delta`, `time.elapsed`, or with `since`, the simulation time
     /// since the last deadline of a periodic system.
     Time {
@@ -812,6 +814,17 @@ impl Flow {
 }
 
 impl Hir {
+    /// The variant that a state starts in.
+    pub fn initial_variant(&self, state: DeclId) -> u32 {
+        match self.declarations[state.index()]
+            .value
+            .map(|value| &self.values[value.index()].operation)
+        {
+            Some(&Operation::Literal(Constant::Int(index))) => index as u32,
+            _ => 0,
+        }
+    }
+
     pub fn partition_shape(&self, args: [ValueId; 3]) -> Option<([DeclId; 3], u32)> {
         let mut buffers = Vec::new();
         for arg in args {

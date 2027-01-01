@@ -30,7 +30,7 @@ private const DEBIT_FINAL: f32 = 7;
 // Le flot continu : une arrivée par groupe de quatre
 private tag Procession()
 
-on enter Game.Playing as Appel {
+on enter Game.state.Playing as Appel {
     Piste.reset();
     spawn { RoundPiece Procession Stream: {left: 100000} };
 }

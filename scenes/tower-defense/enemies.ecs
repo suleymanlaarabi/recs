@@ -27,7 +27,7 @@ prefab Brute(hp: u32, serial: u32) : Mob(kind: Breed.Boss, hp: hp, serial: seria
 }
 query Foes(id: entity, path: PathFollower, Enemy)
 query MovingEnemies(id: entity, path: PathFollower, Enemy, !Stunned, slow: ?Slowed)
-system Advance in Movement when Game.Playing {
+system Advance in Movement when Game.state == Playing {
     for id, &mut path, slow in MovingEnemies {
         mut speed = path.speed;
         if let s = slow { speed *= s.factor; }

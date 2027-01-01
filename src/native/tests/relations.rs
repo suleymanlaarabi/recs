@@ -12,13 +12,14 @@ tag Marked()
 relation Link(weight: i32 = 2, label: Label = Label {})
 relation Parent() exclusive acyclic
 relation Unused()
-resource enum Mode { Initial }
+enum ModeState { Initial }
+resource Mode(state: ModeState = Initial)
 prefab Seed { (Link, later): {3, Label {}} }
 first : Seed {}
 later { Number }
 isolated {}
 resource Var(saved: entity = first, recycled: entity = first, observed: i32 = 0)
-on enter Mode.Initial {
+on enter Mode.state.Initial {
     if let link = first[(Link, later)] { Var.observed = link.weight; }
 }
 system Batch in Startup {

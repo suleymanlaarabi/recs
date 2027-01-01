@@ -608,6 +608,7 @@ impl<'a, 's> Walk<'a, 's> {
         for index in 0..count {
             self.members(index);
         }
+        self.state_members(count);
         for machine in &self.ast.machines {
             let mut twins = vec![machine.state];
             twins.extend(machine.variants.iter().filter_map(|(_, payload)| *payload));

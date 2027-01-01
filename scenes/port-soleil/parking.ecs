@@ -25,7 +25,7 @@ system ConnectParking in Startup after ConnectRoads {
             v.reaction = 5;
             if trip.bay == 0 {
                 lot.busy = id;
-                transition id -> Parking.Enter {4};
+                transition id[Parking] -> Enter {4};
             } else {
                 t.road = road_at(district.city,6,11,Dir.South);
                 t.s = 22;
@@ -50,7 +50,7 @@ on changed(Traffic.cars_enabled) as SwitchParkingFleet before Drive {
         if Traffic.cars_enabled { continue; }
         if let lot = trip.shop[ParkingLot] { lot.busy = road_end; }
         detach_driver(&mut t, &v, &mut rear);
-        transition id -> Parking.Ready;
+        transition id[Parking] -> Ready;
         door.value = 0;
         lamps = Lamps {};
     }
@@ -70,7 +70,7 @@ system ManageParking every DRIVE_PERIOD when Traffic.cars_enabled after Drive {
                     if t.road == lot.road && t.s >= DRIVE_IN && t.s < DRIVE_IN+0.14
                        && lot.busy == road_end && t.leader == road_end {
                         lot.busy = id;
-                        transition id -> Parking.Enter {};
+                        transition id[Parking] -> Enter {};
                         t.s = DRIVE_IN;
                         t.speed = 0;
                         t.accel = 0;
@@ -83,25 +83,25 @@ system ManageParking every DRIVE_PERIOD when Traffic.cars_enabled after Drive {
                     // clears the kerb. Drive publishes the transfer next tick.
                     if age >= 2.85 { t.road = road_end; lamps.blink = 0; }
                     if age >= 10 {
-                        transition id -> Parking.Shop;
+                        transition id[Parking] -> Shop;
                         lot.busy = road_end;
                         lamps.brake = true;
                     }
                 }
                 Shop => {
                     door.value = max(door_open(age),door_open(VISIT_TIME-age));
-                    if age >= VISIT_TIME { transition id -> Parking.Ready; }
+                    if age >= VISIT_TIME { transition id[Parking] -> Ready; }
                 }
                 Ready => {
                     if lot.busy == road_end {
                         lot.busy = id;
-                        transition id -> Parking.Reverse;
+                        transition id[Parking] -> Reverse;
                         lamps.brake = false;
                     }
                 }
                 Reverse => {
                     if age >= 10 {
-                        transition id -> Parking.Yield;
+                        transition id[Parking] -> Yield;
                         lamps.blink = 1;
                         lamps.brake = true;
                     }
@@ -112,7 +112,7 @@ system ManageParking every DRIVE_PERIOD when Traffic.cars_enabled after Drive {
                         // including vehicles already committed upstream.
                         if lane.tail == road_end && lane.pending < 0.001 {
                             lane.pending = lane.length;
-                            transition id -> Parking.Merge;
+                            transition id[Parking] -> Merge;
                             lamps.brake = false;
                         }
                     }
@@ -123,7 +123,7 @@ system ManageParking every DRIVE_PERIOD when Traffic.cars_enabled after Drive {
                         t.s = DRIVE_OUT;
                         t.speed = 1.65;
                         t.leader = road_end;
-                        transition id -> Parking.Road;
+                        transition id[Parking] -> Road;
                         lot.busy = road_end;
                     }
                 }
