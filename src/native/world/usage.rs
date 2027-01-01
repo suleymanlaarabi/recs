@@ -205,6 +205,9 @@ impl WorldUse {
                 }
             }
         }
+        for component in module.dense_queries.values().filter_map(|plan| plan.old) {
+            dynamic[component.index()] = Some(true);
+        }
         for field in &hir.persist.world {
             if module.persist_moves(field) {
                 dynamic[field.component.index()] = Some(true);

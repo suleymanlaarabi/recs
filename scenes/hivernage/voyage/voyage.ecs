@@ -139,8 +139,8 @@ system Sail after Look_ {
     }
 }
 
-system FollowLeader for (Villager, t: Transform3d, n: Navigator, Crew) every 300ms {
+system FollowLeader for (id: entity, Villager, t: Transform3d, Crew) every 300ms {
     let &lead = player[Transform3d] else { return; };
     let to = to_xz(lead.position);
-    if distance(to_xz(t.position), to) > 3.5 { n.goal = to; n.reach = 2.5; }
+    if distance(to_xz(t.position), to) > 3.5 { id.add(NavGoal, {to, 2.5}); }
 }

@@ -65,10 +65,13 @@ impl Checker<'_, '_> {
                     Decl::MembershipEvent { .. }
                 )
             {
-                let field = FieldId(self.hir.declarations[event.index()].fields.start);
+                // The entity, then the component that it had.
+                let old = self.leaving == Some(name.symbol);
+                let start = self.hir.declarations[event.index()].fields.start;
+                let field = FieldId(start + u32::from(old));
                 return self.value(
                     name.span,
-                    Type::Entity,
+                    self.hir.fields[field.index()].ty,
                     descriptor.place,
                     Operation::Field(value, field),
                 );

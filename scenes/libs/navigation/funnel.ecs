@@ -1,0 +1,160 @@
+// The next straight stretch of a walker along its route, pulled tight through the
+// doors of open ground by the funnel algorithm.
+use engine;
+use "./ground.ecs";
+use "./graph.ecs";
+use "./routes.ecs";
+
+// A stretch in world space: its end, the cell the walker is in once there and the
+// ground it crosses. `held` is a walker without a way.
+struct NavStretch(to: Vec2, cell: u32 = 4294967295, ground: entity = nowhere, height: f32 = 0,
+                  open: bool = false, held: bool = false)
+private struct Exit(cell: u32 = 4294967295, door: u32 = 4294967295, cost: f32 = 1e30)
+private struct Turn(to: Vec2, cell: u32)
+private const STEP: f32 = 0.001;
+
+// The best door out of a cell from where the walker stands, or `known` if it
+// is shorter still.
+private fn choose(from: Vec2, cell: u32, route: &NavRoute, goal: Vec2, known: Exit) -> Exit {
+    mut best = known;
+    for here in NavGraph.spans[cell].first..NavGraph.spans[cell].last {
+        let gap = NavGraph.doors[here];
+        let way = navWay(&route, gap.to);
+        // Not into a cell whose own way leads back here.
+        if way.cost >= 1e30 || way.door == gap.twin && navWay(&route, cell).door != here { continue; }
+        let cross = navClamp(from, gap.lo, gap.hi);
+        let beyond = if way.door == NAV_NONE { navNearest(gap.to, goal) } else { navMiddle(way.door) };
+        let cost = distance(from, cross) + distance(cross, beyond) + way.cost;
+        if cost < best.cost { best = Exit {cell, here, cost}; }
+    }
+    return best;
+}
+private inline fn side_of(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    return (b.x - a.x)*(c.y - a.y) - (b.y - a.y)*(c.x - a.x);
+}
+// The first turn of the tight way through open cells: narrow a funnel door after
+// door until one side crosses the other.
+private fn funnel(from: Vec2, start: u32, first: u32, route: &NavRoute, goal: Vec2) -> Turn {
+    mut apex = from;
+    mut left = from;
+    mut right = from;
+    mut leftCell = start;
+    mut rightCell = start;
+    mut cell = start;
+    mut door = first;
+    for step in 0..NavGraph.cells.count*2 {
+        // Only the cells of the goal have no door: it may sit on their edge, or beyond.
+        mut last = door == NAV_NONE || navHolds(cell, goal);
+        mut beyond = cell;
+        mut l = if last { navNearest(cell, goal) } else { copy(goal) };
+        mut r = copy(l);
+        if !last {
+            let gap = NavGraph.doors[door];
+            beyond = gap.to;
+            if NavGraph.cells[beyond].kind != NavKind.Open {
+                // The way leaves open ground here.
+                last = true;
+                l = navClamp(apex, gap.lo, gap.hi);
+                r = l;
+            } else {
+                let a = NavGraph.boxes[cell];
+                let b = NavGraph.boxes[beyond];
+                let turn = b.a + b.b - a.a - a.b;
+                let ahead = if gap.lo.x == gap.hi.x { Vec2 {if turn.x < 0 { -1.0 } else { 1.0 }, 0} }
+                            else { Vec2 {0, if turn.y < 0 { -1.0 } else { 1.0 }} };
+                let flip = side_of(Vec2 {}, ahead, gap.hi - gap.lo) > 0;
+                l = if flip { gap.hi } else { gap.lo };
+                r = if flip { gap.lo } else { gap.hi };
+            }
+        }
+        mut corner = Turn {from, NAV_NONE};
+        if side_of(apex, right, r) >= 0 {
+            if distance(apex, right) < STEP || side_of(apex, left, r) <= 0 {
+                right = r;
+                rightCell = beyond;
+            } else {
+                corner = Turn {left, leftCell};
+            }
+        }
+        if corner.cell == NAV_NONE && side_of(apex, left, l) <= 0 {
+            if distance(apex, left) < STEP || side_of(apex, right, l) >= 0 {
+                left = l;
+                leftCell = beyond;
+            } else {
+                corner = Turn {right, rightCell};
+            }
+        }
+        if corner.cell != NAV_NONE {
+            if distance(corner.to, from) > STEP { return corner; }
+            // The walker stands on this turn: look from the next door on.
+            apex = corner.to;
+            left = corner.to;
+            right = corner.to;
+            cell = corner.cell;
+            leftCell = cell;
+            rightCell = cell;
+        } else if last {
+            return Turn {l, beyond};
+        } else {
+            cell = beyond;
+        }
+        door = navWay(&route, cell).door;
+    }
+    return Turn {from, start};
+}
+fn navStretchIn(cell: u32, to: Vec2, into: u32) -> NavStretch {
+    let c = NavGraph.cells[cell];
+    return NavStretch {to, into, c.ground, c.height, c.kind == NavKind.Open};
+}
+// A walker beside the ground first joins the closest cell.
+fn navJoining(from: Vec2, height: f32, layers: u32) -> NavStretch {
+    mut near: f32 = 1e30;
+    mut found = NavStretch {to: from, height: height, held: true};
+    for i in 0..NavGraph.cells.count {
+        let c = NavGraph.cells[i];
+        if (c.layer & layers) == 0 || c.kind != NavKind.Open && abs(c.height - height) >= 1.5 { continue; }
+        let box = NavGraph.boxes[i];
+        let edge = Vec2 {min(0.05, (box.b.x - box.a.x)*0.5), min(0.05, (box.b.y - box.a.y)*0.5)};
+        let p = if c.kind == NavKind.Walkway { navOnSegment(from, box.a, box.b) }
+                else { navClamp(from, box.a + edge, box.b - edge) };
+        if distance(from, p) >= near { continue; }
+        near = distance(from, p);
+        found = navStretchIn(i, p, i);
+    }
+    return found;
+}
+// The next stretch from `from` to `goal`, both in world space. `cell` is where
+// the walker was led, `NAV_NONE` for a fresh start in one of `starts`. `keep` is
+// how far to the right of a walkway it goes.
+fn navStretch(route: &NavRoute, from: Vec2, height: f32, goal: Vec2, keep: f32, cell: u32, starts: NavHeld) -> NavStretch {
+    mut held = starts;
+    if cell != NAV_NONE { held.cells[0] = cell; held.count = 1; }
+    // The cells of the goal cost nothing: it may sit on their edge, or beyond.
+    for k in 0..held.count {
+        let s = held.cells[k];
+        if navHolds(s, goal) || navWay(&route, s).cost == 0 { return navStretchIn(s, navNearest(s, goal), s); }
+    }
+    mut way_out = Exit {};
+    if cell != NAV_NONE { way_out = Exit {cell, navWay(&route, cell).door, 0}; }
+    else { for k in 0..held.count { way_out = choose(from, held.cells[k], &route, goal, way_out); } }
+    if way_out.door == NAV_NONE { return NavStretch {to: from, height: height, held: true}; }
+    let c = NavGraph.cells[way_out.cell];
+    if c.kind == NavKind.Open {
+        let turn = funnel(from, way_out.cell, way_out.door, &route, goal);
+        return navStretchIn(way_out.cell, turn.to, turn.cell);
+    }
+    // Cross the door towards what comes after it.
+    let gap = NavGraph.doors[way_out.door];
+    let way = navWay(&route, gap.to);
+    let ahead = if way.door == NAV_NONE { navNearest(gap.to, goal) } else { navMiddle(way.door) };
+    mut to = navClamp(navOnSegment(navClamp(from, gap.lo, gap.hi), from, ahead), gap.lo, gap.hi);
+    let box = NavGraph.boxes[way_out.cell];
+    let d = box.b - box.a;
+    let size = length(d);
+    if c.kind == NavKind.Walkway && size > 0 {
+        // Keep to one side on the way, measured from the centre line.
+        let side = d/(if dot(d, to - from) < 0 { -size } else { size });
+        to += Vec2 {-side.y, side.x}*clamp(keep, 0.1 - c.width*0.5, c.width*0.5 - 0.1);
+    }
+    return navStretchIn(way_out.cell, to, gap.to);
+}

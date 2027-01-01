@@ -204,7 +204,12 @@ impl Checker<'_, '_> {
                                 );
                                 ir::Trigger::Event(event, local)
                             }),
-                        ast::Trigger::Membership { event, binding, .. } => {
+                        ast::Trigger::Membership {
+                            event,
+                            binding,
+                            old,
+                            ..
+                        } => {
                             let local = self.bind(
                                 binding,
                                 Type::Record(event),
@@ -214,6 +219,10 @@ impl Checker<'_, '_> {
                                 },
                                 Origin::Event(event),
                             );
+                            self.leaving = old.map(|old| old.symbol);
+                            if let Some(old) = old {
+                                self.rename(old, local);
+                            }
                             Some(ir::Trigger::Event(event, local))
                         }
                         ast::Trigger::State {

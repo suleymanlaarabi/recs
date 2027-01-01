@@ -33,11 +33,15 @@ impl Gen<'_> {
                 ("enter", PVOID),
                 ("leave", PVOID),
                 ("next", PVOID),
+                ("old", PVOID),
+                ("old_capacity", U32),
+                ("old_stride", SIZE),
             ],
         );
         let pointer = self.ptr(query);
         self.runtime("recs_dense_seed", VOID, &[pointer, base, U32, U32]);
         self.runtime("recs_dense_index", U32, &[pointer, U64]);
+        self.runtime("recs_dense_keep", VOID, &[pointer, U64, PVOID]);
         self.runtime("recs_dense_touch", VOID, &[pointer, U64]);
         self.runtime("recs_dense_publish", VOID, &[]);
         self.runtime("recs_dense_drop", VOID, &[pointer]);
@@ -87,10 +91,15 @@ impl Gen<'_> {
             for (index, event) in plan.events.into_iter().enumerate() {
                 if let Some(event) = event {
                     let name = format!("recs_dense_event_{}", event.index());
-                    self.func(&name, VOID, &[U64], 0);
+                    let params: &[Ty] = if index == 0 { &[U64] } else { &[U64, PVOID] };
+                    self.func(&name, VOID, params, 0);
                     callbacks[index + 1] = self.fn_addr(&name).v;
                 }
             }
+            let stride = plan.old.map_or(0, |old| {
+                self.module.layouts.get(Type::Record(old)).size.max(1)
+            });
+            let stride = self.size(stride);
             let initial = self.const_struct(
                 query,
                 &mut [
@@ -104,6 +113,9 @@ impl Gen<'_> {
                     callbacks[1],
                     callbacks[2],
                     default.v,
+                    default.v,
+                    self.u32(0).v,
+                    stride.v,
                 ],
             );
             self.global(&name, query, Some(initial));
@@ -221,12 +233,24 @@ impl Gen<'_> {
 
     pub(in super::super) fn dense_query_events(&mut self) {
         for plan in self.module.dense_queries.values() {
-            for event in plan.events.into_iter().flatten() {
+            for (index, event) in plan.events.into_iter().enumerate() {
+                let Some(event) = event else { continue };
                 let raw = event.index();
-                self.define(&format!("recs_dense_event_{raw}"), |g, [entity]| {
+                self.define_with(&format!("recs_dense_event_{raw}"), |g, params| {
                     let ty = g.rty(Type::Record(event));
-                    let field = format!("m{}", g.module.records[raw].start);
-                    let value = g.record(ty, &[(&field, entity)]);
+                    let start = g.module.records[raw].start;
+                    let entity = format!("m{start}");
+                    let mut fields = vec![(entity.as_str(), params[0])];
+                    let old = format!("m{}", start + 1);
+                    if index == 1
+                        && let Some(component) = plan.old
+                    {
+                        let pointer = g.column_pointer(component);
+                        let base = g.cast(params[1], pointer);
+                        let value = g.load(g.index(base, g.u32(0)));
+                        fields.push((&old, value));
+                    }
+                    let value = g.record(ty, &fields);
                     let site = g.cstr("query membership publication");
                     g.call(&format!("recs_emit_{raw}"), &[value, site]);
                 });
@@ -287,6 +311,33 @@ impl Gen<'_> {
                 ],
             );
         }
+    }
+
+    /// Before a command, keep what the exit handlers read: the component of an
+    /// entity that may leave, where `find` points to it.
+    pub(in super::super) fn keep_dense(
+        &mut self,
+        entity: V,
+        mut find: impl FnMut(&mut Self, DeclId) -> Option<V>,
+    ) {
+        for (&id, plan) in &self.module.dense_queries {
+            let Some(found) = plan.old.and_then(|old| find(self, old)) else {
+                continue;
+            };
+            let found = self.cast(found, PVOID);
+            let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
+            self.call("recs_dense_keep", &[state, entity, found]);
+        }
+    }
+
+    /// A component of a live entity, null when it has none.
+    pub(in super::super) fn find_old(&mut self, entity: V, component: DeclId) -> V {
+        let id = component.index();
+        let mut args = vec![entity];
+        if self.module.host.point_version_components.contains(&id) {
+            args.extend([self.null(PVOID); 2]);
+        }
+        self.call(&format!("recs_find_{id}"), &args)
     }
 
     fn touch_dense(&mut self, id: usize, entity: V) {

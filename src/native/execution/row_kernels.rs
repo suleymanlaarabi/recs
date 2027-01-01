@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 // Rows per participant for the cheapest bodies. Costlier rows use a smaller
 // grain, see `Loop::grain`.
 const ROW_GRAIN: usize = 4096;
+// The guess for a loop, which repeats an unknown number of times.
+const REPEATS: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::native) struct Loop {
@@ -95,20 +97,12 @@ impl Loop {
                         .iter()
                         .map(|b| cost(module, module.blocks[b.0].code.clone(), 0))
                         .fold(0usize, usize::saturating_add);
-                    // A back edge inside the body repeats an unknown number of times.
-                    if body.iter().any(|b| {
-                        module.blocks[b.0]
-                            .exit
-                            .targets()
-                            .into_iter()
-                            .flatten()
-                            .any(|to| to != latch && to.0 <= b.0)
-                    }) {
-                        cost = cost.saturating_mul(8);
+                    if repeats(module, body.iter().map(|b| b.0), Some(latch)) {
+                        cost = cost.saturating_mul(REPEATS);
                     }
                     // A dozen simple steps keep the full grain. Costlier rows
                     // are divided in proportion to the work they represent.
-                    let grain = (ROW_GRAIN * 16 / cost.max(16)).max(64);
+                    let grain = (ROW_GRAIN * 16 / cost.max(16)).max(1);
                     return Ok(Self {
                         work,
                         scan,
@@ -391,6 +385,18 @@ pub(in crate::native) fn field_path(
     }
 }
 
+/// Whether one of these blocks goes back to an earlier one, other than `latch`.
+fn repeats(
+    module: &Module<'_>,
+    mut blocks: impl Iterator<Item = usize>,
+    latch: Option<BlockId>,
+) -> bool {
+    blocks.any(|b| {
+        let targets = module.blocks[b].exit.targets();
+        (targets.into_iter().flatten()).any(|to| Some(to) != latch && to.0 <= b)
+    })
+}
+
 /// Relative cost of a step list. One unit is about one arithmetic operation.
 pub(super) fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usize) -> usize {
     module.steps[code]
@@ -402,10 +408,16 @@ pub(super) fn cost(module: &Module<'_>, code: std::ops::Range<usize>, depth: usi
             } => op.row().cost,
             Op::Call(_, callee, ..) if depth < 8 => {
                 module.functions[callee.index()].as_ref().map_or(16, |f| {
-                    f.blocks
+                    let once = f
+                        .blocks
                         .clone()
                         .map(|b| cost(module, module.blocks[b].code.clone(), depth + 1))
-                        .fold(4usize, usize::saturating_add)
+                        .fold(4usize, usize::saturating_add);
+                    if repeats(module, f.blocks.clone(), None) {
+                        once.saturating_mul(REPEATS)
+                    } else {
+                        once
+                    }
                 })
             }
             Op::ShortCircuit { .. } | Op::Compute { .. } | Op::Read { .. } | Op::Store(..) => 1,

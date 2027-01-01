@@ -343,6 +343,8 @@ pub(super) struct DenseQuery {
     pub excluded: Vec<DeclId>,
     pub columns: Vec<(DeclId, ConstantId)>,
     pub events: [Option<DeclId>; 2],
+    /// The component whose last value goes with the exit event.
+    pub old: Option<DeclId>,
 }
 
 impl DenseQuery {

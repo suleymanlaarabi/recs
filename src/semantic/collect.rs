@@ -426,8 +426,12 @@ impl Checker<'_, '_> {
                 }
                 _ => {}
             }
-            if let Decl::MembershipEvent { query, .. } = node.kind {
+            if let Decl::MembershipEvent { query, old, .. } = node.kind {
                 self.field(id, query, Type::Entity);
+                if let Some(old) = old {
+                    let ty = self.type_name(old);
+                    self.field(id, old, ty);
+                }
             }
             self.hir.declarations[id.index()].fields = start..self.hir.fields.len() as u32;
             if let Decl::QueryLocal { name, ty, .. } = node.kind {

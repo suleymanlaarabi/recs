@@ -431,6 +431,29 @@ impl Pass<'_> {
         }
     }
 
+    /// Whether a value of the type `inner` is one of `outer` or lies inside it,
+    /// also in an array or a buffer.
+    fn holds(&self, outer: Type, inner: Type) -> bool {
+        let mut pending = vec![outer];
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if ty == inner {
+                return true;
+            }
+            match ty {
+                Type::Array(shape) | Type::Buffer(shape) => {
+                    pending.push(self.hir.arrays[shape.index()].element);
+                }
+                Type::Record(id) if seen.insert(id) => {
+                    let fields = self.hir.declarations[id.index()].fields.clone();
+                    pending.extend(fields.map(|field| self.hir.fields[field as usize].ty));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn conflict(&mut self, first: Loan, second: Loan) {
         self.conflict_at(first, second, None);
     }
@@ -453,20 +476,18 @@ impl Pass<'_> {
         }
         let left = &self.out.accesses[first.access.index()];
         let right = &self.out.accesses[second.access.index()];
-        // A record parameter can alias a component only as the whole value
-        // or a nested record. A flat component cannot contain another record.
-        if let (AccessRoot::Parameter(local), AccessRoot::Data { data, .. })
-        | (AccessRoot::Data { data, .. }, AccessRoot::Parameter(local)) = (left.root, right.root)
-            && let Type::Record(ty) = self.hir.locals[local.index()].ty
-            && ty != data
-            && self.hir.declarations[data.index()].fields.clone().all(|i| {
-                !matches!(
-                    self.hir.fields[i as usize].ty,
-                    Type::Record(_) | Type::Array(_)
-                )
-            })
+        // A parameter can alias stored data only where a value of its type lies.
+        if let (AccessRoot::Parameter(local), other) | (other, AccessRoot::Parameter(local)) =
+            (left.root, right.root)
         {
-            return;
+            let stored = match other {
+                AccessRoot::Data { data, .. } => Some(Type::Record(data)),
+                AccessRoot::Global(id) => self.hir.declarations[id.index()].result,
+                _ => None,
+            };
+            if stored.is_some_and(|stored| !self.holds(stored, self.hir.locals[local.index()].ty)) {
+                return;
+            }
         }
         // Whole buffer elements have stable addresses during argument
         // evaluation. Structural effects still conflict with the entire loan.

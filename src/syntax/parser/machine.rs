@@ -223,7 +223,11 @@ impl<T: TokenStream> Parser<'_, T> {
             .collect();
         let mut made: Vec<(Symbol, Name)> = Vec::new();
         for index in 0..self.ast.declarations.len() {
-            let Decl::MembershipEvent { query, entering } = self.ast.declarations[index].kind
+            let Decl::MembershipEvent {
+                query,
+                entering,
+                old,
+            } = self.ast.declarations[index].kind
             else {
                 continue;
             };
@@ -259,6 +263,7 @@ impl<T: TokenStream> Parser<'_, T> {
             self.ast.declarations[index].kind = Decl::MembershipEvent {
                 query: name,
                 entering,
+                old,
             };
         }
         for node in &mut self.ast.declarations {

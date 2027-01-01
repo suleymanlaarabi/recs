@@ -112,13 +112,12 @@ on changed(Calendar.season) {
 }
 
 // They go for the closest of the clan, and stay clear of a burning fire.
-system Hunt for (id: entity, c: Creature, t: Transform3d, n: Navigator) every 400ms {
+system Hunt for (id: entity, c: Creature, t: Transform3d, Navigator) every 400ms {
     let from = t.position;
     for f: Fire, p: Transform3d where f.fuel > 0 && !id.has(Great) {
         if distance(to_xz(p.position), to_xz(from)) < f.reach {
             let away = to_xz(from) - to_xz(p.position);
-            n.goal = to_xz(p.position) + normalize(away + Vec2 {0.01, 0}) * (f.reach + 4);
-            n.reach = 2;
+            id.add(NavGoal, {to_xz(p.position) + normalize(away + Vec2 {0.01, 0}) * (f.reach + 4), 2});
             return;
         }
     }
@@ -128,7 +127,7 @@ system Hunt for (id: entity, c: Creature, t: Transform3d, n: Navigator) every 40
     if let &p = player[Transform3d] { let d = distance(p.position, from); if d < best { best = d; prey = player; } }
     if prey == id { return; }
     id.add((Hunts, prey));
-    if let &p = prey[Transform3d] { n.goal = to_xz(p.position); n.reach = 1.5; }
+    if let &p = prey[Transform3d] { id.add(NavGoal, {to_xz(p.position), 1.5}); }
 }
 
 system Maul for (id: entity, c: Creature, t: Transform3d, (Hunts, as prey)) {

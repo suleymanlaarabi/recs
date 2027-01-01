@@ -302,6 +302,8 @@ pub enum Trigger {
         event: DeclId,
         query: Name,
         binding: Name,
+        /// The name of the component that left, in `on exit Blocker(id, old)`.
+        old: Option<Name>,
     },
     Event {
         event: Name,
@@ -376,6 +378,8 @@ pub enum Decl {
     MembershipEvent {
         query: Name,
         entering: bool,
+        /// The component whose last value a handler reads.
+        old: Option<Name>,
     },
     QueryLocal {
         name: Name,

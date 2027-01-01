@@ -623,6 +623,14 @@ impl<T: TokenStream> Parser<'_, T> {
                 } else {
                     self.require(Kind::LParen, "name the entity: on enter Slowed(id)")?;
                     let binding = self.name()?;
+                    if entering && self.at(Kind::Comma) {
+                        return self.expected("read the component in the body: id[Slowed]");
+                    }
+                    let old = if self.eat(Kind::Comma) {
+                        Some(self.name()?)
+                    } else {
+                        None
+                    };
                     self.require(Kind::RParen, "expected ) after the entity")?;
                     let event = self
                         .ast
@@ -631,6 +639,7 @@ impl<T: TokenStream> Parser<'_, T> {
                             Decl::MembershipEvent {
                                 query: name,
                                 entering: direction,
+                                ..
                             } if name.symbol == query.symbol && direction == entering => Some(id),
                             _ => None,
                         });
@@ -638,14 +647,25 @@ impl<T: TokenStream> Parser<'_, T> {
                         let id = DeclId::from_index(self.ast.declarations.len());
                         self.ast.declarations.push(Node {
                             span: query.span,
-                            kind: Decl::MembershipEvent { query, entering },
+                            kind: Decl::MembershipEvent {
+                                query,
+                                entering,
+                                old: None,
+                            },
                         });
                         id
                     });
+                    if old.is_some()
+                        && let Decl::MembershipEvent { old, .. } =
+                            &mut self.ast.declarations[event.index()].kind
+                    {
+                        *old = Some(query);
+                    }
                     Trigger::Membership {
                         event,
                         query,
                         binding,
+                        old,
                     }
                 }
             }

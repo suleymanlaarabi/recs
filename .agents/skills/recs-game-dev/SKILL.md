@@ -110,7 +110,7 @@ recs run game.ecs -O1 --ticks 120 --tick-period 16ms \
 | Mouse look and WASD | `use first_person;`: `FirstPerson`, `walk_input()` |
 | A field that follows another (door, lamp, label, collider) | `Visible: {bind Door.open}` reads the entity or its closest ancestor. No show/hide system |
 | "Press E" focus, arrow above usable objects, raycasts | `use interaction;` (`Interactable`, `UsePin`), `use picking;` |
-| Walkers indoors and in streets, crossings, crowds | `use navigation;` (`NavArea`, `NavPath`, `NavGate`, `Navigator`) |
+| Walkers indoors and in streets, crossings, crowds | `use navigation;` (`NavArea`, `NavPath`, `NavGate`, `Navigator`, `NavGoal`, `NavTrip`) |
 | Relief to see, walk and collide with | `use ground;`: `Ground`, `height_at` ([README](../../../scenes/libs/ground/README.md)) |
 | Walkers across a relief, around walls and trees | `NavGround: {}` on the ground, `NavBlocker: {size}` on what stands there |
 | Snow, rain, dust, mist | `ParticleVolume`, `ParticleShelter`, `Fog` ([engine.md](references/engine.md), Weather) |

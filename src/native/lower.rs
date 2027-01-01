@@ -468,6 +468,13 @@ fn lower_bodies<'a, 'p>(
             excluded: Vec::new(),
             columns,
             events,
+            old: events[1].and_then(|event| {
+                let fields = hir.declarations[event.index()].fields.clone();
+                match hir.fields[fields.start as usize..fields.end as usize].get(1)?.ty {
+                    Type::Record(component) => Some(component),
+                    _ => None,
+                }
+            }),
         };
         for raw in hir.queries[query].terms.clone() {
             let term = hir.terms[raw as usize];

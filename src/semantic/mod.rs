@@ -185,12 +185,27 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
         }
     }
     for (event, node) in ast.declarations() {
-        if let Decl::MembershipEvent { query, entering } = node.kind
+        if let Decl::MembershipEvent {
+            query,
+            entering,
+            old,
+        } = node.kind
             && let Some(id) = checker.expect_decl(query, "a named query", |kind| {
                 matches!(kind, Decl::Query { .. })
             })
             && let Some(id) = checker.hir.declarations[id.index()].query
         {
+            if let Some(old) = old {
+                let fields = checker.hir.declarations[event.index()].fields.clone();
+                let ty = checker.hir.fields[fields.start as usize + 1].ty;
+                if ty != Type::Error && !checker.plain_buffer_element(ty) {
+                    checker.error(
+                        "E304",
+                        old.span,
+                        "only a component without text or buffer is kept for its exit handler",
+                    );
+                }
+            }
             if checker.dense_query_domain(id) {
                 checker.hir.membership_events.entry(id.index()).or_default()
                     [usize::from(!entering)] = Some(event);
@@ -263,6 +278,7 @@ fn checker<'a, 'src>(source: &'a Source<'src>, ast: &'a Ast<'src>) -> Checker<'a
         overloads: HashMap::default(),
         array_ids: HashMap::default(),
         array_indices: Vec::new(),
+        leaving: None,
         array_items: 0,
         parallel_depth: 0,
         parallel_local_floor: 0,
@@ -438,6 +454,8 @@ checker! {
     overloads: HashMap<Symbol, Vec<DeclId>>,
     array_ids: HashMap<ArrayType, ArrayId>,
     array_indices: Vec<(LocalId, u32)>,
+    /// The name of the component that left, in an exit handler.
+    leaving: Option<Symbol>,
     array_items: usize,
     parallel_depth: u32,
     parallel_local_floor: usize,
@@ -540,6 +558,13 @@ impl Checker<'_, '_> {
         });
         self.install(name, id);
         id
+    }
+
+    /// Another name of the last local, for as long as it lives.
+    fn rename(&mut self, name: Name, id: LocalId) {
+        let index = self.scope.changes.len();
+        let previous = self.scope.names[name.symbol.index()].replace((id, index));
+        self.scope.changes.push((name.symbol, id, previous));
     }
 
     /// Chains a local into the current scope without making it visible by

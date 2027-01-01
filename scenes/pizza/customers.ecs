@@ -11,11 +11,14 @@ prefab Shopper(const slot: i32) : Person(look: PEOPLE[slot%16]) {
     Guest: {slot}
     Trip: Trip.Home {0s}
     Visible: {bind Trip != Trip.Home}
-    Stride: {beat: bind if Navigator.arrived { 0 } else { Navigator.walked*3.1 },
-        sitting: bind (Trip == Trip.Table || Trip == Trip.Eating) && Navigator.arrived}
+    Stride: {beat: bind if NavTrip == NavTrip.Walking { Navigator.walked*3.1 } else { 0 },
+        sitting: bind (Trip == Trip.Table || Trip == Trip.Eating) && NavTrip == NavTrip.Arrived}
     ServicePose: {task: bind if Guest.boxed { Task.Serve } else { Task.Wait }}
     // They keep to the right, and leave room to the person in front.
-    Navigator: {layers: STREET, keep: 0.3, space: 0.95}
+    Navigator: {layers: STREET}
+    NavGoal: {{0,0}}
+    KeepRight: {0.3}
+    KeepSpace: {0.95}
     MovingBlocker(width: 0.46, depth: 0.4) { enabled: bind Trip != Trip.Home }
     Parcel { Visible: {bind Guest.boxed} position: trayPosition(0) scale: 0.72 }
 }
@@ -38,12 +41,12 @@ fn outside(door: entity, metres: f32, aside: f32) -> Vec2 {
     let pose = world_pose(door);
     return to_xz(pose.position+pose.rotation*Vec3 {aside,0,metres});
 }
-fn goHome(id: entity, g: Guest, n: &mut Navigator) {
+fn goHome(id: entity, g: Guest, goal: &mut NavGoal) {
     transition id[Trip] -> Return;
-    n.goal = outside(g.home,0,0)-VENUES[g.index/100].at;
+    goal.at = outside(g.home,0,0)-VENUES[g.index/100].at;
 }
 on exit Trip.Eating(id, e) { if let &mut t = e.table[Dining] { t.taken = false; t.eating = false; } }
-fn stroll(id: entity, g: &mut Guest, n: &mut Navigator) {
+fn stroll(id: entity, g: &mut Guest, goal: &mut NavGoal) {
     let store = g.index/100;
     g.errand += 1;
     transition id[Trip] -> Stroll;
@@ -51,18 +54,18 @@ fn stroll(id: entity, g: &mut Guest, n: &mut Navigator) {
     let seed = hash(g.errand*61+g.index as u32);
     let aside = rand01(seed);
     let place = neighbour(VENUES[store].at,seed);
-    n.goal = if seed%2 == 0 && place != g.home { outside(place,4.2,aside*0.8-0.4)-VENUES[store].at }
+    goal.at = if seed%2 == 0 && place != g.home { outside(place,4.2,aside*0.8-0.4)-VENUES[store].at }
              else { Vec2 {-1.9-aside*4.5,entrance(store)+2.35} };
 }
 system SettleResidents in Startup {
-    for id: entity, &mut g: Guest, &mut n: Navigator, &mut t: Transform3d, b: Branch of ChildOf {
+    for id: entity, &mut g: Guest, &mut goal: NavGoal, &mut t: Transform3d, b: Branch of ChildOf {
         g.index += b.number*100;
         let seed = g.index as u32;
         let at = VENUES[b.number].at;
         g.home = neighbour(at,seed);
         // The city is already awake: everyone starts somewhere on the way.
         t.position = from_xz(outside(neighbour(at,seed*7+3),4.2+rand01(seed+500)*0.8,rand01(seed)*10-5)-at,0);
-        if seed%3 == 0 { goHome(id,g,&mut n); } else { stroll(id,&mut g,&mut n); }
+        if seed%3 == 0 { goHome(id,g,&mut goal); } else { stroll(id,&mut g,&mut goal); }
     }
 }
 // Orders ahead of time keep a short line outside while the kitchen works.
@@ -108,43 +111,43 @@ fn placeOrder(q: &mut Till, b: Branch, home: entity) {
         q.recipe = MENU[0][k];
     }
 }
-system Visit after CallGuests before Navigate {
-    for id, &mut g, trip, &mut n, b, home in Visitors {
+system Visit after CallGuests before NavNewGoals {
+    for id, &mut g, trip, &mut n, &mut goal, nav, &mut t, b, home in Visitors {
         n.speed = if trip == Trip.Waiting { 2.9 } else { 1.65+0.11*(g.index%4) as f32 };
         match trip {
-            Home(h) => { if trip.age >= h.rest { stroll(id,&mut g,&mut n); } }
-            Stroll => { if n.arrived { n.yaw = 180deg; transition id[Trip] -> Pause {spell(g.errand+g.index as u32)}; } }
-            Pause(p) => { if trip.age >= p.rest { goHome(id,g,&mut n); } }
-            Return => { if n.arrived { transition id[Trip] -> Home {spell(g.errand*7+g.index as u32)}; } }
+            Home(h) => { if trip.age >= h.rest { stroll(id,&mut g,&mut goal); } }
+            Stroll => { if nav == NavTrip.Arrived { t.rotation = rotation_y(180deg); transition id[Trip] -> Pause {spell(g.errand+g.index as u32)}; } }
+            Pause(p) => { if trip.age >= p.rest { goHome(id,g,&mut goal); } }
+            Return => { if nav == NavTrip.Arrived { transition id[Trip] -> Home {spell(g.errand*7+g.index as u32)}; } }
             Waiting(w) => {
                 let &mut q = w.till[Till] else { continue; };
                 let x = counter(q.lane).x;
                 let ahead = w.ticket-q.ticket;
-                let atCounter = n.arrived && n.goal.y == 4.76;
+                let atCounter = nav == NavTrip.Arrived && goal.at.y == 4.76;
                 // The next guest comes in while the current one is being served.
-                n.goal = if ahead <= 0 { Vec2 {x,4.76} } else { if ahead == 1 && q.step != Task.Wait { Vec2 {x,5.85} }
+                goal.at = if ahead <= 0 { Vec2 {x,4.76} } else { if ahead == 1 && q.step != Task.Wait { Vec2 {x,5.85} }
                          else { Vec2 {1.3+0.8*(max(0,ahead-1)*VENUES[b.number].lanes+q.lane) as f32,entrance(b.number)+2.35} } };
-                if n.arrived { n.yaw = 180deg; }
+                if nav == NavTrip.Arrived { t.rotation = rotation_y(180deg); }
                 if atCounter && ahead == 0 { placeOrder(&mut q,b,home); transition id[Trip] -> Ordering {w.till,w.ticket}; }
             }
             Ordering(o) => {
                 let q = o.till[Till] else { continue; };
-                if o.ticket < q.ticket { goHome(id,g,&mut n); g.boxed = true; }
+                if o.ticket < q.ticket { goHome(id,g,&mut goal); g.boxed = true; }
                 else if q.step != Task.Order && q.table != nobody {
                     transition id[Trip] -> Table {o.till,o.ticket,q.table};
-                    if let t = q.table[Dining] { n.goal = Vec2 {tableX(t.number),4.15+rowZ(t.number)}; }
+                    if let seat = q.table[Dining] { goal.at = Vec2 {tableX(seat.number),4.15+rowZ(seat.number)}; }
                 }
             }
-            Table(t) => {
-                let &mut q = t.till[Till] else { continue; };
-                if t.ticket < q.ticket { transition id[Trip] -> Eating {t.table,if b.campaign == Campaign.Dining { 28s } else { 12s }}; }
-                else if n.arrived { n.yaw = 180deg; q.seated = true; }
+            Table(s) => {
+                let &mut q = s.till[Till] else { continue; };
+                if s.ticket < q.ticket { transition id[Trip] -> Eating {s.table,if b.campaign == Campaign.Dining { 28s } else { 12s }}; }
+                else if nav == NavTrip.Arrived { t.rotation = rotation_y(180deg); q.seated = true; }
             }
-            Eating(e) => { if trip.age >= e.meal { goHome(id,g,&mut n); } }
+            Eating(e) => { if trip.age >= e.meal { goHome(id,g,&mut goal); } }
         }
     }
 }
-query Visitors(id: entity, g: Guest, trip: Trip, n: Navigator, b: Branch of ChildOf, (ChildOf,as home))
+query Visitors(id: entity, g: Guest, trip: Trip, n: Navigator, goal: NavGoal, nav: NavTrip, t: Transform3d, b: Branch of ChildOf, (ChildOf,as home))
 system Chew after Visit before ServeGestures {
     for trip: Trip, &mut pose: ServicePose {
         pose.bite = match trip { Eating(e) => 0.51+0.49*cos((e.meal-trip.age).seconds() as f32*160deg), _ => 0 };

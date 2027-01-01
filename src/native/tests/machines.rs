@@ -228,3 +228,40 @@ system Run {
         "hot true\n5 1 true\n2 0 false 9\ntrue true false false 1\nangry true\nangry false\ncold true\n",
     );
 }
+
+/// An exit handler reads the component as it was before the publication, for a
+/// removal, a despawn and a replaced value, also once rows moved.
+#[test]
+fn exits_carry_the_old_component() {
+    runs(
+        r#"
+struct Spot(x: i32, size: [i32; 2])
+struct Other(v: i32)
+resource Var(n: i32 = 0)
+a { Spot: {1, [2, 3]} Other: {7} }
+b { Spot: {4, [5, 6]} }
+c { Spot: {7, [8, 9]} }
+d { Spot: {10, [11, 12]} }
+on exit Spot(id, old) as Old { println("{id == a} {old.x} {old.size[1]}"); }
+on exit Spot(id) as Plain after Old { if id == c { println("plain"); } }
+system Run {
+    Var.n += 1;
+    if Var.n == 1 {
+        if let &mut s = a[Spot] { s.x = 20; }
+        a.remove(Spot);
+        b.add(Spot, {40, [0, 0]});
+        b.despawn();
+        d.remove(Spot);
+        d.add(Spot, {50, [0, 51]});
+        for i in 0..5 { spawn { Spot: {100 + i as i32, [0, i as i32]} }; }
+    }
+    if Var.n == 2 {
+        for id: entity, s: Spot { if s.x > 7 && s.x < 103 { id.despawn(); } }
+        c.despawn();
+    }
+}
+"#,
+        4,
+        "true 20 3\nfalse 4 6\nfalse 50 51\nfalse 100 0\nfalse 101 1\nfalse 102 2\nfalse 7 9\nplain\n",
+    );
+}

@@ -1,0 +1,358 @@
+// The ground as a graph: convex cells and the doors between them. This is the
+// kernel that searches read, in contiguous arrays. Only the dirty sectors are cut
+// again: every other cell keeps its number. An area or a walkway that comes,
+// leaves or changes has the whole graph made again.
+use engine;
+use std;
+use "../ground/height.ecs";
+use "./ground.ecs";
+
+enum NavKind { Area, Walkway, Open }
+// `ground` is the area, the walkway or the open ground, and `home` the same or,
+// on open ground, the sector. A cell without a layer is free.
+struct NavCell(ground: entity, home: entity, width: f32, height: f32, layer: u32, kind: NavKind)
+// The corners of a rectangle, or the ends of a walkway.
+struct NavBox(a: Vec2, b: Vec2)
+// Where a cell meets the cell `to`: a segment, a rectangle or a single point.
+// `twin` is the same door seen from there.
+struct NavDoor(to: u32, twin: u32, lo: Vec2, hi: Vec2)
+// The doors of a cell: `doors[first]` to `doors[last]`, without the last.
+struct NavSpan(first: u32 = 0, last: u32 = 0)
+// The cells where a walker may stop.
+struct NavStops(cells: Buffer<u32> = [])
+// The cells holding a point.
+struct NavHeld(cells: [u32; 4] = [0u32; 4], count: u32 = 0)
+private struct Link(a: u32, b: u32, lo: Vec2, hi: Vec2)
+
+resource NavGraph(
+    // Areas and walkways come first, `built` of them, then open cells.
+    cells: Buffer<NavCell> = [],
+    boxes: Buffer<NavBox> = [],
+    built: u32 = 0,
+    // Spans that moved leave a hole in `doors`. Once there are more holes than
+    // doors, the graph is `worn` and the next change makes it again.
+    spans: Buffer<NavSpan> = [],
+    doors: Buffer<NavDoor> = [],
+    packed: u32 = 0,
+    worn: bool = false,
+    // An area or a walkway changed: the graph is made again now.
+    stale: bool = false,
+)
+// What one cut works with.
+private resource Cutting(
+    spare: Buffer<u32> = [],
+    born: Buffer<u32> = [],
+    // The cells whose doors change, once each, and how many doors they gain.
+    touched: Buffer<u32> = [],
+    listed: Buffer<bool> = [],
+    gained: Buffer<u32> = [],
+    links: Buffer<Link> = [],
+)
+// The ways between cells are not the same as before.
+event NavChanged()
+
+inline const fn navOnSegment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let d = b - a;
+    return a + d*clamp(dot(p - a, d)/max(0.000001, dot(d, d)), 0, 1);
+}
+fn navHolds(i: u32, p: Vec2) -> bool {
+    let box = NavGraph.boxes[i];
+    if NavGraph.cells[i].kind == NavKind.Walkway {
+        return distance(p, navOnSegment(p, box.a, box.b)) <= NavGraph.cells[i].width*0.5;
+    }
+    return p.x >= box.a.x && p.x <= box.b.x && p.y >= box.a.y && p.y <= box.b.y;
+}
+// The point of a cell closest to `p`, `p` itself inside.
+fn navNearest(i: u32, p: Vec2) -> Vec2 {
+    if navHolds(i, p) { return copy(p); }
+    let box = NavGraph.boxes[i];
+    let near = if NavGraph.cells[i].kind == NavKind.Walkway { navOnSegment(p, box.a, box.b) } else { navClamp(p, box.a, box.b) };
+    // A point on the line between two cells belongs to both.
+    return if distance(near, p) < 0.005 { copy(p) } else { near };
+}
+
+// Whether walkers of these layers, at this height, can use an area or a walkway.
+private inline fn level_with(i: u32, height: f32, layers: u32) -> bool {
+    return (NavGraph.cells[i].layer & layers) != 0 && abs(NavGraph.cells[i].height - height) < 1.5;
+}
+private fn hold(held: &mut NavHeld, cell: u32) {
+    for k in 0..held.count { if held.cells[k] == cell { return; } }
+    if held.count == 4 { return; }
+    held.cells[held.count] = cell;
+    held.count += 1;
+}
+// The cells of these layers holding a point: few areas are tested one by one,
+// open ground reads the squares at the point.
+fn navHolding(p: Vec2, height: f32, layers: u32) -> NavHeld {
+    mut held = NavHeld {};
+    for i in 0..NavGraph.built { if level_with(i, height, layers) && navHolds(i, p) { hold(&mut held, i); } }
+    for tiles: NavTiles where (tiles.layer & layers) != 0 {
+        // A point on the line between two squares belongs to both.
+        for nudge in [Vec2 {-0.001, -0.001}, Vec2 {0.001, -0.001}, Vec2 {-0.001, 0.001}, Vec2 {0.001, 0.001}] {
+            let s = (p - tiles.corner + nudge)/tiles.side;
+            if s.x < 0 || s.y < 0 || s.x >= tiles.across as f32 || s.y >= tiles.down as f32 { continue; }
+            let cell = tiles.cells[s.y as u32*tiles.across + s.x as u32];
+            if cell != NAV_NONE { hold(&mut held, cell); }
+        }
+    }
+    return held;
+}
+private fn within(i: u32, p: Vec2, reach: f32, found: &mut NavStops) {
+    if distance(navNearest(i, p), p) > reach { return; }
+    for known in found.cells { if known == i { return; } }
+    found.cells.push(i);
+}
+// The cells of these layers where a walker to `p` may stop, in order: one that
+// holds it, or all those that come within `reach` metres of it.
+fn navStops(p: Vec2, height: f32, reach: f32, layers: u32, found: &mut NavStops) {
+    found.cells.clear();
+    // Inside the circle by a little, so that who stops there is within it.
+    let most = reach - 0.01;
+    if most <= 0 {
+        let held = navHolding(p, height, layers);
+        if held.count > 0 { found.cells.push(held.cells[0]); }
+        return;
+    }
+    for i in 0..NavGraph.built { if level_with(i, height, layers) { within(i, p, most, &mut found); } }
+    for tiles: NavTiles where (tiles.layer & layers) != 0 {
+        let first = (p - tiles.corner - Vec2 {most, most})/tiles.side;
+        let last = (p - tiles.corner + Vec2 {most, most})/tiles.side;
+        if last.x < 0 || last.y < 0 || first.x >= tiles.across as f32 || first.y >= tiles.down as f32 { continue; }
+        for z in (max(first.y, 0) as u32)..min(last.y as u32 + 1, tiles.down) {
+            for x in (max(first.x, 0) as u32)..min(last.x as u32 + 1, tiles.across) {
+                let cell = tiles.cells[z*tiles.across + x];
+                if cell != NAV_NONE { within(cell, p, most, &mut found); }
+            }
+        }
+    }
+    sort<u32>(&mut found.cells);
+}
+// Open ground holds its blocked squares too: there is no way to one.
+fn navOnOpen(p: Vec2, layers: u32) -> bool {
+    return any for tiles: NavTiles where (tiles.layer & layers) != 0
+        && p.x >= tiles.corner.x && p.x <= tiles.corner.x + tiles.across as f32*tiles.side
+        && p.y >= tiles.corner.y && p.y <= tiles.corner.y + tiles.down as f32*tiles.side;
+}
+
+system NavReshapeAreas for (changed NavArea) { NavGraph.stale = true; }
+system NavReshapePaths for (changed NavPath) { NavGraph.stale = true; }
+on exit NavArea(id) as NavAreaLeft { NavGraph.stale = true; }
+on exit NavPath(id) as NavPathLeft { NavGraph.stale = true; }
+
+// Cut the dirty sectors again, or all of them, and join what is new.
+system NavCut after NavReshapeAreas after NavReshapePaths after NavMoveBlockers after NavSizeBlockers {
+    if !NavGraph.stale && !any for NavDirty { return; }
+    let whole = NavGraph.stale || NavGraph.worn;
+    for cell in Cutting.touched { Cutting.listed[cell] = false; }
+    Cutting.touched.clear();
+    Cutting.born.clear();
+    Cutting.links.clear();
+    if whole { restart(); }
+    else { for s: NavSector, &mut tiles: NavTiles of NavSectorOf, NavDirty { clear(s, &mut tiles); } }
+    for home: entity, s: NavSector, (NavSectorOf, as ground), &mut tiles: NavTiles of NavSectorOf
+        where whole || home.has(NavDirty) { cut(home, ground, s, &mut tiles); }
+    for home: entity, s: NavSector, &tiles: NavTiles of NavSectorOf
+        where whole || home.has(NavDirty) { borders(s, &tiles, !whole); }
+    // Areas and walkways are few: each new cell is tried against all of them.
+    for cell in Cutting.born { for i in 0..min(NavGraph.built, cell) { join(i, cell); } }
+    write_doors();
+    if whole { NavGraph.packed = NavGraph.doors.count; }
+    NavGraph.worn = NavGraph.doors.count > NavGraph.packed*2 + 4096;
+    NavGraph.stale = false;
+    for home: entity, NavDirty { home.remove(NavDirty); }
+    emit NavChanged {};
+}
+// Forget every cell, and begin with the areas and the walkways.
+private fn restart() {
+    NavGraph.cells.clear();
+    NavGraph.boxes.clear();
+    NavGraph.spans.clear();
+    NavGraph.doors.clear();
+    Cutting.listed.clear();
+    Cutting.gained.clear();
+    Cutting.spare.clear();
+    for &mut tiles: NavTiles { tiles.cells.fill(NAV_NONE); }
+    for id: entity, area: NavArea, Transform3d {
+        let pose = world_pose(id);
+        let bounds = navBounds(pose, area.size);
+        let i = cell_of(NavCell {id, id, 0, pose.position.y, area.layer, NavKind.Area}, NavBox {bounds.lo, bounds.hi});
+    }
+    for id: entity, path: NavPath, Transform3d {
+        let pose = world_pose(id);
+        let i = cell_of(NavCell {id, id, path.width, pose.position.y, path.layer, NavKind.Walkway},
+                        NavBox {navWorld(pose, path.from), navWorld(pose, path.to)});
+    }
+    NavGraph.built = NavGraph.cells.count;
+}
+private fn cell_of(cell: NavCell, box: NavBox) -> u32 {
+    mut i = NavGraph.cells.count;
+    if Cutting.spare.count > 0 {
+        i = Cutting.spare[Cutting.spare.count - 1];
+        Cutting.spare.truncate(Cutting.spare.count - 1);
+        NavGraph.cells[i] = cell;
+        NavGraph.boxes[i] = box;
+    } else {
+        NavGraph.cells.push(cell);
+        NavGraph.boxes.push(box);
+        NavGraph.spans.push(NavSpan {});
+        Cutting.listed.push(false);
+        Cutting.gained.push(0);
+    }
+    Cutting.born.push(i);
+    return i;
+}
+private fn touch(cell: u32) {
+    if Cutting.listed[cell] { return; }
+    Cutting.listed[cell] = true;
+    Cutting.touched.push(cell);
+}
+
+// The squares of a sector, from `x`, `z` to `across`, `down` without the last.
+private struct Room(x: u32, z: u32, across: u32, down: u32)
+private fn room_of(s: NavSector, tiles: &NavTiles) -> Room {
+    let x = s.x*SECTOR;
+    let z = s.z*SECTOR;
+    return Room {x, z, min(x + SECTOR, tiles.across), min(z + SECTOR, tiles.down)};
+}
+// Take the cells of a sector away, with the doors that led to them.
+private fn clear(s: NavSector, tiles: &mut NavTiles) {
+    let room = room_of(s, &tiles);
+    for z in room.z..room.down {
+        for x in room.x..room.across {
+            let cell = tiles.cells[z*tiles.across + x];
+            tiles.cells[z*tiles.across + x] = NAV_NONE;
+            if cell == NAV_NONE || NavGraph.cells[cell].layer == 0 { continue; }
+            let span = NavGraph.spans[cell];
+            for door in span.first..span.last {
+                let gap = NavGraph.doors[door];
+                if gap.to == NAV_NONE { continue; }
+                NavGraph.doors[gap.twin].to = NAV_NONE;
+                touch(gap.to);
+            }
+            NavGraph.spans[cell] = NavSpan {};
+            NavGraph.cells[cell].layer = 0;
+            Cutting.spare.push(cell);
+            touch(cell);
+        }
+    }
+}
+private inline fn open_at(tiles: &NavTiles, x: u32, z: u32) -> bool {
+    let k = z*tiles.across + x;
+    return tiles.walk[k] && tiles.blocked[k] == 0 && tiles.cells[k] == NAV_NONE;
+}
+// Cover the free squares of a sector with rectangles: the longest run of a row,
+// grown down.
+private fn cut(home: entity, ground: entity, s: NavSector, tiles: &mut NavTiles) {
+    let room = room_of(s, &tiles);
+    for z in room.z..room.down {
+        mut x = room.x;
+        while x < room.across {
+            if !open_at(&tiles, x, z) { x += 1; continue; }
+            mut wide: u32 = 1;
+            while x + wide < room.across && open_at(&tiles, x + wide, z) { wide += 1; }
+            mut deep: u32 = 1;
+            while z + deep < room.down {
+                mut k: u32 = 0;
+                while k < wide && open_at(&tiles, x + k, z + deep) { k += 1; }
+                if k < wide { break; }
+                deep += 1;
+            }
+            let lo = tiles.corner + Vec2 {x as f32, z as f32}*tiles.side;
+            let cell = cell_of(NavCell {ground, home, 0, 0, tiles.layer, NavKind.Open},
+                               NavBox {lo, lo + Vec2 {wide as f32, deep as f32}*tiles.side});
+            for j in z..(z + deep) { for i in x..(x + wide) { tiles.cells[j*tiles.across + i] = cell; } }
+            x += wide;
+        }
+    }
+}
+// The doors inside a sector and on its far sides. In a `patch` it also takes its
+// near sides, unless the neighbour there is cut again too.
+private fn borders(s: NavSector, tiles: &NavTiles, patch: bool) {
+    let room = room_of(s, &tiles);
+    let at = s.z*navSectors(tiles.across) + s.x;
+    let left = patch && s.x > 0 && !tiles.sectors[at - 1].has(NavDirty);
+    let above = patch && s.z > 0 && !tiles.sectors[at - navSectors(tiles.across)].has(NavDirty);
+    for x in (if left { room.x - 1 } else { room.x })..min(room.across, tiles.across - 1) { border(&tiles, true, x, room.z, room.down); }
+    for z in (if above { room.z - 1 } else { room.z })..min(room.down, tiles.down - 1) { border(&tiles, false, z, room.x, room.across); }
+}
+// One door for each straight border two open cells share, between `line` and the
+// next. Cells that only touch by a corner do not connect.
+private fn border(tiles: &NavTiles, column: bool, line: u32, from: u32, to: u32) {
+    let next = if column { 1u32 } else { tiles.across };
+    let along = if column { tiles.across } else { 1u32 };
+    mut at = from;
+    while at < to {
+        let a = tiles.cells[line*next + at*along];
+        let b = tiles.cells[line*next + at*along + next];
+        if a == b || a == NAV_NONE || b == NAV_NONE { at += 1; continue; }
+        mut end = at + 1;
+        while end < to && tiles.cells[line*next + end*along] == a && tiles.cells[line*next + end*along + next] == b { end += 1; }
+        let x = (line + 1) as f32;
+        let lo = if column { Vec2 {x, at as f32} } else { Vec2 {at as f32, x} };
+        let hi = if column { Vec2 {x, end as f32} } else { Vec2 {end as f32, x} };
+        Cutting.links.push(Link {a, b, tiles.corner + lo*tiles.side, tiles.corner + hi*tiles.side});
+        at = end;
+    }
+}
+// The height where a walker crosses, on the side of cell `i`.
+private inline fn height_in(i: u32, p: Vec2) -> f32 {
+    return if NavGraph.cells[i].kind == NavKind.Open { height_at(NavGraph.cells[i].ground, p.x, p.y) }
+           else { NavGraph.cells[i].height };
+}
+// Link an area or a walkway with another cell, where they meet.
+private fn join(i: u32, j: u32) {
+    let c = NavGraph.cells[i];
+    let o = NavGraph.cells[j];
+    if (c.layer & o.layer) == 0 { return; }
+    let a = NavGraph.boxes[i];
+    let b = NavGraph.boxes[j];
+    let middle = navClamp((a.a + a.b)*0.5, navMin(b.a, b.b), navMax(b.a, b.b));
+    if abs(height_in(i, middle) - height_in(j, middle)) > 1 { return; }
+    let walkway = c.kind == NavKind.Walkway;
+    let other = o.kind == NavKind.Walkway;
+    if walkway && other {
+        for end in [a.a, a.b] { if distance(end, navOnSegment(end, b.a, b.b)) < 0.3 { Cutting.links.push(Link {i, j, end, end}); } }
+        for end in [b.a, b.b] { if distance(end, navOnSegment(end, a.a, a.b)) < 0.3 { Cutting.links.push(Link {i, j, end, end}); } }
+    } else if walkway || other {
+        let path = if walkway { a } else { b };
+        let area = if walkway { j } else { i };
+        let room = NavGraph.boxes[area];
+        let mid = navOnSegment((room.a + room.b)*0.5, path.a, path.b);
+        for p in [path.a, path.b, mid] { if navHolds(area, p) { Cutting.links.push(Link {i, j, p, p}); } }
+    } else {
+        let lo = navMax(a.a, b.a);
+        let hi = navMin(a.b, b.b);
+        if lo.x <= hi.x && lo.y <= hi.y { Cutting.links.push(Link {i, j, lo, hi}); }
+    }
+}
+// Write the doors of every cell that gained or lost one again, after the others:
+// those it keeps, then the new links, each seen from both of its sides.
+private fn write_doors() {
+    for link in Cutting.links {
+        for cell in [link.a, link.b] { touch(cell); Cutting.gained[cell] += 1; }
+    }
+    for cell in Cutting.touched {
+        let old = NavGraph.spans[cell];
+        let first = NavGraph.doors.count;
+        for k in old.first..old.last {
+            let door = NavGraph.doors[k];
+            if door.to == NAV_NONE { continue; }
+            NavGraph.doors[door.twin].twin = NavGraph.doors.count;
+            NavGraph.doors.push(door);
+        }
+        let kept = NavGraph.doors.count;
+        NavGraph.doors.resize(kept + Cutting.gained[cell], NavDoor {NAV_NONE, 0, Vec2 {}, Vec2 {}});
+        NavGraph.spans[cell] = NavSpan {first, NavGraph.doors.count};
+        // Where its next new door goes.
+        Cutting.gained[cell] = kept;
+    }
+    for link in Cutting.links {
+        let a = Cutting.gained[link.a];
+        let b = Cutting.gained[link.b];
+        Cutting.gained[link.a] += 1;
+        Cutting.gained[link.b] += 1;
+        NavGraph.doors[a] = NavDoor {link.b, b, link.lo, link.hi};
+        NavGraph.doors[b] = NavDoor {link.a, a, link.lo, link.hi};
+    }
+    for cell in Cutting.touched { Cutting.gained[cell] = 0; }
+}

@@ -1018,6 +1018,13 @@ impl Gen<'_> {
         let module = self.module;
         let src = self.addr(self.g(&format!("recs_table_{table}")));
         let entity = self.load(self.index(self.follow(src, "entities"), row));
+        self.keep_dense(entity, |g, old| {
+            let held = module.world.tables[table].contains(old);
+            held.then(|| {
+                let place = g.seed_column(table, old, row);
+                g.addr(place)
+            })
+        });
         let index = self.cast(entity, U32);
         self.clear_projection_rows(index);
         if !module.relations.is_empty() {

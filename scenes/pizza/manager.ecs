@@ -14,7 +14,8 @@ prefab Director(const number: i32) : Person(look: suited(number)) {
     Persistent: {id: "shop-{number}-manager"}
     Visible: {bind Asset.owned}
     ServicePose: {task: Task.Serve}
-    Navigator: {speed: 1.5, goal: {0.9,1.25}}
+    Navigator: {1.5}
+    NavGoal: {{0.9,1.25}}
     Interactable: {range: 3.6, cone: 24deg, enabled: bind Asset.owned && !Hands.holding && !Shop.shopping, keys: [0,0,0,0]}
     Spatial { position: trayPosition(0) rotation: {-24deg,0,0}
         Cube { scale: {0.27,0.02,0.36} color: OAK }
@@ -23,13 +24,13 @@ prefab Director(const number: i32) : Person(look: suited(number)) {
     }
 }
 // Walk behind the registers and stop at each open one.
-system WalkRounds every 6s before Navigate {
+system WalkRounds every 6s before NavNewGoals {
     let turn = time.elapsed.seconds() as i32/6;
-    for Manager, a: Asset, &mut n: Navigator, b: Branch of ChildOf, (ChildOf,as home) where a.owned {
-        n.yaw = 0;
-        n.goal = Vec2 {0.9,1.25};
+    for Manager, a: Asset, &mut goal: NavGoal, &mut t: Transform3d, b: Branch of ChildOf, (ChildOf,as home) where a.owned {
+        t.rotation = rotation_y(0);
+        goal.at = Vec2 {0.9,1.25};
         let lane = (turn+b.number)%VENUES[b.number].lanes;
-        if any for q: Till, open: Asset, (ChildOf,= home) where open.owned && q.lane == lane { n.goal.x = counter(lane).x-1.2; }
+        if any for q: Till, open: Asset, (ChildOf,= home) where open.owned && q.lane == lane { goal.at.x = counter(lane).x-1.2; }
     }
 }
 

@@ -168,10 +168,10 @@ impl Effects {
                                 .unwrap_or((0, u32::MAX))
                         };
                         domain = Domain::Elements(lo, hi);
-                    } else if matches!(m.places[base.0].ty, Type::Buffer(_)) {
-                        // The elements live outside of the row.
-                        return None;
                     } else {
+                        // The elements of a buffer belong to the value that holds
+                        // it: who reaches the header of another row, and only
+                        // them, reaches its elements.
                         start = 0;
                         size = m.layouts.get(m.places[base.0].ty).size;
                     }
@@ -228,10 +228,13 @@ impl Effects {
                             })
                         })
                         .or_else(|| {
-                            // A relation target may alias any row containing
-                            // the component, regardless of the source query.
-                            (!write && m.target_presences.contains(&local))
-                                .then_some(Domain::Global)
+                            // The entity looked up, by its handle or as the
+                            // target of a relation, may be any row that has
+                            // the component.
+                            (!write
+                                && (m.target_presences.contains(&local)
+                                    || looked_up(m, f, local)))
+                            .then_some(Domain::Global)
                         })
                         // A whole system may reach any row: it then waits for
                         // every other access to the component.
@@ -285,6 +288,13 @@ impl Effects {
     }
 }
 
+/// Whether the local is a component found by a handle in this function.
+fn looked_up(m: &Module<'_>, f: &crate::native::low::Function, local: crate::ir::LocalId) -> bool {
+    f.blocks.clone().any(|i| {
+        matches!(m.blocks[i].exit, Exit::Present { input: Presence::Dynamic(_), alias, .. } if alias == local)
+    })
+}
+
 pub(super) fn checked(m: &Module<'_>, site: Site, local: Option<crate::ir::LocalId>) -> bool {
     !m.loans.checks.is_empty()
         && [AccessMode::Read, AccessMode::Write]
@@ -325,7 +335,7 @@ fn summary<'a>(
         let result = if tracked {
             Err("callee scan requires change tracking")
         } else {
-            row_effects(m, cache, id)
+            effects_of(m, cache, id, true)
         };
         cache.callees.insert(id, result);
     }
@@ -338,23 +348,43 @@ pub(super) fn row_effects(
     cache: &mut Summaries,
     id: usize,
 ) -> Result<Effects, &'static str> {
+    effects_of(m, cache, id, false)
+}
+
+/// `callee` is a function that the body calls: it frees its own buffers.
+fn effects_of(
+    m: &Module<'_>,
+    cache: &mut Summaries,
+    id: usize,
+    callee: bool,
+) -> Result<Effects, &'static str> {
+    let owned = |ty| m.layouts.get(ty).owned && !(callee && matches!(ty, Type::Buffer(_)));
     let f = m.functions[id].as_ref().ok_or("no native body")?;
     let h = &m.host;
     let work = DeclId::from_index(id);
-    if f.blocks.is_empty()
-        || !h.works[id].change_queries.is_empty()
-        || m.engine.is_some_and(|e| {
-            e.is_host_work(work)
-                || e.bindings.iter().any(|b| b.writer == work)
-                || (e.functions.contains_key(&work) && e.rotation(work).is_none())
-        })
-        || !m.loans.parameters[id].is_empty()
-        || f.temps.clone().any(|t| m.layouts.get(m.temps[t]).owned)
+    if f.blocks.is_empty() {
+        return Err("no native body");
+    }
+    if !h.works[id].change_queries.is_empty() {
+        return Err("change tracking");
+    }
+    if m.engine.is_some_and(|e| {
+        e.is_host_work(work)
+            || e.bindings.iter().any(|b| b.writer == work)
+            || (e.functions.contains_key(&work) && e.rotation(work).is_none())
+    }) {
+        return Err("engine function");
+    }
+    if !m.loans.parameters[id].is_empty() {
+        return Err("parameters checked for aliases at run time");
+    }
+    // A temporary can also be a borrow.
+    if (f.temps.clone()).any(|t| m.references[t] == Storage::Value && owned(m.temps[t]))
         || f.locals.iter().any(|l| {
-            m.storage[l.index()] == Storage::Value && m.layouts.get(m.local_types[l.index()]).owned
+            m.storage[l.index()] == Storage::Value && owned(m.local_types[l.index()])
         })
     {
-        return Err("guard, observer or engine entry point");
+        return Err("text or a buffer made by the body");
     }
     if m.engine.is_some_and(|e| e.rotation(work).is_some()) {
         return Ok(Effects::default());
@@ -396,8 +426,7 @@ pub(super) fn row_effects(
                 input: Presence::Dynamic(_),
                 alias,
                 ..
-            } if (system || m.target_presences.contains(&alias))
-                && !checked(m, Site::Flow(b.origin), Some(alias))
+            } if !checked(m, Site::Flow(b.origin), Some(alias))
                 && !h.point_version_locals.contains(&alias.0)
                 && matches!(m.local_types[alias.index()], Type::Record(c) if
                         !m.projections.contains_key(&c.index())
@@ -489,6 +518,19 @@ fn analyze_steps(
                 ..
             } if matches!(m.places[base.0].address, Address::Global(_)) => {
                 // Only the header is read. Structural mutations fence the region.
+            }
+            // A buffer of a row or of a local: its header covers its elements.
+            Op::Buffer { base, op, .. } if !matches!(m.places[base.0].address, Address::Global(_)) => {
+                effects
+                    .access(m, id, base, op.writes(), false, cache.system)
+                    .ok_or("unproved buffer operation")?;
+            }
+            Op::BufferSubscript(base, _)
+                if !matches!(m.places[base.0].address, Address::Global(_)) =>
+            {
+                effects
+                    .access(m, id, base, false, false, cache.system)
+                    .ok_or("unproved buffer read")?;
             }
             // A failed check ends the program. Concurrent work may report a
             // different failure than the serial order would have reached first.

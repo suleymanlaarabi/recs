@@ -1,209 +1,172 @@
-// Walkers: `Navigator` takes its entity to a goal over the map (`map.ecs`),
-// along the ways of `routes.ecs`.
+// Walkers. A `Navigator` goes to its `NavGoal` over the ground of `ground.ecs`, and
+// `NavTrip` says where it stands on the way. It asks for a route, shared with all
+// who go there, and reads one straight stretch of it at a time.
 use engine;
+use std;
 use "../ground/height.ecs";
-use "./map.ecs";
+use "./ground.ecs";
+use "./graph.ecs";
 use "./routes.ecs";
+use "./funnel.ecs";
+use "./spacing.ecs";
 
 // Walkers wait before a closed area or walkway. Those already on it finish.
 struct NavGate(open: bool = true)
-// Walks its entity to `goal`, a point of the XZ plane of its parent. Without a
-// shared layer, or when no ground holds the goal, it walks straight. Beside the
-// ground it first joins the closest one. It stops as soon as it is within `reach`
-// metres of the goal, which may then stand where no one walks: a tree, a chest.
-// It is `lost`, and stays there, while no way leads to the goal.
-// It steps up or down to the height of the ground it walks on.
-struct Navigator(goal: Vec2 = Vec2 {}, speed: f32 = 1.4, layers: u32 = 1, reach: f32 = 0,
-                 // Radians. +Z looks along the way. Write it at rest.
-                 yaw: f32 = 0,
-                 // Metres to the right of a walkway's centre line.
-                 keep: f32 = 0,
-                 // Metres left behind a slower walker. Zero ignores the others.
-                 space: f32 = 0,
-                 // Results: metres covered, at the goal, held by a gate, without a way.
-                 walked: f32 = 0, arrived: bool = false, waiting: bool = false, lost: bool = false,
-                 next: Vec2 = Vec2 {}, planned: Vec2 = Vec2 {1e30, 0}, ground: entity = nowhere,
-                 level: f32 = 0,
-                 // The way being walked: the map it was read on, the cell it leads
-                 // to, its field, and whether open ground carries the walker. The
-                 // stamp of the field is zero for a way read without one.
-                 __within: f32 = 0, __map: u32 = 0, __cell: u32 = 4294967295, __field: u32 = 4294967295, __stamp: u32 = 0,
-                 __reached: bool = false, __ask: bool = false, __open: bool = false)
+// Walks its entity. `layers` are the grounds it uses, without one it goes
+// straight. `walked` counts the metres covered.
+struct Navigator(speed: f32 = 1.4, layers: u32 = 1, walked: f32 = 0)
+// Where to go: a point of the XZ plane of the parent, and how close is enough.
+// The point may then stand where no one walks: a tree, a chest.
+struct NavGoal(at: Vec2, reach: f32 = 0)
+// A `Navigator` has one. `AtGate` waits before a closed gate, and `Lost` has no way
+// to its goal: it stays there until the goal or the ground changes.
+enum NavTrip { Arrived, Asking, Walking, AtGate, Lost }
+// Metres to the right of a walkway's centre line.
+struct KeepRight(metres: f32)
 // Sent once per goal.
 event Arrived(target: entity)
 
+// The stretch being walked, in the plane of the parent: `from` are the cells of a
+// walker that asks, and `cell` the one it is in at the end. `entered` marks a ground
+// just begun.
+private struct Leg(to: Vec2 = Vec2 {}, height: f32 = 0, from: NavHeld = NavHeld {}, cell: u32 = 4294967295,
+                   ground: entity = nowhere, open: bool = false, held: bool = false, entered: bool = false)
+private struct Ask(key: u32, walker: entity, end: NavEnd, home: entity, height: f32)
 private const STEP: f32 = 0.001;
-private struct NavFrame(position: Vec3 = Vec3 {}, rotation: Quat = Quat {})
-private resource NavSpace(
-    navSteps: Buffer<NavStep> = [],
-    navChain: Buffer<u32> = [],
-    navEnds: Buffer<u32> = [],
-    heads: Buffer<u32> = [],
-)
-private query Navigators(id: entity, n: Navigator, t: Transform3d)
-private fn navParent(id: entity) -> NavFrame {
+
+private inline fn in_world(frame: Transform3d, p: Vec3) -> Vec3 { return frame.position + frame.rotation*p; }
+private fn parent_pose(id: entity) -> Transform3d {
     let parent = pose_parent(id);
-    if parent == id { return NavFrame {}; }
-    let pose = world_pose(parent);
-    return NavFrame {pose.position, pose.rotation};
+    return if parent == id { Transform3d {} } else { world_pose(parent) };
+}
+// Walk `next`, given in world space.
+private fn begin(leg: &mut Leg, next: NavStretch, frame: Transform3d, here: Vec3) {
+    leg.to = to_xz(conj(frame.rotation)*(from_xz(next.to, here.y) - frame.position));
+    leg.height = next.height - frame.position.y;
+    leg.entered = next.ground != leg.ground;
+    leg.ground = next.ground;
+    leg.cell = next.cell;
+    leg.open = next.open;
+    leg.held = next.held;
+}
+private inline fn ended(leg: Leg, t: Transform3d) -> bool { return distance(to_xz(t.position), leg.to) < STEP; }
+
+on enter Navigator(id) as NavigatorPlaced before NavNewGoals {
+    id.add(Leg);
+    if !id.has(NavTrip) { id.add(NavTrip, if id.has(NavGoal) { NavTrip.Asking } else { NavTrip.Arrived }); }
+}
+system NavNewGoals for (id: entity, changed NavGoal, NavTrip) after NavCut { transition id[NavTrip] -> Asking; }
+on NavBroken(e) as NavLoseWay after NavCut before NavArrive { transition e.target[NavTrip] -> Asking; }
+// Those who found no way, or went straight, may have one now.
+on NavChanged(e) as NavLookAgain after NavCut before NavArrive {
+    for id: entity, trip: NavTrip, !(NavFollows, _) where trip != NavTrip.Arrived { transition id[NavTrip] -> Asking; }
+    for id: entity, trip: NavTrip, (NavFollows, _) where trip == NavTrip.Lost { transition id[NavTrip] -> Asking; }
 }
 
-// Walkers that leave room, sorted by the square metre they stand on.
-private struct NavStep(at: Vec2, way: Vec2, id: entity, still: bool)
-private const BUCKETS: u32 = 256;
-private inline const fn navBucket(x: i32, z: i32) -> u32 {
-    return hash((x + 32768) as u32*65536 + (z + 32768) as u32) % BUCKETS;
+system NavArrive for (id: entity, goal: NavGoal, t: Transform3d, trip: NavTrip) after NavNewGoals {
+    if trip == NavTrip.Arrived || distance(to_xz(t.position), goal.at) > max(goal.reach, STEP) { return; }
+    transition id[NavTrip] -> Arrived;
+    for (NavFollows, as route) from id { id.remove((NavFollows, route)); }
+    emit Arrived {id};
 }
-private fn navRoom(id: entity, at: Vec2, way: Vec2, space: f32) -> f32 {
-    let span = -(floor(-space/2) as i32);
-    let cx = floor(at.x/2) as i32;
-    let cz = floor(at.y/2) as i32;
-    mut room: f32 = 1e30;
-    mut x = cx - span;
-    while x <= cx + span {
-        mut z = cz - span;
-        while z <= cz + span {
-            mut k = NavSpace.heads[navBucket(x, z)];
-            while k != NAV_NONE {
-                let other = NavSpace.navSteps[k];
-                k = NavSpace.navChain[k];
-                // Those coming the other way pass. Those held by a gate form a line.
-                if other.id == id || !other.still && dot(other.way, way) < 0.5 { continue; }
-                let gap = other.at - at;
-                let ahead = dot(gap, way);
-                // Two walkers side by side: one goes first.
-                if ahead < 0 || abs(gap.x*way.y - gap.y*way.x) > 0.42 || ahead < 0.01 && hash(other.id) > hash(id) { continue; }
-                room = min(room, ahead);
-            }
-            z += 1;
-        }
-        x += 1;
-    }
-    return room;
+// At the end of a stretch that no route gave: look for one from there.
+system NavRejoin for (id: entity, leg: Leg, t: Transform3d, trip: NavTrip, !(NavFollows, _)) after NavArrive {
+    if trip == NavTrip.Walking && ended(leg, t) { transition id[NavTrip] -> Asking; }
 }
 
-// Who needs the next stretch of its way: a new goal, a stretch walked, or a map
-// that changed on its field. Their fields are queued, each destination once.
-system NavAsk after MapGround {
-    navForget();
-    for id, &mut n, t in Navigators {
-        let moved = n.goal.x != n.planned.x || n.goal.y != n.planned.y || n.reach != n.__within;
-        if n.arrived && !moved { continue; }
-        let at = to_xz(t.position);
-        let fresh = moved || n.__map != NavMap.version && (n.__stamp == 0 || !navStands(n.__field, n.__stamp));
-        if n.__map != NavMap.version { n.__map = NavMap.version; }
-        let there = distance(at, n.goal) <= max(n.reach, STEP);
-        // Without a way, wait for another goal or another map.
-        if !fresh && !there && (distance(at, n.next) >= STEP || n.lost) { continue; }
-        n.arrived = there;
-        n.planned = copy(n.goal);
-        n.__within = n.reach;
-        if n.arrived {
-            n.waiting = false;
-            n.lost = false;
-            emit Arrived {id};
-            continue;
-        }
-        if fresh { n.__cell = NAV_NONE; }
-        n.__ask = true;
-        let frame = navParent(id);
-        let here = frame.position + frame.rotation*t.position;
-        let goal = to_xz(frame.position + frame.rotation*from_xz(n.goal, 0));
-        navGoals(goal, here.y, n.reach, n.layers, &mut NavSpace.navEnds);
-        n.__reached = NavSpace.navEnds.count > 0;
-        n.__field = NAV_NONE;
-        n.__stamp = 0;
-        if n.__reached {
-            mut from = NavHeld {};
-            if n.__cell != NAV_NONE { from = navAlso(from, n.__cell); }
-            else { from = navHolding(to_xz(here), here.y, n.layers); }
-            // Who stops on the goal shares the field of its whole cell.
-            let first = NavMap.boxes[NavSpace.navEnds[0]];
-            let centre = if n.reach > 0 { copy(goal) } else { (first.a + first.b)*0.5 };
-            n.__field = navField(&NavSpace.navEnds, centre, n.layers, from);
-            // Beside the ground, a walker looks for it again on every new map.
-            if from.count > 0 { n.__stamp = navStamp(n.__field); }
+// Who asks follows the route to its goal. Those who ask together for the same new
+// one share it: sorted, they come one after the other.
+system NavAsk after NavRejoin {
+    mut asks: Buffer<Ask> = [];
+    mut stops = NavStops {};
+    for id: entity, n: Navigator, goal: NavGoal, t: Transform3d, trip: NavTrip, &mut leg: Leg where trip == NavTrip.Asking {
+        for (NavFollows, as route) from id { id.remove((NavFollows, route)); }
+        let frame = parent_pose(id);
+        let here = in_world(frame, t.position);
+        let at = to_xz(here);
+        let to = to_xz(in_world(frame, from_xz(goal.at, 0)));
+        leg.from = navHolding(at, here.y, n.layers);
+        leg.cell = NAV_NONE;
+        navStops(to, here.y, goal.reach, n.layers, &mut stops);
+        if stops.cells.count == 0 {
+            // Outside any ground, walk straight.
+            begin(&mut leg, NavStretch {to: to, height: here.y, held: navOnOpen(to, n.layers)}, frame, here);
+        } else if leg.from.count == 0 {
+            begin(&mut leg, navJoining(at, here.y, n.layers), frame, here);
+        } else {
+            let cell = stops.cells[0];
+            let box = NavGraph.boxes[cell];
+            // Who stops on the goal shares the route of its whole cell.
+            let centre = if goal.reach > 0 { copy(to) } else { (box.a + box.b)*0.5 };
+            let key = hash(cell ^ hash(abs(to.x*8) as u32) ^ hash(hash(abs(to.y*8) as u32)));
+            asks.push(Ask {if goal.reach > 0 { key } else { hash(cell) }, id, NavEnd {cell, centre, goal.reach, n.layers},
+                           NavGraph.cells[cell].home, here.y});
         }
     }
-}
-system NavSteer for (id: entity, &mut n: Navigator, t: Transform3d) after NavFields {
-    if n.__ask {
-        n.__ask = false;
-        let frame = navParent(id);
-        let here = frame.position + frame.rotation*t.position;
-        let goal = to_xz(frame.position + frame.rotation*from_xz(n.goal, 0));
-        let leg = navLeg(to_xz(here), here.y, goal, n.layers, n.keep, n.__cell, n.__field, n.__reached);
-        let last = leg.to.x == goal.x && leg.to.y == goal.y;
-        n.next = if last { copy(n.goal) }
-                 else { to_xz(conj(frame.rotation)*(from_xz(leg.to, here.y) - frame.position)) };
-        n.level = leg.height - frame.position.y;
-        n.__open = leg.open;
-        n.__cell = leg.cell;
-        n.lost = leg.held;
-        if leg.ground != n.ground || leg.ground == nowhere {
-            n.ground = leg.ground;
-            n.waiting = leg.ground != nowhere;
+    sort<Ask.key>(&mut asks);
+    mut route = nowhere;
+    for i in 0..asks.count {
+        let ask = asks[i];
+        if i == 0 || !navSameEnd(asks[i - 1].end, ask.end) {
+            route = navRouteTo(ask.end, ask.home);
+            if route == nowhere { route = spawn { NavRoute: {ask.end, ask.height} (NavEndsIn, ask.home) }; }
         }
+        ask.walker.add((NavFollows, route));
     }
 }
-system Navigate after NavSteer {
+system NavWant for (leg: Leg, trip: NavTrip, (NavFollows, as route)) after NavAsk before NavSearch {
+    if trip != NavTrip.Asking { return; }
+    if let &mut r = route[NavRoute] { navWant(&mut r, leg.from); }
+}
+system NavSteer after NavSearch {
+    for id: entity, goal: NavGoal, t: Transform3d, trip: NavTrip, &mut leg: Leg, right: ?KeepRight,
+        route: NavRoute of NavFollows where trip == NavTrip.Asking || trip == NavTrip.Walking && ended(leg, t) {
+        let frame = parent_pose(id);
+        let here = in_world(frame, t.position);
+        let to = to_xz(in_world(frame, from_xz(goal.at, 0)));
+        mut keep: f32 = 0;
+        if let k = right { keep = k.metres; }
+        let next = navStretch(&route, to_xz(here), here.y, to, keep, leg.cell, leg.from);
+        begin(&mut leg, next, frame, here);
+    }
+}
+system NavDecide for (id: entity, &mut leg: Leg, trip: NavTrip) after NavSteer {
+    if trip == NavTrip.Arrived || trip == NavTrip.Lost { return; }
+    if leg.held { transition id[NavTrip] -> Lost; return; }
+    let closed = (leg.entered || trip == NavTrip.AtGate) && !(leg.ground[NavGate].open ?? true);
+    leg.entered = false;
+    if closed { if trip != NavTrip.AtGate { transition id[NavTrip] -> AtGate; } }
+    else if trip != NavTrip.Walking { transition id[NavTrip] -> Walking; }
+}
+system NavLook for (id: entity, t: Transform3d, leg: Leg, trip: NavTrip, &mut space: KeepSpace) after NavDecide before NavSpace {
+    space.__on = trip == NavTrip.Walking || trip == NavTrip.AtGate;
+    if !space.__on { return; }
+    let frame = parent_pose(id);
+    let way = to_xz(frame.rotation*from_xz(leg.to - to_xz(t.position), 0));
+    space.__at = to_xz(in_world(frame, t.position));
+    space.__way = way/max(STEP, length(way));
+    space.__still = trip == NavTrip.AtGate;
+}
+system Navigate for (id: entity, &mut n: Navigator, &mut t: Transform3d, leg: Leg, trip: NavTrip, space: ?KeepSpace) after NavSpace {
+    if trip != NavTrip.Walking && trip != NavTrip.AtGate { return; }
     let dt = min(0.1, time.dt);
-    NavSpace.navSteps.clear();
-    for id, &mut n, t in Navigators {
-        if n.arrived || n.lost { continue; }
-        if n.waiting && n.ground != nowhere {
-            n.waiting = false;
-            if let gate = n.ground[NavGate] { n.waiting = !gate.open; }
-        }
-        if n.space > 0 {
-            let frame = navParent(id);
-            let d = frame.rotation*from_xz(n.next - to_xz(t.position), 0);
-            let way = to_xz(d);
-            NavSpace.navSteps.push(NavStep {to_xz(frame.position + frame.rotation*t.position), way/max(STEP, length(way)), id, n.waiting});
-        }
+    let at = to_xz(t.position);
+    let d = leg.to - at;
+    let left = length(d);
+    if left == 0 { return; }
+    t.rotation = rotation_y(heading(d));
+    if trip == NavTrip.AtGate { return; }
+    mut speed = n.speed;
+    if let s = space { speed *= navPace(s); }
+    let step = min(left, speed*dt);
+    let to = if step == left { copy(leg.to) } else { at + d*(step/left) };
+    mut y = t.position.y + clamp(leg.height - t.position.y, -1.5*dt, 1.5*dt);
+    if leg.open {
+        // Open ground carries its walkers.
+        let frame = parent_pose(id);
+        let world = in_world(frame, from_xz(to, 0));
+        y = height_at(leg.ground, world.x, world.z) - frame.position.y;
     }
-    if NavSpace.navSteps.count > 0 {
-        NavSpace.heads.resize(BUCKETS, NAV_NONE);
-        NavSpace.heads.fill(NAV_NONE);
-        NavSpace.navChain.clear();
-        mut k: u32 = 0;
-        while k < NavSpace.navSteps.count {
-            let bucket = navBucket(floor(NavSpace.navSteps[k].at.x/2) as i32, floor(NavSpace.navSteps[k].at.y/2) as i32);
-            NavSpace.navChain.push(NavSpace.heads[bucket]);
-            NavSpace.heads[bucket] = k;
-            k += 1;
-        }
-    }
-    mut step: u32 = 0;
-    for id, &mut n, &mut t in Navigators {
-        if !n.arrived && !n.lost {
-            let at = to_xz(t.position);
-            let d = n.next - at;
-            let left = length(d);
-            mut speed = if n.waiting { 0f32 } else { n.speed };
-            if n.space > 0 {
-                // Steps were pushed in the order of this same query.
-                let mine = NavSpace.navSteps[step];
-                step += 1;
-                let room = navRoom(id, mine.at, mine.way, n.space);
-                if room < n.space { speed *= clamp((room - n.space*0.6)/(n.space*0.4), 0.02, 1); }
-            }
-            let reach = min(left, speed*dt);
-            if reach > 0 {
-                let to = if reach == left { copy(n.next) } else { at + d*(reach/left) };
-                mut y = t.position.y + clamp(n.level - t.position.y, -1.5*dt, 1.5*dt);
-                if n.__open {
-                    // Open ground carries its walkers.
-                    let frame = navParent(id);
-                    let world = frame.position + frame.rotation*from_xz(to, 0);
-                    y = height_at(n.ground, world.x, world.z) - frame.position.y;
-                }
-                t.position = from_xz(to, y);
-                n.walked += reach;
-            }
-            if left > 0 { n.yaw = heading(d); }
-        }
-        let q = rotation_y(n.yaw);
-        if t.rotation.y != q.y || t.rotation.w != q.w { t.rotation = q; }
-    }
+    t.position = from_xz(to, y);
+    n.walked += step;
 }

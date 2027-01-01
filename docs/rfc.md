@@ -219,7 +219,7 @@ query Bodies(id: entity, body: RigidBody) { local quiet: u32 = 0; }
   - Dense columns initialized from consts: `Q.col[i]`, `Q.nth(i)`, `Q.index(id) -> u32` (`4294967295u32` if absent; offsets are temporary).
   - Dense loop bindings (optional, non-positional): `for id, body, row: index, t: quiet in Bodies`.
   - Membership depends only on required/excluded terms. Not a reactive source. Publication keeps staying rows, swap-removes exits, default-inits entries (initial members before `Startup`).
-  - Membership hooks: `on enter Q(id)` / `on exit Q(id)`, where `Q` is a named query, a component or a tag (`[as Name] [in Phase] [before/after ...]`), scheduled like event handlers. Compares pre/post publication membership (remove+restore in one pub = no event). Initial members fire `enter`. World may change before slot -> use checked lookup.
+  - Membership hooks: `on enter Q(id)` / `on exit Q(id)`, where `Q` is a named query, a component or a tag (`[as Name] [in Phase] [before/after ...]`), scheduled like event handlers. Compares pre/post publication membership (remove+restore in one pub = no event). Initial members fire `enter`. `on exit Comp(id, old)` also gives the value the component had before the publication, also after a `despawn`: only for a component of plain data, without text or buffers (`E304`). World may change before slot -> use checked lookup.
 
 ## 6. Structural Changes, Publication, Change Detection & Reactivity
 

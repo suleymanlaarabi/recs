@@ -1,0 +1,56 @@
+// Room between walkers: each slows down behind the one ahead that goes its way.
+use engine;
+
+// Metres left behind a slower walker. Only those who have it see each other.
+// `__at` and `__way` are its place and its direction in the world, `__still` waits
+// at a gate, and `__room` is the distance to the next one.
+struct KeepSpace(metres: f32 = 0.7, __at: Vec2 = Vec2 {}, __way: Vec2 = Vec2 {}, __on: bool = false, __still: bool = false,
+                 __room: f32 = 1e30)
+// Walkers by the block of 2 by 2 metres they stand on: the first of each bucket,
+// then the next of each.
+private struct Stepper(at: Vec2, way: Vec2, id: entity, still: bool, next: u32)
+private resource Steppers(all: Buffer<Stepper> = [], heads: Buffer<u32> = [])
+private const BUCKETS: u32 = 4096;
+private const NONE: u32 = 4294967295;
+
+private inline const fn bucket(x: i32, z: i32) -> u32 {
+    return hash((x + 32768) as u32*65536 + (z + 32768) as u32) % BUCKETS;
+}
+system NavSpaceIndex after NavLook before NavSpace {
+    Steppers.all.clear();
+    if !any for KeepSpace { return; }
+    Steppers.heads.resize(BUCKETS, NONE);
+    Steppers.heads.fill(NONE);
+    for id: entity, s: KeepSpace where s.__on {
+        let b = bucket(floor(s.__at.x/2) as i32, floor(s.__at.y/2) as i32);
+        Steppers.all.push(Stepper {s.__at, s.__way, id, s.__still, Steppers.heads[b]});
+        Steppers.heads[b] = Steppers.all.count - 1;
+    }
+}
+system NavSpace for (id: entity, &mut s: KeepSpace) where s.__on {
+    let span = -(floor(-s.metres/2) as i32);
+    let cx = floor(s.__at.x/2) as i32;
+    let cz = floor(s.__at.y/2) as i32;
+    s.__room = 1e30;
+    let side = (span*2 + 1) as u32;
+    for i in 0..side {
+        for j in 0..side {
+            mut k = Steppers.heads[bucket(cx - span + i as i32, cz - span + j as i32)];
+            while k != NONE {
+                let other = Steppers.all[k];
+                k = other.next;
+                // Those coming the other way pass. Those held by a gate form a line.
+                if other.id == id || !other.still && dot(other.way, s.__way) < 0.5 { continue; }
+                let gap = other.at - s.__at;
+                let ahead = dot(gap, s.__way);
+                // Two walkers side by side: one goes first.
+                if ahead < 0 || abs(gap.x*s.__way.y - gap.y*s.__way.x) > 0.42 || ahead < 0.01 && hash(other.id) > hash(id) { continue; }
+                s.__room = min(s.__room, ahead);
+            }
+        }
+    }
+}
+// The part of its speed that a walker keeps.
+fn navPace(s: KeepSpace) -> f32 {
+    return if s.__room < s.metres { clamp((s.__room - s.metres*0.6)/(s.metres*0.4), 0.02, 1) } else { 1 };
+}

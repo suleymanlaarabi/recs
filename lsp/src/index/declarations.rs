@@ -441,9 +441,21 @@ impl<'a, 's> Walk<'a, 's> {
                 };
                 self.declare_local(binding, LocalKind::Event, scope, fallback);
             }
-            Trigger::Membership { query, binding, .. } => {
-                self.global(query, Want::Query, |_| Role::OnTrigger);
+            Trigger::Membership {
+                query,
+                binding,
+                old,
+                ..
+            } => {
+                let target = self.global(query, Want::Query, |_| Role::OnTrigger);
                 self.declare_local(binding, LocalKind::Event, scope, Type::Entity);
+                if let Some(old) = old {
+                    let ty = match target {
+                        Target::Def(def) => self.record_type(def),
+                        _ => Type::Error,
+                    };
+                    self.declare_local(old, LocalKind::Event, scope, ty);
+                }
             }
             Trigger::State { state, variant, .. } => self.state_variant(state, variant),
         }

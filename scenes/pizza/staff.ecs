@@ -11,7 +11,8 @@ prefab Employee(const number: i32, const lane: i32) : Person(look: uniform(profi
     Member
     Visible: {bind Asset.owned}
     ServicePose: {task: bind Server.task, reach: bind Server.reach}
-    Navigator: {goal: counter(lane), speed: bind speedOf(Member,profile(Branch.number,Server.lane)) as f32*0.1}
+    Navigator: {bind speedOf(Member,profile(Branch.number,Server.lane)) as f32*0.1}
+    NavGoal: {counter(lane)}
     // Look at an employee to meet them: 1, 2 and 3 spend a waiting point.
     Interactable: {range: 2.6, cone: 24deg, enabled: bind Asset.owned && !Hands.holding && !Shop.shopping, keys: TRAIN_KEYS}
     Parcel { Visible: {bind Server.task == Task.Serve && Server.boxed} position: bind trayPosition(Server.reach) scale: 0.72 }
@@ -50,13 +51,13 @@ fn post(q: Till) -> Post {
     let at = counter(q.lane)+Vec2 {0,0.24};
     return Post {at,at+Vec2 {0,1}};
 }
-system Serve after FollowTicket before Navigate {
-    for id: entity, &mut s: Server, a: Asset, m: Member, &mut n: Navigator, b: Branch of ChildOf where a.owned {
+system Serve after FollowTicket before NavNewGoals {
+    for id: entity, &mut s: Server, a: Asset, m: Member, &mut goal: NavGoal, trip: NavTrip, &mut t: Transform3d, b: Branch of ChildOf where a.owned {
         if let &mut q = s.till[Till] {
             let stand = post(q);
-            let arrived = n.arrived && n.goal.x == stand.at.x && n.goal.y == stand.at.y;
-            n.goal = copy(stand.at);
-            if arrived { n.yaw = heading(stand.face-stand.at); }
+            let arrived = trip == NavTrip.Arrived && goal.at.x == stand.at.x && goal.at.y == stand.at.y;
+            goal.at = copy(stand.at);
+            if arrived { t.rotation = rotation_y(heading(stand.face-stand.at)); }
             mut ready = arrived && s.task == q.step && match q.step { Order | Dough => true, Serve => q.seated, _ => false };
             s.task = q.step;
             s.boxed = q.table == nobody;
@@ -93,9 +94,11 @@ system Serve after FollowTicket before Navigate {
 
 // Someone who walks. The legs follow the distance covered.
 prefab Person(const look: Look) : Figure(look: look) {
-    Stride: {beat: bind if Navigator.arrived { 0 } else { Navigator.walked*3.1 }}
+    Stride: {beat: bind if NavTrip == NavTrip.Walking { Navigator.walked*3.1 } else { 0 }}
     ServicePose
     Navigator
+    // Everyone here starts with a goal.
+    NavTrip: NavTrip.Asking
 }
 // Follow the two arm segments of Figure. The forearms stay nearly horizontal
 // while walking, then extend over the counter as the ticket is delivered.

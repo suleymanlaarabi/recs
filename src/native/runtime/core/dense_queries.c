@@ -19,8 +19,12 @@ typedef struct recs_dense_query {
     uint32_t slots;
     bool (*matches)(uint64_t);
     void (*enter)(uint64_t);
-    void (*leave)(uint64_t);
+    void (*leave)(uint64_t, const void *);
     struct recs_dense_query *next;
+    // The component of each touched entity before its command, for `leave`.
+    void *old;
+    uint32_t old_capacity;
+    size_t old_stride;
 } recs_dense_query;
 
 static recs_dense_query *recs_dense_pending;
@@ -185,6 +189,22 @@ RECS_API void recs_dense_touch(recs_dense_query *query, uint64_t entity)
     query->touched.count = next;
 }
 
+// Called before the touch of the same command, so both share an index. Any
+// command on the component comes here: the first one holds the value that the
+// entity had before the publication.
+RECS_API void recs_dense_keep(recs_dense_query *query, uint64_t entity, const void *value)
+{
+    if (!value || recs_dense_index(query, entity) == UINT32_MAX)
+        return;
+    uint32_t at = query->touched.count;
+    if (at >= query->old_capacity) {
+        uint32_t next = (uint32_t)recs_capacity(query->old_capacity, (size_t)at + 1, UINT32_MAX);
+        query->old = recs_buffer_grow(query->old, query->old_capacity, next, query->old_stride, "exit values");
+        query->old_capacity = next;
+    }
+    memcpy((char *)query->old + at * query->old_stride, value, query->old_stride);
+}
+
 static void recs_dense_commit(recs_dense_query *query)
 {
     uint64_t *entities = query->touched.base;
@@ -199,7 +219,7 @@ static void recs_dense_commit(recs_dense_query *query)
         } else if (row != UINT32_MAX) {
             recs_dense_remove(query, row);
             if (query->leave)
-                query->leave(entity);
+                query->leave(entity, (const char *)query->old + i * query->old_stride);
         }
     }
     for (uint32_t i = 0; i < entering; ++i) {
@@ -231,4 +251,5 @@ RECS_API void recs_dense_drop(recs_dense_query *query)
     free(query->rows);
     free(query->entities.base);
     free(query->touched.base);
+    free(query->old);
 }

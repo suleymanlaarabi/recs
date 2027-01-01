@@ -219,8 +219,11 @@ impl Gen<'_> {
                 let slot = self.live_receiver(cmd);
                 self.guard_bound_command(*component, cmd, slot);
                 let value = self.load(cmd);
-                self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);
                 let entity = self.field(cmd, "entity");
+                self.keep_dense(entity, |g, old| {
+                    (old == *component).then(|| g.find_old(entity, old))
+                });
+                self.call(&format!("recs_apply_mutation_{id}"), &[value, slot]);
                 self.touch_dense_mutation(*component, entity);
                 if let Some(engine) = module.engine.filter(|_| module.uses_spatial_audio()) {
                     if Some(*component) == engine.id(Known::Transform3d)
@@ -283,6 +286,7 @@ impl Gen<'_> {
                 });
             }
         }
+        self.keep_dense(entity, |g, old| Some(g.find_old(entity, old)));
         let index = self.cast(entity, U32);
         self.clear_projection_rows(index);
         if !module.relations.is_empty() {

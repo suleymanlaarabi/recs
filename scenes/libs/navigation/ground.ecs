@@ -1,0 +1,174 @@
+// Where walkers may go, as the game places it: areas, walkways, open ground and
+// what stands on it. Open ground is cut in squares, and its sectors, blocks of
+// squares, are entities: `NavDirty` marks those that changed.
+use engine;
+use "../ground/height.ecs";
+
+// Ground that can be crossed in a straight line: a rectangle on the XZ plane of
+// its entity, aligned with the world axes. `layer` separates kinds of walkers.
+struct NavArea(size: Vec2, layer: u32 = 1)
+// A walkway between two points of the XZ plane of its entity. Walkways connect
+// where an end of one lies on the other, and to the areas they enter.
+struct NavPath(from: Vec2, to: Vec2, width: f32 = 1.2, layer: u32 = 1)
+// Open ground: the faces of the `HeightField` of this entity up to `slope`, in
+// squares of `cell` metres, without what blockers cover. `clearance` is the room
+// a walker keeps around them. Squares below the world height `lowest`, such as
+// the bed under a water sheet, are closed.
+struct NavGround(slope: f32 = 40deg, cell: f32 = 1, clearance: f32 = 0.3, layer: u32 = 1, lowest: f32 = -1e30)
+// A rectangle of `size` on the XZ plane around its entity that no walker crosses
+// on a `NavGround`: a wall, a tree, a house. `__lo` and `__hi` are the world
+// bounds it covers now, and cross each other until it is placed.
+struct NavBlocker(size: Vec2, __lo: Vec2 = Vec2 {1, 1}, __hi: Vec2 = Vec2 {})
+
+// The squares of an open ground, row by row from `corner`: whether the relief
+// can be walked, how many blockers cover it, and the cell of the graph it is in.
+struct NavTiles(across: u32 = 0, down: u32 = 0, side: f32 = 1, corner: Vec2 = Vec2 {}, layer: u32 = 0,
+                walk: Buffer<bool>, blocked: Buffer<u16>, cells: Buffer<u32>, sectors: Buffer<entity>)
+// A block of SECTOR by SECTOR squares, counted in sectors.
+struct NavSector(x: u32, z: u32)
+relation NavSectorOf() exclusive
+// A sector to cut again.
+tag NavDirty()
+
+const SECTOR: u32 = 16;
+const NAV_NONE: u32 = 4294967295;
+
+private query OpenGrounds(id: entity, HeightField, NavGround, Transform3d)
+private query Blockers(id: entity, NavBlocker, Transform3d)
+
+inline const fn navMin(a: Vec2, b: Vec2) -> Vec2 { return Vec2 {min(a.x, b.x), min(a.y, b.y)}; }
+inline const fn navMax(a: Vec2, b: Vec2) -> Vec2 { return Vec2 {max(a.x, b.x), max(a.y, b.y)}; }
+inline const fn navClamp(p: Vec2, lo: Vec2, hi: Vec2) -> Vec2 { return navMin(navMax(p, lo), hi); }
+inline fn navWorld(pose: Transform3d, p: Vec2) -> Vec2 {
+    return to_xz(pose.position + pose.rotation*from_xz(p, 0));
+}
+struct NavBounds(lo: Vec2, hi: Vec2)
+// The world rectangle around one of `size` that may be turned.
+fn navBounds(pose: Transform3d, size: Vec2) -> NavBounds {
+    let centre = to_xz(pose.position);
+    let a = navWorld(pose, size*0.5) - centre;
+    let b = navWorld(pose, Vec2 {-size.x, size.y}*0.5) - centre;
+    let half = navMax(navMax(a, -a), navMax(b, -b));
+    return NavBounds {centre - half, centre + half};
+}
+inline const fn navSectors(squares: u32) -> u32 { return (squares + SECTOR - 1)/SECTOR; }
+
+// The size of the relief, which its heights cover.
+private inline fn extent(f: &HeightField) -> Vec2 {
+    return Vec2 {(ground_columns(&f) - 1) as f32, (ground_rows(&f) - 1) as f32}*f.spacing;
+}
+private inline fn tiles_along(size: f32, side: f32) -> u32 { return max(1, ceil(size/side)) as u32; }
+
+// A square became free or taken: its sector is cut again. `last` is the sector
+// marked just before.
+private fn soil(tiles: &NavTiles, x: u32, z: u32, last: &mut entity) {
+    let sector = tiles.sectors[z/SECTOR*navSectors(tiles.across) + x/SECTOR];
+    if sector == last { return; }
+    last = sector;
+    sector.add(NavDirty);
+}
+
+// Read which squares can be walked within bounds, in the space of the ground.
+private fn survey(f: &HeightField, g: &NavGround, tiles: &mut NavTiles, base: f32, lo: Vec2, hi: Vec2) {
+    let half = extent(&f)*0.5;
+    let most = Vec2 {(tiles.across - 1) as f32, (tiles.down - 1) as f32};
+    let first = navClamp((lo + half)/tiles.side, Vec2 {}, most);
+    let last = navClamp((hi + half)/tiles.side, Vec2 {}, most);
+    let flat = cos(g.slope);
+    let low = g.lowest - base;
+    mut marked = nowhere;
+    for z in (first.y as u32)..(last.y as u32 + 1) {
+        for x in (first.x as u32)..(last.x as u32 + 1) {
+            let middle = Vec2 {x as f32 + 0.5, z as f32 + 0.5}*tiles.side - half;
+            mut open = true;
+            for corner in [Vec2 {-0.25, -0.25}, Vec2 {0.25, -0.25}, Vec2 {-0.25, 0.25}, Vec2 {0.25, 0.25}] {
+                let p = middle + corner*tiles.side;
+                open = open && ground_normal(&f, p.x, p.y).y >= flat && ground_height(&f, p.x, p.y) >= low;
+            }
+            let at = z*tiles.across + x;
+            if tiles.walk[at] == open { continue; }
+            tiles.walk[at] = open;
+            soil(&tiles, x, z, &mut marked);
+        }
+    }
+}
+
+// Count one more or one less blocker on the squares under a world rectangle.
+private fn cover(g: &NavGround, tiles: &mut NavTiles, lo: Vec2, hi: Vec2, more: bool) {
+    if tiles.blocked.count == 0 { return; }
+    let margin = Vec2 {g.clearance, g.clearance};
+    let first = (lo - margin - tiles.corner)/tiles.side;
+    let last = (hi + margin - tiles.corner)/tiles.side;
+    if last.x <= 0 || last.y <= 0 || first.x >= tiles.across as f32 || first.y >= tiles.down as f32 { return; }
+    mut marked = nowhere;
+    for z in (max(0, first.y) as u32)..min(tiles.down, ceil(last.y) as u32) {
+        for x in (max(0, first.x) as u32)..min(tiles.across, ceil(last.x) as u32) {
+            let at = z*tiles.across + x;
+            let was = tiles.blocked[at];
+            if more { tiles.blocked[at] += 1; } else { tiles.blocked[at] -= 1; }
+            if tiles.walk[at] && (was == 0 || tiles.blocked[at] == 0) { soil(&tiles, x, z, &mut marked); }
+        }
+    }
+}
+private fn cover_all(lo: Vec2, hi: Vec2, more: bool) {
+    if lo.x > hi.x { return; }
+    for g: NavGround, &mut tiles: NavTiles { cover(&g, &mut tiles, copy(lo), copy(hi), more); }
+}
+// A blocker covers its new squares before it frees the old ones: those under both
+// stay taken, and their sector does not change.
+private fn settle(id: entity) {
+    if let &mut b = id[NavBlocker] {
+        let now = navBounds(world_pose(id), b.size);
+        let lo = copy(b.__lo);
+        let hi = copy(b.__hi);
+        if now.lo.x == lo.x && now.lo.y == lo.y && now.hi.x == hi.x && now.hi.y == hi.y { return; }
+        b.__lo = copy(now.lo);
+        b.__hi = copy(now.hi);
+        cover_all(now.lo, now.hi, true);
+        cover_all(lo, hi, false);
+    }
+}
+on enter Blockers(id) as NavBlockerPlaced before NavMoveBlockers { settle(id); }
+on exit NavBlocker(id, old) as NavBlockerLeft before NavBlockerPlaced { cover_all(old.__lo, old.__hi, false); }
+system NavMoveBlockers for (id: entity, changed Transform3d, NavBlocker) { settle(id); }
+system NavSizeBlockers for (id: entity, changed NavBlocker, Transform3d) after NavMoveBlockers { settle(id); }
+
+// Every sector of a new ground starts dirty.
+on enter OpenGrounds(id) as NavGroundPlaced before NavBlockerPlaced { id.add(NavTiles); }
+on enter NavTiles(id) as NavTilesPlaced after NavGroundPlaced before NavBlockerPlaced {
+    if let &f, &g, &mut tiles, &t = id[HeightField, NavGround, NavTiles, Transform3d] {
+        let half = extent(&f)*0.5;
+        tiles.across = tiles_along(half.x*2, g.cell);
+        tiles.down = tiles_along(half.y*2, g.cell);
+        tiles.side = g.cell;
+        tiles.corner = to_xz(t.position) - half;
+        tiles.layer = g.layer;
+        let count = tiles.across*tiles.down;
+        tiles.walk.resize(count, false);
+        tiles.blocked.resize(count, 0);
+        tiles.cells.resize(count, NAV_NONE);
+        for z in 0..navSectors(tiles.down) {
+            for x in 0..navSectors(tiles.across) {
+                let sector = spawn { NavSector: {x, z} NavDirty (NavSectorOf, id) };
+                tiles.sectors.push(sector);
+            }
+        }
+        survey(&f, &g, &mut tiles, t.position.y, -half, copy(half));
+        for b: NavBlocker where b.__lo.x <= b.__hi.x { cover(&g, &mut tiles, copy(b.__lo), copy(b.__hi), true); }
+    }
+}
+on exit OpenGrounds(id) as NavGroundLeft before NavGroundPlaced {
+    for sector: entity, NavSector, (NavSectorOf, as ground) where ground == id { sector.despawn(); }
+    for sector: entity, NavSector, !(NavSectorOf, _) { sector.despawn(); }
+    if id.has(NavTiles) { id.remove(NavTiles); }
+}
+on GroundEdited(edit) as NavGroundEdited after NavTilesPlaced before NavMoveBlockers {
+    if let &f, &g, &mut tiles, &t = edit.target[HeightField, NavGround, NavTiles, Transform3d] {
+        // A ground just placed is read whole when its squares come.
+        if tiles.walk.count == 0 { return; }
+        // A corner also tilts the faces of its neighbours.
+        let reach = Vec2 {f.spacing, f.spacing};
+        survey(&f, &g, &mut tiles, t.position.y, edit.low - reach, edit.high + reach);
+    }
+}
+nowhere {}
