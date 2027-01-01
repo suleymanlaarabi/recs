@@ -30827,6 +30827,10 @@
         {
           "type": "order",
           "named": true
+        },
+        {
+          "type": "repetition",
+          "named": true
         }
       ]
     }
@@ -36816,6 +36820,36 @@
     "type": "relation_modifier",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "repetition",
+    "named": true,
+    "fields": {
+      "count": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      },
+      "phase": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "resource_declaration",
@@ -45029,6 +45063,10 @@
   },
   {
     "type": "tag",
+    "named": false
+  },
+  {
+    "type": "times",
     "named": false
   },
   {

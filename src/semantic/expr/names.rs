@@ -242,7 +242,8 @@ impl Checker<'_, '_> {
         if let Some(id) = self.find(name)
             && let Decl::Query { locals, .. } = self.ast.declaration(id).kind
         {
-            if self.spelling(field) == "count" {
+            let rows = self.spelling(field) == "rows" && locals.start != locals.end;
+            if rows || self.spelling(field) == "count" {
                 return Some(self.query_rows(span, field, id, None));
             }
             for index in locals.start..locals.end {

@@ -1,4 +1,6 @@
-// The rows of a query, kept in a dense array.
+// The rows of a query, kept in a dense array. A query with locals is stable:
+// an entity keeps its row, and a free row holds the initial values. Its row
+// stays as it was until every exit handler has run.
 typedef struct {
     void *base;
     uint32_t count, capacity;
@@ -25,6 +27,9 @@ typedef struct recs_dense_query {
     void *old;
     uint32_t old_capacity;
     size_t old_stride;
+    uint32_t stable;
+    uint32_t members;
+    recs_dense_buffer free;
 } recs_dense_query;
 
 static recs_dense_query *recs_dense_pending;
@@ -121,7 +126,7 @@ RECS_API void recs_dense_seed(recs_dense_query *query, const uint64_t *entities,
             }
         }
     }
-    query->entities.count = count;
+    query->entities.count = query->members = count;
     if (query->matches) {
         query->slots = slots;
         query->rows = RECS_GROW(query->rows, NULL, 0, slots, "query rows");
@@ -151,6 +156,13 @@ static void recs_dense_write(const recs_dense_column *column, uint32_t row, uint
 
 static void recs_dense_add(recs_dense_query *query, uint64_t entity)
 {
+    ++query->members;
+    if (query->free.count) {
+        uint32_t row = ((uint32_t *)query->free.base)[--query->free.count];
+        ((uint64_t *)query->entities.base)[row] = entity;
+        recs_dense_map(query, entity, row);
+        return;
+    }
     uint32_t row = query->entities.count;
     uint32_t next = recs_dense_next(row);
     if (row == query->entities.capacity)
@@ -162,8 +174,26 @@ static void recs_dense_add(recs_dense_query *query, uint64_t entity)
     query->entities.count = next;
 }
 
+RECS_API void recs_dense_release(recs_dense_query *query, uint32_t row)
+{
+    for (size_t i = 0; i < query->column_count; ++i)
+        recs_dense_write(&query->columns[i], row, UINT32_MAX);
+    ((uint64_t *)query->entities.base)[row] = 0;
+    uint32_t count = query->free.count;
+    recs_dense_reserve(&query->free, count + 1, sizeof(row));
+    ((uint32_t *)query->free.base)[count] = row;
+    query->free.count = count + 1;
+}
+
 static void recs_dense_remove(recs_dense_query *query, uint32_t row)
 {
+    --query->members;
+    if (query->stable) {
+        query->rows[(uint32_t)((uint64_t *)query->entities.base)[row]] = UINT64_MAX;
+        if (!query->leave)
+            recs_dense_release(query, row);
+        return;
+    }
     uint32_t last = query->entities.count - 1;
     uint64_t *entities = query->entities.base;
     query->rows[(uint32_t)entities[row]] = UINT64_MAX;
@@ -219,7 +249,8 @@ static void recs_dense_commit(recs_dense_query *query)
         } else if (row != UINT32_MAX) {
             recs_dense_remove(query, row);
             if (query->leave)
-                query->leave(entity, (const char *)query->old + i * query->old_stride);
+                query->leave(entity, query->stable ? (const void *)&row
+                    : (const char *)query->old + i * query->old_stride);
         }
     }
     for (uint32_t i = 0; i < entering; ++i) {
@@ -252,4 +283,5 @@ RECS_API void recs_dense_drop(recs_dense_query *query)
     free(query->entities.base);
     free(query->touched.base);
     free(query->old);
+    free(query->free.base);
 }

@@ -184,7 +184,7 @@ impl Checker<'_, '_> {
                 .hir
                 .declarations
                 .iter()
-                .any(|decl| decl.value.is_some() || decl.period.is_some())
+                .any(|decl| decl.value.is_some() || decl.period.is_some() || decl.times.is_some())
         {
             return;
         }
@@ -210,6 +210,10 @@ impl Checker<'_, '_> {
             if let Some(period) = self.hir.declarations[id.index()].period {
                 let prepared = evaluator.evaluate(self, period);
                 self.hir.declarations[id.index()].prepared_period = prepared;
+            }
+            if let Some(times) = self.hir.declarations[id.index()].times {
+                let prepared = evaluator.evaluate(self, times);
+                self.hir.declarations[id.index()].prepared_times = prepared;
             }
         }
         for field in std::mem::take(&mut self.runtime_defaults) {

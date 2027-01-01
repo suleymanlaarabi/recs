@@ -142,7 +142,9 @@ impl Verify<'_, '_> {
                     && input(*entity)?.ty == Type::Entity
                     && value.ty == U32
             }
-            Operation::QueryRows { query, index } => self.query_rows(at, value, *query, *index)?,
+            Operation::QueryRows { query, index, .. } => {
+                self.query_rows(at, value, *query, *index)?
+            }
             Operation::Cast(id) => {
                 let arg = input(*id)?;
                 arg.ty.converts_to(value.ty) && readable(arg)

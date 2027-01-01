@@ -101,7 +101,7 @@
 ] @keyword
 
 [
-  "in" "for" "where" "from" "by" "every" "when" "before" "after" "as" "enter" "exit" "of" "bind" "ease" "cycle"
+  "in" "for" "where" "from" "by" "every" "times" "when" "before" "after" "as" "enter" "exit" "of" "bind" "ease" "cycle"
 ] @keyword
 
 [

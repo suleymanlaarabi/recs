@@ -160,6 +160,18 @@ impl Gen<'_> {
                         g.drop_value(ty, row);
                     });
                 }
+                let exits = (module.dense_queries.values()).any(|plan| {
+                    plan.stable() && plan.events[1].is_some_and(|e| e.index() == event)
+                });
+                if exits {
+                    let count = g.load(g.arrow(batch, "count"));
+                    let row = module.records[event].start + 1;
+                    g.range(SIZE, g.size(0), count, |g, i| {
+                        let item = g.elem(g.arrow(batch, "rows"), i);
+                        let row = g.load(g.member(item, &format!("m{row}")));
+                        g.release_dense(event, row);
+                    });
+                }
                 g.store(g.arrow(batch, "count"), g.size(0));
                 let spare_place = g.g(&format!("recs_batch_spare_{event}"));
                 let spare = g.load(spare_place);

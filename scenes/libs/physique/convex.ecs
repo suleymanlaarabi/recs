@@ -1,27 +1,35 @@
 // Contacts of capsules and cylinders with every shape. Each shape is a core
 // (box, point, segment or solid cylinder) grown by a round margin.
-private inline fn phyMargin(c: Collider) -> f32 { return if c.flat { 0 } else { c.radius }; }
+use engine;
+use "../spatial/spatial.ecs";
+use "./bodies.ecs";
+use "./box.ecs";
+use "./manifold.ecs";
+use "./solver.ecs";
+
+inline fn phyRound(s: Shape) -> bool { return s == Shape.Capsule || s == Shape.Cylinder; }
+private inline fn phyMargin(c: Collider) -> f32 { return if c.shape == Shape.Capsule || c.shape == Shape.Sphere { c.half.x } else { 0 }; }
 
 // Half the length of the shape along the unit vector `n`.
 private fn reachAlong(p: Proxy, n: Vec3) -> f32 {
-    let shape = spatialShape(p.c);
-    if shape == SHAPE_SPHERE { return p.c.radius; }
+    let shape = p.c.shape;
+    if shape == Shape.Sphere { return p.c.half.x; }
     let v = phyAbs(conj(p.q)*n);
-    if shape == SHAPE_BOX { return dot(v,p.c.half); }
-    if shape == SHAPE_CAPSULE { return v.y*(p.c.half.y-p.c.radius) + p.c.radius; }
-    return v.y*p.c.half.y + p.c.radius*sqrt(max(0,1-v.y*v.y));
+    if shape == Shape.Box { return dot(v,p.c.half); }
+    if shape == Shape.Capsule { return v.y*(p.c.half.y-p.c.half.x) + p.c.half.x; }
+    return v.y*p.c.half.y + p.c.half.x*sqrt(max(0,1-v.y*v.y));
 }
 
 // Closest point of the core. Both points are relative to its centre.
 private fn coreClosest(p: Proxy, to: Vec3) -> Vec3 {
-    let shape = spatialShape(p.c);
-    if shape == SHAPE_SPHERE { return Vec3 {}; }
+    let shape = p.c.shape;
+    if shape == Shape.Sphere { return Vec3 {}; }
     let h = p.c.half;
     let v = conj(p.q)*to;
-    if shape == SHAPE_BOX { return p.q*phyClamp(v,h); }
-    if shape == SHAPE_CAPSULE { return p.q*Vec3 {0,clamp(v.y,p.c.radius-h.y,h.y-p.c.radius),0}; }
+    if shape == Shape.Box { return p.q*phyClamp(v,h); }
+    if shape == Shape.Capsule { return p.q*Vec3 {0,clamp(v.y,p.c.half.x-h.y,h.y-p.c.half.x),0}; }
     let away = sqrt(v.x*v.x+v.z*v.z);
-    let k = if away > p.c.radius { p.c.radius/away } else { 1 };
+    let k = if away > p.c.half.x { p.c.half.x/away } else { 1 };
     return p.q*Vec3 {v.x*k,clamp(v.y,-h.y,h.y),v.z*k};
 }
 
@@ -39,14 +47,14 @@ private fn try(s: &mut Separation, a: Proxy, b: Proxy, d: Vec3, axis: Vec3, bias
 fn phySeparate(a: Proxy, b: Proxy) -> Separation {
     mut s = Separation {};
     let d = b.p-a.p;
-    let x = spatialShape(a.c);
-    let y = spatialShape(b.c);
+    let x = a.c.shape;
+    let y = b.c.shape;
     // Faces first. Later axes must be clearly better, so resting contacts
     // keep one normal.
     mut k: u32 = 0;
     while k < 3 {
-        if x == SHAPE_BOX || (x == SHAPE_CYLINDER && k == 1) { try(&mut s,a,b,d,a.q*phyBasis(k),0.0001); }
-        if y == SHAPE_BOX || (y == SHAPE_CYLINDER && k == 1) { try(&mut s,a,b,d,b.q*phyBasis(k),0.0001); }
+        if x == Shape.Box || (x == Shape.Cylinder && k == 1) { try(&mut s,a,b,d,a.q*phyBasis(k),0.0001); }
+        if y == Shape.Box || (y == Shape.Cylinder && k == 1) { try(&mut s,a,b,d,b.q*phyBasis(k),0.0001); }
         if s.gap > 0 { return s; }
         k += 1;
     }
@@ -70,15 +78,15 @@ fn phySeparate(a: Proxy, b: Proxy) -> Separation {
     // Overlapping cores: edge pairs, then the way out of a round side.
     let ay = a.q*Vec3 {0,1,0};
     let by = b.q*Vec3 {0,1,0};
-    if x >= SHAPE_CAPSULE && y >= SHAPE_CAPSULE { try(&mut s,a,b,d,cross(ay,by),0.0005); }
+    if phyRound(x) && phyRound(y) { try(&mut s,a,b,d,cross(ay,by),0.0005); }
     k = 0;
     while k < 3 {
-        if y == SHAPE_BOX { try(&mut s,a,b,d,cross(ay,b.q*phyBasis(k)),0.0005); }
-        if x == SHAPE_BOX { try(&mut s,a,b,d,cross(by,a.q*phyBasis(k)),0.0005); }
+        if y == Shape.Box { try(&mut s,a,b,d,cross(ay,b.q*phyBasis(k)),0.0005); }
+        if x == Shape.Box { try(&mut s,a,b,d,cross(by,a.q*phyBasis(k)),0.0005); }
         k += 1;
     }
-    if x >= SHAPE_CAPSULE { try(&mut s,a,b,d,d-ay*dot(d,ay),0.0005); }
-    if y >= SHAPE_CAPSULE { try(&mut s,a,b,d,d-by*dot(d,by),0.0005); }
+    if phyRound(x) { try(&mut s,a,b,d,d-ay*dot(d,ay),0.0005); }
+    if phyRound(y) { try(&mut s,a,b,d,d-by*dot(d,by),0.0005); }
     if s.gap < -1e19 { try(&mut s,a,b,d,Vec3 {0,1,0},0); }
     return s;
 }
@@ -87,11 +95,11 @@ fn phySeparate(a: Proxy, b: Proxy) -> Separation {
 private struct PhyOutline(points: [Vec3; 16] = [Vec3 {}; 16], count: u32 = 0, face: Vec3 = Vec3 {})
 private fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
     mut o = PhyOutline {face: n};
-    let shape = spatialShape(p.c);
+    let shape = p.c.shape;
     let local = conj(p.q)*n;
     let h = p.c.half;
-    if shape == SHAPE_SPHERE { o.points[0] = at; o.count = 1; return o; }
-    if shape == SHAPE_BOX {
+    if shape == Shape.Sphere { o.points[0] = at; o.count = 1; return o; }
+    if shape == Shape.Box {
         let axis = phyMajor(local);
         let z = phyBasis(axis)*phySign(dot(local,phyBasis(axis)));
         let u = p.q*phyMul(h,phyBasis((axis+1)%3));
@@ -106,7 +114,7 @@ private fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
         return o;
     }
     let away = sqrt(local.x*local.x+local.z*local.z);
-    if shape == SHAPE_CYLINDER && abs(local.y) > 0.7071 {
+    if shape == Shape.Cylinder && abs(local.y) > 0.7071 {
         // Eight rim points. The first is the deepest once the disc tilts.
         let u = if away > 0.1 { Vec3 {local.x/away,0,local.z/away} } else { Vec3 {1,0,0} };
         let v = Vec3 {-u.z,0,u.x};
@@ -114,13 +122,13 @@ private fn phyOutline(p: Proxy, n: Vec3, at: Vec3) -> PhyOutline {
         o.face = p.q*Vec3 {0,phySign(local.y),0};
         while o.count < 8 {
             let t = sin_cos(o.count as f32*45deg);
-            o.points[o.count] = at+p.q*(y+(u*t.c+v*t.s)*p.c.radius);
+            o.points[o.count] = at+p.q*(y+(u*t.c+v*t.s)*p.c.half.x);
             o.count += 1;
         }
         return o;
     }
-    let side = if shape == SHAPE_CYLINDER { Vec3 {local.x/away,0,local.z/away}*p.c.radius } else { Vec3 {} };
-    let end = Vec3 {0,if shape == SHAPE_CYLINDER { h.y } else { h.y-p.c.radius },0};
+    let side = if shape == Shape.Cylinder { Vec3 {local.x/away,0,local.z/away}*p.c.half.x } else { Vec3 {} };
+    let end = Vec3 {0,if shape == Shape.Cylinder { h.y } else { h.y-p.c.half.x },0};
     // Across the segment, so tilted points keep their own depth.
     let across = Vec3 {local.x,0,local.z};
     if away > 0.0001 { o.face = p.q*(across/away); }
@@ -137,8 +145,7 @@ private fn trim(o: &mut PhyOutline, axis: Vec3, bound: f32) {
     o.count = 0;
     mut prev = from.points[from.count-1];
     mut dist = dot(prev,axis)-bound;
-    mut k: u32 = 0;
-    while k < from.count {
+    for k in 0..from.count {
         let p = from.points[k];
         let next = dot(p,axis)-bound;
         if (closed || k > 0) && (dist > 0) != (next > 0) && o.count < 16 {
@@ -148,7 +155,6 @@ private fn trim(o: &mut PhyOutline, axis: Vec3, bound: f32) {
         if next <= 0 && o.count < 16 { o.points[o.count] = p; o.count += 1; }
         prev = p;
         dist = next;
-        k += 1;
     }
 }
 
@@ -211,11 +217,9 @@ fn phyConvexPair(m: &mut PhyManifold, i: u32, j: u32) {
                 mut candidate = k;
                 while candidate < count {
                     mut away: f32 = 1e30;
-                    mut kept: u32 = 0;
-                    while kept < k {
+                    for kept in 0..k {
                         let v = o.points[candidate]-o.points[kept];
                         away = min(away,dot(v,v));
-                        kept += 1;
                     }
                     if away > best { best = away; pick = candidate; }
                     candidate += 1;

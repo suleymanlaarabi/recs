@@ -236,6 +236,18 @@ impl Gen<'_> {
 
     pub(in super::super) fn run_slots(&mut self, slots: Range<u32>, tick: Option<Tick>) {
         let module = self.module;
+        for (slots, repeat) in module.schedule.facts.pieces(slots) {
+            if let Some(repeat) = repeat {
+                let times = self.u32(repeat.times.into());
+                self.range(U32, self.u32(0), times, |g, _| g.run_once(slots, tick));
+            } else {
+                self.run_once(slots, tick);
+            }
+        }
+    }
+
+    fn run_once(&mut self, slots: Range<u32>, tick: Option<Tick>) {
+        let module = self.module;
         let facts = module.schedule.facts;
         let plan = &module.host;
         let mut pending = None;

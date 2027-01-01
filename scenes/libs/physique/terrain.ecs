@@ -4,28 +4,29 @@ use engine;
 use "../ground/height.ecs";
 use "../spatial/spatial.ecs";
 use "./physique.ecs";
+use "./bodies.ecs";
+use "./manifold.ecs";
+use "./box.ecs";
 use "./solver.ecs";
 use "./convex.ecs";
 
 private fn groundHalf(f: &HeightField) -> Vec3 {
     mut reach: f32 = 0;
-    mut k: u32 = 0;
-    while k < f.heights.count {
+    for k in 0..f.heights.count {
         reach = max(reach, abs(f.heights[k]));
-        k += 1;
     }
     return Vec3 {(ground_columns(&f) - 1) as f32 * f.spacing * 0.5, reach + 1,
         (ground_rows(&f) - 1) as f32 * f.spacing * 0.5};
 }
 
-private query Reliefs(id: entity, HeightField, SolidGround)
-on enter Reliefs(id) as GroundSolid in Physics before StepPhysics {
-    if let &f, &t = id[HeightField, Transform3d] {
-        id.add(RigidBody, {kind: BodyType.Static, position: t.position});
-        id.add(Collider, {half: groundHalf(&f), terrain: true});
+private query Reliefs(id: entity, field: HeightField, SolidGround)
+on enter Reliefs(id) as GroundSolid in Physics before BodyArrived {
+    if let &f = id[HeightField] {
+        id.add(RigidBody, {kind: BodyType.Static});
+        id.add(Collider, {half: groundHalf(&f), shape: Shape.Ground});
     }
 }
-on GroundEdited(edit) as SolidGroundEdited in Physics before StepPhysics {
+on GroundEdited(edit) as SolidGroundEdited in Physics before BeginPhysics {
     if let &f, &mut c = edit.target[HeightField, Collider] {
         c.half = groundHalf(&f);
         c.edit += 1;
@@ -132,12 +133,10 @@ private fn ball(f: &HeightField, origin: Vec3, c: Vec3, r: f32, t: &mut Touches)
             let b = Vec3 {low.x + f.spacing, f.heights[k + 1], low.y};
             let d = Vec3 {low.x, f.heights[k + columns], low.y + f.spacing};
             let e = Vec3 {low.x + f.spacing, f.heights[k + columns + 1], low.y + f.spacing};
-            mut face: u32 = 0;
-            while face < 2 {
+            for face in 0..2 {
                 let q = if face == 0 { onTriangle(at, a, b, e) } else { onTriangle(at, a, e, d) };
                 let gap = dot(at - q, at - q);
                 if gap < best { best = gap; near = q; found = true; }
-                face += 1;
             }
             i += across.step;
         }
@@ -154,12 +153,10 @@ private fn ball(f: &HeightField, origin: Vec3, c: Vec3, r: f32, t: &mut Touches)
 // through faces wider than a cell.
 private fn boxOnGround(f: &HeightField, origin: Vec3, body: Proxy, extent: Vec3, t: &mut Touches) {
     let h = body.c.half;
-    mut k: u32 = 0;
-    while k < 8 {
+    for k in 0..8 {
         let corner = Vec3 {if k & 1 == 0 { -h.x } else { h.x }, if k & 2 == 0 { -h.y } else { h.y },
             if k & 4 == 0 { -h.z } else { h.z }};
         under(&f, origin, body.p + body.q * corner, &mut t);
-        k += 1;
     }
     let columns = ground_columns(&f);
     let rows = ground_rows(&f);
@@ -190,29 +187,27 @@ private fn boxOnGround(f: &HeightField, origin: Vec3, body: Proxy, extent: Vec3,
 fn phyGroundPair(m: &mut PhyManifold, g: u32, i: u32) {
     let ground = phyProxy(g);
     let body = phyProxy(i);
-    let shape = spatialShape(body.c);
-    if shape == SHAPE_GROUND { return; }
+    let shape = body.c.shape;
+    if shape == Shape.Ground { return; }
     let id = Bodies.nth(g);
     mut t = Touches {};
     if let &f = id[HeightField] {
-        if shape == SHAPE_BOX {
+        if shape == Shape.Box {
             boxOnGround(&f, ground.p, body, Bodies.extent[i], &mut t);
-        } else if shape == SHAPE_CYLINDER {
-            mut k: u32 = 0;
-            while k < 16 {
+        } else if shape == Shape.Cylinder {
+            for k in 0..16 {
                 let turn = sin_cos((k / 2) as f32 * 45deg);
                 let end = if k & 1 == 0 { -body.c.half.y } else { body.c.half.y };
-                under(&f, ground.p, body.p + body.q * Vec3 {turn.c * body.c.radius, end, turn.s * body.c.radius},
+                under(&f, ground.p, body.p + body.q * Vec3 {turn.c * body.c.half.x, end, turn.s * body.c.half.x},
                     &mut t);
-                k += 1;
             }
         } else {
-            let end = if shape == SHAPE_CAPSULE { body.c.half.y - body.c.radius } else { 0.0 };
+            let end = if shape == Shape.Capsule { body.c.half.y - body.c.half.x } else { 0.0 };
             let axis = body.q * Vec3 {0, end, 0};
-            ball(&f, ground.p, body.p, body.c.radius, &mut t);
+            ball(&f, ground.p, body.p, body.c.half.x, &mut t);
             if end > 0 {
-                ball(&f, ground.p, body.p - axis, body.c.radius, &mut t);
-                ball(&f, ground.p, body.p + axis, body.c.radius, &mut t);
+                ball(&f, ground.p, body.p - axis, body.c.half.x, &mut t);
+                ball(&f, ground.p, body.p + axis, body.c.half.x, &mut t);
             }
         }
     }
@@ -234,11 +229,9 @@ fn phyGroundPair(m: &mut PhyManifold, g: u32, i: u32) {
             mut candidate = k;
             while candidate < t.count {
                 mut away: f32 = 1e30;
-                mut kept: u32 = 0;
-                while kept < k {
+                for kept in 0..k {
                     let v = t.all[candidate].point - t.all[kept].point;
                     away = min(away, dot(v, v));
-                    kept += 1;
                 }
                 if away > best { best = away; pick = candidate; }
                 candidate += 1;

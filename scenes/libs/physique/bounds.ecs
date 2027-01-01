@@ -1,0 +1,84 @@
+// The box around each awake body, in the tree of bodies. A box is larger than
+// its body and reaches ahead of it, so that it rarely has to change.
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./pairs.ecs";
+use "./solver.ecs";
+
+resource Bounds(
+    // Bodies that left their box, and the new box of each.
+    updates: Buffer<u32> = [],
+    boxes: Buffer<PhyBox> = [],
+    // Whether all pairs are tested in order on all workers, rather than
+    // those of each body that moved.
+    dense: bool = false,
+)
+
+private inline fn phyLeft(i: u32) -> bool {
+    let tight = Bodies.bounds[i];
+    let fat = SpatialIndex.tree[Bodies.leaf[i]].box;
+    return Bodies.flags[i].fresh || Bodies.flags[i].reinsert
+        || tight.lo.x < fat.lo.x || tight.lo.y < fat.lo.y || tight.lo.z < fat.lo.z
+        || tight.hi.x > fat.hi.x || tight.hi.y > fat.hi.y || tight.hi.z > fat.hi.z;
+}
+// Reach a few steps ahead along the motion so a falling body does not leave
+// its box every step. Its own size bounds the reach.
+private inline fn phyReach(v: f32, size: f32) -> f32 { return clamp(v*PhysicsStep.dt*8,-size,size); }
+private inline fn phyGrown(i: u32) -> PhyBox {
+    let tight = Bodies.bounds[i];
+    let size = tight.hi - tight.lo;
+    let margin = size * 0.05;
+    let v = Bodies.motion[i].velocity;
+    let ahead = Vec3 {phyReach(v.x,size.x),phyReach(v.y,size.y),phyReach(v.z,size.z)};
+    return PhyBox {tight.lo - margin + Vec3 {min(0,ahead.x),min(0,ahead.y),min(0,ahead.z)},
+        tight.hi + margin + Vec3 {max(0,ahead.x),max(0,ahead.y),max(0,ahead.z)}};
+}
+
+system FindBounds in Physics when PhysicsStep.running after ReadBodies {
+    Bounds.dense = phyCrowded();
+    Bounds.updates.clear();
+    Bounds.boxes.clear();
+    if Bounds.dense {
+        parallel for row in 0..Bodies.rows {
+            if Bodies.active[row] == PHY_END { continue; }
+            let left = phyLeft(row);
+            Bodies.flags[row].reinsert = left;
+            if !left { continue; }
+            Bodies.oldBounds[row] = SpatialIndex.tree[Bodies.leaf[row]].box;
+            Bounds.updates.push(row);
+            Bounds.boxes.push(phyGrown(row));
+        }
+        return;
+    }
+    for row in Solver.awake {
+        let left = phyLeft(row);
+        Bodies.flags[row].reinsert = left;
+        if left {
+            Bodies.oldBounds[row] = SpatialIndex.tree[Bodies.leaf[row]].box;
+            Bounds.updates.push(row);
+            Bounds.boxes.push(phyGrown(row));
+        }
+        if left || phyAltered(row) { phyMarkPairs(row); }
+    }
+}
+
+// Rebuilding visits every leaf once and runs on all workers. Separate
+// insertions only win when few leaves move.
+system IndexBounds in Physics when PhysicsStep.running after FindBounds {
+    let count = Bounds.updates.count;
+    let rebuild = count >= 64 && count*16 >= Bodies.count;
+    for k in 0..count {
+        let row = Bounds.updates[k];
+        let leaf = Bodies.leaf[row];
+        if rebuild { SpatialIndex.tree[leaf].box = Bounds.boxes[k]; continue; }
+        if !Bodies.flags[row].fresh { phyDetach(BODY_TREE,leaf); }
+        phyInsert(BODY_TREE,leaf,Bounds.boxes[k]);
+    }
+    if !rebuild { return; }
+    SpatialIndex.keys.clear();
+    parallel for row in 0..Bodies.rows {
+        if Bodies.leaf[row] != PHY_END { SpatialIndex.keys.push(PhyKey {0,Bodies.leaf[row]}); }
+    }
+    phyBuild(BODY_TREE);
+}

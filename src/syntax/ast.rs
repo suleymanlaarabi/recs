@@ -399,6 +399,8 @@ pub enum Decl {
     },
     Phase {
         name: Name,
+        /// `4 times in Physics`: the count and the phase that contains it.
+        repeat: Option<(ExprId, Name)>,
         cadence: Option<Cadence>,
         order: List<Order>,
     },

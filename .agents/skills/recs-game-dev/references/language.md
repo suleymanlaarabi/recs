@@ -44,7 +44,7 @@ query Dirty(id: entity, pos: changed Transform3d) // changed since this consumer
 - `unique` relations read from the target: `for id: entity, Job, !(Claims, from _)` (free jobs), `(Claims, from worker)` (its holder), `?(Claims, from worker)`.
 - A prefab is a value: `struct Plan(makes: prefab<Building> = Building)`, `spawn plan.makes { position: p }` for any prefab derived from `Building`.
 - `Q.count` (`u32`) and `Q.nth(i)` require a named query with no `changed`, pair, or `of` terms.
-- **Dense query locals & membership hooks:** `query Bodies(id: entity, b: RigidBody) { local vel: Vec3 = Vec3 {}; }` attaches contiguous columns (32B aligned for `f32x8`) retained across migrations. Access via `Bodies.vel[row]`, `Bodies.index(id)` (`u32::MAX` if absent), or loop bindings `for id, b, row: index, v: vel in Bodies`. Subscribe to structural entry/exit deltas with `on enter Bodies(id) as Reg ...` / `on exit Bodies(id) as Unreg ...` (note: removals swap-remove the dense row before `on leave`; use `hash(id)` for O(1) external slot-maps). `on exit Comp(id, old)` also gives the last value of a plain-data component.
+- **Dense query locals & membership hooks:** `query Bodies(id: entity, b: RigidBody) { local vel: Vec3 = Vec3 {}; }` attaches contiguous columns (32B aligned for `f32x8`) retained across migrations. Access via `Bodies.vel[row]`, `Bodies.index(id)` (`u32::MAX` if absent), or loop bindings `for id, b, row: index, v: vel in Bodies`. Subscribe to structural entry/exit deltas with `on enter Bodies(id) as Reg ...` / `on exit Bodies(id) as Unreg ...` (an entity keeps its row while it is a member, so store the row to name it; `on exit Bodies(id, row)` still reads its locals; `0..Bodies.rows` covers free rows too). `on exit Comp(id, old)` also gives the last value of a plain-data component.
 - **Growable buffers:** `resource Level(buf: Buffer<T> = [])`, or a local `mut buf`, for plain data (up to 32B aligned for `f32x8`). Methods: `.count`, `.capacity`, `.reserve(n)`, `.push(v)`, `.clear()`, `.truncate(n)`, `.append(&other)`, `.insert(i, v)`, `.remove(i)`, `.swap_remove(i)`, `.resize(n, v)`, `.fill(v)`, `let end = buf.checked_end(n);` (`-O0` checks `n <= .count`). Indices must be in range: only `-O0` checks them (`N111`), so run with it to find a mistake. Distinct multi-element borrows work in calls: `solve(&mut buf[i], &mut buf[j])` (traps `N105` if `i == j`). A local buffer allocates at each run: a hot path keeps a resource field and calls `.clear()`.
 - Point access fails silently on dead/missing: `if let &mut p, &v = e[Transform3d, Velocity] { ... }`, `if let d = src[(Aim, dst)] { d.weight = 2; }`.
 - `changed` has one cursor per consumer (first pass sees all rows; equal writes are not changes). Traversal order is unspecified.
@@ -55,6 +55,7 @@ query Dirty(id: entity, pos: changed Transform3d) // changed since this consumer
 
 ```ecs
 phase Physics every 8ms after Update              // fixed step; member systems inherit it and take no `every`
+phase Substep 4 times in Physics after Prepare    // its systems (`in Substep`) run 4 times in a row
 system Name in Phase for (row bindings) every 100ms when Cond after X before Y { ... }  // strict clause order
 system Setup in Startup { ... }                   // also `in Shutdown`
 ```

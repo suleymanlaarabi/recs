@@ -127,6 +127,7 @@ impl Verifier<'_, '_> {
                     query,
                     index,
                     site,
+                    ..
                 } => self.query_rows(*out, *query, *index, *site)?,
                 Op::Subscript(index, _) => {
                     let ty = self.take(*index)?;
@@ -435,7 +436,7 @@ impl Verifier<'_, '_> {
         self.sequence.see(Event::QueryRows(site))?;
         let value = get(&self.ecs.hir.values, site.index())?;
         require(
-            matches!(value.operation, Operation::QueryRows { query: expected, index: arg }
+            matches!(value.operation, Operation::QueryRows { query: expected, index: arg, .. }
                         if expected == query && arg.is_some() == index.is_some()),
             "query operation differs from HIR",
         )?;

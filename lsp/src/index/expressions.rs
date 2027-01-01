@@ -604,6 +604,7 @@ impl<'a, 's> Walk<'a, 's> {
                 self.note(field, |_| Role::QueryMember);
                 let target = match self.name_text(field) {
                     "count" => Target::Builtin(Builtin::QueryCount),
+                    "rows" => Target::Builtin(Builtin::QueryRows),
                     "nth" => Target::Builtin(Builtin::QueryNth),
                     _ => self
                         .ix

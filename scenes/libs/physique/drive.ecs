@@ -1,0 +1,97 @@
+// Bodies that follow something else than the forces: a target, or the entity
+// they are attached to.
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+
+// A kinematic body travels to its target in one step, pushing what it meets,
+// and then rests. Writing its `Transform3d` teleports instead.
+struct MoveTo(position: Vec3, rotation: Quat = Quat {})
+
+// The body follows the world pose of its entity through every parent, scale
+// included. A static body takes the pose once. A kinematic one follows it,
+// and jumps without pushing when it moves over two metres in one step.
+tag Attached()
+prefab Solid(size: Vec3 = Vec3 {1,1,1}, kind: BodyType = BodyType.Static) : Spatial {
+    Attached
+    RigidBody: {kind: kind}
+    Collider: {half: size*0.5}
+    expose Collider as collider
+    expose Collider.friction
+    expose Collider.restitution
+    expose Collider.sensor
+    expose Collider.enabled
+    expose Collider.layer
+    expose Collider.mask
+}
+
+private query PhyAttached(id: entity, Attached, RigidBody, Collider, Transform3d)
+on enter PhyAttached(id) as PlaceAttached in Physics after BodyArrived before BeginPhysics {
+    let pose = world_pose(id);
+    let row = Bodies.index(id);
+    if let &b, &mut c = id[RigidBody, Collider] {
+        // The forces move a dynamic one: it is its own entity that goes.
+        if b.kind != BodyType.Dynamic {
+            Bodies.held[row] = true;
+            Bodies.hold[row] = PhyPose {pose.position, pose.rotation};
+        }
+        let s = phyAbs(pose.scale);
+        if s.x != 1 || s.y != 1 || s.z != 1 {
+            c.half = phyMul(c.half,s);
+            if c.shape != Shape.Box && c.shape != Shape.Ground {
+                let r = c.half.x/s.x*max(s.x,s.z);
+                let y = if c.shape == Shape.Cylinder { c.half.y } else { max(r,c.half.y) };
+                if c.shape != Shape.Cylinder { c.shape = if y > r { Shape.Capsule } else { Shape.Sphere }; }
+                c.half = Vec3 {r,y,r};
+            }
+        }
+    }
+}
+on exit PhyAttached(id) as ReleaseAttached in Physics before BodyArrived {
+    let row = Bodies.index(id);
+    if row != PHY_END { Bodies.held[row] = false; }
+}
+
+// The speed that brings a body to a pose in one step.
+fn phyAim(from: PhyPose, position: Vec3, rotation: Quat, dt: f32) -> Motion {
+    let v = (position-from.position)/dt;
+    mut w = Vec3 {};
+    if !phySameRotation(rotation,from.rotation) {
+        let q = rotation*conj(from.rotation);
+        let s = sqrt(q.x*q.x+q.y*q.y+q.z*q.z);
+        if s > 0.00001 {
+            let angle = 2*atan2(s,abs(q.w));
+            w = Vec3 {q.x,q.y,q.z}*((if q.w < 0 { -angle } else { angle })/(s*dt));
+        }
+    }
+    return Motion {v,w};
+}
+
+// A body at its target costs one comparison and wakes nothing.
+inline fn phySameMotion(a: Motion, b: Motion) -> bool { return phySame(a.velocity,b.velocity) && phySame(a.angular,b.angular); }
+
+// The step starts here. Push the bodies before.
+system BeginPhysics in Physics {
+    let dt = phyDuration();
+    for &mut m: Motion, to: MoveTo, t: Transform3d, RigidBody, !Attached {
+        let aim = phyAim(PhyPose {t.position,t.rotation},to.position,phyUnit(to.rotation),dt);
+        if !phySameMotion(copy(m),aim) { m.velocity = aim.velocity; m.angular = aim.angular; }
+    }
+}
+system CarryAttached in Physics after BeginPhysics {
+    let dt = phyDuration();
+    for id: entity, &mut m: Motion, b: RigidBody, Attached, Collider, Transform3d {
+        if b.kind != BodyType.Kinematic { continue; }
+        let row = Bodies.index(id);
+        if !Bodies.held[row] { continue; }
+        let pose = world_pose(id);
+        let d = pose.position-Bodies.hold[row].position;
+        if dot(d,d) > 4 {
+            Bodies.hold[row] = PhyPose {pose.position,pose.rotation};
+            PhysicsStep.entered.push(row);
+        }
+        let aim = phyAim(Bodies.hold[row],pose.position,pose.rotation,dt);
+        if !phySameMotion(copy(m),aim) { m.velocity = aim.velocity; m.angular = aim.angular; }
+    }
+}

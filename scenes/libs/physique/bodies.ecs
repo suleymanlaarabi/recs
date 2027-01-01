@@ -1,0 +1,399 @@
+// The bodies as the solver sees them: one dense column per quantity, filled
+// from the components at the start of a step and written back at its end.
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bounds.ecs";
+use "./pairs.ecs";
+use "./islands.ecs";
+use "./rest.ecs";
+use "./solver.ecs";
+use "./events.ecs";
+
+struct PhyPose(position: Vec3 = Vec3 {}, rotation: Quat = Quat {})
+struct Proxy(p: Vec3 = Vec3 {}, q: Quat = Quat {}, c: Collider = Collider {Vec3 {}},
+    extent: Vec3 = Vec3 {}, inv: f32 = 0, inertia: Vec3 = Vec3 {})
+// What the step found different in a body, for the detection. Lasts one step.
+struct PhyFlags(fresh: bool = false, wasFixed: bool = false, resized: bool = false, sensor: bool = false,
+    material: bool = false, moved: bool = false, edited: bool = false, refresh: bool = false,
+    translated: bool = false, reinsert: bool = false)
+// Two bodies can meet when both products are nonzero.
+struct PhyFilter(layer: u32 = 0, mask: u32 = 0)
+inline fn phyMeet(a: PhyFilter, b: PhyFilter) -> bool { return (a.layer & b.mask) != 0 && (b.layer & a.mask) != 0; }
+
+// A body keeps its row for its whole life, so pairs, islands and packets name
+// bodies by row.
+query Bodies(id: entity, body: RigidBody, collider: Collider, place: Transform3d, moving: ?Motion, pushed: ?Forces) {
+    // The components as last read.
+    local ready: bool = false;
+    local inputRotation: Quat = Quat {};
+    local dynamicMass: f32 = 0;
+    local gravityScale: f32 = 0;
+    local shape: Collider = Collider {Vec3 {}};
+    // Whether the pose follows the world pose of the entity, and that pose.
+    local held: bool = false;
+    local hold: PhyPose = PhyPose {};
+    // Pose, now and at the start of the step.
+    local position: Vec3 = Vec3 {};
+    local rotation: Quat = Quat {};
+    local previous: Vec3 = Vec3 {};
+    local orientation: Quat = Quat {};
+    local turn: Quat = Quat {};
+    // Mass and speed.
+    local inverseMass: f32 = 0;
+    local inertia: Vec3 = Vec3 {};
+    local tensor: PhyTensor = PhyTensor {};
+    local acceleration: Vec3 = Vec3 {};
+    local motion: Motion = Motion {};
+    local freeMotion: Motion = Motion {};
+    // Detection.
+    local leaf: u32 = PHY_END;
+    local pairs: u32 = PHY_END;
+    local extent: Vec3 = Vec3 {};
+    local boundsRotation: Quat = Quat {};
+    local bounds: PhyBox = PhyBox {};
+    local oldBounds: PhyBox = PhyBox {};
+    local filter: PhyFilter = PhyFilter {};
+    local oldFilter: PhyFilter = PhyFilter {};
+    local fixed: bool = false;
+    local flags: PhyFlags = PhyFlags {};
+    // Islands: the contacts that push the body, their colors, and its group.
+    local incident: u32 = PHY_END;
+    local colors: u64 = 0;
+    local join: u64 = 0;
+    local root: u32 = PHY_END;
+    local member: u32 = PHY_END;
+    // Rest. `active` is the place among the awake bodies. A settled body carries
+    // its own contact reactions while others wake around it.
+    local active: u32 = PHY_END;
+    local quiet: u32 = 0;
+    local settled: bool = false;
+    local load: PhyLoad = PhyLoad {};
+    local queued: u64 = 0;
+    local lost: bool = false;
+    local reserve: f32 = 0;
+}
+inline fn phyProxy(i: u32) -> Proxy {
+    return Proxy {Bodies.position[i], Bodies.rotation[i], Bodies.shape[i],
+        Bodies.extent[i], Bodies.inverseMass[i], Bodies.inertia[i]};
+}
+
+// The step under way.
+resource PhysicsStep(
+    running: bool = false,
+    // Contacts between bodies without mass report without waking them.
+    idle: bool = false,
+    departed: bool = false,
+    everything: bool = false,
+    gravity: Vec3 = Vec3 {},
+    dt: f32 = 0,
+    // Duration and number of the current substep.
+    h: f32 = 0,
+    substep: u32 = 0,
+    entered: Buffer<u32> = [],
+    rested: Buffer<u32> = [],
+)
+
+// --- Life of a body ---
+
+private fn phyCheck(body: RigidBody, shape: Collider) {
+    if min(shape.half.x, min(shape.half.y, shape.half.z)) <= 0 || (body.kind == BodyType.Dynamic && body.mass <= 0) {
+        println("Physique requires positive size and dynamic mass");
+        stop;
+    }
+}
+on exit Bodies(id, row) as BodyDeparted in Physics before BodyArrived {
+    let leaf = Bodies.leaf[row];
+    if leaf == PHY_END { return; }
+    mut edge = Bodies.pairs[row];
+    while edge != PHY_END {
+        let next = phyNextPair(edge);
+        phyDropPair(edge >> 1);
+        edge = next;
+    }
+    phyDissolve(row);
+    if Bodies.active[row] != PHY_END { phyExclude(row); }
+    Bodies.settled[row] = false;
+    phyDetach(BODY_TREE, leaf);
+    SpatialIndex.tree[leaf].row = PHY_END;
+    SpatialIndex.free.push(leaf);
+    PhysicsStep.departed = true;
+    let shared = SpatialLeaves.index(id);
+    if shared != PHY_END { SpatialLeaves.leaf[shared] = PHY_END; }
+    if SpatialLeafChanged.subscribed { emit SpatialLeafChanged {id}; }
+}
+on enter Bodies(id) as BodyArrived in Physics before BeginPhysics {
+    let row = Bodies.index(id);
+    if row == PHY_END || Bodies.leaf[row] != PHY_END { return; }
+    let leaf = phyAllocate(id);
+    Bodies.leaf[row] = leaf;
+    Bodies.root[row] = row;
+    Bodies.member[row] = row;
+    SpatialIndex.tree[leaf].row = row;
+    SpatialLeaves.leaf[SpatialLeaves.index(id)] = leaf;
+    PhysicsStep.entered.push(row);
+    if let &b, &c = id[RigidBody, Collider] {
+        phyCheck(copy(b), copy(c));
+        if b.kind == BodyType.Dynamic { Support.new = true; }
+        if b.kind != BodyType.Static {
+            if !id.has(Motion) { id.add(Motion); }
+            if !id.has(Forces) { id.add(Forces); }
+        }
+    }
+    if SpatialLeafChanged.subscribed { emit SpatialLeafChanged {id}; }
+}
+
+fn phyInclude(i: u32) {
+    if Bodies.active[i] != PHY_END { return; }
+    Bodies.active[i] = Solver.awake.count;
+    Solver.awake.push(i);
+    if Bodies.incident[i] != PHY_END { Solver.layoutDirty = true; phyActivateLinks(i); }
+}
+fn phyExclude(i: u32) {
+    let k = Bodies.active[i];
+    Solver.awake.swap_remove(k);
+    if k < Solver.awake.count { Bodies.active[Solver.awake[k]] = k; }
+    Bodies.active[i] = PHY_END;
+}
+
+// --- Start of a step ---
+
+inline fn phySame(a: Vec3, b: Vec3) -> bool { return a.x == b.x && a.y == b.y && a.z == b.z; }
+inline fn phySameRotation(a: Quat, b: Quat) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+inline fn phyStill(m: Motion) -> bool { return dot(m.velocity,m.velocity)+dot(m.angular,m.angular) == 0; }
+
+// Edits find the sleeping bodies they concern through change cursors, so an
+// idle world costs nothing.
+private query PoseEdits(id: entity, place: changed Transform3d, RigidBody, Collider, !Attached)
+private query MotionEdits(id: entity, moving: changed Motion, RigidBody, Collider, Transform3d)
+private query ForceEdits(id: entity, pushed: changed Forces, RigidBody, Collider, Transform3d)
+private query BodyEdits(id: entity, body: changed RigidBody, collider: Collider, Transform3d)
+private query ShapeEdits(id: entity, body: RigidBody, collider: changed Collider, Transform3d)
+
+system WakeBodies in Physics after AimCharacters {
+    let dt = phyDuration();
+    let turned = Physics.gravity - PhysicsStep.gravity;
+    let all = dot(turned,turned) > 0 || dt != PhysicsStep.dt;
+    if all {
+        for row in 0..Bodies.rows { if Bodies.leaf[row] != PHY_END { phyInclude(row); } }
+    } else {
+        for row in PhysicsStep.entered { phyInclude(row); }
+    }
+    PhysicsStep.entered.clear();
+    for id, t in PoseEdits {
+        let i = Bodies.index(id);
+        if Bodies.active[i] == PHY_END
+            && !(phySame(Bodies.position[i],t.position) && phySameRotation(Bodies.inputRotation[i],t.rotation)) { phyInclude(i); }
+    }
+    for id, m in MotionEdits {
+        let i = Bodies.index(id);
+        if Bodies.active[i] == PHY_END && !phyStill(copy(m)) { phyInclude(i); }
+    }
+    for id, f in ForceEdits {
+        if dot(f.force,f.force)+dot(f.impulse,f.impulse) > 0 { phyInclude(Bodies.index(id)); }
+    }
+    for id, b, c in BodyEdits {
+        let i = Bodies.index(id);
+        let mass: f32 = if b.kind == BodyType.Dynamic { b.mass } else { 0 };
+        if b.kind != BodyType.Static {
+            if !id.has(Motion) { id.add(Motion); }
+            if !id.has(Forces) { id.add(Forces); }
+        }
+        if Bodies.dynamicMass[i] != mass || Bodies.gravityScale[i] != b.gravity_scale {
+            phyCheck(copy(b),copy(c));
+            phyInclude(i);
+        }
+    }
+    for id, b, c in ShapeEdits {
+        let i = Bodies.index(id);
+        phyInclude(i);
+        if !Bodies.ready[i] { continue; }
+        phyCheck(copy(b),copy(c));
+        let old = Bodies.shape[i];
+        Bodies.flags[i] = PhyFlags {
+            resized: !phySame(old.half,c.half) || old.shape != c.shape || old.edit != c.edit,
+            sensor: old.sensor != c.sensor,
+            material: old.friction != c.friction || old.restitution != c.restitution
+        };
+        Bodies.shape[i] = copy(c);
+    }
+    // Workers take consecutive entries. In row order they do not share the
+    // cache lines of the body columns.
+    if phyCrowded() {
+        Solver.awake.clear();
+        for row in 0..Bodies.rows {
+            if Bodies.active[row] == PHY_END { continue; }
+            Bodies.active[row] = Solver.awake.count;
+            Solver.awake.push(row);
+        }
+    }
+    PhysicsStep.running = !PhysicsStep.idle || PhysicsStep.departed || all || Solver.awake.count > 0;
+    PhysicsStep.idle = true;
+    PhysicsStep.everything = all;
+    PhysicsStep.dt = dt;
+    PhysicsStep.h = dt / PHY_STEPS as f32;
+    PhysicsStep.gravity = Physics.gravity;
+    PhysicsStep.substep = 0;
+}
+inline fn phyDuration() -> f32 { return PHY_PERIOD.seconds() as f32 * clamp(Physics.speed, 0.1, 1); }
+// With many bodies awake, walking every row in order on all workers costs less
+// than following a list on one.
+inline fn phyCrowded() -> bool { return Solver.awake.count >= 256 && Solver.awake.count*4 >= Bodies.rows; }
+
+private fn phyInertia(c: Collider, inv: f32) -> Vec3 {
+    let h = c.half;
+    if c.shape == Shape.Box || c.shape == Shape.Ground {
+        let d = phyMul(h, h);
+        return Vec3 {3*inv/(d.y+d.z), 3*inv/(d.x+d.z), 3*inv/(d.x+d.y)};
+    }
+    let r2 = h.x*h.x;
+    if c.shape == Shape.Sphere {
+        let s = 2.5 * inv / r2;
+        return Vec3 {s, s, s};
+    }
+    if c.shape == Shape.Cylinder {
+        let side = 12*inv/(3*r2+4*h.y*h.y);
+        return Vec3 {side, 2*inv/r2, side};
+    }
+    // A capsule is a cylinder of length `l` between two half spheres.
+    let l = 2*(h.y-h.x);
+    let tube = l/(l+4/3*h.x);
+    let ball = 1-tube;
+    let side = tube*(l*l/12+r2/4) + ball*(0.4*r2+l*l/4+0.375*l*h.x);
+    return Vec3 {inv/side, inv/(r2*(0.5*tube+0.4*ball)), inv/side};
+}
+
+// Each row writes only its own columns, so workers share the bodies.
+system ReadBodies in Physics when PhysicsStep.running after WakeBodies {
+    for _, b, collider, t, moving, pushed, row: index in Bodies {
+        if Bodies.active[row] == PHY_END { continue; }
+        let at = if Bodies.held[row] { Bodies.hold[row] } else { PhyPose {t.position, t.rotation} };
+        let ready = Bodies.ready[row];
+        if !ready { Bodies.shape[row] = copy(collider); }
+        let c = Bodies.shape[row];
+        let old = Bodies.flags[row];
+        let dynamic = b.kind == BodyType.Dynamic;
+        let mass: f32 = if dynamic { b.mass } else { 0 };
+        let oldInv = Bodies.inverseMass[row];
+        let inv: f32 = if !dynamic { 0 } else if Bodies.dynamicMass[row] == mass { oldInv } else { 1/mass };
+        let sameInput = ready && phySameRotation(Bodies.inputRotation[row], at.rotation);
+        let shapeChanged = !ready || old.resized;
+
+        mut given = Motion {};
+        if let m = moving { given = copy(m); }
+        mut push = Forces {};
+        if let &mut f = pushed {
+            push = copy(f);
+            if dot(f.force,f.force)+dot(f.impulse,f.impulse) > 0 { f.force = Vec3 {}; f.impulse = Vec3 {}; }
+        }
+        mut m = given;
+        if dynamic {
+            Bodies.acceleration[row] = (Physics.gravity*b.gravity_scale + push.force*inv)*PhysicsStep.h;
+            m.velocity += push.impulse*inv;
+        } else if b.kind == BodyType.Static { m = Motion {}; }
+
+        let q = if sameInput { Bodies.boundsRotation[row] } else { phyUnit(at.rotation) };
+        let extent = if sameInput && !shapeChanged { Bodies.extent[row] } else { spatialExtent(q, c) };
+        let travel = at.position - Bodies.previous[row];
+        let expected = if b.kind == BodyType.Static { q } else { at.rotation };
+        let moved = !ready || !phySame(Bodies.position[row], at.position) || oldInv != inv
+            || !phySameRotation(Bodies.rotation[row], expected) || shapeChanged || old.sensor || old.material
+            || Bodies.gravityScale[row] != b.gravity_scale;
+        let driven = dot(push.force,push.force) + dot(push.impulse,push.impulse) > 0;
+        let energy = dot(given.velocity,given.velocity) + dot(extent,extent)*dot(given.angular,given.angular);
+        let quiet = Bodies.quiet[row];
+        let threshold: f32 = if quiet >= 60 { 0 } else { PHY_REST_SPEED2 };
+        Bodies.quiet[row] = if PhysicsStep.everything || moved || driven || energy > threshold { 0 } else { min(60u32, quiet+1) };
+        Bodies.load[row].eligible = !ready && inv > 0 && !driven && energy == 0;
+
+        let fixed = inv == 0 && !c.sensor;
+        let filter = if c.enabled { PhyFilter {c.layer, c.mask} } else { PhyFilter {} };
+        let last = Bodies.filter[row];
+        let edited = shapeChanged || old.sensor || (oldInv > 0) != (inv > 0);
+        Bodies.flags[row] = PhyFlags {
+            fresh: !ready,
+            wasFixed: Bodies.fixed[row],
+            resized: old.resized,
+            sensor: old.sensor,
+            material: oldInv != inv || old.material,
+            moved: moved || (inv == 0 && !phyStill(m)),
+            edited: edited,
+            refresh: edited || !sameInput,
+            translated: travel.x != 0 || travel.y != 0 || travel.z != 0,
+            reinsert: Bodies.fixed[row] != fixed || shapeChanged || last.layer != filter.layer || last.mask != filter.mask
+        };
+        Bodies.oldFilter[row] = last;
+        Bodies.filter[row] = filter;
+        Bodies.fixed[row] = fixed;
+        Bodies.bounds[row] = PhyBox {at.position - extent, at.position + extent};
+        if shapeChanged || !sameInput { Bodies.boundsRotation[row] = q; Bodies.extent[row] = extent; }
+
+        Bodies.ready[row] = true;
+        Bodies.inputRotation[row] = at.rotation;
+        Bodies.dynamicMass[row] = mass;
+        Bodies.gravityScale[row] = b.gravity_scale;
+        Bodies.settled[row] = false;
+        Bodies.previous[row] = at.position;
+        Bodies.position[row] = at.position;
+        Bodies.orientation[row] = q;
+        Bodies.rotation[row] = q;
+        Bodies.turn[row] = Quat {};
+        Bodies.motion[row] = m;
+        if inv == 0 { Bodies.freeMotion[row] = m; }
+        if shapeChanged || oldInv != inv {
+            Bodies.inverseMass[row] = inv;
+            Bodies.inertia[row] = if inv > 0 { phyInertia(c, inv) } else { Vec3 {} };
+        }
+        if !sameInput || shapeChanged || oldInv != inv {
+            let p = Proxy {q: q, c: c, inv: inv, inertia: Bodies.inertia[row]};
+            Bodies.tensor[row] = if inv == 0 { PhyTensor {} } else {
+                PhyTensor {phyTorque(p, Vec3 {1,0,0}), phyTorque(p, Vec3 {0,1,0}), phyTorque(p, Vec3 {0,0,1})}
+            };
+        }
+    }
+}
+
+// --- End of a step ---
+
+system WriteBodies in Physics when PhysicsStep.running after ReportContacts {
+    for _, b, _, &mut t, moving, _, row: index in Bodies {
+        let k = Bodies.active[row];
+        if k == PHY_END { continue; }
+        if b.kind != BodyType.Static {
+            if let &mut m = moving { m = Solver.velocity[k]; }
+            if Bodies.held[row] { Bodies.hold[row] = PhyPose {Bodies.position[row], Bodies.rotation[row]}; }
+            else {
+                t.position = Bodies.position[row];
+                t.rotation = Bodies.rotation[row];
+            }
+        }
+        Bodies.lost[row] = false;
+        Bodies.flags[row] = PhyFlags {};
+        Bodies.load[row].eligible = false;
+    }
+}
+// The world can be read and pushed again.
+system EndPhysics in Physics after WriteBodies {
+    if !PhysicsStep.running { return; }
+    for row in PhysicsStep.rested {
+        if !Bodies.settled[row] { continue; }
+        Bodies.motion[row] = Motion {};
+        if let &mut m = Bodies.nth(row)[Motion] { m.velocity = Vec3 {}; m.angular = Vec3 {}; }
+    }
+    PhysicsStep.rested.clear();
+    // A still body without mass has nothing more to do.
+    mut k: u32 = 0;
+    while k < Solver.awake.count {
+        let row = Solver.awake[k];
+        if Bodies.inverseMass[row] == 0 && phyStill(Solver.velocity[k]) {
+            Solver.velocity[k] = Solver.velocity[Solver.awake.count-1];
+            phyExclude(row);
+        } else { k += 1; }
+    }
+    PhysicsStep.running = false;
+    PhysicsStep.departed = false;
+    Support.visits = 0;
+    Support.generation += 1;
+}

@@ -533,7 +533,7 @@ impl<'a> Machine<'a> {
                     left
                 }
             }
-            Operation::QueryRows { query, index } => {
+            Operation::QueryRows { query, index, .. } => {
                 let index = index.map(|id| self.value(id)).transpose()?;
                 self.host.traverse(self.hir, *query);
                 let rows = self.matching(*query);

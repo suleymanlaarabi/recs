@@ -50,15 +50,15 @@ use physique;
 struct Charge(spent: bool = false)
 prefab Bomb(at: Vec3) : PhysicsBox(at: at, size: {0.9, 1.3, 0.9}, mass: 2) { Charge: {} color: #e72b21 }
 // Component-filtered pair event: only matching pairs run, in either argument order.
-on CollisionStarted(hit, bomb: Charge, other: RigidBody) as Ignite in Physics after SyncPhysics {
+on CollisionStarted(hit, bomb: Charge, other: RigidBody) as Ignite in Physics after EndPhysics {
     if hit.speed > 3 {
-        if let &mut c, &b = bomb[Charge, RigidBody] {
+        if let &mut c, &b = bomb[Charge, Transform3d] {
             if !c.spent {
                 c.spent = true;
-                for part: RigidBody, Block {
-                    let d = part.position - b.position;
+                for push: Forces, at: Transform3d, Block {
+                    let d = at.position - b.position;
                     let r = length(d);
-                    if r < 4.5 { part.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5 - r) * 4 / max(0.6, r)); }
+                    if r < 4.5 { push.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5 - r) * 4 / max(0.6, r)); }
                 }
                 bomb.despawn_tree();
             }

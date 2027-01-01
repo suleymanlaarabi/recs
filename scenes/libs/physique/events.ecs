@@ -1,29 +1,69 @@
+// What the bodies that touch tell the game. Nothing is computed for an event that
+// no handler takes.
+use engine;
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./manifold.ecs";
+use "./pairs.ecs";
+use "./solver.ecs";
+
+// `normal` goes from `a` to `b`, `speed` is how fast they met along it.
 event CollisionStarted(a: entity, b: entity, normal: Vec3, speed: f32)
 event CollisionStayed(a: entity, b: entity, normal: Vec3, speed: f32)
 event CollisionEnded(a: entity, b: entity, normal: Vec3, speed: f32)
 const PHY_TRACK = CollisionStarted.subscribed || CollisionStayed.subscribed || CollisionEnded.subscribed;
 
-// A candidate owns its history until separation, including while asleep.
-struct PhyHistory(a: entity, b: entity, normal: Vec3, speed: f32, touching: bool = false)
-resource ContactEvents(history: Buffer<PhyHistory> = [], notifications: Buffer<PhyNotification> = [])
-struct PhyNotification(contact: PhyHistory, slot: u32, i: u32, j: u32, started: bool)
-private resource ContactEventsCache(ended: Buffer<PhyHistory> = [])
+// A pair remembers its contact until the bodies part, also while they sleep.
+private struct History(a: entity, b: entity, normal: Vec3, speed: f32, touching: bool = false)
+private struct Report(contact: History, i: u32, j: u32, started: bool)
+private resource ContactEvents(
+    history: Buffer<History> = [],
+    reports: Buffer<Report> = [],
+    ended: Buffer<History> = [],
+)
 
+fn phyGrowHistory(count: u32) {
+    let id = Bodies.nth(Solver.awake[0]);
+    ContactEvents.history.resize(count,History {id,id,Vec3 {},0});
+}
+fn phyStart(slot: u32, a: u32, b: u32) {
+    ContactEvents.history[slot] = History {Bodies.nth(a),Bodies.nth(b),Vec3 {},0};
+}
 fn phyEnd(slot: u32) {
     if !ContactEvents.history[slot].touching { return; }
-    if CollisionEnded.subscribed { ContactEventsCache.ended.push(ContactEvents.history[slot]); }
+    if CollisionEnded.subscribed { ContactEvents.ended.push(ContactEvents.history[slot]); }
     ContactEvents.history[slot].touching = false;
 }
 
-// Dense rows are stale after a departure. The repeated step reports
-// the same contacts again, including those that had just started.
-fn phyForgetPairs() {
-    mut k: u32 = 0;
-    while k < ContactEvents.notifications.count {
-        if ContactEvents.notifications[k].started { ContactEvents.history[ContactEvents.notifications[k].slot].touching = false; }
-        k += 1;
+// Sleeping contacts keep their history. Sensors stay active until they part.
+system NoteContacts in Physics when PhysicsStep.running after LinkContacts {
+    if !PHY_TRACK { return; }
+    for block in 0..Pairs.blocks.count {
+        mut words = Pairs.blocks[block].active;
+        while words != 0 {
+            let word = block*64 + trailing_zeros(words);
+            words &= words-1;
+            mut mask = Pairs.work[word].active;
+            while mask != 0 {
+                note(Pairs.order[word*64 + trailing_zeros(mask)]);
+                mask &= mask-1;
+            }
+        }
     }
-    ContactEvents.notifications.clear();
+}
+private fn note(slot: u32) {
+    if Solver.manifolds[slot].count == 0 { return; }
+    let i = Solver.manifolds[slot].support.a;
+    let j = Solver.manifolds[slot].support.b;
+    let started = !ContactEvents.history[slot].touching;
+    if !started && !CollisionStayed.subscribed && !CollisionEnded.subscribed { return; }
+    let n = Solver.manifolds[slot].n;
+    let ra = Solver.manifolds[slot].points[0].p;
+    let rb = ra + (Bodies.position[i] - Bodies.position[j]);
+    let speed = max(0,-dot(n,phyRelative(Bodies.motion[i],Bodies.motion[j],ra,rb)));
+    let contact = History {Bodies.nth(i),Bodies.nth(j),n,speed,true};
+    ContactEvents.history[slot] = contact;
+    if started || CollisionStayed.subscribed { ContactEvents.reports.push(Report {contact,i,j,started}); }
 }
 
 private inline fn pairAwake(i: u32, j: u32) -> bool {
@@ -33,28 +73,18 @@ private inline fn pairAwake(i: u32, j: u32) -> bool {
     return (!a && !b) || (a && Bodies.quiet[i] < 60) || (b && Bodies.quiet[j] < 60)
         || Bodies.flags[i].moved || Bodies.flags[j].moved;
 }
-
-// Island sleep is final only after every support has been visited.
-fn phyFinishPairs() {
-    mut k: u32 = 0;
-    while k < ContactEventsCache.ended.count {
-        let p = ContactEventsCache.ended[k];
-        emit CollisionEnded {p.a,p.b,p.normal,p.speed};
-        k += 1;
-    }
-    ContactEventsCache.ended.clear();
-    k = 0;
-    while k < ContactEvents.notifications.count {
-        let item = ContactEvents.notifications[k];
+// The sleep of an island is known once every support has been visited.
+system ReportContacts in Physics when PhysicsStep.running after KeepImpulses {
+    if !PHY_TRACK { return; }
+    for p in ContactEvents.ended { emit CollisionEnded {p.a,p.b,p.normal,p.speed}; }
+    ContactEvents.ended.clear();
+    for item in ContactEvents.reports {
         let p = item.contact;
         if item.started { emit CollisionStarted {p.a,p.b,p.normal,p.speed}; }
         if CollisionStayed.subscribed {
-            if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { Physics.idle = false; }
-            if !item.started && pairAwake(item.i,item.j) {
-                emit CollisionStayed {p.a,p.b,p.normal,p.speed};
-            }
+            if Bodies.inverseMass[item.i] == 0 && Bodies.inverseMass[item.j] == 0 { PhysicsStep.idle = false; }
+            if !item.started && pairAwake(item.i,item.j) { emit CollisionStayed {p.a,p.b,p.normal,p.speed}; }
         }
-        k += 1;
     }
-    ContactEvents.notifications.clear();
+    ContactEvents.reports.clear();
 }

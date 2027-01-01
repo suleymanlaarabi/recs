@@ -141,6 +141,7 @@ impl Gen<'_> {
         out: crate::native::low::Temp,
         query: crate::ir::QueryId,
         index: Option<crate::native::low::Temp>,
+        rows: bool,
         span: crate::source::Span,
     ) {
         let module = self.module;
@@ -152,7 +153,7 @@ impl Gen<'_> {
             if let Some(index) = index {
                 let row = self.tv(index);
                 if self.checks_indices() {
-                    let count = self.dense_count(query.index());
+                    let count = self.dense_count(query.index(), true);
                     self.fail_if(
                         self.ge(row, count),
                         "N105",
@@ -163,7 +164,7 @@ impl Gen<'_> {
                 let handle = self.load(self.elem(self.member(entities, "base"), row));
                 self.assign(out, handle);
             } else {
-                self.assign(out, self.dense_count(query.index()));
+                self.assign(out, self.dense_count(query.index(), rows));
             }
             return;
         }

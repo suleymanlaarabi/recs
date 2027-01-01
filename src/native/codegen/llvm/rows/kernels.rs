@@ -21,7 +21,10 @@ impl Gen<'_> {
             g.let_(&format!("q{scan}_storage"), table);
             // The dispatching thread opened the tracked columns.
             g.bind_archetype_scan(scan, item, table, count, false);
+            let pushes = kernel.pushes(g.module);
+            g.gather(&pushes);
             g.run_row_range(kernel, first, end);
+            g.gathered(first);
             if !g.module.scans[scan].pairs.is_empty() {
                 // A table without a required relation has no row to visit.
                 g.label(&format!("q{scan}_advance"));
@@ -54,6 +57,7 @@ impl Gen<'_> {
                     g.call(&name, &[g.u32(0), rows, ctx]);
                 },
             );
+            g.join_gathered(&kernel.body);
         });
     }
 

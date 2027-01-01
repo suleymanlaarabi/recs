@@ -292,6 +292,39 @@ pub struct PhaseSchedule {
     pub slots: std::ops::Range<u32>,
 }
 
+/// Consecutive slots of a phase that run several times before the next ones.
+#[derive(Clone, Debug)]
+pub struct Repeat {
+    pub phase: DeclId,
+    pub slots: std::ops::Range<u32>,
+    pub times: u32,
+}
+
+impl Analysis {
+    /// Cuts `slots` where a repeated phase starts or ends.
+    pub fn pieces(
+        &self,
+        slots: std::ops::Range<u32>,
+    ) -> Vec<(std::ops::Range<u32>, Option<&Repeat>)> {
+        let mut pieces = Vec::new();
+        let mut start = slots.start;
+        for repeat in &self.repeats {
+            if repeat.slots.start < start || repeat.slots.end > slots.end {
+                continue;
+            }
+            if start < repeat.slots.start {
+                pieces.push((start..repeat.slots.start, None));
+            }
+            pieces.push((repeat.slots.clone(), Some(repeat)));
+            start = repeat.slots.end;
+        }
+        if start < slots.end {
+            pieces.push((start..slots.end, None));
+        }
+        pieces
+    }
+}
+
 #[derive(Default)]
 pub struct Analysis {
     pub bodies: Vec<BodyAnalysis>,
@@ -313,6 +346,8 @@ pub struct Analysis {
     pub phases: Vec<PhaseSchedule>,
     /// Slots between phases, keyed by the phase immediately preceding them.
     pub adjacent: Vec<(Phase, std::ops::Range<u32>)>,
+    /// Repeated phases, in the order of their slots.
+    pub repeats: Vec<Repeat>,
     pub slots: Vec<Slot>,
     pub members: Vec<DeclId>,
     pub work_slots: Vec<Option<SlotId>>,

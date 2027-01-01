@@ -1,0 +1,203 @@
+// Walking. Each character looks for its next place among the bodies around it,
+// all at once, then heads there as a kinematic body.
+use engine;
+use "../spatial/spatial.ecs";
+use "../ground/height.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./convex.ecs";
+use "./drive.ecs";
+
+// A walking kinematic capsule. Set `walk` in metres per second and `jump` to
+// a takeoff speed. The engine clears `jump` and reports `grounded`. It climbs
+// steps up to `step`, stands on slopes up to `slope`, rides moving ground and
+// pushes dynamic bodies lighter than `push` kilograms.
+struct CharacterController(walk: Vec3 = Vec3 {}, jump: f32 = 0, step: f32 = 0.35, slope: f32 = 50deg,
+    push: f32 = 60, gravity_scale: f32 = 1, grounded: bool = false, fall: f32 = 0, ground: entity = noGround)
+noGround {}
+prefab Character(at: Vec3, radius: f32 = 0.3, height: f32 = 1.8) : Spatial {
+    position: at
+    RigidBody: {kind: BodyType.Kinematic}
+    Motion
+    Forces
+    Collider: capsule(radius,height)
+    CharacterController
+    expose CharacterController.step
+    expose CharacterController.slope
+    expose CharacterController.push
+    expose CharacterController.gravity_scale
+    expose Collider.layer
+    expose Collider.mask
+}
+
+private query Walkers(id: entity, control: CharacterController, own: Collider, place: Transform3d, moving: Motion, RigidBody) {
+    local target: Vec3 = Vec3 {};
+}
+
+// Solid bodies near a character, by row.
+private fn gather(near: &mut Buffer<u32>, id: entity, box: PhyBox, own: PhyFilter, push: f32) {
+    mut node = SpatialIndex.roots[BODY_TREE];
+    mut lane: u32 = 0;
+    while node != PHY_END {
+        let row = SpatialIndex.tree[node].row;
+        if row == PHY_END {
+            let gaps = phyGaps(node,box);
+            let count = SpatialIndex.tree[node].count;
+            while lane < count && gaps[lane] > 0 { lane += 1; }
+            if lane < count {
+                node = SpatialIndex.branches[node].child[lane];
+                lane = 0;
+                continue;
+            }
+        } else if !Bodies.shape[row].sensor && phyMeet(Bodies.filter[row],own)
+            && (Bodies.inverseMass[row] == 0 || Bodies.dynamicMass[row] >= push) && Bodies.nth(row) != id { near.push(row); }
+        lane = SpatialIndex.tree[node].lane+1;
+        node = SpatialIndex.tree[node].parent;
+    }
+}
+private struct Footing(height: f32 = -1e30, row: u32 = PHY_END)
+// The highest surface under a point that is flat enough to stand on.
+private fn findFooting(near: &Buffer<u32>, at: Vec3, reach: f32, flat: f32, best: &mut Footing) {
+    for row in near {
+        let p = Bodies.position[row];
+        if Bodies.shape[row].shape == Shape.Ground {
+            if let &f = Bodies.nth(row)[HeightField] {
+                let x = at.x-p.x;
+                let z = at.z-p.z;
+                let y = p.y+ground_height(&f,x,z);
+                // The ground is solid below: feet that sank come back up.
+                if ground_covers(&f,x,z) && y >= at.y-reach && y > best.height && ground_normal(&f,x,z).y >= flat {
+                    best.height = y;
+                    best.row = row;
+                }
+            }
+            continue;
+        }
+        let q = Bodies.rotation[row];
+        let span = spatialRay(Bodies.shape[row],conj(q)*(at-p),conj(q)*Vec3 {0,-1,0});
+        if span.near > span.far || span.near < 0 || span.near > reach { continue; }
+        let y = at.y-span.near;
+        if y > best.height && (q*span.entry).y >= flat { best.height = y; best.row = row; }
+    }
+}
+// A face of the ground too steep to stand on stops a walk into it.
+private fn climb(near: &Buffer<u32>, p: Vec3, move: Vec3, feet: f32, flat: f32) -> Vec3 {
+    mut d = move;
+    for row in near {
+        if Bodies.shape[row].shape != Shape.Ground { continue; }
+        if let &f = Bodies.nth(row)[HeightField] {
+            let at = Bodies.position[row];
+            let x = p.x+d.x-at.x;
+            let z = p.z+d.z-at.z;
+            if !ground_covers(&f,x,z) || at.y+ground_height(&f,x,z) <= feet+0.02 { continue; }
+            let n = ground_normal(&f,x,z);
+            if n.y >= flat { continue; }
+            let away = normalize(Vec3 {n.x,0,n.z});
+            d -= away*min(0,dot(d,away));
+        }
+    }
+    return d;
+}
+// Feet under a steep face come out of it and slide down.
+private fn slide(near: &Buffer<u32>, p: Vec3, half: f32) -> Vec3 {
+    mut out = p;
+    for row in near {
+        if Bodies.shape[row].shape != Shape.Ground { continue; }
+        if let &f = Bodies.nth(row)[HeightField] {
+            let at = Bodies.position[row];
+            let x = out.x-at.x;
+            let z = out.z-at.z;
+            if !ground_covers(&f,x,z) { continue; }
+            let sunk = at.y+ground_height(&f,x,z)-(out.y-half);
+            if sunk <= 0 { continue; }
+            let n = ground_normal(&f,x,z);
+            out += Vec3 {n.x*min(sunk,0.2),sunk,n.z*min(sunk,0.2)};
+        }
+    }
+    return out;
+}
+
+// Writes only the character itself, so that all of them walk together.
+system WalkCharacters in Physics after CarryAttached {
+    let dt = phyDuration();
+    for id, &mut c, own, t, _, walker: index in Walkers {
+        let half = own.half;
+        let radius = half.x;
+        let flat = cos(c.slope);
+        mut p = t.position;
+        // Ride the ground of the previous step.
+        mut move = c.walk;
+        if c.grounded {
+            if let &g, &m = c.ground[RigidBody, Motion] {
+                let row = Bodies.index(c.ground);
+                if g.kind == BodyType.Kinematic && row != PHY_END { move += m.velocity+cross(m.angular,p-Bodies.position[row]); }
+            }
+        }
+        move = Vec3 {move.x*dt,0,move.z*dt};
+        if c.jump > 0 && c.grounded { c.fall = c.jump; c.grounded = false; }
+        if c.jump != 0 { c.jump = 0; }
+        if !c.grounded { c.fall += Physics.gravity.y*c.gravity_scale*dt; }
+        let drop = c.fall*dt;
+        let margin = Vec3 {abs(move.x)+radius,abs(drop)+c.step+0.05,abs(move.z)+radius};
+        mut near: Buffer<u32> = [];
+        gather(&mut near,id,PhyBox {p-half-margin,p+half+margin},
+            if own.enabled { PhyFilter {own.layer,own.mask} } else { PhyFilter {} },c.push);
+        // Walls meet the capsule above step height. Short moves cannot skip
+        // a thin one.
+        let lift = min(c.step,half.y-radius);
+        let trunk = capsule(radius,2*half.y-lift);
+        let travel = sqrt(move.x*move.x+move.z*move.z);
+        let parts = clamp(floor(travel/(radius*0.5))+1,1,16);
+        for _ in 0..parts as u32 {
+            p += climb(&near,p,move/parts,p.y-half.y,flat);
+            for _ in 0..4u32 {
+                mut pushed = false;
+                for row in near {
+                    if Bodies.shape[row].shape == Shape.Ground { continue; }
+                    let s = phySeparate(Proxy {p: p+Vec3 {0,lift*0.5,0}, c: trunk},phyProxy(row));
+                    if s.gap >= -0.0005 { continue; }
+                    let n = -s.n;
+                    let side = sqrt(n.x*n.x+n.z*n.z);
+                    if side > 0.2 {
+                        p += Vec3 {n.x,0,n.z}*(-s.gap/(side*side));
+                        pushed = true;
+                    } else if n.y < 0 && c.fall > 0 {
+                        p.y += s.gap;
+                        c.fall = 0;
+                    }
+                }
+                if !pushed { break; }
+            }
+        }
+        // Probe the feet at five points, down to a step below on the ground.
+        let feet = p.y-half.y;
+        let snap = if c.grounded { c.step } else { max(0,-drop) };
+        mut footing = Footing {};
+        if c.fall <= 0 {
+            let r = radius*0.6;
+            let offsets = [Vec3 {},Vec3 {r,0,0},Vec3 {-r,0,0},Vec3 {0,0,r},Vec3 {0,0,-r}];
+            for k in 0..5u32 {
+                findFooting(&near,Vec3 {p.x,feet+c.step,p.z}+offsets[k],c.step+snap+0.01,flat,&mut footing);
+            }
+        }
+        if footing.row != PHY_END {
+            // Climb at a steady pace instead of jumping up each step.
+            p.y += min(footing.height-feet,max(4*dt,travel*1.5));
+            c.fall = 0;
+            c.grounded = true;
+            c.ground = Bodies.nth(footing.row);
+        } else {
+            if c.grounded { c.grounded = false; }
+            p.y += drop;
+            p = slide(&near,p,half.y);
+        }
+        Walkers.target[walker] = p;
+    }
+}
+system AimCharacters in Physics after WalkCharacters {
+    let dt = phyDuration();
+    for _, _, _, t, &mut m, walker: index in Walkers {
+        let aim = phyAim(PhyPose {t.position,t.rotation},Walkers.target[walker],t.rotation,dt);
+        if !phySameMotion(copy(m),aim) { m.velocity = aim.velocity; m.angular = aim.angular; }
+    }
+}

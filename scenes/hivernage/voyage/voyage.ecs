@@ -106,7 +106,6 @@ private fn fill_isle() {
 
 system Sail after Look_ {
     if !key_pressed(Key.E) || !Aim.target.has(Ship) { return; }
-    let &mut body = player[RigidBody] else { return; };
     if !Voyage.away {
         if Calendar.season == Season.Winter { tell("The ice holds the ship."); return; }
         Voyage.away = true;
@@ -123,7 +122,7 @@ system Sail after Look_ {
             id.add(Crew);
             for (Claims, as task) from id { id.remove((Claims, task)); }
         }
-        body.position = shore;
+        if let &mut place = player[Transform3d] { place.position = shore; }
         tell("The ship sails with {aboard} of the clan.");
     } else {
         Voyage.away = false;
@@ -134,7 +133,7 @@ system Sail after Look_ {
             t.position = shore + Vec3 {0, -1, k as f32 * 1.5};
             id.remove(Crew);
         }
-        body.position = shore;
+        if let &mut place = player[Transform3d] { place.position = shore; }
         tell("The ship is home.");
     }
 }

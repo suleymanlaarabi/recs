@@ -59,6 +59,8 @@ pub(super) fn emit(
         graphs: 0,
         deferred_overflows: None,
         row_fields: Vec::new(),
+        gathering: Vec::new(),
+        gathers: Default::default(),
         parallel_function: 0,
         parallel_done: None,
         parallel_blocks: Default::default(),
@@ -728,7 +730,81 @@ impl Gen<'_> {
                 ],
             );
         }
+        self.join_gathered(&site.blocks);
         self.goto(&format!("b{}", next.0));
+    }
+
+    /// Opens the lists of a range for the buffers that it pushes to.
+    pub(super) fn gather(&mut self, buffers: &[crate::syntax::ast::DeclId]) {
+        for &id in buffers {
+            let index = id.index();
+            let list = self.ptr(PVOID);
+            let gather = self.struct_ty(
+                "recs_gather",
+                &[
+                    ("lock", U32),
+                    ("count", U32),
+                    ("capacity", U32),
+                    ("parts", list),
+                ],
+            );
+            if self.gathers.insert(index) {
+                let zero = self.zero(gather);
+                self.global(&format!("recs_gather_{index}"), gather, Some(zero.v));
+                let pointer = self.ptr(gather);
+                self.runtime("recs_gather_add", VOID, &[pointer, U32, PVOID, U32]);
+                self.runtime("recs_gather_join", VOID, &[pointer, PVOID, SIZE, PCHAR]);
+            }
+            let ty = self.g(&format!("g{index}")).t;
+            let part = self.local(&format!("gathered_{index}"), ty);
+            self.store(part, self.zero(ty));
+            self.gathering.push((id, part));
+        }
+    }
+
+    /// Hands over the lists of a range that starts at `first`.
+    pub(super) fn gathered(&mut self, first: V) {
+        for (id, part) in std::mem::take(&mut self.gathering) {
+            let gather = self.addr(self.g(&format!("recs_gather_{}", id.index())));
+            let base = self.load(self.member(part, "base"));
+            let base = self.cast(base, PVOID);
+            let count = self.load(self.member(part, "count"));
+            self.call("recs_gather_add", &[gather, first, base, count]);
+        }
+    }
+
+    /// Adds to each buffer what the ranges pushed, once they are done.
+    pub(super) fn join_gathered(&mut self, blocks: &[BlockId]) {
+        let module = self.module;
+        let mut joined = std::collections::BTreeSet::new();
+        for block in blocks {
+            for step in &module.steps[module.blocks[block.0].code.clone()] {
+                if let Op::Buffer {
+                    base,
+                    op: crate::ir::BufferOp::Push,
+                    ..
+                } = step.op
+                    && let Address::Global(id) = module.places[base.0].address
+                    && self.gathers.contains(&id.index())
+                {
+                    let buffer = self.address(base);
+                    if joined.insert(id.index()) {
+                        let gather = self.addr(self.g(&format!("recs_gather_{}", id.index())));
+                        let data = self.member(buffer, "base");
+                        let stride = self.size_of(self.pointee(data.t));
+                        let into = self.addr(buffer);
+                        let into = self.cast(into, PVOID);
+                        let site = self.location(step.span);
+                        self.call("recs_gather_join", &[gather, into, self.size(stride), site]);
+                        self.invalidate_place(base);
+                        self.persist_table(base, 0);
+                    }
+                    if module.host.writes.contains_key(&base.0) {
+                        self.store_signals(base.0, buffer, true, step.span);
+                    }
+                }
+            }
+        }
     }
 
     /// Declares what the function hands to the workers of a loop.
@@ -824,6 +900,7 @@ impl Gen<'_> {
                 g.local(&format!("l{li}"), ty);
             }
             g.temps(function.temps.clone());
+            g.gather(&g.module.parallel_loops[site.id].pushes);
             let done_label = format!("pfor_done_{}", site.id);
             g.parallel_done = Some(done_label.clone());
             g.range(U32, first, end, |g, pfor_iter| {
@@ -837,6 +914,7 @@ impl Gen<'_> {
                 }
                 g.label(&done_label);
             });
+            g.gathered(first);
         });
     }
 
@@ -853,7 +931,7 @@ impl Gen<'_> {
         }
         for &id in site.claims.iter() {
             let count = if let Some(&query) = self.module.buffers.columns.get(&id) {
-                self.dense_count(query)
+                self.dense_count(query, true)
             } else {
                 let storage = self.g(&format!("g{}", id.index()));
                 self.load(self.member(storage, "count"))
@@ -1308,6 +1386,23 @@ impl Gen<'_> {
     ) {
         use crate::ir::BufferOp;
         let [first, second] = arguments;
+        if op == BufferOp::Push
+            && let Address::Global(id) = self.module.places[base.0].address
+            && let Some(&(_, part)) = self.gathering.iter().find(|(buffer, _)| *buffer == id)
+        {
+            let count = self.member(part, "count");
+            let capacity = self.member(part, "capacity");
+            let data = self.member(part, "base");
+            let value = self.tv(first.expect("element"));
+            let length = self.load(count);
+            let needed = self.add(length, self.u32(1));
+            self.grow_buffer(data, capacity, needed, span);
+            let slot = self.elem(data, length);
+            self.assign(slot, value);
+            self.assign(count, needed);
+            self.put(out, self.u8(0));
+            return;
+        }
         if op.writes() && op != BufferOp::Reserve {
             self.invalidate_place(base);
             self.persist_table(base, if op == BufferOp::Push { 0 } else { u64::MAX });

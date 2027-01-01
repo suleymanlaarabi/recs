@@ -21,4 +21,4 @@ system Walk after LookAround {
 
 - `walk_input()` reads WASD and ZQSD. `LookAround` turns the camera with the mouse.
 - `Character` slides along walls and climbs steps of 0.35 m. It needs colliders: `Solid(size: ...)` beside each mesh.
-- Its position is the centre of the capsule. `world_pose(body).position` reads it. To teleport: `body[RigidBody].position`.
+- Its position is the centre of the capsule. `body[Transform3d].position` reads it, or teleports when written.

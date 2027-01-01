@@ -8,6 +8,7 @@ typedef struct {
     uint64_t deadline, period;
     uint32_t tick; // unique to the last step of all cadences
     float progress; // from its start to its end
+    bool fresh;     // its step is in this packet
 } eng_cadence;
 static eng_cadence *eng_cadences;
 static size_t eng_cadence_capacity;
@@ -58,7 +59,7 @@ static void eng_step_cadence(uint32_t cadence, uint64_t deadline, uint64_t perio
     eng_cadences = eng_reserve(eng_cadences, &eng_cadence_capacity, cadence + 1, sizeof(*eng_cadences));
     while (eng_cadence_count <= cadence) eng_cadences[eng_cadence_count++] = (eng_cadence){.progress = 1};
     if (!++eng_last_tick) ++eng_last_tick;
-    eng_cadences[cadence] = (eng_cadence){deadline, period, eng_last_tick, 0};
+    eng_cadences[cadence] = (eng_cadence){deadline, period, eng_last_tick, 0, true};
     eng_stepping = cadence + 1;
     eng_stepped = true;
 }
@@ -296,7 +297,7 @@ static void eng_advance_cadences(uint64_t now)
     if (eng_step_rows) eng_stale_views();
 }
 
-typedef struct { eng_glide_set *set; bool all; size_t changes; } eng_settling;
+typedef struct { eng_glide_set *set; size_t changes; } eng_settling;
 
 static void eng_settle_moves(uint32_t first, uint32_t last, void *context)
 {
@@ -304,8 +305,13 @@ static void eng_settle_moves(uint32_t first, uint32_t last, void *context)
     const bool anchors = settling->set == &eng_anchor_glides;
     for (uint32_t i = first; i < last; ++i) {
         eng_glide_move *move = &settling->set->moves[i];
-        if (!move->tick || (!settling->all && eng_current(move->tick, move->cadence))) continue;
-        move->tick = 0;
+        if (!move->tick) continue;
+        const eng_cadence *cadence = &eng_cadences[move->cadence];
+        const bool current = cadence->tick == move->tick;
+        // The propagation of the step already told of its rows.
+        if (current && cadence->fresh) continue;
+        // Arrived: this is the last frame that has to draw it again.
+        if (!current || cadence->progress >= 1) move->tick = 0;
         eng_bounds bounds;
         uint64_t layers;
         if (anchors) {
@@ -313,7 +319,10 @@ static void eng_settle_moves(uint32_t first, uint32_t last, void *context)
             eng_pose to;
             memcpy(&to.position, move->to, 12);
             memcpy(&to.scale, move->scale_to, 12);
-            bounds = eng_anchor_bounds(set, to);
+            eng_pose from;
+            memcpy(&from.position, move->from, 12);
+            memcpy(&from.scale, move->scale_from, 12);
+            bounds = eng_cover_bounds(eng_anchor_bounds(set, from), eng_anchor_bounds(set, to));
             layers = set->caster_layers;
         } else {
             const eng_batch *batch = &eng_batches[eng_instance_batches[move->row]];
@@ -325,17 +334,18 @@ static void eng_settle_moves(uint32_t first, uint32_t last, void *context)
     }
 }
 
-// Shadows are drawn once per step. Rows of the previous one that did not move
-// again must still be drawn where they arrived.
+// Shadows follow the poses of each frame. A map kept between two steps would
+// shade moving casters with where they were. Tell of the rows on their way, and
+// once more of those that arrived.
 static void eng_settle_step(void)
 {
-    if (!(ENG_EFFECTS & 2) || (!eng_stepped && eng_flight != ENG_LANDING)) return;
+    if (!(ENG_EFFECTS & 2) || (!eng_stepped && !eng_flight)) return;
     for (unsigned i = 0; i < 2; ++i) {
         eng_glide_set *set = i ? &eng_anchor_glides : &eng_row_glides;
         if (!set->count) continue;
         eng_caster_changes = eng_reserve(eng_caster_changes, &eng_caster_change_capacity,
             eng_caster_change_count + set->count, sizeof(*eng_caster_changes));
-        eng_settling settling = {set, !eng_stepped, eng_caster_change_count};
+        eng_settling settling = {set, eng_caster_change_count};
         recs_parallel_range(eng_settle_moves, 0, set->count, 2048, &settling);
         eng_caster_change_count = settling.changes;
     }
@@ -345,6 +355,7 @@ static void eng_settle_step(void)
 static void eng_keep_step(unsigned due, bool rows)
 {
     eng_stepped = false;
+    for (uint32_t i = 0; i < eng_cadence_count; ++i) eng_cadences[i].fresh = false;
     eng_step_due = due;
     eng_step_rows = rows;
 }

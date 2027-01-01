@@ -1,0 +1,49 @@
+// Shapes that bodies, pointers and rays share.
+use engine;
+
+enum Shape { Box, Sphere, Capsule, Cylinder, Ground }
+
+// Build one with `cuboid`, `sphere`, `capsule` or `cylinder`. Two colliders
+// meet when each `mask` contains the other's `layer`. A disabled collider meets
+// nothing, a sensor meets without pushing.
+// `half` is half the size along each axis. Round shapes turn around Y: `half.x`
+// is their radius. `Shape.Ground` marks the box around a ground in relief, whose
+// faces are in its `HeightField`; `edit` counts its changes.
+struct Collider(half: Vec3, shape: Shape = Shape.Box, friction: f32 = 0.6, restitution: f32 = 0,
+    sensor: bool = false, enabled: bool = true, layer: u32 = 1, mask: u32 = 4294967295, edit: u32 = 0)
+
+const fn cuboid(size: Vec3) -> Collider { return Collider {half: size * 0.5}; }
+const fn sphere(radius: f32) -> Collider { return Collider {Vec3 {radius, radius, radius}, Shape.Sphere}; }
+// `height` is the full height, round ends included.
+const fn capsule(radius: f32, height: f32) -> Collider {
+    return Collider {Vec3 {radius, max(radius, height*0.5), radius},
+        if height > 2*radius { Shape.Capsule } else { Shape.Sphere }};
+}
+const fn cylinder(radius: f32, height: f32) -> Collider {
+    return Collider {Vec3 {radius, height*0.5, radius}, Shape.Cylinder};
+}
+
+fn phyUnit(q: Quat) -> Quat {
+    let l = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+    if l < 0.000001 { return Quat {}; }
+    return Quat {q.x/l, q.y/l, q.z/l, q.w/l};
+}
+inline fn phyAbs(v: Vec3) -> Vec3 { return Vec3 {abs(v.x), abs(v.y), abs(v.z)}; }
+// Half the size of the box around a turned shape.
+inline fn spatialExtent(q: Quat, c: Collider) -> Vec3 {
+    let h = c.half;
+    if c.shape == Shape.Sphere { return h; }
+    if c.shape == Shape.Capsule || c.shape == Shape.Cylinder {
+        let y = phyAbs(q * Vec3 {0, 1, 0});
+        let r = h.x;
+        if c.shape == Shape.Capsule { return y*(h.y-r) + Vec3 {r,r,r}; }
+        return y*h.y + Vec3 {sqrt(max(0,1-y.x*y.x)),sqrt(max(0,1-y.y*y.y)),sqrt(max(0,1-y.z*y.z))}*r;
+    }
+    return phyAbs(q * Vec3 {h.x, 0, 0}) + phyAbs(q * Vec3 {0, h.y, 0}) + phyAbs(q * Vec3 {0, 0, h.z});
+}
+
+struct PhyBox(lo: Vec3 = Vec3 {}, hi: Vec3 = Vec3 {})
+inline fn phyOverlaps(a: PhyBox, b: PhyBox) -> bool {
+    return a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y
+        && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z;
+}

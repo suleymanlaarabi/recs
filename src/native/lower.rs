@@ -475,6 +475,7 @@ fn lower_bodies<'a, 'p>(
                     _ => None,
                 }
             }),
+            row: hir.query_locals.contains_key(&query),
         };
         for raw in hir.queries[query].terms.clone() {
             let term = hir.terms[raw as usize];
@@ -684,7 +685,7 @@ impl Lower<'_, '_> {
                     let start = self.value(start, code);
                     let end = self.value(end, code);
                     let partition = partition.and_then(|args| self.hir.partition_shape(args));
-                    let (body_flows, captures, claims, writes) =
+                    let (body_flows, captures, claims, writes, pushes) =
                         self.analyze_parallel(index, body, partition);
                     let loop_id = self.module.parallel_loops.len();
                     self.module.parallel_loops.push(ParallelLoop {
@@ -693,6 +694,7 @@ impl Lower<'_, '_> {
                         captures,
                         claims,
                         writes,
+                        pushes,
                     });
                     for bf in body_flows {
                         self.flow_parallel[bf.index()] = Some(loop_id);
@@ -1144,7 +1146,13 @@ impl Lower<'_, '_> {
         index: LocalId,
         body: FlowId,
         partition: Option<([DeclId; 3], u32)>,
-    ) -> (Vec<FlowId>, Box<[LocalId]>, Box<[DeclId]>, Box<[DeclId]>) {
+    ) -> (
+        Vec<FlowId>,
+        Box<[LocalId]>,
+        Box<[DeclId]>,
+        Box<[DeclId]>,
+        Box<[DeclId]>,
+    ) {
         let mut body_flows = Vec::new();
         let mut seen = HashSet::new();
         let mut stack = vec![body];
@@ -1291,7 +1299,14 @@ impl Lower<'_, '_> {
         // the map and its base are constant throughout this dispatch.
         let mut owners = HashMap::new();
         let mut claims = HashSet::new();
+        let mut pushes = std::collections::BTreeMap::new();
         for vid in vseen {
+            if let Operation::Buffer { base, op: crate::ir::BufferOp::Push, .. } =
+                self.hir.values[vid.index()].operation
+                && let Operation::Global(global) = self.hir.values[base.index()].operation
+            {
+                pushes.insert(global.index(), global);
+            }
             let Operation::Index {
                 base, index: idx, ..
             } = self.hir.values[vid.index()].operation
@@ -1358,6 +1373,7 @@ impl Lower<'_, '_> {
             captures.into_boxed_slice(),
             claims.into_boxed_slice(),
             writes.into_boxed_slice(),
+            pushes.into_values().collect(),
         )
     }
 
@@ -1596,7 +1612,8 @@ impl Lower<'_, '_> {
             Operation::Follow(entity, relation) => {
                 Op::Follow(out, self.value(*entity, code), *relation)
             }
-            Operation::QueryRows { query, index } => Op::QueryRows {
+            Operation::QueryRows { query, index, rows } => Op::QueryRows {
+                rows: *rows,
                 out,
                 query: *query,
                 index: index.map(|index| self.value(index, code)),

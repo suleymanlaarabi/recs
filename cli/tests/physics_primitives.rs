@@ -229,7 +229,7 @@ system S in Startup {
             r#"
 resource Var(b: Buffer<u32> = [])
 system S in Startup {
-    parallel for k in 0..10 { Var.b.push(k); }
+    parallel for k in 0..10 { Var.b.push(k + Var.b.count); }
 }
 "#,
             "E315",
@@ -316,7 +316,8 @@ struct Tag(n: u32)
 prefab Thing(at: Vec3, rot: Quat = Quat {}, c: Collider, n: u32) : Spatial {
     Tag: {n}
     position: at
-    RigidBody: {position: at, rotation: rot}
+    rotation: rot
+    RigidBody
     Collider: c
 }
 const LYING = Quat {0,0,0.70710677,0.70710677};
@@ -333,7 +334,7 @@ resource Var(tick: u32 = 0)
 system Report after Physics {
     Var.tick += 1;
     if Var.tick == 400 {
-        for item: Tag, b: RigidBody { println("{item.n} {b.position.y} {length(b.velocity)+length(b.angular)}"); }
+        for item: Tag, t: Transform3d, m: Motion { println("{item.n} {t.position.y} {length(m.velocity)+length(m.angular)}"); }
     }
 }
 "#,
@@ -368,17 +369,18 @@ cart : Spatial {
 }
 pushed : PhysicsBox(at: {22,0.25,0}, size: {0.5,0.5,0.5}) {}
 lift : PhysicsBox(at: {30,5,0}, size: {2,0.2,2}, kind: BodyType.Kinematic) { MoveTo: {position: {30,7,0}} }
-Spatial { Pickable position: {40,1,0} RigidBody: {kind: BodyType.Static, position: {40,1,0}} Collider: capsule(0.5,2) }
-Spatial { Pickable position: {40,1,5} RigidBody: {kind: BodyType.Static, position: {40,1,5}} Collider: cylinder(0.5,2) }
+Spatial { Pickable position: {40,1,0} RigidBody: {kind: BodyType.Static} Collider: capsule(0.5,2) }
+Spatial { Pickable position: {40,1,5} RigidBody: {kind: BodyType.Static} Collider: cylinder(0.5,2) }
 fn show(name: string, id: entity) {
-    if let &b = id[RigidBody] { println("{name} {b.position.x} {b.position.y} {b.position.z}"); }
+    let b = world_pose(id);
+    println("{name} {b.position.x} {b.position.y} {b.position.z}");
 }
 fn ray(name: string, o: Vec3, d: Vec3) {
     let h = raycast(o,d,100);
     println("{name} {h.distance} {h.normal.x} {h.normal.y} {h.normal.z}");
 }
 resource Var(tick: u32 = 0)
-system Drive in Physics before StepPhysics {
+system Drive in Physics before BeginPhysics {
     Var.tick += 1;
     if Var.tick > 60 && Var.tick <= 200 { if let c = cart[Transform3d] { c.position.x += 0.02; } }
 }
@@ -432,18 +434,18 @@ PhysicsBox(at: {7,0.5,0}, size: {4.4,1,2}, kind: BodyType.Static) {}
 wall : Character(at: {0,0.9,30}) {}
 PhysicsBox(at: {3,2,30}, size: {0.05,4,8}, kind: BodyType.Static) {}
 steep : Character(at: {0,0.9,20}) {}
-PhysicsBox(at: {5,0,20}, size: {6,1,2}, kind: BodyType.Static) { orientation: {0,0,0.5,0.8660254} }
+PhysicsBox(at: {5,0,20}, size: {6,1,2}, kind: BodyType.Static) { rotation: {0,0,0.5,0.8660254} }
 jumper : Character(at: {0,0.9,-10}) {}
 rider : Character(at: {0,1.1,-20}) {}
 PhysicsBox(at: {0,0.1,-20}, size: {3,0.2,3}, kind: BodyType.Kinematic) { linear_velocity: {1,0,0} }
 fn walk(id: entity, v: Vec3) { if let c = id[CharacterController] { c.walk = v; } }
 fn show(name: string, id: entity) {
-    if let &b, &c = id[RigidBody, CharacterController] {
+    if let &b, &c = id[Transform3d, CharacterController] {
         println("{name} {b.position.x} {b.position.y-0.9} {if c.grounded { 1 } else { 0 }}");
     }
 }
 resource Var(tick: u32 = 0)
-system Drive in Physics before StepPhysics {
+system Drive in Physics before BeginPhysics {
     Var.tick += 1;
     walk(stairs,{4,0,0});
     walk(wall,{30,0,0});

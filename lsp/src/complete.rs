@@ -861,6 +861,10 @@ impl Collector<'_> {
                 let count = self.add("count", CompletionItemKind::PROPERTY, 900);
                 count.detail = Some(signature.into());
                 count.doc = Some(doc.into());
+                let (signature, doc) = docs::builtin(Builtin::QueryRows);
+                let rows = self.add("rows", CompletionItemKind::PROPERTY, 880);
+                rows.detail = Some(signature.into());
+                rows.doc = Some(doc.into());
                 let (signature, doc) = docs::builtin(Builtin::QueryNth);
                 let nth = self.snippet(
                     "nth",

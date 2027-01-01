@@ -1,0 +1,72 @@
+// Where a line crosses a shape.
+use engine;
+use "./shape.ecs";
+
+// Both crossings of a line with a shape in its own frame. `near > far` misses.
+private struct RayInterval(near: f32 = -3e38, far: f32 = 3e38, entry: Vec3 = Vec3 {}, outward: Vec3 = Vec3 {})
+private inline fn spatialSlab(o: f32, d: f32, h: f32, axis: Vec3, span: &mut RayInterval) {
+    if d == 0 {
+        if abs(o) > h { span.near = 1; span.far = -1; }
+        return;
+    }
+    let a = (-h-o)/d;
+    let b = (h-o)/d;
+    let n = if d > 0 { axis } else { -axis };
+    if min(a,b) > span.near { span.near = min(a,b); span.entry = -n; }
+    if max(a,b) < span.far { span.far = max(a,b); span.outward = n; }
+}
+// An ellipsoid of half axes `h`. The closest approach avoids subtracting two
+// squared world distances. An axis of 1e30 extends it to a cylinder.
+fn spatialEllipsoid(o: Vec3, d: Vec3, h: Vec3) -> RayInterval {
+    let p = Vec3 {o.x/h.x,o.y/h.y,o.z/h.z};
+    let v = Vec3 {d.x/h.x,d.y/h.y,d.z/h.z};
+    let miss = RayInterval {1,-1};
+    let vv = dot(v,v);
+    if vv < 1e-30 { return if dot(p,p) > 1 { miss } else { RayInterval {} }; }
+    let center = -dot(p,v)/vv;
+    let offset = p+v*center;
+    let remaining = 1-dot(offset,offset);
+    if remaining < 0 { return miss; }
+    let delta = sqrt(remaining/vv);
+    let a = offset-v*delta;
+    let b = offset+v*delta;
+    return RayInterval {center-delta,center+delta,
+        normalize(Vec3 {a.x/h.x,a.y/h.y,a.z/h.z}),normalize(Vec3 {b.x/h.x,b.y/h.y,b.z/h.z})};
+}
+fn spatialRay(c: Collider, o: Vec3, d: Vec3) -> RayInterval {
+    let h = c.half;
+    let shape = c.shape;
+    // Only the ground itself knows where its faces are.
+    if shape == Shape.Ground { return RayInterval {1,-1}; }
+    if shape == Shape.Sphere { return spatialEllipsoid(o,d,h); }
+    mut span = RayInterval {};
+    if shape == Shape.Box {
+        spatialSlab(o.x,d.x,h.x,Vec3 {1,0,0},&mut span);
+        spatialSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
+        spatialSlab(o.z,d.z,h.z,Vec3 {0,0,1},&mut span);
+        return span;
+    }
+    span = spatialEllipsoid(o,d,Vec3 {h.x,1e30,h.x});
+    if span.near > span.far { return span; }
+    if shape == Shape.Cylinder {
+        spatialSlab(o.y,d.y,h.y,Vec3 {0,1,0},&mut span);
+        return span;
+    }
+    // Past the straight side of a capsule, its round end decides.
+    let end = h.y-h.x;
+    let y = clamp(o.y+d.y*span.near,-end,end);
+    let z = clamp(o.y+d.y*span.far,-end,end);
+    if y != o.y+d.y*span.near {
+        let cap = spatialEllipsoid(o-Vec3 {0,y,0},d,Vec3 {h.x,h.x,h.x});
+        if cap.near > cap.far { return cap; }
+        span.near = cap.near;
+        span.entry = cap.entry;
+    }
+    if z != o.y+d.y*span.far {
+        let cap = spatialEllipsoid(o-Vec3 {0,z,0},d,Vec3 {h.x,h.x,h.x});
+        if cap.near > cap.far { return cap; }
+        span.far = cap.far;
+        span.outward = cap.outward;
+    }
+    return span;
+}

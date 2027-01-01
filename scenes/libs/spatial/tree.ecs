@@ -1,0 +1,355 @@
+// Trees of boxes, four children to a branch, one tree for bodies and one for
+// what only the pointer sees.
+use engine;
+use "./shape.ecs";
+
+const PHY_END: u32 = 4294967295;
+
+// A leaf has no child. `row` is the one of its body.
+private struct PhyNode(box: PhyBox = PhyBox {}, parent: u32 = PHY_END,
+               lane: u32 = 0, count: u32 = 0, height: u32 = 0,
+               row: u32 = PHY_END)
+resource SpatialIndex(
+    tree: Buffer<PhyNode> = [],
+    branches: Buffer<PhyBranch> = [],
+    roots: [u32; 2] = [PHY_END; 2],
+    owner: Buffer<entity> = [],
+    free: Buffer<u32> = [],
+    keys: Buffer<PhyKey> = [],
+)
+// One vector per slab, four children tested together. The parent lane
+// makes removal and bottom-up refits independent of sibling searches.
+private struct PhyBranch(child: [u32; 4] = [PHY_END; 4],
+    lx: f32x4 = f32x4(0), ly: f32x4 = f32x4(0), lz: f32x4 = f32x4(0),
+    hx: f32x4 = f32x4(0), hy: f32x4 = f32x4(0), hz: f32x4 = f32x4(0))
+// Independent roots keep visual-only leaves out of contact generation.
+const BODY_TREE: u32 = 0;
+const PICK_TREE: u32 = 1;
+// Where the leaf of a body is, for the pointer to share it.
+query SpatialLeaves(id: entity, Collider, Transform3d) { local leaf: u32 = PHY_END; }
+event SpatialLeafChanged(target: entity)
+
+private inline fn phyUnion(a: PhyBox, b: PhyBox) -> PhyBox {
+    return PhyBox {Vec3 {min(a.lo.x,b.lo.x), min(a.lo.y,b.lo.y), min(a.lo.z,b.lo.z)},
+                   Vec3 {max(a.hi.x,b.hi.x), max(a.hi.y,b.hi.y), max(a.hi.z,b.hi.z)}};
+}
+private inline fn phyArea(a: PhyBox) -> f32 {
+    let d = a.hi - a.lo;
+    return d.x*d.y + d.y*d.z + d.z*d.x;
+}
+private inline fn phySlab(branch: &mut PhyBranch, lane: u32, box: PhyBox) {
+    branch.lx[lane] = box.lo.x;
+    branch.ly[lane] = box.lo.y;
+    branch.lz[lane] = box.lo.z;
+    branch.hx[lane] = box.hi.x;
+    branch.hy[lane] = box.hi.y;
+    branch.hz[lane] = box.hi.z;
+}
+private fn phyAttach(parent: u32, lane: u32, child: u32) {
+    SpatialIndex.branches[parent].child[lane] = child;
+    phySlab(&mut SpatialIndex.branches[parent],lane,SpatialIndex.tree[child].box);
+    SpatialIndex.tree[child].parent = parent;
+    SpatialIndex.tree[child].lane = lane;
+}
+private fn spatialReplace(tree: u32, old: u32, child: u32) {
+    let parent = SpatialIndex.tree[old].parent;
+    if parent == PHY_END {
+        SpatialIndex.roots[tree] = child;
+        SpatialIndex.tree[child].parent = PHY_END;
+    } else { phyAttach(parent,SpatialIndex.tree[old].lane,child); }
+}
+// Area-first insertion keeps neighbouring leaves together. Lift the
+// tallest grandchild when sorted insertions would form a long chain.
+// The two exchanged subtrees keep their node identities and leaf links.
+private fn phyBalanceBranch(parent: u32) {
+    mut high: u32 = 0;
+    mut low: u32 = 0;
+    mut lane: u32 = 1;
+    while lane < SpatialIndex.tree[parent].count {
+        let h = SpatialIndex.tree[SpatialIndex.branches[parent].child[lane]].height;
+        if h > SpatialIndex.tree[SpatialIndex.branches[parent].child[high]].height { high = lane; }
+        if h < SpatialIndex.tree[SpatialIndex.branches[parent].child[low]].height { low = lane; }
+        lane += 1;
+    }
+    let child = SpatialIndex.branches[parent].child[high];
+    if SpatialIndex.tree[child].height <= SpatialIndex.tree[SpatialIndex.branches[parent].child[low]].height+2 { return; }
+    // Prefer a nearby sibling so balancing does not inflate search bounds.
+    mut cost = phyArea(phyUnion(SpatialIndex.tree[child].box,SpatialIndex.tree[SpatialIndex.branches[parent].child[low]].box));
+    lane = 0;
+    while lane < SpatialIndex.tree[parent].count {
+        let candidate = SpatialIndex.branches[parent].child[lane];
+        if SpatialIndex.tree[candidate].height+2 < SpatialIndex.tree[child].height {
+            let area = phyArea(phyUnion(SpatialIndex.tree[child].box,SpatialIndex.tree[candidate].box));
+            if area < cost { low = lane; cost = area; }
+        }
+        lane += 1;
+    }
+    let other = SpatialIndex.branches[parent].child[low];
+    mut lift: u32 = 0;
+    lane = 1;
+    while lane < SpatialIndex.tree[child].count {
+        if SpatialIndex.tree[SpatialIndex.branches[child].child[lane]].height > SpatialIndex.tree[SpatialIndex.branches[child].child[lift]].height {
+            lift = lane;
+        }
+        lane += 1;
+    }
+    let raised = SpatialIndex.branches[child].child[lift];
+    phyAttach(parent,low,raised);
+    phyAttach(child,lift,other);
+    phyRefitBranch(child);
+}
+
+private fn phyRefitBranch(k: u32) -> bool {
+    let first = SpatialIndex.branches[k].child[0];
+    mut box = SpatialIndex.tree[first].box;
+    mut height = SpatialIndex.tree[first].height;
+    mut lane: u32 = 1;
+    while lane < SpatialIndex.tree[k].count {
+        let child = SpatialIndex.branches[k].child[lane];
+        box = phyUnion(box,SpatialIndex.tree[child].box);
+        height = max(height,SpatialIndex.tree[child].height);
+        lane += 1;
+    }
+    let old = SpatialIndex.tree[k].box;
+    if SpatialIndex.tree[k].height == height+1 && old.lo.x == box.lo.x && old.lo.y == box.lo.y
+        && old.lo.z == box.lo.z && old.hi.x == box.hi.x && old.hi.y == box.hi.y && old.hi.z == box.hi.z { return false; }
+    SpatialIndex.tree[k].box = box;
+    SpatialIndex.tree[k].height = height+1;
+    let parent = SpatialIndex.tree[k].parent;
+    if parent != PHY_END { phySlab(&mut SpatialIndex.branches[parent],SpatialIndex.tree[k].lane,box); }
+    return true;
+}
+private fn phyRefit(start: u32) {
+    mut k = start;
+    while k != PHY_END {
+        phyBalanceBranch(k);
+        if !phyRefitBranch(k) { break; }
+        k = SpatialIndex.tree[k].parent;
+    }
+}
+
+fn phyAllocate(id: entity) -> u32 {
+    if SpatialIndex.free.count > 0 {
+        let index = SpatialIndex.free.count - 1;
+        let slot = SpatialIndex.free[index];
+        SpatialIndex.free.truncate(index);
+        SpatialIndex.tree[slot] = PhyNode {};
+        SpatialIndex.owner[slot] = id;
+        return slot;
+    }
+    SpatialIndex.owner.push(id);
+    SpatialIndex.tree.push(PhyNode {});
+    SpatialIndex.branches.push(PhyBranch {});
+    return SpatialIndex.tree.count - 1;
+}
+fn phyDetach(tree: u32, i: u32) {
+    let branch = SpatialIndex.tree[i].parent;
+    if branch == PHY_END { SpatialIndex.roots[tree] = PHY_END; return; }
+    let lane = SpatialIndex.tree[i].lane;
+    let last = SpatialIndex.tree[branch].count-1;
+    if last == 1 {
+        let parent = SpatialIndex.tree[branch].parent;
+        spatialReplace(tree,branch,SpatialIndex.branches[branch].child[1-lane]);
+        SpatialIndex.free.push(branch);
+        phyRefit(parent);
+    } else {
+        if lane != last { phyAttach(branch,lane,SpatialIndex.branches[branch].child[last]); }
+        SpatialIndex.tree[branch].count = last;
+        phyRefit(branch);
+    }
+    SpatialIndex.tree[i].parent = PHY_END;
+}
+fn phyInsert(tree: u32, i: u32, box: PhyBox) {
+    SpatialIndex.tree[i].box = box;
+    if SpatialIndex.roots[tree] == PHY_END { SpatialIndex.roots[tree] = i; return; }
+    mut k = SpatialIndex.roots[tree];
+    while SpatialIndex.tree[k].count == 4 {
+        mut best = PHY_END;
+        mut cost: f32 = 0;
+        mut height = PHY_END;
+        mut lane: u32 = 0;
+        while lane < 4 {
+            let child = SpatialIndex.branches[k].child[lane];
+            let h = SpatialIndex.tree[child].height;
+            let bounds = SpatialIndex.tree[child].box;
+            let area = phyArea(phyUnion(bounds,box))-phyArea(bounds);
+            if best == PHY_END || area < cost || (area == cost && h < height) {
+                cost = area;
+                height = h;
+                best = child;
+            }
+            lane += 1;
+        }
+        k = best;
+    }
+    if SpatialIndex.tree[k].count == 0 {
+        let branch = phyAllocate(SpatialIndex.owner[i]);
+        spatialReplace(tree,k,branch);
+        phyAttach(branch,0,k);
+        SpatialIndex.tree[branch].count = 1;
+        k = branch;
+    }
+    phyAttach(k,SpatialIndex.tree[k].count,i);
+    SpatialIndex.tree[k].count += 1;
+    phyRefit(k);
+}
+
+// Rebuild a whole tree from its leaf boxes. Sort leaf centres along a Morton
+// curve and join neighbours four by four, one parallel pass per level.
+struct PhyKey(code: u64 = 0, leaf: u32 = PHY_END)
+private resource TreeBuild(
+    sorted: Buffer<PhyKey> = [],
+    digits: Buffer<u32> = [],
+    // Every level in turn, from the sorted leaves up to the root.
+    levels: Buffer<u32> = [],
+    large: Buffer<u32> = [],
+)
+
+private inline fn phySpread16(v: u64) -> u64 {
+    mut x = (v | (v << 16u64)) & 4278190335u64;
+    x = (x | (x << 8u64)) & 1031043870735u64;
+    x = (x | (x << 4u64)) & 13403570319555u64;
+    return (x | (x << 2u64)) & 40210710958665u64;
+}
+
+private fn phySortKeys() {
+    mut shift: u64 = 0;
+    while shift < 48 {
+        TreeBuild.digits.clear();
+        while TreeBuild.digits.count < 4096 { TreeBuild.digits.push(0); }
+        mut k: u32 = 0;
+        while k < SpatialIndex.keys.count {
+            TreeBuild.digits[((SpatialIndex.keys[k].code >> shift) & 4095u64) as u32] += 1;
+            k += 1;
+        }
+        mut total: u32 = 0;
+        k = 0;
+        while k < 4096 {
+            let size = TreeBuild.digits[k];
+            TreeBuild.digits[k] = total;
+            total += size;
+            k += 1;
+        }
+        TreeBuild.sorted.clear();
+        TreeBuild.sorted.reserve(SpatialIndex.keys.count);
+        while TreeBuild.sorted.count < SpatialIndex.keys.count { TreeBuild.sorted.push(PhyKey {}); }
+        k = 0;
+        while k < SpatialIndex.keys.count {
+            let key = SpatialIndex.keys[k];
+            let digit = ((key.code >> shift) & 4095u64) as u32;
+            TreeBuild.sorted[TreeBuild.digits[digit]] = key;
+            TreeBuild.digits[digit] += 1;
+            k += 1;
+        }
+        parallel for i in 0..SpatialIndex.keys.count { SpatialIndex.keys[i] = TreeBuild.sorted[i]; }
+        shift += 12;
+    }
+}
+
+// The caller lists every leaf of the tree in phyKeys.
+fn phyBuild(tree: u32) {
+    // Recycle the previous branches. Leaves keep their node identity.
+    TreeBuild.levels.clear();
+    if SpatialIndex.roots[tree] != PHY_END { TreeBuild.levels.push(SpatialIndex.roots[tree]); }
+    mut k: u32 = 0;
+    while k < TreeBuild.levels.count {
+        let node = TreeBuild.levels[k];
+        k += 1;
+        if SpatialIndex.tree[node].count == 0 { continue; }
+        mut lane: u32 = 0;
+        while lane < SpatialIndex.tree[node].count {
+            TreeBuild.levels.push(SpatialIndex.branches[node].child[lane]);
+            lane += 1;
+        }
+        SpatialIndex.free.push(node);
+    }
+    SpatialIndex.roots[tree] = PHY_END;
+
+    mut lo = Vec3 {3e38,3e38,3e38};
+    mut hi = Vec3 {-3e38,-3e38,-3e38};
+    k = 0;
+    while k < SpatialIndex.keys.count {
+        let leaf = SpatialIndex.keys[k].leaf;
+        k += 1;
+        SpatialIndex.tree[leaf].parent = PHY_END;
+        let c = (SpatialIndex.tree[leaf].box.lo+SpatialIndex.tree[leaf].box.hi)*0.5;
+        lo = Vec3 {min(lo.x,c.x),min(lo.y,c.y),min(lo.z,c.z)};
+        hi = Vec3 {max(hi.x,c.x),max(hi.y,c.y),max(hi.z,c.z)};
+    }
+    let span = max(hi.x-lo.x,max(hi.y-lo.y,hi.z-lo.z));
+    // Large boxes would inflate every ancestor of a Morton group. Insert
+    // them afterwards, where the area cost keeps them near the root.
+    TreeBuild.large.clear();
+    mut used: u32 = 0;
+    k = 0;
+    while k < SpatialIndex.keys.count {
+        let leaf = SpatialIndex.keys[k].leaf;
+        k += 1;
+        let size = SpatialIndex.tree[leaf].box.hi-SpatialIndex.tree[leaf].box.lo;
+        if max(size.x,max(size.y,size.z))*8 > span { TreeBuild.large.push(leaf); }
+        else { SpatialIndex.keys[used].leaf = leaf; used += 1; }
+    }
+    SpatialIndex.keys.truncate(used);
+    if SpatialIndex.keys.count > 0 {
+        let scale = 65535/span;
+        parallel for i in 0..SpatialIndex.keys.count {
+            let box = SpatialIndex.tree[SpatialIndex.keys[i].leaf].box;
+            let c = ((box.lo+box.hi)*0.5-lo)*scale;
+            SpatialIndex.keys[i].code = phySpread16(clamp(c.x,0,65535) as u64)
+                | (phySpread16(clamp(c.y,0,65535) as u64) << 1u64)
+                | (phySpread16(clamp(c.z,0,65535) as u64) << 2u64);
+        }
+        phySortKeys();
+        TreeBuild.levels.clear();
+        k = 0;
+        while k < SpatialIndex.keys.count { TreeBuild.levels.push(SpatialIndex.keys[k].leaf); k += 1; }
+        mut start: u32 = 0;
+        mut count = TreeBuild.levels.count;
+        while count > 1 {
+            // An even split leaves at least two children in every branch.
+            let parents = (count+3)/4;
+            let next = TreeBuild.levels.count;
+            let owner = SpatialIndex.owner[TreeBuild.levels[start]];
+            while TreeBuild.levels.count < next+parents { TreeBuild.levels.push(phyAllocate(owner)); }
+            parallel for p in 0..parents {
+                let node = TreeBuild.levels[next+p];
+                let first = ((count as u64)*(p as u64)/(parents as u64)) as u32;
+                let size = ((count as u64)*(p as u64+1)/(parents as u64)) as u32 - first;
+                mut box = SpatialIndex.tree[TreeBuild.levels[start+first]].box;
+                mut height: u32 = 0;
+                mut lane: u32 = 0;
+                while lane < size {
+                    let child = TreeBuild.levels[start+first+lane];
+                    let bounds = SpatialIndex.tree[child].box;
+                    box = phyUnion(box,bounds);
+                    height = max(height,SpatialIndex.tree[child].height);
+                    SpatialIndex.branches[node].child[lane] = child;
+                    phySlab(&mut SpatialIndex.branches[node],lane,bounds);
+                    SpatialIndex.tree[child].parent = node;
+                    SpatialIndex.tree[child].lane = lane;
+                    lane += 1;
+                }
+                SpatialIndex.tree[node].box = box;
+                SpatialIndex.tree[node].height = height+1;
+                SpatialIndex.tree[node].count = size;
+            }
+            start = next;
+            count = parents;
+        }
+        SpatialIndex.roots[tree] = TreeBuild.levels[start];
+    }
+    k = 0;
+    while k < TreeBuild.large.count {
+        let leaf = TreeBuild.large[k];
+        phyInsert(tree,leaf,SpatialIndex.tree[leaf].box);
+        k += 1;
+    }
+}
+
+inline fn phyGaps(node: u32, box: PhyBox) -> f32x4 {
+    let b = SpatialIndex.branches[node];
+    let x = max(b.lx-f32x4(box.hi.x),f32x4(box.lo.x)-b.hx);
+    let y = max(b.ly-f32x4(box.hi.y),f32x4(box.lo.y)-b.hy);
+    let z = max(b.lz-f32x4(box.hi.z),f32x4(box.lo.z)-b.hz);
+    return max(max(x,y),z);
+}

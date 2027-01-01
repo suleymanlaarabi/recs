@@ -1,0 +1,148 @@
+// The contact between two bodies: up to four points on one normal, and the
+// impulses they gave. Each step tests the marked pairs again on all workers.
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./bounds.ecs";
+use "./pairs.ecs";
+use "./box.ecs";
+use "./convex.ecs";
+use "./terrain.ecs";
+use "./islands.ecs";
+use "./solver.ecs";
+use "./events.ecs";
+
+// The body that holds the reference face, then the other.
+struct PhySupport(a: u32 = 0, b: u32 = 0)
+// Cache offsets from the first body. Common translations preserve the manifold.
+// Refresh geometry on relative translation, rotation or collider edits.
+struct PhyPoint(p: Vec3 = Vec3 {}, depth: f32 = 0)
+struct PhyAnchors(a: Vec3 = Vec3 {}, b: Vec3 = Vec3 {})
+struct PhyCache(offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {})
+struct PhyManifold(i: u32 = 0, j: u32 = 0, support: PhySupport = PhySupport {}, responds: bool = false,
+                   prepared: bool = false, cached: u32 = 0, cache: [PhyCache; 4] = [PhyCache {}; 4],
+                   face: Vec3 = Vec3 {}, origin: Vec3 = Vec3 {}, relative: Quat = Quat {}, anchors: [PhyAnchors; 4] = [PhyAnchors {}; 4],
+                   valid: bool = false, offset: Vec3 = Vec3 {}, n: Vec3 = Vec3 {}, count: u32 = 0, points: [PhyPoint; 4] = [PhyPoint {}; 4])
+
+struct ContactPair(i: u32, j: u32, a: Vec3, responds: bool)
+inline fn phyPair(i: u32, j: u32, a: Proxy, b: Proxy) -> ContactPair {
+    return ContactPair {i, j, a.p, !a.c.sensor && !b.c.sensor && a.inv + b.inv > 0};
+}
+fn phyContact(m: &mut PhyManifold, pair: ContactPair, n: Vec3, point: Vec3, depth: f32, first: bool) {
+    let i = pair.i;
+    let j = pair.j;
+    let k = m.count;
+    m.points[k] = PhyPoint {point - pair.a, depth};
+    m.count += 1;
+    if first {
+        // Cached offsets and impulses are relative to the reference body.
+        if m.support.a != i { m.cached = 0; }
+        m.support = PhySupport {i, j};
+        m.n = n;
+        m.responds = pair.responds;
+    }
+}
+
+// Keep face anchors in both local frames. Refresh clipped points while
+// their tangential drift is small. A separating corner requires a new clip.
+private fn phyRefreshFace(m: &mut PhyManifold) -> bool {
+    if m.count < 2 || !m.responds { return false; }
+    let pair = m.support;
+    let a = phyProxy(pair.a);
+    let b = phyProxy(pair.b);
+    // Measure against the last exact clip, including corners omitted from
+    // the manifold. Rotation about a retained edge can leave both anchors
+    // fixed. Bound the feature sweep separately from anchor drift.
+    let d = b.p - a.p;
+    let shift = conj(a.q)*d - m.origin;
+    let turn = conj(m.relative) * (conj(a.q)*b.q);
+    let sin2 = turn.x*turn.x + turn.y*turn.y + turn.z*turn.z;
+    let sweep2 = 4*sin2*dot(b.c.half,b.c.half);
+    if m.count < 4 && sweep2 > PHY_SLOP*PHY_SLOP { return false; }
+    let ha = a.c.half;
+    let hb = b.c.half;
+    let feature = min(min(ha.x,min(ha.y,ha.z)),min(hb.x,min(hb.y,hb.z)));
+    let budget = feature*0.1;
+    if length(shift) + sqrt(sweep2) > budget { return false; }
+    let n = a.q * m.face;
+    for k in 0..m.count {
+        let local = m.anchors[k];
+        let ra = a.q * local.a;
+        let delta = ra - (d + b.q * local.b);
+        let depth = dot(delta,n);
+        let drift = delta - n*depth;
+        if depth < -PHY_SLOP || dot(drift,drift) > 0.000025 { return false; }
+        m.points[k] = PhyPoint {ra - delta*0.5,depth};
+    }
+    m.n = n;
+    return true;
+}
+
+system TestPairs in Physics when PhysicsStep.running after AddPairs {
+    Pairs.touched.clear();
+    parallel for k in 0..Pairs.dirty.count {
+        let slot = Pairs.dirty[k];
+        if refreshPair(&mut Solver.manifolds[slot]) { Pairs.touched.push(slot); }
+    }
+}
+
+// Only lifecycle, support and packet membership changes require serial
+// publication. Restitution and the tangent frame stay local to the lane.
+private inline fn refreshPair(m: &mut PhyManifold) -> bool {
+    let count = m.count;
+    let a = m.i;
+    let b = m.j;
+    let material = Bodies.flags[a].material || Bodies.flags[b].material;
+    if material { m.prepared = false; }
+    phyNarrow(&mut m);
+    return count != m.count || (m.count > 0 && (Bodies.flags[a].edited || Bodies.flags[b].edited || material || Bodies.flags[a].moved || Bodies.flags[b].moved));
+}
+
+private inline fn phyNarrow(m: &mut PhyManifold) {
+    let a = m.i;
+    let b = m.j;
+    let retained = m.count >= 2 && m.responds
+        && !Bodies.flags[a].edited && !Bodies.flags[b].edited;
+    if (Bodies.fixed[a] && Bodies.fixed[b]) || (!retained && !phyOverlaps(Bodies.bounds[a], Bodies.bounds[b])) {
+        m.prepared = false;
+        m.valid = false;
+        m.count = 0;
+        return;
+    }
+    let d = Bodies.position[b] - Bodies.position[a];
+    let delta = d - m.offset;
+    let shifted = Bodies.flags[a].refresh || Bodies.flags[b].refresh || delta.x != 0 || delta.y != 0 || delta.z != 0;
+    // A common translation leaves the lever arms and world tensors intact.
+    // Bounce is velocity-dependent and invalidated separately in phyStore.
+    if !shifted && m.valid { return; }
+    m.prepared = false;
+    if !m.valid || Bodies.flags[a].edited || Bodies.flags[b].edited || !phyRefreshFace(&mut m) {
+        m.valid = true;
+        m.count = 0;
+        let x = Bodies.shape[a].shape;
+        let y = Bodies.shape[b].shape;
+        if x == Shape.Ground { phyGroundPair(&mut m, a, b); }
+        else if y == Shape.Ground { phyGroundPair(&mut m, b, a); }
+        else if phyRound(x) || phyRound(y) { phyConvexPair(&mut m, a, b); }
+        else if x == Shape.Sphere { phySpherePair(&mut m, a, b); }
+        else if y == Shape.Sphere { phySpherePair(&mut m, b, a); }
+        else { phyBoxes(&mut m, a, b); }
+        if m.count >= 2 && m.responds {
+            let pair = m.support;
+            let x = phyProxy(pair.a);
+            let y = phyProxy(pair.b);
+            let n = m.n;
+            m.face = conj(x.q)*n;
+            m.origin = conj(x.q)*(y.p-x.p);
+            m.relative = conj(x.q)*y.q;
+            for k in 0..m.count {
+                let p = m.points[k];
+                let half = n*(0.5*p.depth);
+                m.anchors[k] = PhyAnchors {
+                    conj(x.q)*(p.p+half),conj(y.q)*(p.p+(x.p-y.p)-half)};
+            }
+        }
+    }
+    m.offset = d;
+}

@@ -71,6 +71,7 @@ impl Hir {
             cadence_owner,
             phases,
             adjacent,
+            repeats,
             slots,
             members,
             work_slots

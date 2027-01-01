@@ -358,7 +358,11 @@ module.exports = grammar({
     // `Match.round.Playing`: a variant of a resource field.
     hook_path: ($) => seq(field('resource', $._type_name), '.', field('field', $.identifier), '.', field('variant', alias($.identifier, $.state_variant))),
 
-    phase_declaration: ($) => seq('phase', field('name', $._type_name), optional($.cadence), repeat($.order)),
+    phase_declaration: ($) => 
+      seq('phase', field('name', $._type_name), optional(choice($.cadence, $.repetition)), repeat($.order)),
+
+    // `phase Substep 4 times in Physics`
+    repetition: ($) => seq(field('count', choice($.number, $.identifier)), 'times', 'in', field('phase', $.identifier)),
 
     cadence: ($) => seq('every', field('period', $._header_expression)),
 

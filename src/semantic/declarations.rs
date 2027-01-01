@@ -179,8 +179,13 @@ impl Checker<'_, '_> {
                 self.schedule(id, schedule);
                 let owner = if self.hir.declarations[index].period.is_some() {
                     Some(id)
-                } else if let Some(Phase::Custom(phase)) = self.hir.declarations[index].phase {
+                } else if let Some(Phase::Custom(mut phase)) = self.hir.declarations[index].phase {
                     self.resolve(phase);
+                    if let Some(Phase::Custom(parent)) = self.hir.declarations[phase.index()].phase
+                    {
+                        self.resolve(parent);
+                        phase = parent;
+                    }
                     self.hir.declarations[phase.index()].period.map(|_| phase)
                 } else {
                     None
@@ -262,14 +267,28 @@ impl Checker<'_, '_> {
                 self.body_exit = None;
                 self.hir.declarations[index].root = Some(start);
             }
-            Decl::Phase { cadence, order, .. } => self.schedule(
-                id,
-                Schedule {
-                    cadence,
-                    order,
-                    ..Schedule::default()
-                },
-            ),
+            Decl::Phase {
+                repeat,
+                cadence,
+                order,
+                ..
+            } => {
+                self.schedule(
+                    id,
+                    Schedule {
+                        phase: repeat.map(|(_, parent)| parent),
+                        cadence,
+                        order,
+                        ..Schedule::default()
+                    },
+                );
+                if let Some((count, _)) = repeat {
+                    self.initial = Initial::Const;
+                    self.hir.declarations[index].times =
+                        Some(self.owned(count, Some(crate::ir::U32), false));
+                    self.initial = Initial::Runtime;
+                }
+            }
             _ => {}
         }
     }

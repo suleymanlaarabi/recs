@@ -288,6 +288,8 @@ pub enum Operation {
     QueryRows {
         query: QueryId,
         index: Option<ValueId>,
+        /// Count the rows of the locals, free ones included.
+        rows: bool,
     },
     QueryIndex {
         query: QueryId,
@@ -575,6 +577,9 @@ pub struct Declaration {
     pub condition: Option<ValueId>,
     pub period: Option<ValueId>,
     pub prepared_period: Option<ConstantId>,
+    /// How many times a phase runs inside the one of `phase`.
+    pub times: Option<ValueId>,
+    pub prepared_times: Option<ConstantId>,
     pub phase: Option<Phase>,
     pub order: std::ops::Range<u32>,
     pub value: Option<ValueId>,

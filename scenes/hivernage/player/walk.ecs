@@ -44,14 +44,14 @@ player : Character(at: {0, 3, 10}, radius: 0.35, height: 1.8) {
 }
 
 system Disembark in Startup after ShapeValley {
-    if let &mut body = player[RigidBody] {
-        body.position.y = height_at(valley, body.position.x, body.position.z) + 1;
+    if let &mut place = player[Transform3d] {
+        place.position.y = height_at(valley, place.position.x, place.position.z) + 1;
     }
 }
 
 system Walk after LookAround {
     let look = player.eye[FirstPerson] else { return; };
-    let from = player[RigidBody].position ?? Vec3 {};
+    let from = player[Transform3d].position ?? Vec3 {};
     if let &mut body = player[CharacterController] {
         let speed = if Tale.stage != Stage.Playing { 0 } else if key_down(Key.LeftShift) { RUN_SPEED } else { WALK_SPEED };
         body.walk = ashore(from, rotation_y(look.yaw) * walk_input() * speed);

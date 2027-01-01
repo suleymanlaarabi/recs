@@ -524,12 +524,13 @@ impl Checker<'_, '_> {
             return self.bad(span);
         }
         let index = index.map(|index| self.owned(index, Some(U32), false));
+        let rows = self.spelling(field) == "rows";
         let ty = if index.is_some() { Type::Entity } else { U32 };
         self.value(
             span,
             ty,
             Place::Owned,
-            Operation::QueryRows { query, index },
+            Operation::QueryRows { query, index, rows },
         )
     }
 

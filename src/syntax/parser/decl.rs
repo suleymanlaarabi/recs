@@ -178,9 +178,27 @@ impl<T: TokenStream> Parser<'_, T> {
             }
             Kind::Phase => {
                 let name = self.name()?;
+                let times = self.next.kind == Kind::Name
+                    && &self.source[self.next.span(self.file).range()] == "times";
+                let repeat = if times {
+                    let count = self.header_expr(false)?;
+                    self.bump();
+                    self.require(Kind::In, "name the phase that repeats it: 4 times in Physics")?;
+                    Some((count, self.name()?))
+                } else {
+                    None
+                };
                 let Schedule { cadence, order, .. } = self.schedule(ScheduleContext::Phase)?;
+                if repeat.is_some() && cadence.is_some() {
+                    return self.error(
+                        "E205",
+                        "a repeated phase has the cadence of the phase that contains it",
+                        "remove every",
+                    );
+                }
                 Ok(Decl::Phase {
                     name,
+                    repeat,
                     cadence,
                     order,
                 })

@@ -179,6 +179,10 @@ pub fn builtin(builtin: Builtin) -> (&'static str, &'static str) {
             "u, v: f32",
             "The position on a `Surface`, from 0 to 1 in each direction. The compiler picks the number of cells.",
         ),
+        Builtin::QueryRows => (
+            "rows: u32",
+            "Bound of the rows of a query with locals, free rows included.",
+        ),
         Builtin::QueryCount => (
             "count: u32",
             "Number of rows in a named query without changed, relation or projection terms.",

@@ -51,7 +51,7 @@ pub(in crate::native) fn plan(hir: &crate::ir::Hir, m: &Module<'_>) -> BufferFac
 #[derive(Default)]
 struct Flow {
     /// Query whose source entity a local holds.
-    sources: HashMap<LocalId, usize>,
+    sources: HashMap<LocalId, (usize, usize)>,
     constants: HashMap<usize, u32>,
     /// The least constant that a `min` takes.
     clipped: HashMap<usize, u32>,
@@ -66,10 +66,10 @@ struct Flow {
 
 impl Flow {
     fn collect(&mut self, hir: &crate::ir::Hir, m: &Module<'_>, facts: &mut BufferFacts) {
-        for scan in &m.scans {
+        for (at, scan) in m.scans.iter().enumerate() {
             for &(local, binding) in &scan.bindings {
                 if matches!(binding, Binding::Source) {
-                    self.sources.insert(local, scan.query.index());
+                    self.sources.insert(local, (scan.query.index(), at));
                 }
             }
         }
@@ -145,13 +145,55 @@ impl Flow {
     fn member_rows(&self, m: &Module<'_>, facts: &mut BufferFacts) {
         for step in &m.steps {
             if let Op::QueryIndex(out, q, entity, _) = step.op
-                && self
+                && let Some(&(query, scan)) = self
                     .reads
                     .get(&entity.0)
                     .and_then(|id| self.sources.get(id))
-                    == Some(&q)
             {
-                facts.members.insert(out.0, q);
+                if query == q {
+                    facts.members.insert(out.0, q);
+                }
+                facts.rows.insert(out.0, scan);
+            }
+        }
+        // Locals that hold such a row, also copied from one to another.
+        loop {
+            let mut holds: HashMap<LocalId, Option<usize>> = HashMap::new();
+            for step in &m.steps {
+                match step.op {
+                    Op::Bind(local, value) => {
+                        let row = facts.rows.get(&value.0).copied();
+                        let same = holds.get(&local).is_none_or(|held| *held == row);
+                        holds.insert(local, row.filter(|_| same));
+                    }
+                    Op::Store(place, _) => {
+                        if let Address::Local(local) = m.places[place.0].address {
+                            holds.insert(local, None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let known = facts.rows.len();
+            for (&temp, local) in &self.reads {
+                if let Some(&Some(scan)) = holds.get(local)
+                    && !self.borrowed.contains(local)
+                {
+                    facts.rows.insert(temp, scan);
+                }
+            }
+            if facts.rows.len() == known {
+                break;
+            }
+        }
+        // Workers visit different rows, and neighbours would share a byte.
+        for step in &m.steps {
+            if let Op::Store(place, _) = step.op
+                && let Address::Index(base, index) = m.places[place.0].address
+                && facts.rows.contains_key(&index.0)
+                && let Some(id) = global(m, base)
+            {
+                facts.packed.remove(&id);
             }
         }
     }

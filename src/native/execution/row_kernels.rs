@@ -68,7 +68,8 @@ impl Loop {
                 Exit::Jump(next) => pending.push(next),
                 Exit::Branch(_, yes, no)
                 | Exit::Present {
-                    input: Presence::Dynamic(_) | Presence::OptionalLocal { .. },
+                    input:
+                        Presence::Dynamic(_) | Presence::OptionalLocal { .. } | Presence::Scan { .. },
                     yes,
                     no,
                     ..
@@ -167,6 +168,12 @@ impl Loop {
                 }
             }
         }
+        if outer.iter().any(|&local| {
+            module.storage[local] == Storage::Value
+                && module.layouts.get(module.local_types[local]).owned
+        }) {
+            return Err("a buffer made before the traversal");
+        }
         for block in &result.body {
             if writes_outer(module, module.blocks[block.0].code.clone(), &outer) {
                 return Err("rows accumulate into a local");
@@ -174,6 +181,25 @@ impl Loop {
         }
         effects.row_local(module, scan)?;
         Ok(result)
+    }
+
+    /// The buffers that the rows push to.
+    pub(in crate::native) fn pushes(&self, module: &Module<'_>) -> Vec<DeclId> {
+        let steps = (self.body.iter()).flat_map(|b| &module.steps[module.blocks[b.0].code.clone()]);
+        let pushed: std::collections::BTreeMap<_, _> = steps
+            .filter_map(|step| match step.op {
+                Op::Buffer {
+                    base,
+                    op: crate::ir::BufferOp::Push,
+                    ..
+                } => match module.places[base.0].address {
+                    Address::Global(id) => Some((id.index(), id)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        pushed.into_values().collect()
     }
 
     /// The number of overflow checks in a body where they are the only

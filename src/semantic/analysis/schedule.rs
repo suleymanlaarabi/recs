@@ -28,6 +28,15 @@ struct Draft {
     placements: Vec<Option<usize>>,
     /// The phases that the work runs just after and just before.
     anchors: Vec<Option<(Anchor, Anchor)>>,
+    /// Repeated phases. They take a place among the work of another phase.
+    repeats: Vec<usize>,
+}
+
+/// What takes a place in the order of a phase.
+#[derive(Clone, Copy)]
+enum Place {
+    Slot(SlotKind),
+    Repeat(usize),
 }
 
 type Anchor = Option<(usize, Span)>;
@@ -87,12 +96,29 @@ impl Pass<'_> {
             OrderTarget::Update => Some(1),
             OrderTarget::Shutdown => Some(2),
             OrderTarget::Declaration(id)
-                if matches!(declarations[id.index()].kind, DeclarationKind::Phase) =>
+                if matches!(declarations[id.index()].kind, DeclarationKind::Phase)
+                    && self.hir.declarations[id.index()].times.is_none() =>
             {
                 Some(id.index() + 3)
             }
             _ => None,
         }
+    }
+
+    /// The repeated phase that contains the work.
+    fn repeat_of(&self, work: usize) -> Option<usize> {
+        match self.hir.declarations[work].phase {
+            Some(Phase::Custom(id)) if self.hir.declarations[id.index()].times.is_some() => {
+                Some(id.index())
+            }
+            _ => None,
+        }
+    }
+
+    /// The phase of some work, outside of the repeated one that contains it.
+    fn outer_phase(&self, work: usize) -> Option<Phase> {
+        let work = self.repeat_of(work).unwrap_or(work);
+        self.hir.declarations[work].phase
     }
 
     /// Finds the phases, the work and the periods.
@@ -127,7 +153,9 @@ impl Pass<'_> {
                 }
                 self.out.cadences[index] = Some(Cadence { period_ns });
             }
-            if matches!(self.kind(id), DeclarationKind::Phase) {
+            if declaration.times.is_some() {
+                plan.repeats.push(index);
+            } else if matches!(self.kind(id), DeclarationKind::Phase) {
                 let node = index + 3;
                 plan.phases.push(node);
                 plan.phase_edges.extend([
@@ -168,7 +196,8 @@ impl Pass<'_> {
 
     /// Reads the orders: where work runs among the phases and other work.
     fn place_work(&mut self, plan: &mut Draft) {
-        for index in plan.work.clone() {
+        let works = plan.work.iter().chain(&plan.repeats).copied();
+        for index in works.collect::<Vec<_>>() {
             let declaration = &self.hir.declarations[index];
             let mut before = None;
             let mut after = None;
@@ -183,7 +212,7 @@ impl Pass<'_> {
                         ));
                         continue;
                     }
-                    if let Some(placement) = declaration.phase {
+                    if let Some(placement) = self.outer_phase(index) {
                         plan.phase_edges.push(directed(
                             phase_node(placement),
                             phase,
@@ -236,7 +265,7 @@ impl Pass<'_> {
             }
             plan.anchors[index] = Some((after, before));
             if plan.hook[index].is_none() && before.is_none() && after.is_none() {
-                plan.placements[index] = Some(declaration.phase.map_or(1, phase_node));
+                plan.placements[index] = Some(self.outer_phase(index).map_or(1, phase_node));
             }
         }
         for edge in &plan.work_edges {
@@ -266,6 +295,18 @@ impl Pass<'_> {
         }
         let mut phase = vec![None; count];
         let mut phase_work = vec![Vec::new(); phase_order.len() * 2 + 1];
+        for &index in &plan.repeats {
+            if self.repeat_of(index).is_some() {
+                self.diagnostics.push(Diagnostic::new(
+                    "E323",
+                    self.span(Site::Declaration(DeclId::from_index(index))),
+                    "a repeated phase cannot contain another one",
+                ));
+            }
+            if let Some(placement) = plan.placements[index] {
+                phase[index] = Some(ranks[placement]);
+            }
+        }
         for &index in &plan.work {
             if plan.hook[index].is_some() {
                 continue;
@@ -275,6 +316,7 @@ impl Pass<'_> {
             let rank = if let Some(placement) = plan.placements[index] {
                 if self.out.cadences[index].is_some()
                     && (placement == 0
+                        || self.repeat_of(index).is_some()
                         || placement == 2
                         || placement
                             .checked_sub(3)
@@ -346,11 +388,13 @@ impl Pass<'_> {
                 (None, None) => hook_edges[usize::from(plan.hook[edge.from].unwrap())].push(edge),
                 _ => {}
             }
-            self.out.orders.push(OrderEdge {
-                before: DeclId::from_index(edge.from),
-                after: DeclId::from_index(edge.to),
-                span: edge.span,
-            });
+            if !plan.repeats.contains(&edge.from) && !plan.repeats.contains(&edge.to) {
+                self.out.orders.push(OrderEdge {
+                    before: DeclId::from_index(edge.from),
+                    after: DeclId::from_index(edge.to),
+                    span: edge.span,
+                });
+            }
         }
         (by_phase, hook_edges)
     }
@@ -364,7 +408,7 @@ impl Pass<'_> {
     ) {
         for (rank, members) in phase_work.iter().enumerate() {
             let start = self.out.slots.len() as u32;
-            self.phase_slots(members, &by_phase[rank]);
+            self.phase_slots(members, &by_phase[rank], false);
             let slots = start..self.out.slots.len() as u32;
             if rank % 2 == 1 {
                 self.out.phases.push(PhaseSchedule {
@@ -455,11 +499,37 @@ impl Pass<'_> {
             .sort_unstable_by_key(|&(event, handler)| (event.index(), handler.index()));
     }
 
-    fn phase_slots(&mut self, members: &[usize], edges: &[Edge]) {
+    fn is_repeat(&self, id: usize) -> bool {
+        self.hir.declarations[id].times.is_some()
+    }
+
+    fn times(&self, repeat: usize) -> u32 {
+        let constant = self.hir.declarations[repeat].prepared_times;
+        match constant.map(|id| &self.hir.constants[id.index()]) {
+            Some(&Constant::Int(times)) => times as u32,
+            _ => 1,
+        }
+    }
+
+    fn phase_slots(&mut self, members: &[usize], edges: &[Edge], inside: bool) {
         if members.is_empty() {
             return;
         }
+        // A repeated phase holds one place, then orders its own work.
+        let mut places: Vec<(usize, Vec<usize>)> = Vec::new();
+        if !inside {
+            for &member in members {
+                let Some(repeat) = self.repeat_of(member) else {
+                    continue;
+                };
+                match places.iter_mut().find(|(id, _)| *id == repeat) {
+                    Some((_, works)) => works.push(member),
+                    None => places.push((repeat, vec![member])),
+                }
+            }
+        }
         if edges.is_empty()
+            && places.is_empty()
             && members
                 .iter()
                 .all(|&member| self.out.cadences[member].is_none())
@@ -480,25 +550,40 @@ impl Pass<'_> {
         let mut groups = Vec::new();
         let mut timed_members = Vec::new();
         let mut slot_of = HashMap::new();
+        for (place, (repeat, works)) in places.iter().enumerate() {
+            groups.push(Place::Repeat(place));
+            slot_of.insert(*repeat, groups.len() - 1);
+            slot_of.extend(works.iter().map(|&work| (work, groups.len() - 1)));
+        }
         for &member in members {
+            if slot_of.contains_key(&member) {
+                continue;
+            }
             let id = DeclId::from_index(member);
             let slot = if self.out.cadences[member].is_some() {
                 timed_members.push(member);
                 *group.get_or_insert_with(|| {
-                    groups.push(SlotKind::CadenceGroup);
+                    groups.push(Place::Slot(SlotKind::CadenceGroup));
                     groups.len() - 1
                 })
             } else {
-                groups.push(SlotKind::Work(id));
+                groups.push(Place::Slot(SlotKind::Work(id)));
                 groups.len() - 1
             };
             slot_of.insert(member, slot);
         }
         let mut outer = Vec::new();
         let mut inner = Vec::new();
+        let mut within = Vec::new();
         for &edge in edges {
-            let (from, to) = (slot_of[&edge.from], slot_of[&edge.to]);
-            if from == to && group == Some(from) {
+            // A repeated phase without work has no place.
+            let (Some(&from), Some(&to)) = (slot_of.get(&edge.from), slot_of.get(&edge.to)) else {
+                continue;
+            };
+            let repeated = matches!(groups[from], Place::Repeat(_));
+            if from == to && repeated && !self.is_repeat(edge.from) && !self.is_repeat(edge.to) {
+                within.push((from, edge));
+            } else if from == to && group == Some(from) {
                 inner.push(edge);
             } else {
                 outer.push(Edge {
@@ -522,7 +607,23 @@ impl Pass<'_> {
         };
         let order = topo(&nodes, nodes.len(), &outer, self.diagnostics, message, help);
         for slot in order {
-            let kind = groups[slot];
+            let kind = match groups[slot] {
+                Place::Slot(kind) => kind,
+                Place::Repeat(place) => {
+                    let (repeat, works) = &places[place];
+                    let edges: Vec<_> = (within.iter())
+                        .filter_map(|&(at, edge)| (at == slot).then_some(edge))
+                        .collect();
+                    let first = self.out.slots.len() as u32;
+                    self.phase_slots(works, &edges, true);
+                    self.out.repeats.push(Repeat {
+                        phase: DeclId::from_index(*repeat),
+                        slots: first..self.out.slots.len() as u32,
+                        times: self.times(*repeat),
+                    });
+                    continue;
+                }
+            };
             let start = self.out.members.len() as u32;
             let id = SlotId(self.out.slots.len() as u32);
             match kind {

@@ -80,9 +80,11 @@ impl<'a> Schedule<'a> {
     }
 
     pub fn stage_slots(&self, stage: Stage) -> impl Iterator<Item = std::ops::Range<u32>> + 'a {
+        let facts = self.facts;
         self.ranges()
             .filter(move |&(kind, _)| kind == stage)
-            .map(|(_, slots)| slots)
+            .flat_map(|(_, slots)| facts.pieces(slots))
+            .map(|(slots, _)| slots)
     }
 
     #[cfg(test)]

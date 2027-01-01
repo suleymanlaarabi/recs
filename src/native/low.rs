@@ -161,6 +161,7 @@ pub(super) enum Op {
         out: Temp,
         query: crate::ir::QueryId,
         index: Option<Temp>,
+        rows: bool,
         site: ValueId,
     },
     QueryIndex(Temp, usize, Temp, ValueId),
@@ -259,6 +260,8 @@ pub(super) struct ParallelLoop {
     pub captures: Box<[LocalId]>,
     pub claims: Box<[DeclId]>,
     pub writes: Box<[DeclId]>,
+    /// Buffers that receive elements, in the order of the iterations.
+    pub pushes: Box<[DeclId]>,
 }
 
 impl Exit {
@@ -330,6 +333,8 @@ pub(super) struct BufferFacts {
     pub columns: std::collections::HashMap<DeclId, usize>,
     pub packed: std::collections::HashSet<DeclId>,
     pub members: BTreeMap<usize, usize>,
+    /// Indices that are the row of the entity that a scan visits.
+    pub rows: BTreeMap<usize, usize>,
     pub reserved: std::collections::BTreeSet<usize>,
 }
 
@@ -345,9 +350,16 @@ pub(super) struct DenseQuery {
     pub events: [Option<DeclId>; 2],
     /// The component whose last value goes with the exit event.
     pub old: Option<DeclId>,
+    /// The query has locals: its exit event carries the row of the entity.
+    pub row: bool,
 }
 
 impl DenseQuery {
+    /// An entity keeps its row, where the locals of the query are.
+    pub(in crate::native) fn stable(&self) -> bool {
+        self.row
+    }
+
     pub(in crate::native) fn matches(&self, table: &super::world::Table) -> bool {
         self.required.iter().all(|&id| table.contains(id))
             && self.excluded.iter().all(|&id| !table.contains(id))

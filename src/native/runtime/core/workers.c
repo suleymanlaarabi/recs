@@ -411,6 +411,70 @@ void recs_parallel_graph(recs_task task, uint32_t count, const uint32_t *waits,
     recs_parallel_range(run_graph, 0, parts < available ? parts : available, 1, &graph);
 }
 
+// What the ranges of one loop push into a buffer, joined in the order of the
+// loop once all of them are done.
+typedef struct {
+    uint32_t first, count;
+    void *base;
+} recs_gathered;
+
+typedef struct {
+    _Atomic uint32_t lock;
+    uint32_t count, capacity;
+    recs_gathered *parts;
+} recs_gather;
+
+typedef struct {
+    void *base;
+    uint32_t count, capacity;
+} recs_gather_buffer;
+
+extern size_t recs_capacity(size_t old, size_t needed, size_t limit);
+extern void *recs_buffer_grow(
+    void *base, uint32_t previous, uint32_t capacity, size_t stride, const char *site);
+
+void recs_gather_add(recs_gather *gather, uint32_t first, void *base, uint32_t count)
+{
+    if (!count)
+        return;
+    while (atomic_exchange_explicit(&gather->lock, 1, memory_order_acquire))
+        cpu_pause();
+    if (gather->count == gather->capacity) {
+        gather->capacity = gather->capacity ? gather->capacity * 2 : 64;
+        gather->parts = realloc(gather->parts, gather->capacity * sizeof(*gather->parts));
+        if (!gather->parts)
+            abort();
+    }
+    // Ranges end almost in order.
+    uint32_t at = gather->count++;
+    for (; at && gather->parts[at - 1].first > first; --at)
+        gather->parts[at] = gather->parts[at - 1];
+    gather->parts[at] = (recs_gathered){ first, count, base };
+    atomic_store_explicit(&gather->lock, 0, memory_order_release);
+}
+
+void recs_gather_join(recs_gather *gather, void *into, size_t stride, const char *site)
+{
+    recs_gather_buffer *buffer = into;
+    size_t total = buffer->count;
+    for (uint32_t i = 0; i < gather->count; ++i)
+        total += gather->parts[i].count;
+    if (total > UINT32_MAX)
+        recs_fail("N107", site, "buffer length exhausted");
+    if (total > buffer->capacity) {
+        uint32_t next = (uint32_t)recs_capacity(buffer->capacity, total, UINT32_MAX);
+        buffer->base = recs_buffer_grow(buffer->base, buffer->capacity, next, stride, site);
+        buffer->capacity = next;
+    }
+    for (uint32_t i = 0; i < gather->count; ++i) {
+        recs_gathered part = gather->parts[i];
+        memcpy((char *)buffer->base + buffer->count * stride, part.base, part.count * stride);
+        buffer->count += part.count;
+        free(part.base);
+    }
+    gather->count = 0;
+}
+
 void recs_parallel_range(
     recs_range_kernel body, uint32_t start, uint32_t end, uint32_t grain, void *ctx)
 {

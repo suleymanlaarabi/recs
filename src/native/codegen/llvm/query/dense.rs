@@ -36,12 +36,16 @@ impl Gen<'_> {
                 ("old", PVOID),
                 ("old_capacity", U32),
                 ("old_stride", SIZE),
+                ("stable", U32),
+                ("members", U32),
+                ("free", buffer),
             ],
         );
         let pointer = self.ptr(query);
         self.runtime("recs_dense_seed", VOID, &[pointer, base, U32, U32]);
         self.runtime("recs_dense_index", U32, &[pointer, U64]);
         self.runtime("recs_dense_keep", VOID, &[pointer, U64, PVOID]);
+        self.runtime("recs_dense_release", VOID, &[pointer, U32]);
         self.runtime("recs_dense_touch", VOID, &[pointer, U64]);
         self.runtime("recs_dense_publish", VOID, &[]);
         self.runtime("recs_dense_drop", VOID, &[pointer]);
@@ -116,6 +120,9 @@ impl Gen<'_> {
                     default.v,
                     self.u32(0).v,
                     stride.v,
+                    self.u32(plan.stable().into()).v,
+                    self.u32(0).v,
+                    empty.v,
                 ],
             );
             self.global(&name, query, Some(initial));
@@ -192,12 +199,18 @@ impl Gen<'_> {
         self.module.buffers.columns.get(&id).copied()
     }
 
-    pub(in super::super) fn dense_count(&self, query: usize) -> V {
+    /// The entities of the query, or its rows, free ones included.
+    pub(in super::super) fn dense_count(&self, query: usize, rows: bool) -> V {
         let plan = &self.module.dense_queries[&query];
         if plan.fixed {
             self.u32(plan.count.into())
         } else {
-            self.load(self.member(self.dense_entities(query), "count"))
+            let state = self.g(&format!("recs_dense_query_{query}"));
+            if plan.stable() && !rows {
+                self.load(self.member(state, "members"))
+            } else {
+                self.load(self.member(self.dense_entities(query), "count"))
+            }
         }
     }
 
@@ -242,7 +255,11 @@ impl Gen<'_> {
                     let entity = format!("m{start}");
                     let mut fields = vec![(entity.as_str(), params[0])];
                     let old = format!("m{}", start + 1);
-                    if index == 1
+                    if index == 1 && plan.stable() {
+                        let pointer = g.ptr(U32);
+                        let row = g.cast(params[1], pointer);
+                        fields.push((&old, g.load(g.index(row, g.u32(0)))));
+                    } else if index == 1
                         && let Some(component) = plan.old
                     {
                         let pointer = g.column_pointer(component);
@@ -338,6 +355,17 @@ impl Gen<'_> {
             args.extend([self.null(PVOID); 2]);
         }
         self.call(&format!("recs_find_{id}"), &args)
+    }
+
+    /// The exit handlers are done with the rows of a batch.
+    pub(in super::super) fn release_dense(&mut self, event: usize, row: V) {
+        let found = self.module.dense_queries.iter().find(|(_, plan)| {
+            plan.stable() && plan.events[1].is_some_and(|exit| exit.index() == event)
+        });
+        if let Some((&id, _)) = found {
+            let state = self.addr(self.g(&format!("recs_dense_query_{id}")));
+            self.call("recs_dense_release", &[state, row]);
+        }
     }
 
     fn touch_dense(&mut self, id: usize, entity: V) {

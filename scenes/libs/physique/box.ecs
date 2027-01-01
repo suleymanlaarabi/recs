@@ -1,3 +1,11 @@
+// Contacts of spheres and boxes.
+use engine;
+use "../spatial/spatial.ecs";
+use "./bodies.ecs";
+use "./physique.ecs";
+use "./manifold.ecs";
+use "./solver.ecs";
+
 inline fn phySign(x: f32) -> f32 { return if x < 0 { -1 } else { 1 }; }
 inline fn phyBasis(k: u32) -> Vec3 {
     if k == 0 { return Vec3 {1, 0, 0}; }
@@ -23,10 +31,9 @@ private fn phyEntry(m: &PhyManifold, v: Vec3, local: Vec3, h: Vec3, inverse: Qua
         return axis * phySign(dot(n, axis));
     }
     // Follow the motion of the last step backwards to the first face.
-    mut time = Physics.oldDt;
+    mut time = PhysicsStep.dt;
     mut face = Vec3 {};
-    mut k: u32 = 0;
-    while k < 3 {
+    for k in 0..3 {
         let axis = phyBasis(k);
         let speed = dot(v, axis);
         let side = -phySign(speed);
@@ -35,7 +42,6 @@ private fn phyEntry(m: &PhyManifold, v: Vec3, local: Vec3, h: Vec3, inverse: Qua
             time = gap / max(0.000001, abs(speed));
             face = axis * side;
         }
-        k += 1;
     }
     if dot(face, face) > 0 { return face; }
     let gap = h - phyAbs(local);
@@ -47,13 +53,13 @@ fn phySpherePair(m: &mut PhyManifold, i: u32, j: u32) {
     let a = phyProxy(i);
     let b = phyProxy(j);
     let d = a.p - b.p;
-    if b.c.radius > 0 {
-        let r = a.c.radius + b.c.radius;
+    if b.c.shape == Shape.Sphere {
+        let r = a.c.half.x + b.c.half.x;
         let l2 = dot(d, d);
         if l2 > r*r { return; }
         let l = sqrt(l2);
         let n = if l > 0.000001 { d / l } else { Vec3 {0, 1, 0} };
-        phyContact(&mut m, phyPair(j, i, b, a), n, b.p + n * (b.c.radius - 0.5 * (r-l)), r-l, true);
+        phyContact(&mut m, phyPair(j, i, b, a), n, b.p + n * (b.c.half.x - 0.5 * (r-l)), r-l, true);
         return;
     }
     let h = b.c.half;
@@ -61,16 +67,16 @@ fn phySpherePair(m: &mut PhyManifold, i: u32, j: u32) {
     let closest = phyClamp(local, h);
     let delta = local - closest;
     let l2 = dot(delta, delta);
-    if l2 > a.c.radius * a.c.radius { return; }
+    if l2 > a.c.half.x * a.c.half.x { return; }
     if l2 > 0.00000001 {
         let l = sqrt(l2);
-        phyContact(&mut m, phyPair(j, i, b, a), b.q * (delta / l), b.p + b.q * closest, a.c.radius - l, true);
+        phyContact(&mut m, phyPair(j, i, b, a), b.q * (delta / l), b.p + b.q * closest, a.c.half.x - l, true);
     } else {
         // Centre inside the box. Push back through the face it entered.
-        let face = phyEntry(&m, conj(b.q) * (Bodies.motion[i].v - Bodies.motion[j].v), local, h, conj(b.q));
+        let face = phyEntry(&m, conj(b.q) * (Bodies.motion[i].velocity - Bodies.motion[j].velocity), local, h, conj(b.q));
         let n = b.q * face;
-        phyContact(&mut m, phyPair(j, i, b, a), n, a.p - n * a.c.radius,
-            a.c.radius + dot(h, phyAbs(face)) - dot(local, face), true);
+        phyContact(&mut m, phyPair(j, i, b, a), n, a.p - n * a.c.half.x,
+            a.c.half.x + dot(h, phyAbs(face)) - dot(local, face), true);
     }
 }
 
@@ -150,11 +156,9 @@ private fn phyFace(m: &mut PhyManifold, i: u32, j: u32, n: Vec3, axis: u32) {
                 mut candidate = k;
                 while candidate < count {
                     mut distance: f32 = 1e30;
-                    mut selected: u32 = 0;
-                    while selected < k {
+                    for selected in 0..k {
                         let d = poly.points[candidate] - poly.points[selected];
                         distance = min(distance, dot(d, d));
-                        selected += 1;
                     }
                     if distance > best { best = distance; pick = candidate; }
                     candidate += 1;

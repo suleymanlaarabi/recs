@@ -4,9 +4,9 @@ mut bench_shots: u32 = 0;
 mut bench_displaced: u32 = 0;
 mut bench_frames: Buffer<f64> = [];
 
-system BenchTally in Physics after SyncPhysics {
-    for tile: Block, b: RigidBody {
-        let d = b.position - tile.origin;
+system BenchTally in Physics after EndPhysics {
+    for tile: Block, at: Transform3d {
+        let d = at.position - tile.origin;
         if !tile.counted && dot(d, d) > 1 {
             tile.counted = true;
             bench_displaced += 1u32;

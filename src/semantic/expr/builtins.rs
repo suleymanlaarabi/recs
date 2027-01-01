@@ -80,7 +80,13 @@ impl Checker<'_, '_> {
         if !op.writes() && !self.stored_buffer(base) {
             return self.bad(span);
         }
-        if self.parallel_depth > 0 && op.writes() && !self.of_iteration(base) {
+        let global = matches!(self.get(base).operation, Operation::Global(id)
+            if !matches!(self.ast.declaration(id).kind, Decl::QueryLocal { .. }));
+        if self.parallel_depth > 0
+            && op.writes()
+            && !self.of_iteration(base)
+            && !(op == BufferOp::Push && global)
+        {
             self.error(
                 "E315",
                 field.span,

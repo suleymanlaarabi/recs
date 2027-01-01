@@ -127,21 +127,21 @@ fn persistent_contacts_survive_sleep_and_row_changes_until_separation() {
         r#"
 use "../libs/physique/physique.ecs";
 tag Charge()
-sensor { RigidBody: {kind: BodyType.Static, position: {10,0,0}} Collider: {half: {1,1,1}, sensor: true} }
-probe { RigidBody: {kind: BodyType.Kinematic, position: {9.9,0,0}} Collider: sphere(0.5) }
-ground { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}} }
-ball { Charge RigidBody: {position: {0,0.499,0}} Collider: sphere(0.5) }
+sensor : Spatial { position: {10,0,0} RigidBody: {kind: BodyType.Static} Collider: {half: {1,1,1}, sensor: true} }
+probe : Spatial { position: {9.9,0,0} RigidBody: {kind: BodyType.Kinematic} Collider: sphere(0.5) }
+ground : Spatial { position: {0,-0.5,0} RigidBody: {kind: BodyType.Static} Collider: {half: {5,0.5,5}} }
+ball : Spatial { Charge position: {0,0.499,0} RigidBody Collider: sphere(0.5) }
 resource Var(step: u32 = 0, stays: u32 = 0)
-system Drive in Physics before StepPhysics {
+system Drive in Physics before BeginPhysics {
     Var.step += 1;
-    if Var.step == 2 { if let b = probe[RigidBody] { b.position.x = 10.1; } }
+    if Var.step == 2 { if let b = probe[Transform3d] { b.position.x = 10.1; } }
     if Var.step == 5 { sensor.despawn(); }
-    if Var.step == 90 { if let b = ball[RigidBody] { b.velocity.y = -5; } }
-    if Var.step == 100 { if let b = ball[RigidBody] { b.position.y = 3; } }
-    if Var.step == 110 { if let b = ball[RigidBody] { b.position.y = 0.499; } }
+    if Var.step == 90 { if let b = ball[Motion] { b.velocity.y = -5; } }
+    if Var.step == 100 { if let b = ball[Transform3d] { b.position.y = 3; } }
+    if Var.step == 110 { if let b = ball[Transform3d] { b.position.y = 0.499; } }
     if Var.step == 120 { ball.despawn(); }
 }
-on CollisionStarted(hit) as AllStarts in Physics after SyncPhysics { println("all {Var.step}"); }
+on CollisionStarted(hit) as AllStarts in Physics after EndPhysics { println("all {Var.step}"); }
 on CollisionStarted(charge: Charge, other: RigidBody) as Start in Physics after AllStarts {
     if charge == ball && other == ground { println("start {Var.step}"); }
 }
@@ -182,10 +182,10 @@ fn sliding_box_refreshes_corner_offsets_and_depth() {
     .unwrap();
     fs::write(fixture.0.join("game/main.ecs"), r#"
 use "../libs/physique/physique.ecs";
-floorBody { RigidBody: {kind: BodyType.Static, position: {0,-0.5,0}} Collider: {half: {5,0.5,5}, sensor: true} }
-slider { RigidBody: {kind: BodyType.Kinematic, position: {0,0.499,0}, velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
+floorBody : Spatial { position: {0,-0.5,0} RigidBody: {kind: BodyType.Static} Collider: {half: {5,0.5,5}, sensor: true} }
+slider : Spatial { position: {0,0.499,0} RigidBody: {kind: BodyType.Kinematic} Motion: {velocity: {0.5,-0.25,0}} Collider: {half: {0.5,0.5,0.5}} }
 resource Var(frames: u32 = 0)
-system CheckContacts in Physics after PublishPhysics {
+system CheckContacts in Physics after EndPhysics {
     let m = Solver.manifolds[0];
     let dt = Var.frames as f32 * time.step.seconds() as f32;
     if m.count == 4 && abs(m.points[0].depth - (0.001 + dt * 0.25)) < 0.00001
@@ -238,11 +238,21 @@ ball : PhysicsBall(at: {0,0,-6}, radius: 1, kind: BodyType.Static) { Pickable }
 nearBox : Cube { Pickable position: {0,0,-2} RenderLayers: {2} }
 for i in 0..30 { Cube { Pickable position: {i as f32 + 3,0,-2} } }
 resource Var(frame: u32 = 0)
+fn leaves(tree: u32) -> u32 {
+    mut found: u32 = 0;
+    for node in 0..SpatialIndex.tree.count {
+        if SpatialIndex.tree[node].count > 0 { continue; }
+        mut top = node;
+        while SpatialIndex.tree[top].parent != PHY_END { top = SpatialIndex.tree[top].parent; }
+        if top == SpatialIndex.roots[tree] { found += 1; }
+    }
+    return found;
+}
 system Check {
     Var.frame += 1;
     let h = raycast(Vec3 {},Vec3 {0,0,-2},20);
     let far = raycastLayers(Vec3 {},Vec3 {0,0,-1},0,20,1);
-    println("{Var.frame} {Picking.pickLeaves.count} {Broadphase.leaves.count} {h.target == nearBox} {h.distance} {far.target == ball} {far.distance} {h.normal.z}");
+    println("{Var.frame} {leaves(PICK_TREE)} {leaves(BODY_TREE)} {h.target == nearBox} {h.distance} {far.target == ball} {far.distance} {h.normal.z}");
     if Var.frame == 1 { nearBox.remove(Pickable); }
     if Var.frame == 2 { nearBox.add(Pickable); }
     if Var.frame == 3 {

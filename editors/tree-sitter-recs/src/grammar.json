@@ -3396,8 +3396,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "SYMBOL",
-              "name": "cadence"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "cadence"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "repetition"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -3409,6 +3418,44 @@
           "content": {
             "type": "SYMBOL",
             "name": "order"
+          }
+        }
+      ]
+    },
+    "repetition": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "count",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "number"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "times"
+        },
+        {
+          "type": "STRING",
+          "value": "in"
+        },
+        {
+          "type": "FIELD",
+          "name": "phase",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
           }
         }
       ]

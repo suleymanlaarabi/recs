@@ -172,7 +172,7 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
                         unreachable!();
                     };
                     if !names.insert(name.symbol)
-                        || matches!(checker.spelling(name), "count" | "nth" | "index")
+                        || matches!(checker.spelling(name), "count" | "rows" | "nth" | "index")
                     {
                         checker.error("E301", name.span, "duplicate or reserved query local name");
                     }
@@ -195,7 +195,10 @@ fn build_hir(source: &Source<'_>, ast: &Ast<'_>) -> (Hir, Diagnostics) {
             })
             && let Some(id) = checker.hir.declarations[id.index()].query
         {
-            if let Some(old) = old {
+            let rows = checker.hir.query_locals.contains_key(&id.index());
+            if let Some(old) = old
+                && !rows
+            {
                 let fields = checker.hir.declarations[event.index()].fields.clone();
                 let ty = checker.hir.fields[fields.start as usize + 1].ty;
                 if ty != Type::Error && !checker.plain_buffer_element(ty) {
@@ -583,6 +586,8 @@ impl Checker<'_, '_> {
         if name.symbol.index() != self.ast.symbol_count()
             && let Some((prior, index)) = previous
             && index >= *self.scope.marks.last().unwrap()
+            // `_` takes a value that nothing reads, as many times as needed.
+            && self.spelling(name) != "_"
         {
             self.duplicate(name.span, self.hir.locals[prior.index()].span);
         }

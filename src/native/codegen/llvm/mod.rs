@@ -431,6 +431,9 @@ struct Gen<'a> {
     /// The overflow checks of the current kernel loop: the scan, then the
     /// first failing row and the source location of each check emitted so far.
     pub deferred_overflows: Option<(usize, Vec<L>, Vec<crate::source::Span>)>,
+    /// Buffers that the current range pushes to, with what it has gathered.
+    pub gathering: Vec<(crate::syntax::ast::DeclId, L)>,
+    pub gathers: std::collections::BTreeSet<usize>,
     pub parallel_function: usize,
     pub parallel_done: Option<String>,
     pub parallel_blocks: std::collections::BTreeMap<usize, Vec<BlockId>>,

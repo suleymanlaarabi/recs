@@ -209,6 +209,7 @@ pub enum Builtin {
     /// A function that a program calls by its name, such as `min`.
     Function(recs::ir::Builtin),
     QueryCount,
+    QueryRows,
     QueryNth,
     Print,
     Println,

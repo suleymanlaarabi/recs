@@ -3,9 +3,9 @@ noPick {}
 struct RayHit(target: entity, distance: f32, position: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
 private fn intersect(id: entity, t: Transform3d, origin: Vec3, direction: Vec3, start: f32, hit: &mut RayHit) {
     let c = pickShape(id,t);
-    let h = spatialHalf(c);
+    let h = c.half;
     if !c.enabled || min(h.x,min(h.y,h.z)) <= 0 { return; }
-    if c.terrain {
+    if c.shape == Shape.Ground {
         if let &f = id[HeightField] {
             let from = origin+direction*start-t.position;
             let along = ground_ray(&f,from,direction);
@@ -60,8 +60,8 @@ fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: 
     if dot(direction,direction) == 0 || start > limit || layers == 0 { return hit; }
     let d = normalize(direction);
     Raycast.pickStack.clear();
-    if SpatialIndex.spatialRoots[BODY_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.spatialRoots[BODY_TREE],start}); }
-    if SpatialIndex.spatialRoots[PICK_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.spatialRoots[PICK_TREE],start}); }
+    if SpatialIndex.roots[BODY_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.roots[BODY_TREE],start}); }
+    if SpatialIndex.roots[PICK_TREE] != PHY_END { Raycast.pickStack.push(RayVisit {SpatialIndex.roots[PICK_TREE],start}); }
     while Raycast.pickStack.count > 0 {
         let last = Raycast.pickStack.count-1;
         let visit = Raycast.pickStack[last];
@@ -70,7 +70,7 @@ fn raycastLayers(origin: Vec3, direction: Vec3, start: f32, limit: f32, layers: 
         let node = visit.node;
         let count = SpatialIndex.tree[node].count;
         if count == 0 {
-            let id = SpatialIndex.spatialOwner[node];
+            let id = SpatialIndex.owner[node];
             let i = PickTargets.index(id);
             if i == PHY_END { continue; }
             let leaf = PickTargets.leaf[i];

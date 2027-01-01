@@ -426,10 +426,22 @@ impl Checker<'_, '_> {
                 }
                 _ => {}
             }
-            if let Decl::MembershipEvent { query, old, .. } = node.kind {
+            if let Decl::MembershipEvent { query, old, entering } = node.kind {
                 self.field(id, query, Type::Entity);
-                if let Some(old) = old {
-                    let ty = self.type_name(old);
+                // A query with locals gives the row that the entity had. Its
+                // first local names the field, which no program reads by name.
+                let column = self.find(query).and_then(|id| match self.ast.declaration(id).kind {
+                    Decl::Query { locals, .. } if locals.start != locals.end => {
+                        let first = DeclId::from_index(locals.start as usize);
+                        match self.ast.declaration(first).kind {
+                            Decl::QueryLocal { name, .. } => Some(name),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                });
+                if let Some(old) = column.filter(|_| !entering).or(old) {
+                    let ty = if column.is_some() { crate::ir::U32 } else { self.type_name(old) };
                     self.field(id, old, ty);
                 }
             }

@@ -1,7 +1,7 @@
 # Physique
 
 In `scenes/<game>/main.ecs`, import the library once. It includes the engine,
-a fixed 60 Hz phase named `Physics`, the solver and transform sync.
+a fixed 60 Hz phase named `Physics` and the solver.
 
 ```ecs
 use physique;
@@ -20,7 +20,7 @@ ball : PhysicsBall(at: {0, 5, 0}, radius: 0.5, mass: 2) {
 }
 system Kick {
     if key_pressed(Key.Space) {
-        if let b = ball[RigidBody] { b.impulse.y += 14; }
+        if let push = ball[Forces] { push.impulse.y += 14; }
     }
 }
 ```
@@ -30,13 +30,17 @@ Move 75 blocks at least one metre in five shots. Red charges explode on impact.
 
 ## Compose a body
 
-Any entity with both components participates, including invisible triggers.
+Any entity with a `Transform3d`, a `RigidBody` and a `Collider` participates,
+including invisible triggers. `Motion` and `Forces` come by themselves to a body
+that can move. Write them to give a first speed or push.
 Use full dimensions with `cuboid`, a radius with `sphere`, and a radius and a
 total height with `capsule` and `cylinder`. Both stand along local Y.
 
 ```ecs
-crate {
-    RigidBody: {position: {1, 4, 0}, mass: 3}
+crate : Spatial {
+    position: {1, 4, 0}
+    RigidBody: {mass: 3}
+    Motion: {velocity: {0, 2, 0}}
     Collider: cuboid(Vec3 {1, 1, 2})
 }
 ```
@@ -44,19 +48,15 @@ crate {
 - `enabled: false` takes a collider out of the simulation without removing it.
 - Two colliders meet when each `layer` is in the other's `mask`. Both are bit
   sets. By default everything is on layer 1 and meets every layer.
-- Write world-space `RigidBody.position` and quaternion `rotation`. For rendered
-  bodies, use a root or identity parent. Publication captures both endpoints
-  of each changed pose and selects the shortest rotation arc. `PresentPhysics`
-  interpolates the snapshot on the CPU each render frame.
+- The pose of a body is its `Transform3d`, in world space: use a root or identity
+  parent. Writing it teleports. The engine draws the frames between two steps.
   Render scale is independent. The prefabs set both sizes at creation.
-- Dynamic bodies integrate `velocity` (m/s), `angular` (rad/s), `force` (N)
-  and `impulse` (N·s). Mass is in kg. Force and impulse clear each step.
-  Apply continuous forces in a system `in Physics before StepPhysics`.
-  Read completed poses and contacts `in Physics after PublishPhysics`.
-  `StepPhysics` gathers the inputs of a step. An edit made to a velocity or
-  pose while that step runs replaces its result for that field.
+- `Motion` holds `velocity` (m/s) and `angular` (rad/s). `Forces` holds `force`
+  (N) and `impulse` (N·s), for the next step only. Mass is in kg.
+  Apply continuous forces in a system `in Physics before BeginPhysics`.
+  Read completed poses and contacts `in Physics after EndPhysics`.
 - Kinematic bodies follow prescribed velocities. Static bodies stay fixed.
-  Set `gravity` in m/s², per-body `gravity_scale`, or `physicsSpeed` (0.1–1).
+  Set `gravity` in m/s², per-body `gravity_scale`, or `Physics.speed` (0.1–1).
 - Set `sensor: true` on a prefab for overlap events without response.
   Two non-dynamic solids skip collision.
 - Collision detection is discrete. Keep travel per step small compared
@@ -110,30 +110,36 @@ steps up to `step` (0.35 m), stands on slopes up to `slope` (50 degrees), rides
 moving ground and pushes bodies lighter than `push` (60 kg). Read `grounded`
 and `ground`. Characters need a collider to stand on.
 
-## Simulation cost
+## A step
 
-A step above 4,096 awake bodies plus constraints no longer runs in one frame.
-`ContinuePhysics` advances its stages between two deadlines and the next
-`StepPhysics` publishes the result. Poses, velocities and contact events then
-arrive one step (16.7 ms) later. Smaller steps normally finish and publish in
-their own tick. Steps return to a single tick below 2,048. Removing a body
-during a spread step computes that step again, then disables spreading for
-60 steps. `time.spent` limits the stages of each frame. The simulation keeps
-real time: work that does not fit makes frames longer. The split between
-frames never changes the result of a step.
+`Physics` runs 60 times per second as a list of systems. Each does one thing to
+all the bodies, and most of them share their work between all the cores.
 
-A four-way AABB tree tests four child bounds together. Fat boxes reach ahead
-along the motion. When at least one leaf in sixteen leaves its box, workers
-rebuild the whole tree along a Morton curve. Otherwise the leaves are inserted
-one by one. Workers search
-updated leaves and refresh changed pairs. The main thread publishes results
-in a fixed order. Each leaf links to all its fat-box neighbours, including separated pairs.
-A dirty bit per candidate deduplicates work from both endpoints. Separate
-touching and active bits preserve event delivery while bodies sleep.
-Island roots keep circular member lists so cuts revisit only affected islands.
-Box faces retain local anchors on both bodies. Partial faces also track
-relative rotation so a box pivoting about an edge gets a new contact patch
-when another corner reaches the surface. Sensors use exact overlap tests.
+| File | Systems, in order |
+| --- | --- |
+| `drive.ecs` | `BeginPhysics` (`MoveTo`), `CarryAttached` |
+| `character.ecs` | `WalkCharacters`, `AimCharacters` |
+| `bodies.ecs` | `WakeBodies`, `ReadBodies`: from the components to the columns of `Bodies` |
+| `bounds.ecs` | `FindBounds`, `IndexBounds`: the tree of boxes |
+| `pairs.ecs` | `CheckPairs`, `FindPairs`, `AddPairs`: the boxes that overlap |
+| `manifold.ecs` | `TestPairs`, with `box.ecs`, `convex.ecs` and `terrain.ecs` |
+| `islands.ecs`, `events.ecs` | `LinkContacts`, `NoteContacts`, `JoinIslands` |
+| `rest.ecs` | `WakeUnloaded`, `SettleBodies` |
+| `solver.ecs` | `PrepareSolver`, then four times the phase `Substep`: `PushBodies`, `MoveBodies`, `CheckSleepers`, `WakeLoaded`, `JoinWoken`, then `KeepImpulses` |
+| `events.ecs`, `bodies.ecs` | `ReportContacts`, `WriteBodies`, `EndPhysics` |
+
+A body keeps one row of `Bodies` for its whole life. Pairs, islands and packets
+name it by this row, so nothing moves when another body leaves. The handler
+`BodyDeparted` cuts its pairs and frees its leaf at once.
+
+A whole step runs in one tick. With many thousands of awake bodies, the frame
+of a step is longer than the others.
+
+A four-way tree tests four child boxes together. Boxes reach ahead along the
+motion. When at least one body in sixteen leaves its box, workers rebuild the
+whole tree along a Morton curve. Otherwise the leaves are inserted one by one.
+Separate marks for tested, touching and solved pairs skip what did not change.
+Box faces retain local anchors on both bodies. Sensors use exact overlap tests.
 
 New stationary stacks distribute weight down gravity-aligned contact faces.
 Each body must balance the incoming force and torque with nonnegative
@@ -141,42 +147,28 @@ pressures before its island can start asleep. If a point requires tension,
 the solver removes it from the pressure fit and checks the remaining
 footprint. The accepted pressures seed the first active solver step.
 
-Resting bodies retain a separate equilibrium reference. A changed load
-enters a queue through the incident contacts. A planar support can pass
-pressure and friction to the bodies below while staying asleep if it
-balances both force and torque. Losing the base can wake the whole stack
-in one step. Sensors never transmit loads.
+Resting bodies retain a separate equilibrium reference. A changed load is
+tested from the highest body down. A planar support can pass pressure and
+friction to the bodies below while staying asleep if it balances both force
+and torque. Losing the base can wake the whole stack in one step. Sensors
+never transmit loads. A body that fails the test wakes between two substeps
+and joins the next one with its retained contact impulses.
 
-A failed sleeping boundary wakes its bodies between two substeps. They acted
-as fixed supports during the finished substep and join the next one with their
-retained contact impulses. Unsupported columns wake together. No substep is
-computed twice, and a disturbance can cross at most a few contacts per step
-unless supports are lost.
-Sleeping bodies keep their BVH leaves and leave the dense integration list.
-For headless measurements, read `phyAwake.count`, `phyVisits` and
-`phyConstraints` after `PublishPhysics`. `phyVisits` counts queue visits
-for the last computed step.
+Each substep applies forces, warm starts the contacts, solves damped
+constraints, advances poses and relaxes velocities. Each color groups
+independent contacts into packets of eight by point count and writable ends.
+Workers share the packets of one color, then start the next.
 
-Soft Step runs four substeps per detection pass. Each substep applies forces,
-warm starts the contacts, solves damped constraints, advances poses and
-relaxes velocities. Each color groups independent contacts into eight-lane
-packets by point count and writable endpoints. Bins retain full pages and
-one partial tail. Deleting a contact fills its lane from the tail and repairs
-the reverse lookup. Each changed lane refreshes its Jacobians and impulses.
-The partition lists two rows per lane, with sentinels for static, kinematic,
-sleeping and unused endpoints. Workers claim blocks of one color in any order
-and start the next color once all blocks are done. The validated tables serve
-all nine passes until membership, group ends or destination length changes.
-Removing a dynamic edge marks its island for reconnection.
-
-When the entire world sleeps, RECS change queries watch for body and collider
-edits. Gravity and membership changes also resume simulation. Fixed sensor
-pairs with stay subscribers keep stepping to deliver their events.
+When the entire world sleeps, change queries watch for edits of the components.
+Gravity and membership changes also resume simulation. Fixed sensor pairs with
+stay subscribers keep stepping to deliver their events.
+For headless measurements, read `Solver.awake.count`, `Pairs.order.count` and
+`Support.constraints` after `EndPhysics`.
 
 ## Contact events
 
 ```ecs
-on CollisionStarted(hit) as Begin in Physics after SyncPhysics {}
+on CollisionStarted(hit) as Begin in Physics after EndPhysics {}
 on CollisionStayed(hit) as Stay in Physics after Begin {}
 on CollisionEnded(hit) as EndContact in Physics after Stay {}
 ```
@@ -193,7 +185,7 @@ For example, Demolition checks both starts and stays because an existing
 contact can become a fast impact. The payload retains the original normal.
 
 ```ecs
-on CollisionStayed(hit, charge: Charge, other: RigidBody) as Reimpact in Physics after SyncPhysics {
+on CollisionStayed(hit, charge: Charge, other: RigidBody) as Reimpact in Physics after EndPhysics {
     if hit.speed > 3 { detonate(charge); }
 }
 ```

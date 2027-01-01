@@ -146,9 +146,9 @@ const SLOW = Action {Key.LeftShift, Key.RightShift};
 const SWAP = Action {Key.LeftCtrl, Key.RightCtrl};
 system Controls {
     let dt = time.dt;
-    Physics.physicsSpeed = if held(SLOW) { 0.25 } else { 1 };
-    Cannon.reload = max(0, Cannon.reload-dt * Physics.physicsSpeed);
-    Cannon.settle = max(0, Cannon.settle-dt * Physics.physicsSpeed);
+    Physics.speed = if held(SLOW) { 0.25 } else { 1 };
+    Cannon.reload = max(0, Cannon.reload-dt * Physics.speed);
+    Cannon.settle = max(0, Cannon.settle-dt * Physics.speed);
     if key_pressed(Key.Escape) { stop; }
     if key_pressed(Key.N) { rebuild(); }
     else if !Round.finished && Cannon.shots > 0 {
@@ -175,22 +175,22 @@ system Guide after Controls {
     if let barrel = cannon[Transform3d] { barrel.rotation = look_along(v, Vec3 {0, 1, 0}); }
 }
 fn detonate(id: entity) {
-    if let &mut charge, &b = id[Charge, RigidBody] {
+    if let &mut charge, &b = id[Charge, Transform3d] {
         if charge.spent { return; }
         charge.spent = true;
         let centre = b.position;
         id.despawn_tree();
         spawn Explosion(at: centre) {};
-        for part: RigidBody, Block {
-            let d = part.position - centre;
+        for push: Forces, at: Transform3d, Block {
+            let d = at.position - centre;
             let r = length(d);
             if r < 4.5 {
-                part.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5-r) * 4 / max(0.6, r));
+                push.impulse += (d + Vec3 {0, 1.5, 0}) * ((4.5-r) * 4 / max(0.6, r));
             }
         }
     }
 }
-on CollisionStarted(hit, charge: Charge, other: RigidBody) as Ignite in Physics after SyncPhysics {
+on CollisionStarted(hit, charge: Charge, other: RigidBody) as Ignite in Physics after EndPhysics {
     if hit.speed > 3 { detonate(charge); }
 }
 // An existing contact can accelerate past the threshold without separating.
@@ -198,15 +198,15 @@ on CollisionStayed(hit, charge: Charge, other: RigidBody) as Reimpact in Physics
     if hit.speed > 3 { detonate(charge); }
 }
 system Tally in Physics after Reimpact {
-    for tile: Block, b: RigidBody {
-        let d = b.position - tile.origin;
+    for tile: Block, at: Transform3d {
+        let d = at.position - tile.origin;
         if !tile.counted && dot(d,d) > 1 {
             tile.counted = true;
             Cannon.score += 1;
         }
     }
     for id: entity, flash: Flash {
-        flash.life -= time.dt * Physics.physicsSpeed;
+        flash.life -= time.dt * Physics.speed;
         if flash.life <= 0 { id.despawn_tree(); }
     }
 }

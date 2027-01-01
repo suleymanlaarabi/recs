@@ -158,7 +158,9 @@ impl Index {
             return;
         };
         for value in &mut hir.values {
-            if let Operation::QueryRows { query, index: None } = value.operation
+            if let Operation::QueryRows {
+                query, index: None, ..
+            } = value.operation
                 && hir.queries[query.index()].terms.is_empty()
             {
                 self.folded_counts.insert(query.index());

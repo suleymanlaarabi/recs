@@ -52,9 +52,9 @@ on Settled<Transform3d.scale>(e) { e.target.despawn(); }
 - Curves: `Linear`, `In`, `Out`, `InOut`, `Smooth`, `Elastic`, `Bounce`, `Step`. Your own type moves once `fn lerp(a: T, b: T, t: f32) -> T` exists. The fields move in the phase `Animation`, after `Update` and before rendering.
 
 **Rigid-body physics (`use physique;` from `scenes/libs/physique`)**
-- Includes `engine`, fixed 8 ms `Physics` phase, `SyncPhysics`, warm-started sequential impulses (12 passes), sleeping, and box/sphere/capsule/cylinder collision.
+- Includes `engine`, fixed 60 Hz `Physics` phase from `BeginPhysics` to `EndPhysics`, four solver substeps, sleeping, and box/sphere/capsule/cylinder collision.
 - Prefabs: `PhysicsBox(at, size, kind, mass)` and `PhysicsBall(at, radius, velocity, mass)` (plus `friction`, `restitution`, `sensor: true`). Or compose `RigidBody` + `Collider: cuboid(size)` / `sphere(r)` / `capsule(r, h)` / `cylinder(r, h)`. `Collider` also has `enabled`, `layer` and `mask`.
-- Write world-space `RigidBody.position`/`rotation` on root entities; `force` (N) and `impulse` (N·s) clear each step. Scale time with `physicsSpeed` (0.1–1) or set `gravity` / `gravity_scale`.
+- The pose of a body is its `Transform3d` on a root entity (writing it teleports), its speed is `Motion {velocity, angular}`. `Forces {force, impulse}` (N, N·s) clear each step. Scale time with `Physics.speed` (0.1–1) or set `gravity` / `gravity_scale`.
 - Contact events (zero cost when unsubscribed): `CollisionStarted(hit)`, `CollisionStayed(hit)`, `CollisionEnded(hit)` — `hit.a`, `hit.b`, normal from `a` to `b`, pre-solve `hit.speed` (m/s).
 
 **Surfaces**

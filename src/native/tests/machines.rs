@@ -265,3 +265,54 @@ system Run {
         "true 20 3\nfalse 4 6\nfalse 50 51\nfalse 100 0\nfalse 101 1\nfalse 102 2\nfalse 7 9\nplain\n",
     );
 }
+
+#[test]
+fn a_member_keeps_its_row_until_its_exit_handlers_ran() {
+    runs(
+        r#"
+struct Mark(n: u32)
+tag Extra()
+query Marks(id: entity, m: Mark) { local seen: u32 = 0; }
+resource Var(tick: u32 = 0)
+a { Mark: {1} } b { Mark: {2} } c { Mark: {3} }
+on enter Marks(id) as Came { Marks.seen[Marks.index(id)] = id[Mark].n ?? 0; }
+on exit Marks(id, row) as Left after Came { println("left {Marks.seen[row]}"); }
+system Act after Left {
+    Var.tick += 1;
+    if Var.tick == 1 { a.despawn(); b.add(Extra); }
+    if Var.tick == 3 { spawn { Mark: {4} }; }
+}
+system Show after Act {
+    mut sum: u32 = 0;
+    for row in 0..Marks.rows { sum = sum*10 + Marks.seen[row]; }
+    println("{Var.tick} {sum} {Marks.count} {Marks.nth(Marks.index(c)) == c}");
+}
+"#,
+        4,
+        "1 123 2 true\nleft 1\n2 23 2 true\n3 23 3 true\n4 423 3 true\n",
+    );
+}
+
+#[test]
+fn a_repeated_phase_runs_whole_and_parallel_pushes_keep_their_order() {
+    runs(
+        r#"
+const TURNS: u32 = 3;
+resource Var(log: u32 = 0, list: Buffer<u32> = [])
+phase Work after Update
+phase Turn TURNS times in Work after Open before Close
+system Open in Work { Var.log = 9; }
+system First in Turn { Var.log = Var.log*10 + 1; }
+system Second in Turn after First { Var.log = Var.log*10 + 2; }
+system Close in Work {
+    Var.list.clear();
+    parallel for i in 0..50000 { if i % 3 != 0 { Var.list.push(i); } }
+    mut wrong: u32 = 0;
+    for k, v in Var.list { if v != k/2*3 + k%2 + 1 { wrong += 1; } }
+    println("{Var.log} {Var.list.count} {wrong}");
+}
+"#,
+        1,
+        "9121212 33333 0\n",
+    );
+}

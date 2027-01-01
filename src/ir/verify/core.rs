@@ -255,6 +255,12 @@ impl Verify<'_, '_> {
             decl.period.is_some() == decl.prepared_period.is_some(),
             "missing prepared cadence",
         )?;
+        if let Some(id) = decl.times {
+            self.value_type(at, id, crate::ir::U32)?;
+        }
+        if let Some(id) = decl.prepared_times {
+            self.prepared(at, id, crate::ir::U32)?;
+        }
         if let Some(phase) = decl.phase {
             self.phase(at, phase)?;
         }

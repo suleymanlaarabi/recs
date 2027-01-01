@@ -12,6 +12,46 @@ impl Checker<'_, '_> {
     /// Iterations may run together. One that writes a component buffer must be
     /// the only one to touch the element, so every use of a written buffer
     /// names the loop index itself.
+    /// A buffer that receives elements has its new length after the loop: the
+    /// body can only push to it.
+    fn check_pushes(&mut self, partition: bool, first: usize) {
+        let outside = |at: usize| self.elsewhere.iter().any(|range| range.contains(&at));
+        let global = |id: ValueId| match self.hir.values[id.index()].operation {
+            Operation::Global(buffer) => Some(buffer),
+            _ => None,
+        };
+        let mut pushed = std::collections::HashMap::new();
+        let mut others = Vec::new();
+        for (at, value) in self.hir.values.iter().enumerate().skip(first) {
+            if outside(at) {
+                continue;
+            }
+            match value.operation {
+                Operation::Buffer { base, op, .. } if let Some(id) = global(base) => {
+                    if op == crate::ir::BufferOp::Push {
+                        pushed.entry(id).or_insert(value.span);
+                    } else {
+                        others.push((id, value.span));
+                    }
+                }
+                Operation::Index { base, .. } | Operation::Unary(_, base) => {
+                    others.extend(global(base).map(|id| (id, value.span)));
+                }
+                _ => {}
+            }
+        }
+        if partition && let Some(&span) = pushed.values().next() {
+            self.error("E315", span, "a loop with a partition cannot push");
+        }
+        if let Some(&(_, span)) = others.iter().find(|(id, _)| pushed.contains_key(id)) {
+            self.error(
+                "E315",
+                span,
+                "the loop pushes to this buffer: read it after the loop",
+            );
+        }
+    }
+
     fn check_component_buffers(&mut self, index: LocalId, first: usize) {
         use crate::syntax::ast::Unary;
         // A function checked in the middle of the body keeps its own rules.
@@ -1448,6 +1488,7 @@ impl Checker<'_, '_> {
         self.loops.pop();
         self.parallel_depth -= 1;
         self.check_component_buffers(index_local, first_value);
+        self.check_pushes(partition.is_some(), first_value);
         self.parallel_local_floor = old_floor;
         self.scope.leave();
         Flow::ParallelFor {

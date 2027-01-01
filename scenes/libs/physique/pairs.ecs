@@ -1,0 +1,234 @@
+// The bodies whose boxes overlap. A pair keeps its slot until they part.
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./bounds.ecs";
+use "./manifold.ecs";
+use "./islands.ecs";
+use "./solver.ecs";
+use "./events.ecs";
+
+private struct Ends(a: u32, b: u32)
+// A pair is in the list of both its bodies: edge `2*slot` belongs to the first.
+private struct Edge(next: u32 = PHY_END, prev: u32 = PHY_END)
+// Marks of 64 pairs, by their place in the order. Both bodies can mark a pair, it
+// is visited once.
+private struct Work(dirty: u64 = 0, active: u64 = 0, layout: u64 = 0)
+resource Pairs(
+    ends: Buffer<Ends> = [],
+    edges: Buffer<Edge> = [],
+    free: Buffer<u32> = [],
+    // Slots in the order of the events and of the solver, and the place of each.
+    order: Buffer<u32> = [],
+    position: Buffer<u32> = [],
+    work: Buffer<Work> = [],
+    // Each summary skips up to 4096 pairs without changing the order.
+    blocks: Buffer<Work> = [],
+    // This step: new pairs, pairs to test again, pairs that parted and
+    // contacts that changed.
+    found: Buffer<Ends> = [],
+    dirty: Buffer<u32> = [],
+    parted: Buffer<u32> = [],
+    touched: Buffer<u32> = [],
+)
+
+inline fn phyNextPair(edge: u32) -> u32 { return Pairs.edges[edge].next; }
+inline fn phyAltered(i: u32) -> bool {
+    return Bodies.flags[i].material || Bodies.flags[i].refresh || Bodies.flags[i].translated;
+}
+
+// --- Marks ---
+
+private fn appendWord() {
+    if Pairs.work.count & 63 == 0 { Pairs.blocks.push(Work {}); }
+    Pairs.work.push(Work {});
+}
+inline fn phyActivatePair(pos: u32) {
+    let word = pos >> 6;
+    if Pairs.work[word].active == 0 { Pairs.blocks[word >> 6].active |= 1u64 << ((word & 63) as u64); }
+    Pairs.work[word].active |= 1u64 << ((pos & 63) as u64);
+}
+inline fn phyDeactivatePair(pos: u32) {
+    let word = pos >> 6;
+    Pairs.work[word].active &= ~(1u64 << ((pos & 63) as u64));
+    if Pairs.work[word].active == 0 { Pairs.blocks[word >> 6].active &= ~(1u64 << ((word & 63) as u64)); }
+}
+fn phyMarkPairs(row: u32) {
+    mut edge = Bodies.pairs[row];
+    while edge != PHY_END {
+        let pos = Pairs.position[edge >> 1];
+        Pairs.blocks[pos >> 12].dirty |= 1u64 << (((pos >> 6) & 63) as u64);
+        Pairs.work[pos >> 6].dirty |= 1u64 << ((pos & 63) as u64);
+        edge = Pairs.edges[edge].next;
+    }
+}
+fn phyMarkLane(slot: u32) {
+    let pos = Pairs.position[slot];
+    Pairs.blocks[pos >> 12].layout |= 1u64 << (((pos >> 6) & 63) as u64);
+    Pairs.work[pos >> 6].layout |= 1u64 << ((pos & 63) as u64);
+    Solver.layoutDirty = true;
+}
+
+// --- Lists of the bodies ---
+
+private fn remember(row: u32, edge: u32) {
+    let head = Bodies.pairs[row];
+    if head != PHY_END { Pairs.edges[head].prev = edge; }
+    Pairs.edges[edge] = Edge {head};
+    Bodies.pairs[row] = edge;
+}
+private fn forget(row: u32, edge: u32) {
+    let link = Pairs.edges[edge];
+    if link.prev == PHY_END { Bodies.pairs[row] = link.next; }
+    else { Pairs.edges[link.prev].next = link.next; }
+    if link.next != PHY_END { Pairs.edges[link.next].prev = link.prev; }
+}
+fn phyDropPair(slot: u32) {
+    let ends = Pairs.ends[slot];
+    let pos = Pairs.position[slot];
+    phyUnlink(slot,ends.a,ends.b);
+    forget(ends.a,slot*2);
+    forget(ends.b,slot*2+1);
+    phyDeactivatePair(pos);
+    Pairs.order[pos] = PHY_END;
+    if PHY_TRACK { phyEnd(slot); }
+    Pairs.free.push(slot);
+}
+
+// --- Systems ---
+
+// Workers sort the marked pairs into those that parted and those to test.
+system CheckPairs in Physics when PhysicsStep.running after IndexBounds {
+    Pairs.dirty.clear();
+    Pairs.parted.clear();
+    parallel for word in 0..Pairs.work.count {
+        mut mask = if Bounds.dense { ~0u64 } else { Pairs.work[word].dirty };
+        let active = Pairs.work[word].active;
+        if mask != 0 { Pairs.work[word].dirty = 0; }
+        while mask != 0 {
+            let bit = trailing_zeros(mask);
+            mask &= mask-1;
+            let pos = word*64 + bit;
+            if pos >= Pairs.order.count { break; }
+            let slot = Pairs.order[pos];
+            if slot == PHY_END { continue; }
+            let a = Pairs.ends[slot].a;
+            let b = Pairs.ends[slot].b;
+            if (Bodies.flags[a].reinsert || Bodies.flags[b].reinsert) &&
+                ((Bodies.fixed[a] && Bodies.fixed[b]) || !phyMeet(Bodies.filter[a],Bodies.filter[b]) ||
+                !phyOverlaps(SpatialIndex.tree[Bodies.leaf[a]].box, SpatialIndex.tree[Bodies.leaf[b]].box)) {
+                Pairs.parted.push(slot);
+            } else if (phyAltered(a) || phyAltered(b))
+                // An inactive pair has no contact to retire. Apart, it can
+                // wait without loading its manifold.
+                && ((active >> (bit as u64)) & 1u64 != 0 || phyOverlaps(Bodies.bounds[a],Bodies.bounds[b])) {
+                Pairs.dirty.push(slot);
+            }
+        }
+    }
+    for k in 0..Pairs.blocks.count { Pairs.blocks[k].dirty = 0; }
+    for slot in Pairs.parted { phyDropPair(slot); }
+    // Bound the holes by the live pairs, between two walks of the order.
+    if Pairs.order.count/2 > Pairs.ends.count - Pairs.free.count { compact(); }
+}
+
+private fn compact() {
+    mut used: u32 = 0;
+    let count = Pairs.order.count;
+    Pairs.work.clear();
+    Pairs.blocks.clear();
+    for k in 0..count {
+        let slot = Pairs.order[k];
+        if slot == PHY_END { continue; }
+        if used & 63 == 0 { appendWord(); }
+        Pairs.order[used] = slot;
+        Pairs.position[slot] = used;
+        if Solver.layoutDirty { phyMarkLane(slot); }
+        let ends = Pairs.ends[slot];
+        if Solver.manifolds[slot].count > 0 && ((PHY_TRACK && !Solver.manifolds[slot].responds)
+            || Bodies.active[ends.a] != PHY_END || Bodies.active[ends.b] != PHY_END) { phyActivatePair(used); }
+        used += 1;
+    }
+    Pairs.order.truncate(used);
+}
+
+// Each body that left its box looks for the boxes it newly overlaps. Of two that
+// did, the first one tells.
+system FindPairs in Physics when PhysicsStep.running after CheckPairs {
+    Pairs.found.clear();
+    parallel for k in 0..Bounds.updates.count {
+        let row = Bounds.updates[k];
+        let box = SpatialIndex.tree[Bodies.leaf[row]].box;
+        // The parent lanes replace a stack of nodes.
+        mut node = SpatialIndex.roots[BODY_TREE];
+        mut lane: u32 = 0;
+        while node != PHY_END {
+            let j = SpatialIndex.tree[node].row;
+            if j == PHY_END {
+                let gaps = phyGaps(node,box);
+                let count = SpatialIndex.tree[node].count;
+                while lane < count && gaps[lane] > 0 { lane += 1; }
+                if lane < count {
+                    node = SpatialIndex.branches[node].child[lane];
+                    lane = 0;
+                    continue;
+                }
+            } else if j != row && (row < j || !Bodies.flags[j].reinsert) && !(Bodies.fixed[row] && Bodies.fixed[j])
+                && phyMeet(Bodies.filter[row],Bodies.filter[j]) && !phyKnown(row,j,node) {
+                Pairs.found.push(Ends {min(row,j),max(row,j)});
+            }
+            lane = SpatialIndex.tree[node].lane + 1;
+            node = SpatialIndex.tree[node].parent;
+        }
+    }
+}
+// Two boxes that overlapped before already own a slot. Testing the previous
+// boxes costs less than walking the pairs of the body.
+private inline fn phyKnown(row: u32, j: u32, node: u32) -> bool {
+    let moved = Bodies.flags[j].reinsert;
+    let box = if moved { Bodies.oldBounds[j] } else { SpatialIndex.tree[node].box };
+    let fixed = if moved { Bodies.flags[j].wasFixed } else { Bodies.fixed[j] };
+    let filter = if moved { Bodies.oldFilter[j] } else { Bodies.filter[j] };
+    return !Bodies.flags[row].fresh && !Bodies.flags[j].fresh && phyMeet(Bodies.oldFilter[row],filter)
+        && !(Bodies.flags[row].wasFixed && fixed) && phyOverlaps(Bodies.oldBounds[row],box);
+}
+
+system AddPairs in Physics when PhysicsStep.running after FindPairs {
+    let total = Pairs.found.count;
+    if total == 0 { return; }
+    let first = Pairs.order.count;
+    let tested = Pairs.dirty.count;
+    let base = Pairs.ends.count;
+    let free = Pairs.free.count;
+    // Free slots first, the last one freed before the others.
+    let reused = min(free,total);
+    let end = base + total - reused;
+    Pairs.ends.resize(end,Ends {0,0});
+    Pairs.edges.resize(end*2,Edge {});
+    Pairs.position.resize(end,0);
+    Solver.manifolds.resize(end,PhyManifold {});
+    Solver.placement.resize(end,PhyPlacement {});
+    if PHY_TRACK { phyGrowHistory(end); }
+    while Pairs.work.count*64 < first+total { appendWord(); }
+    Pairs.order.resize(first+total,PHY_END);
+    Pairs.dirty.resize(tested+total,PHY_END);
+    parallel for k in 0..total {
+        let ends = Pairs.found[k];
+        let slot = if k < reused { Pairs.free[free-1-k] } else { base+(k-reused) };
+        Pairs.ends[slot] = ends;
+        Solver.manifolds[slot] = PhyManifold {ends.a,ends.b};
+        if k < reused { Solver.placement[slot] = PhyPlacement {}; }
+        Pairs.position[slot] = first+k;
+        Pairs.order[first+k] = slot;
+        Pairs.dirty[tested+k] = slot;
+    }
+    Pairs.free.truncate(free-reused);
+    // Bodies are shared between new pairs, their lists need one thread.
+    for k in 0..total {
+        let slot = Pairs.order[first+k];
+        let ends = Pairs.found[k];
+        remember(ends.a,slot*2);
+        remember(ends.b,slot*2+1);
+        if PHY_TRACK { phyStart(slot,ends.a,ends.b); }
+    }
+}

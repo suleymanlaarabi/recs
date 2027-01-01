@@ -1,3 +1,14 @@
+// Contact constraints, eight at a time, color after color. Four substeps push
+// the bodies, move them and relax what the push left.
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./pairs.ecs";
+use "./manifold.ecs";
+use "./islands.ecs";
+use "./rest.ecs";
+
 private struct AxisMass(wa: Vec3 = Vec3 {}, wb: Vec3 = Vec3 {}, mass: f32 = 0)
 inline fn phyMul(a: Vec3, b: Vec3) -> Vec3 { return Vec3 {a.x*b.x, a.y*b.y, a.z*b.z}; }
 inline fn phyTorque(p: Proxy, torque: Vec3) -> Vec3 {
@@ -17,12 +28,8 @@ private inline fn phyAxis(a: PhyTensor, b: PhyTensor, inv: f32, ra: Vec3, rb: Ve
     return AxisMass {wa, wb, 1 / (inv + dot(ta, wa) + dot(tb, wb))};
 }
 inline const fn phyRelative(a: Motion, b: Motion, ra: Vec3, rb: Vec3) -> Vec3 {
-    return b.v - a.v + cross(b.w, rb) - cross(a.w, ra);
+    return b.velocity - a.velocity + cross(b.angular, rb) - cross(a.angular, ra);
 }
-// Cache offsets from the first body. Common translations preserve the manifold.
-// Refresh geometry on relative translation, rotation or collider edits.
-struct PhyPoint(p: Vec3 = Vec3 {}, depth: f32 = 0)
-struct PhyAnchors(a: Vec3 = Vec3 {}, b: Vec3 = Vec3 {})
 struct PhyPlacement(color: u32 = PHY_END, page: u32 = PHY_END, lane: u32 = 0, bin: u32 = 0, packedCount: u32 = 0,
                    dynamicI: bool = false, dynamicJ: bool = false)
 resource Solver(
@@ -42,50 +49,6 @@ resource Solver(
     moving: Buffer<PhyIntegration> = [],
     boundary: Buffer<LaneRef> = [],
 )
-struct PhyManifold(i: u32, j: u32, support: PhySupport, responds: bool = false,
-                   prepared: bool = false, cached: u32 = 0, cache: [PhyCache; 4] = [PhyCache {}; 4],
-                   face: Vec3 = Vec3 {}, origin: Vec3 = Vec3 {}, relative: Quat = Quat {}, anchors: [PhyAnchors; 4] = [PhyAnchors {}; 4],
-                   valid: bool = false, offset: Vec3 = Vec3 {}, n: Vec3 = Vec3 {}, count: u32 = 0, points: [PhyPoint; 4] = [PhyPoint {}; 4])
-
-private struct ContactPair(i: u32, j: u32, a: Vec3, responds: bool)
-inline fn phyPair(i: u32, j: u32, a: Proxy, b: Proxy) -> ContactPair {
-    return ContactPair {i, j, a.p, !a.c.sensor && !b.c.sensor && a.inv + b.inv > 0};
-}
-fn phyReplay(slot: u32) {
-    if Solver.manifolds[slot].count == 0 { return; }
-    let support = Solver.manifolds[slot].support;
-    let i = support.aRow;
-    let j = support.bRow;
-    let started = !ContactEvents.history[slot].touching;
-    if (started || CollisionStayed.subscribed || CollisionEnded.subscribed) {
-        let n = Solver.manifolds[slot].n;
-        let ra = Solver.manifolds[slot].points[0].p;
-        let rb = ra + (Bodies.position[i] - Bodies.position[j]);
-        let rel = phyRelative(Bodies.motion[i], Bodies.motion[j], ra, rb);
-        let contact = PhyHistory {support.a,support.b,n,max(0,-dot(n,rel)),true};
-        ContactEvents.history[slot] = contact;
-        if started || CollisionStayed.subscribed {
-            ContactEvents.notifications.push(PhyNotification {contact,slot,i,j,started});
-        }
-    }
-}
-fn phyContact(m: &mut PhyManifold, pair: ContactPair, n: Vec3, point: Vec3, depth: f32, first: bool) {
-    let i = pair.i;
-    let j = pair.j;
-    let k = m.count;
-    m.points[k] = PhyPoint {point - pair.a, depth};
-    m.count += 1;
-    if first {
-        // Cached offsets and impulses are relative to the reference body.
-        if m.support.aRow != i { m.cached = 0; }
-        m.support = PhySupport {Bodies.nth(i), Bodies.nth(j), i, j};
-        m.n = n;
-        m.responds = pair.responds;
-    }
-}
-
-struct PhyCache(offset: Vec3 = Vec3 {}, impulse: Vec3 = Vec3 {})
-
 // A packet contains up to eight independent manifolds of one color.
 // Within a lane the points share velocities and are solved in contact order.
 // Zero inverse/effective masses keep unused lanes inert.
@@ -143,29 +106,23 @@ private fn phyLayout() {
         SolverCache.geometry.push([WidePoint {}; 4]);
         SolverCache.impulses.push([Seed {}; 4]);
     }
-    mut color: u32 = 0;
-    while color < Islands.colors.count {
+    for color in 0..Islands.colors.count {
         let start = Solver.batches.count;
-        mut bin: u32 = 0;
-        while bin < 20 {
+        for bin in 0..20 {
             mut page = Islands.colors[color].bins[bin].first;
             while page != PHY_END {
                 if bin >= 12 {
-                    mut lane: u32 = 0;
-                    while lane < Islands.pages[page].batch.lanes {
+                    for lane in 0..Islands.pages[page].batch.lanes {
                         Solver.boundary.push(LaneRef {page,lane});
-                        lane += 1;
                     }
                 }
                 SolverCache.owners[page] = Solver.batches.count;
                 Solver.batches.push(page);
                 page = Islands.pages[page].next;
             }
-            bin += 1;
         }
         let end = Solver.batches.count;
         if end > start { SolverCache.ends.push(end); }
-        color += 1;
     }
     while Solver.rows.count < Solver.batches.count { Solver.rows.push([PHY_END; 16]); }
     Solver.rows.truncate(Solver.batches.count);
@@ -197,8 +154,8 @@ fn phyPrepare(joining: bool) {
                 continue;
             }
             let pair = Solver.manifolds[slot].support;
-            let i = pair.aRow;
-            let j = pair.bRow;
+            let i = pair.a;
+            let j = pair.b;
             Solver.packets[page].slots[lane] = slot;
             let a = phyProxy(i);
             let b = phyProxy(j);
@@ -223,8 +180,7 @@ fn phyPrepare(joining: bool) {
             let arm = Bodies.previous[i]-Bodies.previous[j];
             let count = Solver.manifolds[slot].count;
             mut used: u32 = 0;
-            mut k: u32 = 0;
-            while k < count {
+            for k in 0..count {
                 let point = Solver.manifolds[slot].points[k];
                 let ra = point.p;
                 let rb = ra + arm;
@@ -248,12 +204,10 @@ fn phyPrepare(joining: bool) {
                 }
                 mut gap: f32 = 0.0025;
                 mut best = PHY_END;
-                mut t: u32 = 0;
-                while t < Solver.manifolds[slot].cached {
+                for t in 0..Solver.manifolds[slot].cached {
                     let d = Solver.manifolds[slot].cache[t].offset - ra;
                     let dist = dot(d,d);
                     if (used & (1u32 << t)) == 0 && dist < gap { gap = dist; best = t; }
-                    t += 1;
                 }
                 if best != PHY_END {
                     used |= 1u32 << best;
@@ -268,7 +222,6 @@ fn phyPrepare(joining: bool) {
                     SolverCache.impulses[page][k].tx[lane] = x*ratio;
                     SolverCache.impulses[page][k].ty[lane] = y*ratio;
                 }
-                k += 1;
             }
             lane += 1;
         }
@@ -282,11 +235,9 @@ fn phyPrepare(joining: bool) {
     parallel for group in 0..Solver.batches.count {
         let page = Solver.batches[group];
         mut rows = [PHY_END; 16];
-        mut lane: u32 = 0;
-        while lane < Solver.packets[page].lanes {
+        for lane in 0..Solver.packets[page].lanes {
             if Solver.packets[page].ia[lane] > 0 { rows[lane] = Bodies.active[Solver.packets[page].a[lane]]; }
             if Solver.packets[page].ib[lane] > 0 { rows[lane+8] = Bodies.active[Solver.packets[page].b[lane]]; }
-            lane += 1;
         }
         Solver.rows[group] = rows;
     }
@@ -318,8 +269,7 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
         mut delta = f32x8(0);
         mut da = Wide3 {};
         mut db = Wide3 {};
-        mut lane: u32 = 0;
-        while lane < lanes {
+        for lane in 0..lanes {
             // Reference faces may reverse the two endpoints within a bin.
             // Single-writer packets need only one side test per lane.
             mut a = Motion {};
@@ -334,10 +284,10 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
                 a = Bodies.freeMotion[Solver.packets[page].a[lane]];
                 b = Solver.velocity[Solver.rows[group][lane+8]];
             }
-            pack(&mut va,lane,a.v);
-            pack(&mut vb,lane,b.v);
-            pack(&mut wa,lane,a.w);
-            pack(&mut wb,lane,b.w);
+            pack(&mut va,lane,a.velocity);
+            pack(&mut vb,lane,b.velocity);
+            pack(&mut wa,lane,a.angular);
+            pack(&mut wb,lane,b.angular);
             if pass == PhyPass.Soft && !first {
                 // Project rotated anchors onto the original normal without
                 // recomputing the full contact Jacobian each substep.
@@ -349,10 +299,8 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
                 pack(&mut da,lane,conj(Bodies.turn[i])*axis - axis);
                 pack(&mut db,lane,conj(Bodies.turn[j])*axis - axis);
             }
-            lane += 1;
         }
-        mut k: u32 = 0;
-        while k < Solver.packets[page].count {
+        for k in 0..Solver.packets[page].count {
             let seed = SolverCache.impulses[if SolverCache.owners[base+page] == group { page } else { PHY_END }][k];
             let c = SolverCache.geometry[page][k];
             mut dn = seed.normal;
@@ -387,10 +335,8 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
             vb += push*ib;
             wa -= c.n.a*dn + c.u.a*dx + c.v.a*dy;
             wb += c.n.b*dn + c.u.b*dx + c.v.b*dy;
-            k += 1;
         }
-        lane = 0;
-        while lane < lanes {
+        for lane in 0..lanes {
             let writeA = ia[lane] > 0;
             if both || writeA {
                 Solver.velocity[Solver.rows[group][lane]]
@@ -400,7 +346,6 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
                 Solver.velocity[Solver.rows[group][lane+8]]
                     = Motion {phyLane(&vb,lane),phyLane(&wb,lane)};
             }
-            lane += 1;
         }
     }
 }
@@ -409,54 +354,40 @@ fn phySweep(pass: PhyPass, h: f32, first: bool) {
 // need the smaller velocity array, indexed directly by the partition.
 struct PhyIntegration(slot: u32, row: u32, acceleration: Vec3, free: Motion)
 
-fn phyResetPose(i: u32) {
-    Bodies.position[i] = Bodies.previous[i];
-    Bodies.rotation[i] = Bodies.orientation[i];
-    Bodies.turn[i] = Quat {};
-}
-
-// The initial velocity remains in the query until publication.
-fn phySolve() {
+system PrepareSolver in Physics when PhysicsStep.running after SettleBodies {
     phyFinishTrial(true);
     phyPrepare(false);
-    while Solver.velocity.count < Solver.awake.count { Solver.velocity.push(Motion {}); }
+    if Solver.velocity.count < Solver.awake.count { Solver.velocity.resize(Solver.awake.count,Motion {}); }
     Solver.moving.clear();
-    mut k: u32 = 0;
-    while k < Solver.awake.count {
+    parallel for k in 0..Solver.awake.count {
         let i = Solver.awake[k];
         let m = Bodies.motion[i];
-        if Bodies.inverseMass[i] == 0 {
-            Solver.velocity[k] = m;
-        } else {
-            // Apply the first kick while gathering the initial velocity.
-            let acceleration = Bodies.acceleration[i];
-            let free = Motion {m.v + acceleration,m.w};
-            Solver.velocity[k] = free;
-            Solver.moving.push(PhyIntegration {k,i,acceleration,free});
-        }
-        k += 1;
+        if Bodies.inverseMass[i] == 0 { Solver.velocity[k] = m; continue; }
+        // Apply the first kick while gathering the initial velocity.
+        let acceleration = Bodies.acceleration[i];
+        let free = Motion {m.velocity + acceleration,m.angular};
+        Solver.velocity[k] = free;
+        Solver.moving.push(PhyIntegration {k,i,acceleration,free});
     }
 }
 
 // Return the accumulated impulses to the contacts. A sleeping boundary
 // already staged its reaction, which a lost support may have cleared.
-fn phyKeepImpulses() {
+system KeepImpulses in Physics when PhysicsStep.running after Substep {
     phyFinishTrial(true);
     parallel for group in 0..Solver.batches.count {
         let page = Solver.batches[group];
         if Solver.packets[page].boundary { continue; }
-        mut lane: u32 = 0;
-        while lane < Solver.packets[page].lanes {
+        for lane in 0..Solver.packets[page].lanes {
             phyStore(&mut Solver.manifolds[Solver.packets[page].slots[lane]],page,lane);
-            lane += 1;
         }
     }
 }
 
 private inline fn integrate(position: &mut Vec3, turn: &mut Quat, rotation: &mut Quat,
                        orientation: Quat, m: Motion, h: f32) {
-    position = position + m.v*h;
-    let half = m.w*(0.5*h);
+    position = position + m.velocity*h;
+    let half = m.angular*(0.5*h);
     let angle2 = dot(half,half);
     if angle2 > 0 {
         // Small rotations use the second-order quaternion increment.
@@ -473,17 +404,19 @@ private inline fn integrate(position: &mut Vec3, turn: &mut Quat, rotation: &mut
 // Jacobians are fixed over the step. Replay the previous net impulse once.
 inline fn phyKick(entry: &mut PhyIntegration, m: Motion) -> Motion {
     let old = entry.free;
-    let free = Motion {m.v + entry.acceleration,m.w};
+    let free = Motion {m.velocity + entry.acceleration,m.angular};
     entry.free = free;
-    return Motion {free.v + (m.v-old.v),free.w + (m.w-old.w)};
+    return Motion {free.velocity + (m.velocity-old.velocity),free.angular + (m.angular-old.angular)};
 }
 
-fn phyPush(step: u32, h: f32) {
+system PushBodies in Substep when PhysicsStep.running {
+    let step = PhysicsStep.substep;
+    let h = PhysicsStep.h;
     // Without constraints each trajectory is independent for all four
     // substeps. Keep the same operations and quaternion normalization.
     if Solver.batches.count == 0 {
         if step > 0 { return; }
-        parallel for i in 0..Physics.bodyCount {
+        parallel for i in 0..Bodies.rows {
             let slot = Bodies.active[i];
             if slot == PHY_END { continue; }
             let dynamic = Bodies.inverseMass[i] > 0;
@@ -493,11 +426,9 @@ fn phyPush(step: u32, h: f32) {
             mut rotation = Bodies.rotation[i];
             mut m = Solver.velocity[slot];
             mut entry = PhyIntegration {slot,i,Bodies.acceleration[i],m};
-            mut k: u32 = 0;
-            while k < PHY_STEPS {
+            for k in 0..PHY_STEPS {
                 if k > 0 && dynamic { m = phyKick(&mut entry,m); }
                 integrate(&mut position,&mut turn,&mut rotation,orientation,m,h);
-                k += 1;
             }
             Bodies.position[i] = position;
             Bodies.turn[i] = turn;
@@ -520,10 +451,12 @@ fn phyPush(step: u32, h: f32) {
     phySweep(PhyPass.Soft,h,step == 0);
 }
 
-fn phyMove(step: u32, h: f32) {
+system MoveBodies in Substep when PhysicsStep.running after PushBodies {
+    let step = PhysicsStep.substep;
+    let h = PhysicsStep.h;
     Support.joined = Solver.awake.count;
     if Solver.batches.count == 0 { return; }
-    parallel for i in 0..Physics.bodyCount {
+    parallel for i in 0..Bodies.rows {
         let slot = Bodies.active[i];
         if slot == PHY_END { continue; }
         integrate(&mut Bodies.position[i],&mut Bodies.turn[i],&mut Bodies.rotation[i],
@@ -532,22 +465,19 @@ fn phyMove(step: u32, h: f32) {
     phySweep(PhyPass.Relax,h,step == 0);
 }
 
-fn phyCheckBoundary() {
-    mut edge: u32 = 0;
-    while edge < Solver.boundary.count {
-        let page = Solver.boundary[edge].page;
-        let lane = Solver.boundary[edge].lane;
+// Hand each sleeping body the push it received.
+system CheckSleepers in Substep when PhysicsStep.running after MoveBodies {
+    for edge in Solver.boundary {
+        let page = edge.page;
+        let lane = edge.lane;
         let slot = Solver.packets[page].slots[lane];
         let i = Solver.packets[page].a[lane];
         let j = Solver.packets[page].b[lane];
-        edge += 1;
         let row = if Bodies.settled[i] { i } else { j };
         mut reaction = PhyState {Solver.manifolds[slot].count,i == Solver.manifolds[slot].i,
             Solver.manifolds[slot].n,Bodies.previous[i]-Bodies.previous[j]};
-        mut k: u32 = 0;
-        while k < reaction.count {
+        for k in 0..reaction.count {
             reaction.points[k] = phyImpulse(page,lane,k);
-            k += 1;
         }
         let first = row == Solver.manifolds[slot].i;
         let old = phyWrench(Support.reference[slot],first);
@@ -555,7 +485,7 @@ fn phyCheckBoundary() {
         let previous = Support.pending[slot];
         let wasLoaded = previous != PHY_END || phyLoaded(slot);
         phyStage(slot,reaction);
-        if wasLoaded || phyReaction(row,incoming.v-old.v,incoming.w-old.w) > 0 || Support.reference[slot].count > 0 {
+        if wasLoaded || phyReaction(row,incoming.velocity-old.velocity,incoming.angular-old.angular) > 0 || Support.reference[slot].count > 0 {
             phyEnqueue(row);
         }
     }
@@ -574,9 +504,7 @@ inline fn phyStore(m: &mut PhyManifold, page: u32, lane: u32) {
     m.cached = m.count;
     // Restitution also depends on the incoming velocity.
     m.prepared = Bodies.shape[m.i].restitution <= 0 && Bodies.shape[m.j].restitution <= 0;
-    mut k: u32 = 0;
-    while k < m.count {
+    for k in 0..m.count {
         m.cache[k] = phyImpulse(page,lane,k);
-        k += 1;
     }
 }

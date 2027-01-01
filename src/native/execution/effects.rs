@@ -6,6 +6,9 @@ use crate::native::world::Binding;
 use crate::syntax::ast::{DeclId, Filter};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Past every element: the length of a buffer and the address of its elements.
+const HEADER: u64 = u64::MAX - 2;
+
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 enum Domain {
     Global,
@@ -67,6 +70,8 @@ impl Access {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::native) struct Effects {
     accesses: BTreeSet<Access>,
+    /// Buffers that the rows push to, joined after them in their order.
+    pushes: BTreeSet<usize>,
     pub(super) ranges: bool,
     render_changes: bool,
 }
@@ -75,6 +80,9 @@ impl Effects {
     /// Different rows of `scan` can run at the same time.
     pub(super) fn row_local(&self, m: &Module<'_>, scan: usize) -> Result<(), &'static str> {
         let own = Domain::Scan(scan);
+        if self.accesses.iter().any(|a| self.pushes.contains(&a.resource)) {
+            return Err("rows push to a buffer that they also read");
+        }
         for write in self.accesses.iter().filter(|a| a.write) {
             if write.domain != own {
                 return Err("rows write shared state");
@@ -110,6 +118,18 @@ impl Effects {
     fn merge(&mut self, other: &Self) {
         self.accesses.extend(&other.accesses);
         self.ranges |= other.ranges;
+        self.pushes.extend(&other.pushes);
+    }
+
+    /// The length of a buffer that a resource holds, and where it is.
+    fn header(&mut self, buffer: usize, write: bool) {
+        self.accesses.insert(Access {
+            resource: buffer,
+            domain: Domain::Global,
+            start: HEADER,
+            end: HEADER + 1,
+            write,
+        });
     }
 
     fn access(
@@ -167,7 +187,11 @@ impl Effects {
                                 .copied()
                                 .unwrap_or((0, u32::MAX))
                         };
-                        domain = Domain::Elements(lo, hi);
+                        // The row of a visited entity is its own, like its components.
+                        domain = match m.buffers.rows.get(&index.0) {
+                            Some(&scan) if f.scans.contains(&scan) => Domain::Scan(scan),
+                            _ => Domain::Elements(lo, hi),
+                        };
                     } else {
                         // The elements of a buffer belong to the value that holds
                         // it: who reaches the header of another row, and only
@@ -216,6 +240,11 @@ impl Effects {
                         })
                         .or_else(|| {
                             f.blocks.clone().find_map(|i| match m.blocks[i].exit {
+                                Exit::Present {
+                                    input: Presence::Scan { scan, .. },
+                                    alias,
+                                    ..
+                                } if alias == local => Some(Domain::Scan(scan)),
                                 Exit::StaticPresence {
                                     location: Some(at),
                                     alias,
@@ -335,7 +364,7 @@ fn summary<'a>(
         let result = if tracked {
             Err("callee scan requires change tracking")
         } else {
-            effects_of(m, cache, id, true)
+            effects_of(m, cache, id)
         };
         cache.callees.insert(id, result);
     }
@@ -348,17 +377,16 @@ pub(super) fn row_effects(
     cache: &mut Summaries,
     id: usize,
 ) -> Result<Effects, &'static str> {
-    effects_of(m, cache, id, false)
+    effects_of(m, cache, id)
 }
 
-/// `callee` is a function that the body calls: it frees its own buffers.
 fn effects_of(
     m: &Module<'_>,
     cache: &mut Summaries,
     id: usize,
-    callee: bool,
 ) -> Result<Effects, &'static str> {
-    let owned = |ty| m.layouts.get(ty).owned && !(callee && matches!(ty, Type::Buffer(_)));
+    // A body frees the buffers it declares.
+    let owned = |ty| m.layouts.get(ty).owned && !matches!(ty, Type::Buffer(_));
     let f = m.functions[id].as_ref().ok_or("no native body")?;
     let h = &m.host;
     let work = DeclId::from_index(id);
@@ -384,7 +412,7 @@ fn effects_of(
             m.storage[l.index()] == Storage::Value && owned(m.local_types[l.index()])
         })
     {
-        return Err("text or a buffer made by the body");
+        return Err("text made by the body");
     }
     if m.engine.is_some_and(|e| e.rotation(work).is_some()) {
         return Ok(Effects::default());
@@ -428,9 +456,16 @@ fn effects_of(
                 ..
             } if !checked(m, Site::Flow(b.origin), Some(alias))
                 && !h.point_version_locals.contains(&alias.0)
+                // Only a lookup that writes marks the component it finds.
                 && matches!(m.local_types[alias.index()], Type::Record(c) if
-                        !m.projections.contains_key(&c.index())
-                        && !h.point_version_components.contains(&c.index())) => {}
+                        !m.projections.contains_key(&c.index())) => {}
+            // An optional component of the visited row belongs to that row.
+            Exit::Present {
+                input: Presence::Scan { scan, .. },
+                alias,
+                ..
+            } if !checked(m, Site::Flow(b.origin), Some(alias))
+                && !h.scans[scan].tracked() => {}
             // Structural changes, which move rows, never run beside a system.
             Exit::Present {
                 input: Presence::OptionalLocal { .. } | Presence::Pair { .. },
@@ -507,17 +542,40 @@ fn analyze_steps(
                     }
                 }
                 let nested = summary(m, cache, callee.index())?;
+                if !nested.pushes.is_empty() {
+                    return Err("callee pushes to a shared buffer");
+                }
                 if nested.render_changes {
                     return Err("callee writes render state");
                 }
                 effects.merge(nested);
             }
-            Op::Buffer {
-                base,
-                op: BufferOp::Count | BufferOp::Capacity | BufferOp::CheckedEnd,
-                ..
-            } if matches!(m.places[base.0].address, Address::Global(_)) => {
-                // Only the header is read. Structural mutations fence the region.
+            Op::Buffer { base, op, .. }
+                if let Address::Global(id) = m.places[base.0].address =>
+            {
+                if !op.writes() {
+                    effects.header(id.index(), false);
+                } else if h.writes.contains_key(&base.0)
+                    || h.persist_writes.contains_key(&base.0)
+                    || m.buffers.versioned.contains(&id.index())
+                    || m.buffers.columns.contains_key(&id)
+                {
+                    return Err("observed buffer changes its length");
+                } else if cache.system {
+                    // The whole buffer, which may move.
+                    effects.header(id.index(), true);
+                    effects.accesses.insert(Access {
+                        resource: id.index(),
+                        domain: Domain::Global,
+                        start: 0,
+                        end: HEADER,
+                        write: true,
+                    });
+                } else if op == BufferOp::Push {
+                    effects.pushes.insert(id.index());
+                } else {
+                    return Err("rows change the length of a shared buffer");
+                }
             }
             // A buffer of a row or of a local: its header covers its elements.
             Op::Buffer { base, op, .. } if !matches!(m.places[base.0].address, Address::Global(_)) => {
@@ -536,6 +594,8 @@ fn analyze_steps(
             // different failure than the serial order would have reached first.
             Op::BufferSubscript(base, _)
                 if matches!(m.places[base.0].address, Address::Global(_)) => {}
+            // Only a publication changes the members of a query and their rows.
+            Op::QueryIndex(..) | Op::QueryRows { .. } => {}
             Op::Compute { .. }
             | Op::Literal(..)
             | Op::Prepared(..)

@@ -83,14 +83,16 @@ fn graphs(module: &super::low::Module<'_>) -> Vec<(Vec<DeclId>, Graph)> {
     let mut graphs = Vec::new();
     for part in system_graph::frame(module) {
         let (Part::Slots(slots) | Part::Cadence { slots, .. }) = part;
-        let mut rank = slots.start;
-        while rank < slots.end {
-            let works = system_graph::run(module, rank, slots.end);
-            rank += works.len().max(1) as u32;
-            if works.len() > 1 {
-                let graph = Graph::new(module, &works);
-                // Chains are listed too: their causes tell what to separate.
-                graphs.push((works, graph));
+        for (slots, _) in module.schedule.facts.pieces(slots) {
+            let mut rank = slots.start;
+            while rank < slots.end {
+                let works = system_graph::run(module, rank, slots.end);
+                rank += works.len().max(1) as u32;
+                if works.len() > 1 {
+                    let graph = Graph::new(module, &works);
+                    // Chains are listed too: their causes tell what to separate.
+                    graphs.push((works, graph));
+                }
             }
         }
     }

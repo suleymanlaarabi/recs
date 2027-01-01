@@ -96,9 +96,13 @@ impl Gen<'_> {
                     self.put(*out, target);
                 }
                 Op::QueryRows {
-                    out, query, index, ..
+                    out,
+                    query,
+                    index,
+                    rows,
+                    ..
                 } => {
-                    self.query_rows(*out, *query, *index, step.span);
+                    self.query_rows(*out, *query, *index, *rows, step.span);
                 }
                 Op::Subscript(_, None) => {}
                 Op::Subscript(index, Some(length)) => {
@@ -435,7 +439,7 @@ impl Gen<'_> {
             return;
         }
         let count = if let Some(query) = self.dense_buffer(base) {
-            self.dense_count(query)
+            self.dense_count(query, true)
         } else {
             let storage = self.address(base);
             self.load(self.member(storage, "count"))

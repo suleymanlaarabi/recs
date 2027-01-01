@@ -40,7 +40,12 @@ impl Machine<'_> {
         budget: u32,
     ) -> Result<()> {
         let facts = module.schedule.facts;
-        for index in slots {
+        let pieces = facts.pieces(slots);
+        let walk = pieces.into_iter().flat_map(|(slots, repeat)| {
+            let times = repeat.map_or(1, |repeat| repeat.times);
+            (0..times).flat_map(move |_| slots.clone())
+        });
+        for index in walk {
             let slot = &facts.slots[index as usize];
             match slot.kind {
                 SlotKind::Work(id) => self.invoke(module, id, true)?,

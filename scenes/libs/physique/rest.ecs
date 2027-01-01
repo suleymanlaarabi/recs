@@ -1,3 +1,16 @@
+// Sleep. A body that stays still and whose supports carry its weight leaves the
+// solver. It wakes when its load no longer fits them.
+use engine;
+use "../spatial/spatial.ecs";
+use "./physique.ecs";
+use "./bodies.ecs";
+use "./pairs.ecs";
+use "./manifold.ecs";
+use "./islands.ecs";
+use "./solver.ecs";
+
+const PHY_REST_SPEED2: f32 = 0.0009; // 3 cm/s at the body extremities
+
 resource Support(
     // Initial static equilibrium for stacks created in contact. Route the
     // weight of each body and its incoming loads to the supporting points.
@@ -6,7 +19,7 @@ resource Support(
     new: bool = false,
     reference: Buffer<PhyState> = [],
     pending: Buffer<u32> = [],
-    generation: u64 = 0,
+    generation: u64 = 1,
     visits: u32 = 0,
     constraints: u32 = 0,
     // Bodies woken by a substep join the next one. During the finished substep
@@ -40,7 +53,7 @@ fn phyBalance() {
             edge = Islands.links[edge].next;
             let j = phyOther(slot,i);
             let pair = Solver.manifolds[slot].support;
-            let alignment = dot(down,Solver.manifolds[slot].n)*(if pair.aRow == i { 1.0 } else { -1.0 });
+            let alignment = dot(down,Solver.manifolds[slot].n)*(if pair.a == i { 1.0 } else { -1.0 });
             if alignment < -0.99999 && Bodies.load[j].eligible { above += 1; }
         }
         Bodies.load[i].above = above;
@@ -54,14 +67,12 @@ fn phyBalance() {
         k += 1;
         if !phyCertify(i,true) { continue; }
         Bodies.quiet[i] = 60;
-        mut p: u32 = 0;
-        while p < SupportCache.patches.count {
+        for p in 0..SupportCache.patches.count {
             let j = phyOther(SupportCache.patches[p].slot,i);
             if Bodies.load[j].eligible {
                 Bodies.load[j].above -= 1;
                 if Bodies.load[j].above == 0 { SupportCache.queue.push(j); }
             }
-            p += 1;
         }
     }
     // A pressure solution is provisional until its own supports passed.
@@ -76,7 +87,7 @@ fn phyBalance() {
             let j = phyOther(slot,i);
             if !Bodies.load[j].eligible || Bodies.quiet[j] == 60 { continue; }
             let pair = Solver.manifolds[slot].support;
-            let alignment = dot(down,Solver.manifolds[slot].n)*(if pair.aRow == i { 1.0 } else { -1.0 });
+            let alignment = dot(down,Solver.manifolds[slot].n)*(if pair.a == i { 1.0 } else { -1.0 });
             if alignment > 0.99999 { Bodies.quiet[i] = 0; break; }
         }
     }
@@ -101,13 +112,12 @@ struct PhyState(count: u32 = 0, forward: bool = true, n: Vec3 = Vec3 {},
 // Heaviest work first: a load always moves down, so testing the highest body
 // first gives every body all of its incoming loads in one visit. A plain
 // queue would test a low body again for each height that changed above it.
-// Leaves survive the row moves between an interrupted step and its repeat.
-private struct PhyDrop(depth: f32, leaf: u32)
+private struct PhyDrop(depth: f32, row: u32)
 private inline fn phyAbove(a: PhyDrop, b: PhyDrop) -> bool {
-    return a.depth < b.depth || (a.depth == b.depth && a.leaf < b.leaf);
+    return a.depth < b.depth || (a.depth == b.depth && a.row < b.row);
 }
 private fn takeHighest() -> u32 {
-    let top = SupportCache.work[0].leaf;
+    let top = SupportCache.work[0].row;
     let last = SupportCache.work[SupportCache.work.count-1];
     SupportCache.work.truncate(SupportCache.work.count-1);
     let count = SupportCache.work.count;
@@ -125,8 +135,8 @@ private fn takeHighest() -> u32 {
 
 private fn readState(slot: u32) -> PhyState {
     let pair = Solver.manifolds[slot].support;
-    return PhyState {Solver.manifolds[slot].cached,pair.aRow == Solver.manifolds[slot].i,
-        Solver.manifolds[slot].n,Bodies.previous[pair.aRow]-Bodies.previous[pair.bRow],Solver.manifolds[slot].cache};
+    return PhyState {Solver.manifolds[slot].cached,pair.a == Solver.manifolds[slot].i,
+        Solver.manifolds[slot].n,Bodies.previous[pair.a]-Bodies.previous[pair.b],Solver.manifolds[slot].cache};
 }
 fn phyStage(slot: u32, reaction: PhyState) {
     if Support.pending[slot] == PHY_END {
@@ -136,8 +146,7 @@ fn phyStage(slot: u32, reaction: PhyState) {
     } else { SupportCache.trials[Support.pending[slot]] = reaction; }
 }
 fn phyFinishTrial(accept: bool) {
-    mut k: u32 = 0;
-    while k < SupportCache.touched.count {
+    for k in 0..SupportCache.touched.count {
         let slot = SupportCache.touched[k];
         if accept {
             Solver.manifolds[slot].cached = SupportCache.trials[k].count;
@@ -145,19 +154,14 @@ fn phyFinishTrial(accept: bool) {
             Solver.manifolds[slot].prepared = false;
         }
         Support.pending[slot] = PHY_END;
-        k += 1;
     }
     SupportCache.trials.clear();
     SupportCache.touched.clear();
 }
-fn phyBeginWake() {
-    Support.visits = 0;
-    Support.generation += 1;
-}
 fn phyEnqueue(i: u32) {
     if Bodies.settled[i] && Bodies.queued[i] != Support.generation {
         Bodies.queued[i] = Support.generation;
-        let drop = PhyDrop {dot(Physics.gravity,Bodies.previous[i]),Bodies.leaf[i]};
+        let drop = PhyDrop {dot(Physics.gravity,Bodies.previous[i]),i};
         mut at = SupportCache.work.count;
         SupportCache.work.push(drop);
         while at > 0 && phyAbove(drop,SupportCache.work[(at-1)/2]) {
@@ -187,13 +191,11 @@ inline fn phyWrench(reaction: PhyState, first: bool) -> Motion {
     let shift = if a { Vec3 {} } else { reaction.delta };
     mut f = Vec3 {};
     mut t = Vec3 {};
-    mut k: u32 = 0;
-    while k < reaction.count {
+    for k in 0..reaction.count {
         let p = reaction.points[k];
         let j = if a { p.impulse * -1 } else { p.impulse };
         f += j;
         t += cross(p.offset+shift,j);
-        k += 1;
     }
     return Motion {f,t};
 }
@@ -226,38 +228,34 @@ fn phyCertify(i: u32, initial: bool) -> bool {
         edge = Islands.links[edge].next;
         let j = phyOther(slot,i);
         let pair = Solver.manifolds[slot].support;
-        let a = pair.aRow == i;
+        let a = pair.a == i;
         let n = Solver.manifolds[slot].n;
         let alignment = dot(down,n)*(if a { 1.0 } else { -1.0 });
         let fixed = Bodies.inverseMass[j] == 0;
         let support = alignment > 0.99999 && (Bodies.settled[j] || fixed && !Bodies.flags[j].moved
-            || initial && (Bodies.load[j].eligible || fixed && dot(Bodies.motion[j].v,Bodies.motion[j].v)
-                + dot(Bodies.motion[j].w,Bodies.motion[j].w) == 0));
+            || initial && (Bodies.load[j].eligible || fixed && phyStill(Bodies.motion[j])));
         if !support {
             if initial {
                 if alignment > 0.99999 { return false; }
                 if abs(alignment) <= 0.99999 {
-                    mut k: u32 = 0;
-                    while k < Solver.manifolds[slot].count {
+                    for k in 0..Solver.manifolds[slot].count {
                         if Solver.manifolds[slot].points[k].depth > 0.0001 { return false; }
-                        k += 1;
                     }
                 }
             }
             let pending = Support.pending[slot];
             let reaction = if pending == PHY_END { readState(slot) } else { SupportCache.trials[pending] };
             let load = phyWrench(reaction,Solver.manifolds[slot].i == i);
-            force += load.v;
-            torque += load.w;
+            force += load.velocity;
+            torque += load.angular;
             continue;
         }
         // Every forwarded reaction must descend strictly. A degenerate
         // or cyclic dependency cannot provide a resting certificate.
         if dot(down,Bodies.previous[j]-Bodies.previous[i]) <= 0 { return false; }
-        let d = Bodies.previous[pair.aRow]-Bodies.previous[pair.bRow];
-        mut patch = PhyState {Solver.manifolds[slot].count,pair.aRow == Solver.manifolds[slot].i,n,d};
-        mut k: u32 = 0;
-        while k < patch.count {
+        let d = Bodies.previous[pair.a]-Bodies.previous[pair.b];
+        mut patch = PhyState {Solver.manifolds[slot].count,pair.a == Solver.manifolds[slot].i,n,d};
+        for k in 0..patch.count {
             let p = Solver.manifolds[slot].points[k];
             if abs(p.depth) > (if initial { 0.0001 } else { PHY_SLOP*2 }) { return false; }
             patch.points[k].offset = p.p;
@@ -269,7 +267,6 @@ fn phyCertify(i: u32, initial: bool) -> bool {
             xy += x*y;
             yy += y*y;
             count += 1;
-            k += 1;
         }
         SupportCache.patches.push(Patch {slot,patch});
     }
@@ -286,7 +283,7 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     let target = cross(down,moment);
     // A sphere on a plane has a unique reaction through its center.
     // The wrench check below rejects any unbalanced rolling torque.
-    let spherePoint = !initial && count == 1 && spatialShape(body.c) == SHAPE_SPHERE;
+    let spherePoint = !initial && count == 1 && body.c.shape == Shape.Sphere;
     mut plane = if spherePoint { Pressure {weight,0,0,weight > 0} } else {
         phyPressure(xx,xy,yy,cx,cy,count,weight,dot(target,u),dot(target,v))
     };
@@ -303,9 +300,8 @@ fn phyCertify(i: u32, initial: bool) -> bool {
         mut index: u32 = 0;
         while index < SupportCache.patches.count {
             let patch = SupportCache.patches[index];
-            let a = Solver.manifolds[patch.slot].support.aRow == i;
-            mut k: u32 = 0;
-            while k < patch.reaction.count {
+            let a = Solver.manifolds[patch.slot].support.a == i;
+            for k in 0..patch.reaction.count {
                 let offset = patch.reaction.points[k].offset;
                 let r = if a { offset } else { offset+patch.reaction.delta };
                 let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
@@ -315,7 +311,6 @@ fn phyCertify(i: u32, initial: bool) -> bool {
                     point = k;
                     removed = r;
                 }
-                k += 1;
             }
             index += 1;
         }
@@ -342,21 +337,17 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     mut twist: f32 = 0;
     if !spherePoint && abs(yaw) > 0.0000001 {
         mut polar: f32 = 0;
-        mut index: u32 = 0;
-        while index < SupportCache.patches.count {
+        for index in 0..SupportCache.patches.count {
             let patch = SupportCache.patches[index];
-            let a = Solver.manifolds[patch.slot].support.aRow == i;
-            mut k: u32 = 0;
-            while k < patch.reaction.count {
+            let a = Solver.manifolds[patch.slot].support.a == i;
+            for k in 0..patch.reaction.count {
                 let offset = patch.reaction.points[k].offset;
                 let r = if a { offset } else { offset+patch.reaction.delta };
                 let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
-                if (patch.released & (1u32 << k)) != 0 { k += 1; continue; }
+                if (patch.released & (1u32 << k)) != 0 { continue; }
                 let arm = cross(down,r-cop);
                 polar += pressure*dot(arm,arm);
-                k += 1;
             }
-            index += 1;
         }
         if polar <= 0.00000001 { return false; }
         twist = yaw/polar;
@@ -368,15 +359,14 @@ fn phyCertify(i: u32, initial: bool) -> bool {
     while p < SupportCache.patches.count {
         let slot = SupportCache.patches[p].slot;
         let j = phyOther(slot,i);
-        let a = Solver.manifolds[slot].support.aRow == i;
+        let a = Solver.manifolds[slot].support.a == i;
         let mu2 = max(0,body.c.friction)*max(0,Bodies.shape[j].friction);
         let n = if a { SupportCache.patches[p].reaction.n } else { SupportCache.patches[p].reaction.n * -1 };
-        mut k: u32 = 0;
-        while k < SupportCache.patches[p].reaction.count {
+        for k in 0..SupportCache.patches[p].reaction.count {
             let offset = SupportCache.patches[p].reaction.points[k].offset;
             let r = if a { offset } else { offset+SupportCache.patches[p].reaction.delta };
             let pressure = plane.base + plane.x*dot(r,u) + plane.y*dot(r,v);
-            if (SupportCache.patches[p].released & (1u32 << k)) != 0 { reserve = 0; k += 1; continue; }
+            if (SupportCache.patches[p].released & (1u32 << k)) != 0 { reserve = 0; continue; }
             let push = (down + shear + cross(down,r-cop)*twist)*pressure;
             let normal = dot(push,n);
             let tangent = push-n*normal;
@@ -385,11 +375,10 @@ fn phyCertify(i: u32, initial: bool) -> bool {
             f -= push;
             t -= cross(r,push);
             SupportCache.patches[p].reaction.points[k].impulse = if a { push } else { push * -1 };
-            k += 1;
         }
         p += 1;
     }
-    let limit = min(PHY_REST_SPEED2,PHY_SLOP*PHY_SLOP/(Physics.oldDt*Physics.oldDt));
+    let limit = min(PHY_REST_SPEED2,PHY_SLOP*PHY_SLOP/(PhysicsStep.dt*PhysicsStep.dt));
     if phyReaction(i,f,t) > limit*0.0001 { return false; }
     if !Bodies.settled[i] || Bodies.lost[i] { Bodies.reserve[i] = reserve*body.inv; }
     p = 0;
@@ -429,21 +418,17 @@ private fn withinReserve(i: u32) -> bool {
         let load = if pending != PHY_END {
             phyWrench(SupportCache.trials[pending],first)
         } else { phyWrench(readState(slot),first) };
-        f += load.v;
-        t += load.w;
+        f += load.velocity;
+        t += load.angular;
     }
-    let limit = min(Bodies.reserve[i],min(0.03,PHY_SLOP/Physics.oldDt));
+    let limit = min(Bodies.reserve[i],min(0.03,PHY_SLOP/PhysicsStep.dt));
     return supported && phyReaction(i,f,t) < limit*limit;
 }
 
-// False when the frame has no time left. Order never depends on the cut.
-fn phyWakeLoads() -> bool {
-    mut k: u32 = 0;
+// Test again the sleeping bodies whose load changed, from the highest.
+private fn wakeLoads() {
     while SupportCache.work.count > 0 {
-        k += 1;
-        if k & 31 == 0 && phyClock() > Physics.limit { return false; }
-        let i = SpatialIndex.tree[takeHighest()].row;
-        if i == PHY_END { continue; }
+        let i = takeHighest();
         Bodies.queued[i] = 0;
         if !Bodies.settled[i] { continue; }
         Support.visits += 1;
@@ -461,7 +446,7 @@ fn phyWakeLoads() -> bool {
                     let pair = Solver.manifolds[slot].support;
                     let axis = dot(Physics.gravity,Solver.manifolds[slot].n);
                     if Bodies.settled[j] && phyLoaded(slot)
-                        && (if i == pair.aRow { axis < 0 } else { axis > 0 }) {
+                        && (if i == pair.a { axis < 0 } else { axis > 0 }) {
                         Bodies.lost[j] = true;
                         Bodies.quiet[j] = 0;
                         Solver.manifolds[slot].cached = 0;
@@ -475,7 +460,6 @@ fn phyWakeLoads() -> bool {
         } else { Bodies.quiet[i] = 60; }
         Bodies.lost[i] = false;
     }
-    return true;
 }
 
 // A sleeping body with no stationary support cannot pass phyCertify.
@@ -488,7 +472,7 @@ private fn hasSupport(i: u32) -> bool {
         edge = Islands.links[edge].next;
         let j = phyOther(slot,i);
         if !Bodies.settled[j] && (Bodies.inverseMass[j] > 0 || Bodies.flags[j].moved) { continue; }
-        let sign: f32 = if Solver.manifolds[slot].support.aRow == i { 1 } else { -1 };
+        let sign: f32 = if Solver.manifolds[slot].support.a == i { 1 } else { -1 };
         if dot(Physics.gravity,Solver.manifolds[slot].n)*sign > 0 { return true; }
     }
     return false;
@@ -503,13 +487,15 @@ private fn phyCarried(i: u32) -> Motion {
         let slot = edge >> 1;
         edge = Islands.links[edge].next;
         let load = phyWrench(readState(slot),Solver.manifolds[slot].i == i);
-        f += load.v;
-        t += load.w;
+        f += load.velocity;
+        t += load.angular;
     }
     return Motion {f*Bodies.inverseMass[i],phyApply(Bodies.tensor[i],t)};
 }
 
-fn phyAdmit(last: bool) {
+system JoinWoken in Substep when PhysicsStep.running after WakeLoaded {
+    PhysicsStep.substep += 1;
+    let last = PhysicsStep.substep == PHY_STEPS;
     let start = Support.joined;
     if Solver.awake.count == start { return; }
     mut k = start;
@@ -525,7 +511,7 @@ fn phyAdmit(last: bool) {
     }
     // Only sleeping boundaries change packets. Others keep their impulses.
     phyFinishTrial(true);
-    while Solver.velocity.count < Solver.awake.count { Solver.velocity.push(Motion {}); }
+    if Solver.velocity.count < Solver.awake.count { Solver.velocity.resize(Solver.awake.count,Motion {}); }
     k = start;
     while k < Solver.awake.count {
         Solver.velocity[k] = Motion {};
@@ -533,9 +519,39 @@ fn phyAdmit(last: bool) {
             // phyKick replays the difference to the free motion.
             let i = Solver.awake[k];
             let carried = phyCarried(i);
-            Solver.moving.push(PhyIntegration {k,i,Bodies.acceleration[i],Motion {carried.v * -1,carried.w * -1}});
+            Solver.moving.push(PhyIntegration {k,i,Bodies.acceleration[i],Motion {carried.velocity * -1,carried.angular * -1}});
         }
         k += 1;
     }
     if !last { phyPrepare(true); }
 }
+
+// --- Systems ---
+
+// The forces and contacts of this step come first, then who can sleep.
+system WakeUnloaded in Physics when PhysicsStep.running after JoinIslands { wakeLoads(); }
+system SettleBodies in Physics when PhysicsStep.running after WakeUnloaded {
+    mut k: u32 = 0;
+    while k < Solver.awake.count {
+        let i = Solver.awake[k];
+        if Bodies.inverseMass[i] > 0 && Bodies.quiet[i] >= 60 {
+            if Bodies.load[i].eligible || phyCertify(i,false) {
+                phyActivateLinks(i);
+                Bodies.settled[i] = true;
+                Bodies.freeMotion[i] = Motion {};
+                PhysicsStep.rested.push(i);
+                Bodies.load[i].eligible = false;
+                Bodies.flags[i] = PhyFlags {};
+                phyExclude(i);
+                continue;
+            }
+            // Testing the support again every step would cost more than the
+            // body. Try four times per second.
+            Bodies.quiet[i] = 45;
+        }
+        k += 1;
+    }
+    wakeLoads();
+}
+// What a substep pressed on a sleeping body can wake it for the next one.
+system WakeLoaded in Substep when PhysicsStep.running after CheckSleepers { wakeLoads(); }

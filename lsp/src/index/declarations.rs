@@ -310,11 +310,16 @@ impl<'a, 's> Walk<'a, 's> {
             }
             Decl::Phase {
                 name,
+                repeat,
                 cadence,
                 order,
             } => {
                 decl_name(self, name, Role::NewName);
                 self.decl_ref(id);
+                if let Some((count, parent)) = repeat {
+                    self.header_expr(count, Type::Int { signed: false, bits: 32 }, false);
+                    self.global(parent, Want::Phase, |_| Role::Phase);
+                }
                 if let Some(cadence) = cadence {
                     self.header_expr(cadence.period, Type::Duration, false);
                 }
@@ -451,6 +456,11 @@ impl<'a, 's> Walk<'a, 's> {
                 self.declare_local(binding, LocalKind::Event, scope, Type::Entity);
                 if let Some(old) = old {
                     let ty = match target {
+                        // The row that the entity had.
+                        Target::Def(def) if self.ix.def(def).kind == DefKind::Query => Type::Int {
+                            signed: false,
+                            bits: 32,
+                        },
                         Target::Def(def) => self.record_type(def),
                         _ => Type::Error,
                     };

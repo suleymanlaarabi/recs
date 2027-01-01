@@ -72,7 +72,10 @@ impl Gen<'_> {
             let free = self.u32(NO_ROW).v;
             self.global("recs_free_slot", U32, Some(free));
         }
-        if plan.needs_lookup() || module.world_use.locations {
+        if plan.needs_lookup()
+            || module.world_use.locations
+            || module.dense_queries.values().any(|query| !query.fixed)
+        {
             self.live_slot();
         }
         if plan.has_spawn() {
