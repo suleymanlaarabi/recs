@@ -1,0 +1,51 @@
+// The eye behind the shoulder, and what it is pointed at.
+use engine;
+use std;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./rays.ecs";
+use "./body.ecs";
+use "./controls.ecs";
+
+// The work of the hands, on the last step of the body, before the picture.
+phase Craft after Motion before Animation
+
+tag Neck()
+// How far the eye stands from the neck now.
+// `sunk` is what remains of a sudden rise of the body, so that the picture never jumps.
+struct Boom(back: f32 = 1, sunk: f32 = 0, last: f32 = 0)
+// The line of sight of this frame.
+resource Sight(from: Vec3 = Vec3 {}, way: Vec3 = Vec3 {0, 0, -1}, kick: f32 = 0)
+
+inline fn nearer(from: f32, to: f32, rate: f32, dt: f32) -> f32 { return from + (to - from) * min(rate * dt, 1); }
+
+system Follow in Craft {
+    let dt = time.dt;
+    for body: Body, &at: Transform3d, look: Look {
+        let turn = rotation_y(look.yaw) * axis_angle(Vec3 {1, 0, 0}, look.pitch + Sight.kick);
+        if Sight.kick != 0 { Sight.kick = if Sight.kick < 0.0005 { 0 } else { nearer(Sight.kick, 0, 12, dt) }; }
+        mut height: f32 = 0;
+        for &mut t: Transform3d, Neck {
+            t.rotation = turn;
+            t.position.y = nearer(t.position.y, if body.tall == LOW { LOW_EYE } else { EYE }, 16, dt);
+            height = t.position.y;
+        }
+        for &mut boom: Boom, &mut t: Transform3d, &mut lens: Camera3d {
+            let neck = at.position + Vec3 {0, height, 0};
+            let away = turn * SHOULDER;
+            let far = length(away);
+            // A piece behind the back brings the eye closer at once.
+            let free = cast(neck, away / far, far + 0.2, false).distance - 0.2;
+            let share = clamp(free / far, 0.05, 1);
+            boom.back = if share < boom.back { share } else { nearer(boom.back, share, 10, dt) };
+            let rose = at.position.y - boom.last;
+            boom.last = at.position.y;
+            if rose > 0.25 { boom.sunk = min(boom.sunk + rose, LIFT); }
+            boom.sunk = if boom.sunk < 0.002 { 0 } else { nearer(boom.sunk, 0, 22, dt) };
+            t.position = SHOULDER * boom.back + conj(turn) * Vec3 {0, -boom.sunk, 0};
+            lens.fov_y_degrees = nearer(lens.fov_y_degrees, if Hands.aiming { AIM_FOV } else { FOV }, 20, dt);
+            Sight.from = neck + turn * t.position;
+            Sight.way = turn * Vec3 {0, 0, -1};
+        }
+    }
+}

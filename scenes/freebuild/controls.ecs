@@ -1,0 +1,85 @@
+// What the hands do: the keys, the settings and what the player holds.
+use engine;
+use persist;
+use std;
+use "./feel.ecs";
+use "./body.ecs";
+use "../libs/input/bindings.ecs";
+
+settings Options {
+    sensitivity_x: f32 = 8,
+    sensitivity_y: f32 = 8,
+    build_scale: f32 = 100,
+    edit_scale: f32 = 100,
+    aim_scale: f32 = 50,
+    edit_on_release: bool = false,
+    fullscreen: bool = true,
+    shadows: bool = true,
+    azerty: bool = true,
+}
+
+const WALL = Action {Key.Z};
+const FLOOR = Action {Key.X};
+const STAIR = Action {Key.C};
+const ROOF = Action {Key.V};
+const EDIT = Action {Key.G};
+const TURN = Action {Key.R};
+const BUILD = Action {Key.Q};
+const PICKAXE = Action {Key.F};
+const PUMP = Action {Key.Digit2};
+const USE = Action {MOUSE + 1};
+const AIM = Action {MOUSE + 3};
+const LEAP = Action {Key.Space};
+const SPRINTING = Action {Key.LeftShift};
+const CROUCHING = Action {Key.LeftCtrl};
+const AGAIN = Action {Key.Backspace};
+
+resource Menu(open: bool = false)
+
+// The eyes: where the player looks, in radians.
+struct Look(yaw: f32 = 0, pitch: f32 = 0)
+
+// The speed of the mouse follows what the player does.
+system Turn for (l: Look) when !Menu.open {
+    for input: WindowInput {
+        let scale = if Hands.editing { Options.edit_scale } else if Hands.held == Tool.Plans { Options.build_scale }
+            else if Hands.aiming { Options.aim_scale } else { 100 };
+        let step = DEGREES_PER_COUNT * 1deg * scale / 10000;
+        if input.dx == 0 && input.dy == 0 { continue; }
+        l.yaw = wrap_angle(l.yaw - input.dx * step * Options.sensitivity_x);
+        l.pitch = clamp(l.pitch - input.dy * step * Options.sensitivity_y, -88deg, 88deg);
+    }
+}
+
+enum Tool { Pickaxe, Pump, Plans }
+// What is in the hands, and what was there before the plans.
+resource Hands(held: Tool = Pickaxe, earlier: Tool = Pickaxe, aiming: bool = false, editing: bool = false)
+// The hands are busy taking a tool out.
+tag Drawing()
+fn take(who: entity, tool: Tool) {
+    if Hands.held == tool { return; }
+    if Hands.held != Tool.Plans { Hands.earlier = Hands.held; }
+    Hands.held = tool;
+    if tool != Tool.Plans { who.add(Drawing); who.add(Expires<Drawing>, {DRAW}); }
+}
+
+private query Walker(who: entity, Body)
+system TakeTools when !Menu.open {
+    for who in Walker {
+        if pressed(PICKAXE) { take(who, Tool.Pickaxe); }
+        if pressed(PUMP) { take(who, Tool.Pump); }
+        if pressed(BUILD) { take(who, if Hands.held == Tool.Plans { Hands.earlier } else { Tool.Plans }); }
+    }
+    Hands.aiming = Hands.held == Tool.Pump && held(AIM);
+}
+
+// The wish of the legs. A sprint goes forward only.
+system Want for (i: Intent, leap: Leap, l: Look) after Turn {
+    if Menu.open { i.way = Vec3 {}; i.sprint = false; return; }
+    let stick = axis(WASD);
+    i.way = rotation_y(l.yaw) * Vec3 {stick.x, 0, -stick.y};
+    i.low = held(CROUCHING);
+    i.sprint = held(SPRINTING) && stick.y > 0 && !i.low && !Hands.aiming;
+    i.pace = if i.sprint { SPRINT } else if stick.y < 0 { RUN * BACKWARD } else { RUN };
+    if pressed(LEAP) { leap.wanted = true; leap.asked = time.elapsed; }
+}

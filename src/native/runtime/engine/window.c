@@ -369,8 +369,10 @@ ENG_API void eng_poll(void)
                 #endif
                 window->input.x = event.motion.x * scale;
                 window->input.y = event.motion.y * scale;
-                window->input.dx += event.motion.xrel * scale;
-                window->input.dy += event.motion.yrel * scale;
+                // A captured mouse counts its own steps, whatever the scale of the screen.
+                const float step = window->relative_mouse ? 1 : scale;
+                window->input.dx += event.motion.xrel * step;
+                window->input.dy += event.motion.yrel * step;
             }
             break;
         default:

@@ -1,0 +1,244 @@
+// The body: how it runs, jumps, lands and stops against the pieces. The steps
+// are those of a character of the Unreal Engine, 240 times a second.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "./rays.ecs";
+
+phase Motion every 4166667ns after Update
+
+// What the player asks for. `way` is in the world, at most one unit long.
+struct Intent(way: Vec3 = Vec3 {}, pace: f32 = RUN, low: bool = false, sprint: bool = false)
+// A jump waits here until the feet can make it.
+// `row` counts the jumps that followed each other, the last one at `made`.
+struct Leap(wanted: bool = false, asked: duration = 0ns, row: u32 = 0, made: duration = 0ns)
+struct Body(velocity: Vec3 = Vec3 {}, grounded: bool = true, ground: Vec3 = Vec3 {0, 1, 0}, tall: f32 = TALL,
+            // The last slope under the feet, kept during a jump, and a move that waits for the next step.
+            slope: Vec3 = Vec3 {0, 1, 0}, shift: Vec3 = Vec3 {}, slides: bool = false)
+// The body pulls itself up an edge: nothing else moves it.
+struct Climb(from: Vec3, to: Vec3, done: f32)
+
+// The triangles near the body during one step, in the axes of the world.
+private struct Facet(a: Vec3, b: Vec3, c: Vec3, n: Vec3)
+private resource Nearby(facets: Buffer<Facet> = [])
+
+private fn gather(at: Vec3, tall: f32) {
+    Nearby.facets.clear();
+    let margin = RADIUS + 0.15;
+    let low = Vec3 {at.x - margin, at.y - STICK - 0.1, at.z - margin};
+    let high = Vec3 {at.x + margin, at.y + tall + 0.1, at.z + margin};
+    // A piece goes half a step on each side of its place.
+    let pad = 1 + THICK / CELL;
+    let tip = 1 + THICK / STOREY;
+    let first = Slot {floor(low.x / HALF.x - pad) as i32 + 1, floor(low.y / HALF.y - tip) as i32 + 1, floor(low.z / HALF.z - pad) as i32 + 1};
+    let last = Slot {floor(high.x / HALF.x + pad) as i32, floor(high.y / HALF.y + tip) as i32, floor(high.z / HALF.z + pad) as i32} - first;
+    for y in 0..(last.y + 1) as u32 { for z in 0..(last.z + 1) as u32 { for x in 0..(last.x + 1) as u32 {
+        let piece = who_stands(first + Slot {x as i32, y as i32, z as i32});
+        if piece == nobody { continue; }
+        let placed, form = piece[Placed, Form] else { continue; };
+        let middle = place_of(placed.slot);
+        let turn = placed.turn;
+        let source = shape_of(copy(form));
+        if let &mesh = source[MeshData] {
+            for face in mesh.faces {
+                let a = middle + turned_to(mesh.points[face[0]], turn);
+                let b = middle + turned_to(mesh.points[face[1]], turn);
+                let c = middle + turned_to(mesh.points[face[2]], turn);
+                if min(a.x, min(b.x, c.x)) > high.x || max(a.x, max(b.x, c.x)) < low.x
+                    || min(a.y, min(b.y, c.y)) > high.y || max(a.y, max(b.y, c.y)) < low.y
+                    || min(a.z, min(b.z, c.z)) > high.z || max(a.z, max(b.z, c.z)) < low.z { continue; }
+                Nearby.facets.push(Facet {a, b, c, normalize(cross(b - a, c - a))});
+            }
+        }
+    } } }
+}
+
+inline fn within(f: Facet, p: Vec3) -> bool {
+    return dot(cross(f.b - f.a, p - f.a), f.n) >= 0 && dot(cross(f.c - f.b, p - f.b), f.n) >= 0 && dot(cross(f.a - f.c, p - f.c), f.n) >= 0;
+}
+// From the closest point of a side to the closest point of the spine, which
+// stands `tall` above `foot`.
+private fn off_side(a: Vec3, b: Vec3, foot: Vec3, tall: f32) -> Vec3 {
+    let d = b - a;
+    let w = a - foot;
+    let dd = dot(d, d);
+    let flat = d.x * d.x + d.z * d.z;
+    mut t: f32 = if flat > 1e-6 { clamp(-(d.x * w.x + d.z * w.z) / flat, 0, 1) } else { clamp(-dot(d, w) / dd, 0, 1) };
+    let s = clamp(w.y + d.y * t, 0, tall);
+    t = clamp((d.y * (s - w.y) - d.x * w.x - d.z * w.z) / dd, 0, 1);
+    return Vec3 {foot.x, foot.y + clamp(w.y + d.y * t, 0, tall), foot.z} - (a + d * t);
+}
+// The way out of a facet, as long as the body is deep in it.
+private fn way_out(f: Facet, foot: Vec3, tall: f32) -> Vec3 {
+    let low = dot(foot - f.a, f.n);
+    let high = low + f.n.y * tall;
+    // A piece is solid: only its outside pushes.
+    if low + high <= 0 || min(low, high) >= RADIUS { return Vec3 {}; }
+    let end = if low < high { foot } else { Vec3 {foot.x, foot.y + tall, foot.z} };
+    let deep = min(low, high);
+    if deep >= 0 && within(f, end - f.n * deep) { return f.n * (RADIUS - deep); }
+    if deep < 0 {
+        let through = Vec3 {foot.x, foot.y - low / f.n.y, foot.z};
+        if within(f, through) { return f.n * (RADIUS - deep); }
+    }
+    mut best = off_side(f.a, f.b, foot, tall);
+    for other in [off_side(f.b, f.c, foot, tall), off_side(f.c, f.a, foot, tall)] { if dot(other, other) < dot(best, best) { best = other; } }
+    let far = length(best);
+    if far >= RADIUS || far < 1e-5 { return Vec3 {}; }
+    return best * ((RADIUS - far) / far);
+}
+// The ground under feet that leave it. The body goes down by small steps until a
+// face or a ridge that can be walked on carries it.
+private struct Footing(found: bool = false, height: f32 = 0, normal: Vec3 = Vec3 {0, 1, 0})
+private const DOWN: f32 = 0.05;
+private fn step_down(at: Vec3, tall: f32) -> Footing {
+    mut low = at;
+    while low.y > at.y - STICK {
+        low.y -= DOWN;
+        if low.y <= 0 { return Footing {true, 0, Vec3 {0, 1, 0}}; }
+        mut out = Footing {height: low.y};
+        for f in Nearby.facets {
+            if f.n.y < WALKABLE { continue; }
+            let push = way_out(f, low + Vec3 {0, RADIUS, 0}, tall - RADIUS * 2);
+            let deep = length(push);
+            if deep < 0.0005 || push.y < deep * 0.5 { continue; }
+            let height = low.y + min(deep * deep / push.y, DOWN);
+            if height > out.height { out = Footing {true, height, f.n}; }
+        }
+        if out.found { return out; }
+    }
+    return Footing {};
+}
+
+// Whether a wall or a ceiling stands in a body at a place.
+fn blocked(at: Vec3, tall: f32) -> bool {
+    // A plate through the middle of the body pushes on neither side: look for it first.
+    if cast(at + Vec3 {0, RADIUS, 0}, Vec3 {0, 1, 0}, tall - RADIUS, false).piece != nobody { return true; }
+    gather(at, tall);
+    for f in Nearby.facets {
+        let out = way_out(f, at + Vec3 {0, RADIUS, 0}, tall - RADIUS * 2);
+        if dot(out, out) > 0.0009 && out.y <= 0 { return true; }
+    }
+    return false;
+}
+
+// Crouching is at once, standing waits for the room.
+system Crouch in Motion for (b: Body, i: Intent, t: Transform3d) {
+    if i.low { if b.tall != LOW { b.tall = LOW; } }
+    else if b.tall != TALL && !blocked(t.position, TALL) { b.tall = TALL; }
+}
+
+// Friction turns the speed toward the wish, acceleration feeds it, brakes stop it.
+system Push in Motion for (b: Body, i: Intent, !Climb) after Crouch {
+    let dt = time.dt;
+    mut flat = Vec3 {b.velocity.x, 0, b.velocity.z};
+    let wish = length(i.way);
+    let most = (if b.tall == LOW { min(i.pace, CROUCH) } else { i.pace }) * wish;
+    let speed = length(flat);
+    // A slide keeps its speed, gains some down a slope, and turns little.
+    b.slides = b.grounded && b.tall == LOW && speed > (if b.slides { CROUCH } else { SLIDE_FROM });
+    if b.slides {
+        let pull = Vec3 {b.ground.x, 0, b.ground.z} * (GRAVITY * b.ground.y);
+        let way = flat / speed;
+        flat += (pull + (i.way - way * dot(i.way, way)) * 3 - way * SLIDE_BRAKE) * dt;
+        b.velocity.x = flat.x;
+        b.velocity.z = flat.z;
+        return;
+    }
+    if b.grounded && (wish == 0 || speed > most * 1.01) && speed > 0 {
+        let least = if wish == 0 { 0 } else { most };
+        flat = flat * (max(speed - (speed * GROUND_FRICTION + BRAKING) * dt, min(least, speed)) / speed);
+    }
+    if wish > 0 {
+        let way = i.way / wish;
+        if b.grounded { flat -= (flat - way * length(flat)) * min(dt * GROUND_FRICTION, 1); }
+        let limit = max(most, length(flat));
+        flat += way * (ACCELERATION * (if b.grounded { 1 } else { AIR_CONTROL }) * dt);
+        let now = length(flat);
+        if now > limit { flat = flat * (limit / now); }
+    }
+    b.velocity.x = flat.x;
+    b.velocity.z = flat.z;
+}
+
+system Jump in Motion for (b: Body, i: Intent, l: Leap, !Climb) after Push {
+    if !l.wanted { return; }
+    if b.grounded {
+        b.grounded = false;
+        l.row = if time.elapsed > l.made + JUMP_REST { 0 } else { min(l.row + 1, 4) };
+        l.made = time.elapsed;
+        b.velocity.y = (if i.sprint { SPRINT_JUMP } else { JUMP }) * TIRED[l.row];
+        l.wanted = false;
+    } else if time.elapsed > l.asked + JUMP_MEMORY { l.wanted = false; }
+}
+
+system Travel in Motion for (b: Body, t: Transform3d, !Climb) after Jump {
+    let dt = time.dt;
+    let stood = b.grounded;
+    if !stood { b.velocity.y -= GRAVITY * dt; }
+    // The speed across the ground stays the same on a slope.
+    else { b.velocity.y = -(b.velocity.x * b.ground.x + b.velocity.z * b.ground.z) / b.ground.y; }
+    let from = t.position + b.shift;
+    mut at = from + b.velocity * dt;
+    b.shift = Vec3 {};
+    let edge = WIDE as f32 * HALF.x - 1;
+    at.x = clamp(at.x, -edge, edge);
+    at.z = clamp(at.z, -edge, edge);
+    gather(at, b.tall);
+    b.grounded = false;
+    mut ground = Vec3 {0, 1, 0};
+    let spine = b.tall - RADIUS * 2;
+    for _ in 0..4u32 {
+        mut pushed = false;
+        for f in Nearby.facets {
+            let out = way_out(f, at + Vec3 {0, RADIUS, 0}, spine);
+            mut deep = length(out);
+            if deep < 0.0005 { continue; }
+            pushed = true;
+            mut n = out / deep;
+            if n.y >= WALKABLE {
+                // What can be walked on lifts, and never slows down.
+                at.y += deep / n.y;
+                // The edge of a plate is not a slope: only its face turns the speed upward.
+                if stood || dot(b.velocity, n) <= 0.05 { b.grounded = true; ground = if f.n.y >= WALKABLE { f.n } else { Vec3 {0, 1, 0} }; b.ground = ground; }
+                continue;
+            }
+            // Between a stair and a ceiling, the way out is back down the stair.
+            if n.y < -0.5 && b.ground.y < 0.999 {
+                let side = sqrt(b.ground.x * b.ground.x + b.ground.z * b.ground.z);
+                n = Vec3 {b.ground.x / side, 0, b.ground.z / side};
+                deep = min(deep * b.ground.y / side, 0.05);
+            }
+            // Under a slope, feet on the ground are put aside, never pressed down.
+            else if stood && n.y < 0 && n.y > -0.95 {
+                let side = sqrt(n.x * n.x + n.z * n.z);
+                n = Vec3 {n.x / side, 0, n.z / side};
+                deep = min(deep / side, 0.05);
+            }
+            // A wall stays a wall for feet on the ground.
+            if stood && n.y > 0 { n = normalize(Vec3 {n.x, 0, n.z}); }
+            at += n * deep;
+            let into = dot(b.velocity, n);
+            if into < 0 { b.velocity -= n * into; }
+        }
+        if at.y < 0 {
+            at.y = 0;
+            if b.velocity.y <= 0 { b.grounded = true; ground = Vec3 {0, 1, 0}; }
+        }
+        if !pushed { break; }
+    }
+    // Corners that push against each other never throw the body: it stays.
+    if distance(at, from) > RADIUS * 1.2 + length(b.velocity) * dt {
+        at = from;
+        b.velocity = Vec3 {};
+    }
+    // Feet that stood follow the ground over the top of a stair.
+    if stood && !b.grounded {
+        let step = step_down(at, b.tall);
+        if step.found { at.y = step.height; b.grounded = true; ground = step.normal; }
+    }
+    if b.grounded { b.velocity.y = 0; b.slope = ground; }
+    b.ground = ground;
+    t.position = at;
+}

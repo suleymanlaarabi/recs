@@ -2,17 +2,17 @@ use persist;
 use "./input.ecs";
 
 // Keeps the keys that the player chose, for each profile.
-profile Bindings { keys: Buffer<Rebound> = [] }
+profile KeptKeys { keys: Buffer<Rebound> = [] }
 
 system LoadBindings in Startup { restore_keys(); }
 on ProfileChanged { restore_keys(); }
 private fn restore_keys() {
     Bindings.rebound.clear();
-    Bindings.rebound.append(&Bindings.keys);
+    Bindings.rebound.append(&KeptKeys.keys);
 }
 // Call this once the player is done.
 fn keep_keys() {
-    Bindings.keys.clear();
-    Bindings.keys.append(&Bindings.rebound);
+    KeptKeys.keys.clear();
+    KeptKeys.keys.append(&Bindings.rebound);
     profile.flush();
 }

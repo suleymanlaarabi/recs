@@ -197,6 +197,13 @@ static void audio_enqueue(uint32_t clip)
     else pending[pending_count++] = clip;
 }
 
+// Opening the device takes several milliseconds: it belongs to the loading, not
+// to the frame of the first sound.
+void recs_audio_start(void)
+{
+    audio_open();
+}
+
 void recs_audio_play(uint32_t clip)
 {
     if (!audio_open()) return;

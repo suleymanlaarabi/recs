@@ -1,5 +1,9 @@
 use engine;
 
+// The buttons of the mouse count as keys: `Action {MOUSE + 4}` is the first one on its side.
+const MOUSE: u16 = 256;
+private const MOUSE_BUTTONS: u16 = 8;
+
 // Up to four keys for one thing that the player does. The keys name the action:
 // two actions with the same keys are the same one.
 struct Action(key: u16 = 0, second: u16 = 0, third: u16 = 0, fourth: u16 = 0)
@@ -25,20 +29,36 @@ fn reset_keys() { Bindings.rebound.clear(); }
 // The key that goes down in this frame, or zero: for a screen that asks for a key.
 fn any_key() -> u16 {
     for key in 4..232 { if key_pressed(key as u16) { return key as u16; } }
+    for button in 1..MOUSE_BUTTONS as u32 { if went_down(MOUSE + button as u16) { return MOUSE + button as u16; } }
     return 0;
 }
 
+private fn is_down(key: u16) -> bool {
+    if key < MOUSE { return key != 0 && key_down(key); }
+    for window: entity, Window { return mouse_down(window, key - MOUSE); }
+    return false;
+}
+private fn went_down(key: u16) -> bool {
+    if key < MOUSE { return key != 0 && key_pressed(key); }
+    for window: entity, Window { return mouse_pressed(window, key - MOUSE); }
+    return false;
+}
+private fn went_up(key: u16) -> bool {
+    if key < MOUSE { return key != 0 && key_released(key); }
+    for window: entity, Window { return mouse_released(window, key - MOUSE); }
+    return false;
+}
 fn held(a: Action) -> bool {
     let k = current(a);
-    return key_down(k.key) || k.second != 0 && key_down(k.second) || k.third != 0 && key_down(k.third) || k.fourth != 0 && key_down(k.fourth);
+    return is_down(k.key) || is_down(k.second) || is_down(k.third) || is_down(k.fourth);
 }
 fn pressed(a: Action) -> bool {
     let k = current(a);
-    return key_pressed(k.key) || k.second != 0 && key_pressed(k.second) || k.third != 0 && key_pressed(k.third) || k.fourth != 0 && key_pressed(k.fourth);
+    return went_down(k.key) || went_down(k.second) || went_down(k.third) || went_down(k.fourth);
 }
 fn released(a: Action) -> bool {
     let k = current(a);
-    return key_released(k.key) || k.second != 0 && key_released(k.second) || k.third != 0 && key_released(k.third) || k.fourth != 0 && key_released(k.fourth);
+    return went_up(k.key) || went_up(k.second) || went_up(k.third) || went_up(k.fourth);
 }
 // -1, 0 or 1 from two opposite actions.
 fn axis(minus: Action, plus: Action) -> f32 {

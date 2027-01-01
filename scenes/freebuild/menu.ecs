@@ -1,0 +1,78 @@
+// The menu: the mouse, the options and the keys, all kept between two games.
+use ui;
+use persist;
+use "../libs/input/bindings.ecs";
+use "./controls.ecs";
+use "./keys.ecs";
+use "./training.ecs";
+
+// An action that can take another key.
+struct Choice(action: Action, name: string, order: u32)
+tag Listening()
+query Choices(id: entity, c: Choice)
+choice0 { Choice: {WALL, "Wall", 0} }
+choice1 { Choice: {FLOOR, "Floor", 1} }
+choice2 { Choice: {STAIR, "Stairs", 2} }
+choice3 { Choice: {ROOF, "Roof", 3} }
+choice4 { Choice: {EDIT, "Edit", 4} }
+choice5 { Choice: {TURN, "Rotate, reload", 5} }
+choice6 { Choice: {BUILD, "Build mode", 6} }
+choice7 { Choice: {PICKAXE, "Pickaxe", 7} }
+choice8 { Choice: {PUMP, "Pump", 8} }
+choice9 { Choice: {USE, "Shoot, place", 9} }
+choice10 { Choice: {AIM, "Aim, reset edit", 10} }
+choice11 { Choice: {LEAP, "Jump", 11} }
+choice12 { Choice: {SPRINTING, "Sprint", 12} }
+choice13 { Choice: {CROUCHING, "Crouch", 13} }
+choice14 { Choice: {AGAIN, "Clear builds", 14} }
+
+system OpenMenu {
+    if !key_pressed(Key.Escape) { return; }
+    for id: entity, Listening { id.remove(Listening); return; }
+    Menu.open = !Menu.open;
+}
+on changed(Menu.open) as KeepChoices { if !Menu.open { keep_keys(); } }
+system Listen for (id: entity, c: Choice, Listening) after OpenMenu {
+    let key = any_key();
+    if key == 0 || key == Key.Escape { return; }
+    rebind(c.action, key);
+    id.remove(Listening);
+}
+
+private prefab Field_(name: string) : SliderField { label: name min: 1 max: 200 step: 1 unit: "%" }
+prefab MenuSheet : Root {
+    background: #08121fd0 align: Center justify: Center theme: UiDark shown: bind Menu.open
+    Panel { width: 820 max_width: 96% max_height: 94% gap: 14 padding: 22
+        Heading { value: "Freebuild" }
+        Row { gap: 26 align: Start
+            Column { gap: 10 width: 360
+                SliderField(bind: Options.sensitivity_x) { label: "Sensitivity X" min: 1 max: 30 step: 0.1 unit: "%" }
+                SliderField(bind: Options.sensitivity_y) { label: "Sensitivity Y" min: 1 max: 30 step: 0.1 unit: "%" }
+                SliderField(bind: Options.build_scale) { label: "Building" min: 10 max: 300 step: 1 unit: "%" }
+                SliderField(bind: Options.edit_scale) { label: "Editing" min: 10 max: 300 step: 1 unit: "%" }
+                SliderField(bind: Options.aim_scale) { label: "Aiming" min: 10 max: 200 step: 1 unit: "%" }
+                Switch(bind: Options.edit_on_release) { label: "Confirm edit on release" }
+                Switch(bind: Options.shadows) { label: "Shadows" }
+                Switch(bind: Options.fullscreen) { label: "Full screen" }
+                Switch(bind: Options.azerty) { label: "AZERTY key names" }
+            }
+            Column { gap: 4 grow: 1
+                for id, c in Choices order by c.order {
+                    Row { gap: 8 align: Center
+                        Text { value: bind c.name size: 14 grow: 1 }
+                        Button {
+                            density: Compact width: 130
+                            label: bind if id.has(Listening) { "Press a key" } else { key_name(key_of(c.action), Options.azerty) }
+                            on Activate { if let r = self[UiRowSource] { r.source.add(Listening); } }
+                        }
+                    }
+                }
+            }
+        }
+        Row { gap: 10
+            Button { label: "Default keys" on Activate { reset_keys(); } }
+            Button { label: "Quit" variant: Quiet on Activate { stop; } }
+            Button { label: "Play" variant: Primary grow: 1 on Activate { Menu.open = false; } }
+        }
+    }
+}

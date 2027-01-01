@@ -1,0 +1,53 @@
+// Training: start again in one key, and the numbers that show progress.
+use engine;
+use std;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./body.ecs";
+use "./controls.ecs";
+use "./build.ecs";
+use "./tools.ecs";
+
+// The height to reach from the first piece on, as in a race of 90s.
+const GOAL: u32 = 10;
+// The middle of a cell.
+const START: Vec3 = Vec3 {CELL / 2, 0, CELL / 2};
+resource Training(storeys: u32 = 0, running: bool = false, spent: f32 = 0, best: f32 = 0,
+                  height: string = bind "{Training.storeys}", clock: string = bind tenths(Training.spent),
+                  record: string = bind if Training.best > 0 { tenths(Training.best) } else { "-" })
+fn tenths(s: f32) -> string {
+    let t = (s * 10 + 0.5) as u32;
+    return "{t / 10}.{t % 10}";
+}
+
+event Restart()
+system AskRestart when pressed(AGAIN) && !Menu.open { emit Restart; }
+on Restart as ClearBuilds {
+    for id: entity, Placed { id.despawn(); }
+    for &mut t: Transform3d, &mut b: Body { t.position = START; b.velocity = Vec3 {}; b.grounded = true; }
+    for &mut p: Pump { p.shells = PUMP_SHELLS; }
+    Training.running = false;
+    Training.spent = 0;
+    Plans.raised = 0;
+}
+
+system Race after Motion {
+    for body: Body, t: Transform3d {
+        if body.grounded {
+            let now = floor((t.position.y + 0.3) / STOREY) as u32;
+            if now != Training.storeys { Training.storeys = now; }
+        }
+    }
+    if !Training.running {
+        if Plans.raised > 0 && Training.spent == 0 { Training.running = true; }
+        return;
+    }
+    Training.spent += time.dt;
+    if Training.storeys < GOAL { return; }
+    Training.running = false;
+    if Training.best == 0 || Training.spent < Training.best { Training.best = Training.spent; }
+}
+
+resource Frames(rate: u32 = 0, count: u32 = 0)
+system CountFrame { Frames.count += 1; }
+system ShowFrames every 500ms { Frames.rate = Frames.count * 2; Frames.count = 0; }

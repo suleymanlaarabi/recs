@@ -1,0 +1,60 @@
+// What a ray meets among the pieces. It walks from cell to cell, so a long shot
+// reads only the places it crosses.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+
+struct Strike(piece: entity = nobody, distance: f32 = 1e9, at: Vec3 = Vec3 {}, normal: Vec3 = Vec3 {})
+
+// The seven places of a cell, from its middle.
+private const AROUND: [Slot; 7] = [Slot {0, 0, 0}, Slot {0, -1, 0}, Slot {0, 1, 0}, Slot {-1, 0, 0}, Slot {1, 0, 0}, Slot {0, 0, -1}, Slot {0, 0, 1}];
+
+// A point and a direction of the world in the axes of a piece turned by quarters.
+inline fn turned_back(v: Vec3, turn: u32) -> Vec3 {
+    let quarter = turn % 4;
+    return match quarter { 0 => v, 1 => Vec3 {-v.z, v.y, v.x}, 2 => Vec3 {-v.x, v.y, -v.z}, _ => Vec3 {v.z, v.y, -v.x} };
+}
+inline fn turned_to(v: Vec3, turn: u32) -> Vec3 { return turned_back(v, 4 - turn % 4); }
+
+// Meets one piece, or its shape before any edit with `whole`.
+private fn meet(piece: entity, from: Vec3, way: Vec3, whole: bool, best: &mut Strike) {
+    let placed, form = piece[Placed, Form] else { return; };
+    let turn = placed.turn;
+    let middle = place_of(placed.slot);
+    let source = shape_of(if whole { Form {form.kind, 0} } else { copy(form) });
+    if let &mesh = source[MeshData] {
+        let hit = shape_hit(&mesh, Ray3d {turned_back(from - middle, turn), turned_back(way, turn)});
+        if hit.hit && hit.distance < best.distance { best = Strike {piece, hit.distance, from + way * hit.distance, turned_to(hit.normal, turn)}; }
+    }
+}
+
+// The first piece or the ground along `way`, of length one.
+fn cast(from: Vec3, way: Vec3, reach: f32, whole: bool) -> Strike {
+    mut best = Strike {distance: reach};
+    if way.y < 0 && from.y > 0 && -from.y / way.y < reach {
+        let far = -from.y / way.y;
+        best = Strike {nobody, far, from + way * far, Vec3 {0, 1, 0}};
+    }
+    mut cell = Slot {cell_at(from.x, HALF.x), cell_at(from.y, HALF.y), cell_at(from.z, HALF.z)};
+    let step = Slot {if way.x < 0 { -2 } else { 2 }, if way.y < 0 { -2 } else { 2 }, if way.z < 0 { -2 } else { 2 }};
+    let pace = Vec3 {1 / max(abs(way.x), 1e-6), 1 / max(abs(way.y), 1e-6), 1 / max(abs(way.z), 1e-6)};
+    let middle = place_of(cell);
+    // The distance to the next side of the cell on each axis.
+    mut side = Vec3 {
+        (HALF.x + (if way.x < 0 { from.x - middle.x } else { middle.x - from.x })) * pace.x,
+        (HALF.y + (if way.y < 0 { from.y - middle.y } else { middle.y - from.y })) * pace.y,
+        (HALF.z + (if way.z < 0 { from.z - middle.z } else { middle.z - from.z })) * pace.z};
+    mut walked: f32 = 0;
+    // Half the thickness of a piece stands in the next cell.
+    while walked <= best.distance + THICK {
+        for near in AROUND {
+            let piece = who_stands(cell + near);
+            if piece != nobody { meet(piece, from, way, whole, &mut best); }
+        }
+        if side.x <= side.y && side.x <= side.z { walked = side.x; side.x += pace.x * CELL; cell.x += step.x; }
+        else if side.y <= side.z { walked = side.y; side.y += pace.y * STOREY; cell.y += step.y; }
+        else { walked = side.z; side.z += pace.z * CELL; cell.z += step.z; }
+    }
+    return best;
+}

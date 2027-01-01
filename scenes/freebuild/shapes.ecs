@@ -1,0 +1,171 @@
+// The shapes of the pieces. A shape is an entity that holds one `MeshData`, made
+// the first time a piece needs it. Pieces draw it as instances, and the same
+// triangles stop the body, the camera, the pellets and the aim: what is seen is
+// what is hit.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+
+// `cut` is what the edit chose: removed tiles of a wall or a floor, raised
+// corners of a roof, a `Flight` for a stair.
+struct Form(kind: Kind = Wall, cut: u32 = 0)
+enum Flight { Whole, Left, Right, TurnLeft, TurnRight, BackLeft, BackRight }
+
+private const CUTS: u32 = 512;
+private resource Catalog(shapes: Buffer<entity> = [])
+private query Fresh(id: entity, Form, MeshData)
+private prefab Shape : DynamicMesh { Form: {} Visible: {false} }
+// The shapes before any edit are ready before the first piece.
+system PrepareCatalog in Startup {
+    Catalog.shapes.resize(CUTS * 4, nobody);
+    for kind in [Kind.Wall, Kind.Floor, Kind.Stair, Kind.Roof] { shape_of(Form {kind, 0}); }
+}
+
+fn shape_of(form: Form) -> entity {
+    let i = form.kind as u32 * CUTS + form.cut;
+    if Catalog.shapes[i] == nobody { Catalog.shapes[i] = spawn Shape { Form: form }; }
+    return Catalog.shapes[i];
+}
+on enter Fresh(id) as CarveShape { if let &form, &mut mesh = id[Form, MeshData] { carve(&mut mesh, form); } }
+
+// A point of a piece from -1 to 1 along its width and its height or depth. `side`
+// is the half that it belongs to: a flight that comes back is cut in the middle.
+private fn point_of(form: Form, u: f32, v: f32, side: f32) -> Vec3 {
+    return match form.kind {
+        Wall => Vec3 {u * HALF.x, v * HALF.y, 0},
+        Floor => Vec3 {u * HALF.x, 0, -v * HALF.z},
+        Stair => Vec3 {u * HALF.x, climb(form.cut, u, v, side) * HALF.y, -v * HALF.z},
+        Roof => Vec3 {u * HALF.x, slope(form.cut, u, v) * HALF.y, -v * HALF.z},
+    };
+}
+
+// Every flight climbs at the same slope. A turn has a landing in its corner, a
+// flight that comes back has one along its far side.
+private fn climb(cut: u32, u: f32, v: f32, side: f32) -> f32 {
+    if cut < Flight.TurnLeft as u32 { return v; }
+    let left = cut == Flight.TurnLeft as u32 || cut == Flight.BackLeft as u32;
+    if cut < Flight.BackLeft as u32 { return min(v, 0) + max(if left { -u } else { u }, 0); }
+    return if side < 0 == left { max(-v, 0) } else { min(v, 0) };
+}
+// Four faces from the middle to the corners.
+private fn corner(cut: u32, c: u32, r: u32) -> f32 { return if cut & 1 << r * 2 + c != 0 { 1 } else { -1 }; }
+// The middle for each choice of raised corners: the folds of the game. One corner
+// or two side by side leave it halfway, two across a valley, three a flat half.
+private const MIDDLE: [f32; 16] = [0, 0, 0, 0, 0, 0, -1, 1, 0, -1, 0, 1, 0, 1, 1, 1];
+private fn slope(cut: u32, u: f32, v: f32) -> f32 {
+    let middle = MIDDLE[cut];
+    let side = abs(u) >= abs(v);
+    let far = if side { abs(u) } else { abs(v) };
+    if far == 0 { return middle; }
+    let along = if side { v / far } else { u / far };
+    let c: u32 = if u > 0 { 1 } else { 0 };
+    let r: u32 = if v > 0 { 1 } else { 0 };
+    let low = if side { corner(cut, c, 0) } else { corner(cut, 0, r) };
+    let high = if side { corner(cut, c, 1) } else { corner(cut, 1, r) };
+    return lerp(middle, lerp(low, high, (along + 1) / 2), far);
+}
+
+// A tile keeps four corners, three, or none. Corners turn from the lower left.
+private const WHOLE: u32 = 15;
+private struct Cutting(cols: u32, rows: u32, kept: [u32; 9])
+private const CORNER_COL: [u32; 4] = [0, 1, 1, 0];
+private const CORNER_ROW: [u32; 4] = [0, 0, 1, 1];
+
+private fn cutting(form: Form) -> Cutting {
+    mut out = Cutting {1, 1, [0u32; 9]};
+    match form.kind {
+        Wall => {
+            out.cols = 3;
+            out.rows = 3;
+            for i in 0..9u32 { if form.cut & 1 << i == 0 { out.kept[i] = WHOLE; } }
+            // Three tiles around a corner leave a slanted edge.
+            for k in 0..4u32 {
+                let c = CORNER_COL[k] * 2;
+                let r = CORNER_ROW[k] * 2;
+                let beside = r * 3 + 1;
+                let above = 3 + c;
+                let gone = 1 << r * 3 + c | 1 << beside | 1 << above;
+                let rest = 1 << r * 3 + (2 - c) | 1 << (2 - r) * 3 + c | 1 << 4;
+                if form.cut & gone == gone && form.cut & rest == 0 {
+                    out.kept[beside] = WHOLE & ~(1 << k);
+                    out.kept[above] = WHOLE & ~(1 << k);
+                }
+            }
+        }
+        Floor => {
+            out.cols = 2;
+            out.rows = 2;
+            for i in 0..4u32 { if form.cut & 1 << i == 0 { out.kept[i] = WHOLE; } }
+        }
+        Roof => {
+            out.cols = 2;
+            out.rows = 2;
+            for i in 0..4u32 { out.kept[i] = WHOLE; }
+        }
+        Stair => {
+            if form.cut == Flight.Whole as u32 { out.kept[0] = WHOLE; return out; }
+            out.cols = 2;
+            if form.cut < Flight.TurnLeft as u32 { out.kept[form.cut - 1] = WHOLE; return out; }
+            out.rows = 2;
+            for i in 0..4u32 { out.kept[i] = WHOLE; }
+            if form.cut >= Flight.BackLeft as u32 { return out; }
+            out.kept[if form.cut == Flight.TurnLeft as u32 { 0u32 } else { 1u32 }] = 0;
+        }
+    }
+    return out;
+}
+
+private fn carve(mesh: &mut MeshData, form: Form) {
+    let plan = cutting(form);
+    let out = if form.kind == Kind.Wall { Vec3 {0, 0, THICK / 2} } else { Vec3 {0, THICK / 2, 0} };
+    for r in 0..plan.rows { for c in 0..plan.cols {
+        let half = (c * 2 + 1) as f32 / plan.cols as f32 - 1;
+        let kept = plan.kept[r * plan.cols + c];
+        if kept == 0 { continue; }
+        // The corners that stay, in order.
+        mut flat: [Vec2; 4] = [Vec2 {}; 4];
+        mut at: [u32; 4] = [0u32; 4];
+        mut count = 0u32;
+        // The fold of a roof runs from its corner to the middle.
+        let first = if form.kind == Kind.Roof && c != r { 1u32 } else { 0u32 };
+        for i in 0..4u32 {
+            let k = (i + first) % 4;
+            if kept & 1 << k == 0 { continue; }
+            flat[count] = Vec2 {(c + CORNER_COL[k]) as f32 * 2 / plan.cols as f32 - 1, (r + CORNER_ROW[k]) as f32 * 2 / plan.rows as f32 - 1};
+            at[count] = k;
+            count += 1;
+        }
+        for i in 1..count - 1 {
+            face(&mut mesh, form, half, out, flat[0], flat[i], flat[i + 1]);
+            face(&mut mesh, form, half, -out, flat[0], flat[i + 1], flat[i]);
+        }
+        for i in 0..count {
+            let next = (i + 1) % count;
+            // Two whole tiles hide the side between them.
+            let split = form.kind == Kind.Stair && form.cut >= Flight.BackLeft as u32 && r == 0 && at[i] == (if c == 0 { 1u32 } else { 3u32 });
+            if !split && at[next] == (at[i] + 1) % 4 && covered(plan, c, r, at[i]) { continue; }
+            let a = point_of(form, flat[i].x, flat[i].y, half);
+            let b = point_of(form, flat[next].x, flat[next].y, half);
+            let n = mesh.points.count;
+            mesh.points.push(a - out); mesh.points.push(b - out); mesh.points.push(b + out); mesh.points.push(a + out);
+            for _ in 0..4u32 { mesh.uvs.push(Vec2 {}); }
+            mesh.faces.push([n, n + 1, n + 2]);
+            mesh.faces.push([n, n + 2, n + 3]);
+        }
+    } }
+}
+private fn face(mesh: &mut MeshData, form: Form, half: f32, out: Vec3, a: Vec2, b: Vec2, c: Vec2) {
+    let n = mesh.points.count;
+    for p in [a, b, c] {
+        mesh.points.push(point_of(form, p.x, p.y, half) + out);
+        mesh.uvs.push(Vec2 {(p.x + 1) / 2, (p.y + 1) / 2});
+    }
+    mesh.faces.push([n, n + 1, n + 2]);
+}
+// Whether the neighbor across the side that starts at the corner `k` fills it.
+private fn covered(plan: Cutting, c: u32, r: u32, k: u32) -> bool {
+    if k == 0 && r == 0 || k == 1 && c + 1 == plan.cols || k == 2 && r + 1 == plan.rows || k == 3 && c == 0 { return false; }
+    let other = match k { 0 => (r - 1) * plan.cols + c, 1 => r * plan.cols + c + 1, 2 => (r + 1) * plan.cols + c, _ => r * plan.cols + c - 1 };
+    let ends = 1 << (k + 3) % 4 | 1 << (k + 2) % 4;
+    return plan.kept[other] & ends == ends;
+}

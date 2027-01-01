@@ -1,0 +1,5 @@
+[game]
+id = "recs.freebuild"
+
+[dependencies]
+kit = "../libs/kit/kit.ecs"

@@ -1,0 +1,42 @@
+// The grid, and who stands where. A place is counted in half steps, so the
+// parity of its coordinates says what fits there:
+//   floor      odd, even, odd
+//   wall       odd, odd, even along X, or even, odd, odd along Z
+//   stair/roof odd, odd, odd: the middle of a cell
+//   edge       one odd coordinate: where pieces join
+use engine;
+use "./feel.ecs";
+
+enum Kind { Wall, Floor, Stair, Roof }
+struct Slot(x: i32 = 0, y: i32 = 0, z: i32 = 0)
+
+const HALF: Vec3 = Vec3 {CELL / 2, STOREY / 2, CELL / 2};
+const WIDE: i32 = 64;
+const HIGH: i32 = 120;
+private const ROW: i32 = WIDE * 2 + 1;
+
+inline const operator + (a: Slot, b: Slot) -> Slot { return Slot {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline const operator - (a: Slot, b: Slot) -> Slot { return Slot {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+fn place_of(s: Slot) -> Vec3 { return Vec3 {s.x as f32 * HALF.x, s.y as f32 * HALF.y, s.z as f32 * HALF.z}; }
+fn inside(s: Slot) -> bool { return abs(s.x) < WIDE && abs(s.z) < WIDE && s.y >= 0 && s.y < HIGH; }
+inline fn odd(v: i32) -> bool { return v & 1 != 0; }
+// The odd half step whose cell holds a coordinate.
+fn cell_at(v: f32, half: f32) -> i32 { return floor(v / (half * 2)) as i32 * 2 + 1; }
+// Quarter turns of what stands here: a wall along Z is turned once.
+fn base_turn(s: Slot) -> u32 { return if odd(s.y) && !odd(s.x) { 1 } else { 0 }; }
+
+// What answers for an empty place.
+nobody {}
+struct Placed(slot: Slot, turn: u32 = 0)
+query Standing(id: entity, placed: Placed)
+
+// One handle for each place: finding a neighbor reads one address.
+private resource Lattice(who: Buffer<entity> = [])
+fn cell_count() -> u32 { return (ROW * ROW * HIGH) as u32; }
+fn cell_index(s: Slot) -> u32 { return ((s.y * ROW + s.z + WIDE) * ROW + s.x + WIDE) as u32; }
+system PrepareLattice in Startup { Lattice.who.resize(cell_count(), nobody); }
+on enter Standing(id) as EnterLattice { if let p = id[Placed] { Lattice.who[cell_index(p.slot)] = id; } }
+on exit Placed(id, old) as LeaveLattice { Lattice.who[cell_index(old.slot)] = nobody; }
+
+fn who_stands(s: Slot) -> entity { return if inside(s) { Lattice.who[cell_index(s)] } else { nobody }; }

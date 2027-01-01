@@ -1,0 +1,88 @@
+// The pickaxe and the pump. Both only send `Harm` to the piece they meet.
+use engine;
+use std;
+use kit;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./rays.ecs";
+use "./body.ecs";
+use "./controls.ecs";
+use "./camera.ecs";
+use "./pieces.ecs";
+use "../libs/arcade/sounds.ecs";
+
+fn chips(at: Vec3, normal: Vec3, count: u32) {
+    emit SpawnParticleBurst {ParticleBurst {position: at, count: count, velocity: normal * 2, spread: 1.6, acceleration: {0, -12, 0}, lifetime: 0.35, color: #e0b27a, size: 0.09}};
+}
+
+// The pickaxe goes down, strikes, and comes back.
+enum Swing { Rest, Down, Back }
+system StartSwing in Craft for (id: entity, s: Swing, !Drawing) when Hands.held == Tool.Pickaxe && !Hands.editing && !Menu.open after Follow {
+    if s == Swing.Rest && held(USE) { transition id[Swing] -> Down; }
+}
+system LandSwing in Craft for (id: entity, s: Swing) where s == Swing.Down && s.age >= SWING_HIT after StartSwing {
+    transition id[Swing] -> Back;
+    let hit = cast(Sight.from, Sight.way, PICK_REACH + SHOULDER.z, false);
+    if hit.distance >= PICK_REACH + SHOULDER.z { return; }
+    chips(hit.at, hit.normal, 10);
+    sfx(Sfx.Hit);
+    if hit.piece == nobody { return; }
+    // A hit on the mark counts twice, and the mark moves on.
+    let sharp = hit.piece.has((Marks, mark)) && distance(mark[Transform3d].position ?? Vec3 {}, hit.at) < 0.45;
+    emit Harm {hit.piece, if sharp { PICK_DAMAGE * 2 } else { PICK_DAMAGE }};
+    if sharp { sfx(Sfx.Coin); }
+    for other: entity, (Marks, = mark) { if other != hit.piece { other.remove((Marks, mark)); } }
+    hit.piece.add((Marks, mark));
+    let seed = hash(Plan_.strikes);
+    Plan_.strikes += 1;
+    let across = if abs(hit.normal.y) > 0.5 { Vec3 {1, 0, 0} } else { normalize(cross(Vec3 {0, 1, 0}, hit.normal)) };
+    let along = cross(hit.normal, across);
+    if let &mut t = mark[Transform3d] { t.position = hit.at + across * (rand01(seed) * 1.6 - 0.8) + along * (rand01(seed + 1) * 1.2 - 0.6) + hit.normal * 0.02; }
+}
+system EndSwing in Craft for (id: entity, s: Swing) where s == Swing.Back && s.age >= SWING_REST after LandSwing { transition id[Swing] -> Rest; }
+private resource Plan_(strikes: u32 = 0)
+
+// The weak point of the piece under the pickaxe.
+relation Marks()
+mark : Sphere { scale: 0.22 color: #4fc8ff Bloom: {color: #4fc8ff, intensity: 2} NoShadowCast Visible: {false} }
+system ShowMark in Craft {
+    let shown = Hands.held == Tool.Pickaxe && any for id: entity, Placed, (Marks, = mark);
+    if let &mut v = mark[Visible] { if v.shown != shown { v.shown = shown; } }
+}
+
+// The pump: one shot, one pump of the handle, shells one by one.
+struct Pump(shells: u32 = PUMP_SHELLS)
+tag Pumping()
+tag Loading()
+private const PELLETS: [Vec2; 10] = [Vec2 {0, 0}, Vec2 {0, 0.45}, Vec2 {0.39, -0.22}, Vec2 {-0.39, -0.22},
+    Vec2 {0, 1}, Vec2 {0.87, 0.5}, Vec2 {0.87, -0.5}, Vec2 {0, -1}, Vec2 {-0.87, -0.5}, Vec2 {-0.87, 0.5}];
+
+system FirePump in Craft for (id: entity, p: Pump, !Pumping, !Drawing) when Hands.held == Tool.Pump && !Hands.editing && !Menu.open after Follow {
+    if !pressed(USE) || p.shells == 0 { return; }
+    p.shells -= 1;
+    id.remove(Loading);
+    id.add(Pumping);
+    id.add(Expires<Pumping>, {PUMP_PACE});
+    let right = normalize(cross(Sight.way, Vec3 {0, 1, 0.0001}));
+    let up = cross(right, Sight.way);
+    let wide = if Hands.aiming { PUMP_SPREAD * 0.7 } else { PUMP_SPREAD };
+    for pellet in PELLETS {
+        let hit = cast(Sight.from, normalize(Sight.way + right * (pellet.x * wide) + up * (pellet.y * wide)), PUMP_REACH, false);
+        if hit.distance >= PUMP_REACH { continue; }
+        chips(hit.at, hit.normal, 4);
+        if hit.piece != nobody { emit Harm {hit.piece, PUMP_PELLET}; }
+    }
+    Sight.kick = 1.6deg;
+    sfx(Sfx.Explosion);
+}
+system LoadPump in Craft for (id: entity, p: Pump, !Loading, !Pumping) when Hands.held == Tool.Pump && !Menu.open after FirePump {
+    if p.shells == 0 || p.shells < PUMP_SHELLS && pressed(TURN) { id.add(Loading); id.add(Expires<Loading>, {PUMP_SHELL_TIME}); }
+}
+on Expired<Loading>(e) as AddShell {
+    if Hands.held != Tool.Pump { return; }
+    if let &mut p = e.target[Pump] {
+        p.shells += 1;
+        sfx(Sfx.Click);
+        if p.shells < PUMP_SHELLS { e.target.add(Loading); e.target.add(Expires<Loading>, {PUMP_SHELL_TIME}); }
+    }
+}

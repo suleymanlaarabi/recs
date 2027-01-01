@@ -1,0 +1,128 @@
+// Editing: the tiles of a piece, drawn over by the crosshair, become its form.
+use engine;
+use std;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "./rays.ecs";
+use "./controls.ecs";
+use "./camera.ecs";
+use "./pieces.ecs";
+use "./board.ecs";
+use "../libs/arcade/sounds.ecs";
+
+resource Edits(done: u32 = 0, last: f32 = 0)
+
+private fn open_piece(piece: entity) {
+    if let form = piece[Form] {
+        piece.add(Editing, {picked: if form.kind == Kind.Stair { TRACKS[form.cut] } else { form.cut }, began: time.elapsed});
+        Hands.editing = true;
+        sfx(Sfx.Click);
+    }
+}
+
+system OpenEdit in Craft when pressed(EDIT) && !Hands.editing && !Menu.open after Follow {
+    let hit = cast(Sight.from, Sight.way, EDIT_REACH, true);
+    if hit.piece != nobody { open_piece(hit.piece); }
+}
+
+private fn wipe(e: &mut Editing) { e.picked = 0; e.first = NO_TILE; e.second = NO_TILE; e.last = NO_TILE; }
+
+system DrawEdit in Craft for (e: Editing, p: Placed, f: Form) when !Menu.open after OpenEdit {
+    e.over = tile_under(copy(p), f.kind, Sight.from, Sight.way);
+    if pressed(USE) && e.over != NO_TILE {
+        e.drawing = true;
+        e.erases = e.picked & 1 << e.over != 0 && f.kind != Kind.Stair;
+        // A stair has one way: each drawing starts again.
+        if f.kind == Kind.Stair { wipe(&mut e); }
+    }
+    if !held(USE) || !e.drawing || e.over == NO_TILE || e.over == e.last { return; }
+    if e.erases { e.picked &= ~(1 << e.over); } else { e.picked |= 1 << e.over; }
+    if e.first == NO_TILE { e.first = e.over; } else if e.second == NO_TILE { e.second = e.over; }
+    e.last = e.over;
+}
+
+// The tiles of each `Flight`, one bit each: a column, then along the top, then back down.
+private const TRACKS: [u32; 7] = [0, 73, 292, 484, 457, 493, 493];
+
+// The form that the drawing means now, and the quarter turns to add.
+private struct Drawn(form: Form, turn: u32 = 0)
+private fn quarter(x: i32, y: i32) -> u32 { return if abs(y) >= abs(x) { if y >= 0 { 0u32 } else { 2u32 } } else if x < 0 { 1u32 } else { 3u32 }; }
+private fn flight(f: Flight) -> Form { return Form {Kind.Stair, f as u32}; }
+private fn drawn(e: &Editing, now: Form) -> Drawn {
+    if now.kind != Kind.Stair {
+        // A piece keeps at least one tile.
+        return Drawn {if e.picked == every_tile(now.kind) { now } else { Form {now.kind, e.picked} }};
+    }
+    if e.picked == 0 { return Drawn {flight(Flight.Whole)}; }
+    if e.second == NO_TILE || e.last == e.first { return Drawn {now}; }
+    let x = e.first as i32 % 3;
+    let y = e.first as i32 / 3;
+    // From the middle of a side, the stair turns its foot there, wherever the drawing goes.
+    if e.first % 2 == 1 { return Drawn {flight(Flight.Whole), quarter(1 - x, 1 - y)}; }
+    let dx = e.last as i32 % 3 - x;
+    let dy = e.last as i32 / 3 - y;
+    let sx = e.second as i32 % 3 - x;
+    let sy = e.second as i32 / 3 - y;
+    let side = sx * dy - sy * dx;
+    if side == 0 {
+        if dx != 0 && dy != 0 { return Drawn {flight(Flight.Whole), quarter(dx, dy)}; }
+        // Along a side it is half a stair.
+        return Drawn {flight(if (x - 1) * dy > (y - 1) * dx { Flight.Right } else { Flight.Left }), quarter(dx, dy)};
+    }
+    // Around one corner it turns, around two it comes back.
+    let back = dx == 0 || dy == 0;
+    return Drawn {flight(if side > 0 { if back { Flight.BackLeft } else { Flight.TurnLeft } } else if back { Flight.BackRight } else { Flight.TurnRight }), quarter(sx, sy)};
+}
+
+system CloseEdit in Craft for (id: entity, e: Editing, p: Placed, f: Form, t: Transform3d) after DrawEdit {
+    let reset = pressed(AIM);
+    let let_go = e.drawing && !held(USE);
+    let leaves = pressed(WALL) || pressed(FLOOR) || pressed(STAIR) || pressed(ROOF) || pressed(PICKAXE) || pressed(PUMP);
+    let confirmed = pressed(EDIT) && e.began != time.elapsed || let_go && Options.edit_on_release || reset && Options.edit_on_release;
+    if let_go { e.drawing = false; }
+    if reset { wipe(&mut e); }
+    let far = distance(Sight.from, t.position) > EDIT_REACH * 1.6;
+    if !confirmed && !leaves && !far { return; }
+    if confirmed {
+        let next = drawn(&e, copy(f));
+        if next.turn != 0 {
+            p.turn = (p.turn + next.turn) % 4;
+            t.rotation = rotation_y(p.turn as f32 * 90deg);
+        }
+        // A piece that only turned makes room too.
+        if f != next.form || next.turn != 0 { f = copy(next.form); }
+        Edits.done += 1;
+        Edits.last = (time.elapsed - e.began).seconds() as f32;
+        sfx(Sfx.Pickup);
+    }
+    id.remove(Editing);
+}
+
+on enter Editing(id) as BeginEdit {
+    // The piece itself makes way for its tiles.
+    id.add(Visible, {false});
+    if let p, f = id[Placed, Form] { lay_tiles(copy(p), f.kind); }
+}
+on exit Editing(id) as EndEdit {
+    Hands.editing = false;
+    id.remove(Visible);
+    clear_tiles();
+}
+
+system ShowEdit in Craft after CloseEdit {
+    mut shown = false;
+    for e: Editing, p: Placed, f: Form {
+        light_tiles(&e, f.kind);
+        // The tiles of a slope lie flat: its shape to come stands over them.
+        if f.kind == Kind.Wall || f.kind == Kind.Floor { continue; }
+        let next = drawn(&e, copy(f));
+        shown = true;
+        sketch.add((ShapeOf, shape_of(copy(next.form))));
+        if let &mut t = sketch[Transform3d] {
+            t.position = place_of(p.slot);
+            t.rotation = rotation_y((p.turn + next.turn) as f32 * 90deg);
+        }
+    }
+    if let &mut v = sketch[Visible] { if v.shown != shown { v.shown = shown; } }
+}

@@ -1,0 +1,86 @@
+// What the player reads: the sight, the hands, the life of a piece, the numbers.
+use ui;
+use kit;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./rays.ecs";
+use "./controls.ecs";
+use "./camera.ecs";
+use "./build.ecs";
+use "./edit.ecs";
+use "./tools.ecs";
+use "./training.ecs";
+use "./keys.ecs";
+
+resource Seen(life: f32 = 0, most: f32 = 1, shown: bool = false)
+// The life of the piece under the crosshair.
+system ReadLife in Craft every 50ms after Follow {
+    let hit = cast(Sight.from, Sight.way, 12, false);
+    mut shown = false;
+    if let h = hit.piece[Health] && !Hands.editing {
+        shown = true;
+        if Seen.life != h.value { Seen.life = h.value; }
+        if Seen.most != h.most { Seen.most = h.most; }
+    }
+    if Seen.shown != shown { Seen.shown = shown; }
+}
+
+private prefab Bar(wide: f32, high: f32) : Node { position: Absolute width: wide height: high background: #ffffffe0 border: {1, #00000090} }
+prefab Crosshair : Node {
+    position: Absolute left: 0 top: 0 width: 100% height: 100% align: Center justify: Center hit: None
+    shown: bind !Menu.open
+    Stack { width: 30 height: 30
+        Bar(wide: 4, high: 4) { left: 13 top: 13 }
+        Bar(wide: 9, high: 3) { left: 0 top: 13.5 shown: bind Hands.held != Tool.Plans || Hands.editing }
+        Bar(wide: 9, high: 3) { left: 21 top: 13.5 shown: bind Hands.held != Tool.Plans || Hands.editing }
+        Bar(wide: 3, high: 9) { left: 13.5 top: 0 shown: bind Hands.held != Tool.Plans || Hands.editing }
+        Bar(wide: 3, high: 9) { left: 13.5 top: 21 shown: bind Hands.held != Tool.Plans || Hands.editing }
+    }
+}
+
+private prefab Pick(action: Action, name: string) : Column {
+    width: 74 height: 62 radius: 8 align: Center justify: Center gap: 2
+    background: #0c1a2ec0
+    Text { value: name size: 15 weight: 800 color: #ffffff }
+    Text { value: bind key_name(key_of(action), Options.azerty) size: 13 color: #a9c8ef }
+}
+private prefab Number(name: string) : Column {
+    expose amount.value as value
+    align: End
+    amount : Text { value: "" size: 22 weight: 800 color: #ffffff }
+    Text { value: name size: 12 color: #d4e4f7 }
+}
+
+const PICKED: UiPaint = #2f8fffe0;
+const UNPICKED: UiPaint = #0c1a2ec0;
+prefab Overlay : Root {
+    background: #00000000 padding: 18 justify: SpaceBetween align: Stretch hit: None
+    Row { gap: 22 justify: End
+        Number(name: "storey") { value: bind Training.height }
+        Number(name: "10 storeys, s") { value: bind Training.clock }
+        Number(name: "best") { value: bind Training.record }
+        Number(name: "last edit, ms") { value: bind "{(Edits.last * 1000) as u32}" }
+        Number(name: "fps") { value: bind "{Frames.rate}" }
+    }
+    Row { justify: SpaceBetween align: End
+        Row { gap: 6
+            Pick(action: PICKAXE, name: "Pickaxe") { background: bind if Hands.held == Tool.Pickaxe { PICKED } else { UNPICKED } }
+            Pick(action: PUMP, name: "Pump") { background: bind if Hands.held == Tool.Pump { PICKED } else { UNPICKED } }
+            Text { value: bind "{shells_left()} / {PUMP_SHELLS}" shown: bind Hands.held == Tool.Pump size: 24 weight: 800 color: #ffffff align_self: Center }
+        }
+        Column { align: Center gap: 4 shown: bind Seen.shown
+            Progress { value: bind Seen.life max: bind Seen.most width: 220 height: 10 color: #6fe36a background: #0c1a2ec0 }
+            Text { value: bind "{Seen.life as u32} / {Seen.most as u32}" size: 14 weight: 700 color: #ffffff }
+        }
+        Row { gap: 6
+            Pick(action: WALL, name: "Wall") { background: bind plan_paint(Kind.Wall) }
+            Pick(action: FLOOR, name: "Floor") { background: bind plan_paint(Kind.Floor) }
+            Pick(action: STAIR, name: "Stairs") { background: bind plan_paint(Kind.Stair) }
+            Pick(action: ROOF, name: "Roof") { background: bind plan_paint(Kind.Roof) }
+            Pick(action: EDIT, name: "Edit") { background: bind if Hands.editing { PICKED } else { UNPICKED } }
+        }
+    }
+    Crosshair {}
+}
+private fn plan_paint(kind: Kind) -> UiPaint { return if Hands.held == Tool.Plans && Plans.kind == kind { PICKED } else { UNPICKED }; }
+private fn shells_left() -> u32 { for p: Pump { return p.shells; } return 0; }

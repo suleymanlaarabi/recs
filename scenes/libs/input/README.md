@@ -22,3 +22,6 @@ choice of each profile, import `bindings.ecs` beside `input.ecs` and call
 
 The keys are places on the keyboard, not letters: `Key.W` is the key marked Z on
 an AZERTY keyboard. Gamepads are not covered.
+
+The buttons of the mouse are keys too: `Action {MOUSE + 1}` is the left one and
+`MOUSE + 4` the first one on the side. `any_key()` also answers with them.

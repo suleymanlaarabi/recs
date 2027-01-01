@@ -7,6 +7,7 @@ impl Gen<'_> {
         if !self.module.uses_audio() {
             return;
         }
+        self.runtime("recs_audio_start", VOID, &[]);
         self.runtime("recs_audio_play", VOID, &[U32]);
         self.runtime("recs_audio_shutdown", U64, &[]);
         let mut descriptors = Vec::new();

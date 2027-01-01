@@ -1,0 +1,95 @@
+// Freebuild: a flat field to train building and editing, without a network.
+// See plan.md. Run: recs run scenes/freebuild/main.ecs -O3
+use ui;
+use std;
+use kit;
+use "./feel.ecs";
+use "./body.ecs";
+use "./climb.ecs";
+use "./controls.ecs";
+use "./camera.ecs";
+use "./build.ecs";
+use "./edit.ecs";
+use "./support.ecs";
+use "./room.ecs";
+use "./tools.ecs";
+use "./training.ecs";
+use "./hud.ecs";
+use "./menu.ecs";
+
+screen : Window {
+    (View, player.neck.eye)
+    title: "Freebuild" size: {1280, 720} clear: #8fc4f2 relative_mouse: true
+    Overlay {}
+    MenuSheet {}
+}
+on changed(Menu.open, Options.fullscreen) as ApplyWindow {
+    if let &mut w = screen[Window] { w.relative_mouse = !Menu.open; w.fullscreen = Options.fullscreen; }
+}
+on changed(Options.shadows) as ApplyShadows { if let &mut l = sun[DirectionalLight] { l.shadows = Options.shadows; } }
+
+sun : Spatial { DirectionalLight: {intensity: 1.1, shadows: true, ambient: 0.5, shadow_distance: 50, ambient_sky: #cfe6ff} rotation: {-52deg, 32deg, 0} }
+
+// The field shows the cells of the grid.
+surface Meadow() {
+    let x = abs(fract(p.position.x / CELL + 0.5) - 0.5) * CELL;
+    let z = abs(fract(p.position.z / CELL + 0.5) - 0.5) * CELL;
+    let wide = max(p.pixel, 0.03);
+    let line = (1 - smoothstep(wide, wide * 2, min(x, z))) * clamp(0.05 / wide, 0, 1);
+    let check = fract((floor(p.position.x / CELL) + floor(p.position.z / CELL)) * 0.5) * 0.12;
+    return Material {color: lerp(#69a552 * (1 + check), #e8f4dc, line * 0.7)};
+}
+field : Cube { Meadow: {} position: {0, -0.5, 0} scale: {700, 1, 700} NoShadowCast }
+
+mesh FigureShape {
+    Lathe { profile: [{0, 0.5}, {0.2, 0.52}, {0.27, 0.95}, {0.3, 1.35}, {0.12, 1.5}, {0, 1.5}] color: #3f6fd8 }
+    Sphere { position: {0, 1.67, 0} scale: {0.3, 0.34, 0.3} color: #f0c39a }
+    Cube { position: {0, 1.7, -0.14} scale: {0.24, 0.07, 0.08} color: #1d2433 }
+    for side in [-1, 1] {
+        Cylinder { position: {side * 0.13, 0.28, 0} scale: {0.17, 0.56, 0.17} color: #2a3350 }
+        Cylinder { position: {side * 0.36, 1.1, -0.06} rotation: {18deg, 0, side * 8deg} scale: {0.13, 0.6, 0.13} color: #f0c39a }
+    }
+}
+mesh PickShape {
+    Cylinder { position: {0, 0.1, 0} scale: {0.05, 0.9, 0.05} color: #7a5230 }
+    Cube { position: {0, 0.5, 0} scale: {0.07, 0.09, 0.62} color: #c4ccd8 bevel: 0.02 }
+}
+mesh PumpShape {
+    Cylinder { position: {0, 0.03, -0.35} rotation: {90deg, 0, 0} scale: {0.05, 0.8, 0.05} color: #2c3038 }
+    Cube { position: {0, 0, 0} scale: {0.07, 0.13, 0.34} color: #3b414c }
+    Cube { position: {0, -0.04, -0.35} scale: {0.08, 0.07, 0.22} color: #8a5a34 }
+    Cube { position: {0, -0.07, 0.28} rotation: {12deg, 0, 0} scale: {0.06, 0.12, 0.3} color: #8a5a34 }
+}
+mesh PlansShape { Cube { scale: {0.34, 0.02, 0.24} color: #3b8be0 } }
+
+tag Figure()
+tag PickHand()
+player : Spatial {
+    position: START
+    Body: {} Intent: {} Leap: {} Look: {} Swing: Swing.Rest Pump: {}
+    figure : Spatial {
+        Figure Visible: {true}
+        FigureShape {}
+        hand : Spatial {
+            PickHand position: {0.42, 0.95, -0.3}
+            PickShape { Visible: {bind Hands.held == Tool.Pickaxe} }
+            PumpShape { Visible: {bind Hands.held == Tool.Pump} position: {-0.05, 0.25, -0.1} }
+            PlansShape { Visible: {bind Hands.held == Tool.Plans} position: {-0.2, 0.15, -0.1} rotation: {25deg, 0, 0} }
+        }
+    }
+    neck : Spatial { Neck position: {0, EYE, 0} eye : Camera3d { Boom: {} position: SHOULDER fov_y_degrees: FOV far: 900 AudioListener } }
+}
+
+// The figure looks where the player looks, folds when it crouches, and strikes.
+system PoseFigure in Craft after Follow {
+    for body: Body, look: Look, swing: Swing {
+        for &mut t: Transform3d, Figure {
+            t.rotation = rotation_y(look.yaw);
+            t.scale.y = nearer(t.scale.y, body.tall / TALL, 16, time.dt);
+        }
+        // Too close to the eye, the figure would hide everything.
+        for boom: Boom { for &mut v: Visible, Figure { let shown = boom.back > 0.3; if v.shown != shown { v.shown = shown; } } }
+        let low: f32 = if swing == Swing.Down { -80deg } else { 0 };
+        for &mut t: Transform3d, PickHand { t.rotation = lerp(t.rotation, axis_angle(Vec3 {1, 0, 0}, low), min(time.dt * 18, 1)); }
+    }
+}

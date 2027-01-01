@@ -1,0 +1,19 @@
+// The name of a key, as the keyboard prints it.
+use "../libs/input/input.ecs";
+
+private const LETTERS: [string; 26] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
+fn key_name(key: u16, azerty: bool) -> string {
+    if azerty {
+        // The places that the two keyboards do not share.
+        match key { 4 => { return "Q"; } 20 => { return "A"; } 29 => { return "W"; } 26 => { return "Z"; } 51 => { return "M"; } 16 => { return ","; } _ => {} }
+    }
+    if key >= 4 && key < 30 { return copy(LETTERS[key as u32 - 4]); }
+    if key >= 30 && key < 39 { return "{key - 29}"; }
+    if key >= 58 && key < 70 { return "F{key - 57}"; }
+    if key > MOUSE {
+        let button = key - MOUSE;
+        return match button { 1 => "Left click", 2 => "Wheel click", 3 => "Right click", _ => "Mouse {button}" };
+    }
+    return match key { 39 => "0", 40 => "Enter", 42 => "Back", 43 => "Tab", 44 => "Space", 57 => "Caps", 100 => "<",
+        224 => "Ctrl", 225 => "Shift", 226 => "Alt", 228 => "R Ctrl", 229 => "R Shift", 230 => "Alt Gr", _ => "Key {key}" };
+}

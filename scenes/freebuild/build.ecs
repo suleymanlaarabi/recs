@@ -1,0 +1,164 @@
+// Building: the piece in the hands, the place where it would go, and the hold
+// of the button that raises one after the other.
+use engine;
+use std;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "./body.ecs";
+use "./controls.ecs";
+use "./camera.ecs";
+use "./pieces.ecs";
+use "./support.ecs";
+
+resource Plans(kind: Kind = Wall, turn: u32 = 0, slot: Slot = Slot {}, way: u32 = 0, free: bool = false, raised: u32 = 0)
+
+// A drawing of light: what is not built yet.
+surface Hologram(tint: Color = #58b8ff) {
+    let side = min(min(p.uv.x, 1 - p.uv.x), min(p.uv.y, 1 - p.uv.y));
+    let line = 1 - smoothstep(0.015, 0.03, side);
+    return Material {color: tint, glow: 0.7, alpha: 0.28 + 0.6 * line};
+}
+ghost : MeshInstance { Hologram: {} Visible: {false} NoShadowCast }
+
+private struct Plan(action: Action, kind: Kind)
+private const PLANS: [Plan; 4] = [Plan {WALL, Kind.Wall}, Plan {FLOOR, Kind.Floor}, Plan {STAIR, Kind.Stair}, Plan {ROOF, Kind.Roof}];
+
+system ChoosePlan when !Menu.open after TakeTools {
+    for plan in PLANS {
+        if !pressed(plan.action) { continue; }
+        if Plans.kind != plan.kind { Plans.kind = plan.kind; Plans.turn = 0; }
+        for who: entity, Body { take(who, Tool.Plans); }
+    }
+    if Hands.held == Tool.Plans && pressed(TURN) { Plans.turn = (Plans.turn + 1) % 4; }
+}
+
+private const WAYS: [Slot; 4] = [Slot {0, 0, -1}, Slot {-1, 0, 0}, Slot {0, 0, 1}, Slot {1, 0, 0}];
+private const STEP: Slot = Slot {0, 2, 0};
+
+// The places that the player may mean, the best first.
+private struct Meant(count: u32 = 0, at: [Slot; 5] = [Slot {}; 5])
+private fn offer(m: &mut Meant, s: Slot) { if m.count < 5 { m.at[m.count] = s; m.count += 1; } }
+
+// What the legs are doing decides first: a run up the stairs goes on with the
+// next one, in a jump too. The eyes add a storey only when they really look up.
+private fn mean(kind: Kind, feet: Vec3, body: &Body, look: Look, facing: u32) -> Meant {
+    mut out = Meant {};
+    let way = WAYS[facing];
+    let cell = Slot {cell_at(feet.x, HALF.x), max(cell_at(feet.y + 0.3, HALF.y), 1), cell_at(feet.z, HALF.z)};
+    let next = cell + way + way;
+    let side = place_of(cell + way);
+    let far = if facing % 2 == 0 { abs(side.z - feet.z) } else { abs(side.x - feet.x) };
+    // How much the ground rises for each metre ahead.
+    let rise = -(way.x as f32 * body.slope.x + way.z as f32 * body.slope.z) / body.slope.y;
+    let up = tan(clamp(look.pitch, -80deg, 80deg));
+    let high = look.pitch > LOOK_UP;
+
+    if kind == Kind.Wall {
+        // The eyes choose the storey where they cross the side: near the top of a
+        // stair, that is above it. Walls stack from below.
+        mut level = cell.y;
+        if up > -0.1 { level = max(level, cell_at(feet.y + EYE + up * max(far, if rise > 0.3 { 0.5 } else { HALF.x }), HALF.y)); }
+        else if far < 1 && feet.y > 1 { level = max(min(level, cell_at(feet.y + EYE + up * max(far, 0.3), HALF.y)), 1); }
+        for _ in 0..4u32 {
+            offer(&mut out, Slot {cell.x, level, cell.z} + way);
+            if level <= cell.y { break; }
+            level -= 2;
+        }
+        return out;
+    }
+    // The sight stops at its reach, or where it meets the ground before.
+    let reach = (if kind == Kind.Stair { STAIR_AHEAD } else { PLATE_AHEAD }) * cos(look.pitch);
+    let ahead = far < min(reach, EYE / max(-up, 0.01));
+    if kind == Kind.Floor {
+        // A fall wants the floor under the feet, never through the body.
+        let level = (if body.velocity.y < -2 && up <= 0 { floor((feet.y + 0.2) / STOREY) } else { floor((feet.y + 0.3) / STOREY + 0.5) }) as i32 * 2;
+        let then = floor((feet.y + rise * far + 0.3) / STOREY + 0.5) as i32 * 2;
+        if high { offer(&mut out, Slot {cell.x, level + 2, cell.z}); }
+        else if rise > 0.3 && body.grounded {
+            // Up a stair, the floor goes on from its top, or lies under it.
+            if far < STAIR_AHEAD { offer(&mut out, Slot {next.x, max(then, 0), next.z}); }
+            offer(&mut out, cell - Slot {0, 1, 0});
+            return out;
+        }
+        // In the air, the floor first catches the body.
+        let over = Slot {cell.x, max(level, 0), cell.z};
+        if !high && ahead && (body.grounded || rise > 0.3 || who_stands(over) != nobody) { offer(&mut out, Slot {next.x, max(then, 0), next.z}); }
+        offer(&mut out, Slot {cell.x, max(level, 0), cell.z});
+        return out;
+    }
+    // The next cell, at the height where the slope arrives. A whole wall in
+    // between closes it: in a box, the stair stays in the box.
+    let then = Slot {next.x, max(cell_at(feet.y + rise * far + 0.3, HALF.y), 1), next.z};
+    let between = who_stands(then - way);
+    let closed = between != nobody && between[Form].cut ?? 0 == 0;
+    // The boost: in the rise of a jump, a stair that would pass under the head goes
+    // through the body rather than far ahead.
+    let steps = (cell.y - 1) as f32 * HALF.y + (CELL - far) * STOREY / CELL;
+    if kind == Kind.Stair && !body.grounded && body.velocity.y > 0 && !high && steps - feet.y < body.tall && who_stands(cell) == nobody { offer(&mut out, cell); }
+    // The double stair: the sight goes under the way.
+    let under = Slot {next.x, max(cell_at(feet.y - 0.1, HALF.y), 1), next.z};
+    if kind == Kind.Stair && rise > 0.3 && ahead && look.pitch < LOOK_UNDER && who_stands(under) == nobody { offer(&mut out, under); }
+    if ahead && !closed && !(high && kind == Kind.Roof) { offer(&mut out, then); }
+    // Never behind the run: the cell of the feet only when nothing stands ahead.
+    if !ahead || closed || who_stands(then) == nobody { offer(&mut out, cell); }
+    // Through the body: in a jump over a stair, or when the eyes ask for it.
+    if who_stands(cell) != nobody && (!body.grounded || high || closed) { offer(&mut out, cell + STEP); }
+    if high { offer(&mut out, then + STEP); }
+    return out;
+}
+
+private fn turn_at(kind: Kind, slot: Slot, facing: u32) -> u32 {
+    return match kind { Wall => base_turn(slot), Stair => (facing + Plans.turn) % 4, _ => 0u32 };
+}
+
+system AimPlan in Craft after Follow {
+    mut shown = Hands.held == Tool.Plans && !Hands.editing && !Menu.open;
+    if shown {
+        for body: Body, &at: Transform3d, look: Look {
+            let facing = (floor(look.yaw / 90deg + 0.5) as i32 + 4) as u32 % 4;
+            let meant = mean(Plans.kind, at.position, &body, copy(look), facing);
+            // The first place where the piece can hold. A place already taken ends
+            // the search, unless the player looks or jumps past it.
+            mut slot = meant.at[0];
+            mut free = false;
+            let past = look.pitch > LOOK_UP || !body.grounded || Plans.kind == Kind.Wall && look.pitch > 0;
+            for i in 0..meant.count {
+                let s = meant.at[i];
+                if !inside(s) { continue; }
+                if who_stands(s) != nobody { if past || i > 0 { continue; } break; }
+                if wrecked(s) || !supported(s, Plans.kind, turn_at(Plans.kind, s, facing)) { continue; }
+                slot = s;
+                free = true;
+                break;
+            }
+            Plans.slot = slot;
+            Plans.way = turn_at(Plans.kind, slot, facing);
+            Plans.free = free;
+            shown = free || inside(slot) && who_stands(slot) == nobody;
+        }
+    } else { Plans.free = false; }
+    if let &mut v = ghost[Visible] { if v.shown != shown { v.shown = shown; } }
+    if !shown { return; }
+    ghost.add((ShapeOf, shape_of(Form {Plans.kind, 0})));
+    if let &mut t, &mut light = ghost[Transform3d, Hologram] {
+        t.position = place_of(Plans.slot);
+        t.rotation = rotation_y(Plans.way as f32 * 90deg);
+        let tint = if Plans.free { #58b8ff } else { #ff5a4a };
+        if light.tint != tint { light.tint = tint; }
+    }
+}
+
+// Between two pieces of one hold.
+tag Pacing()
+system RaisePlan in Craft when Plans.free && !Menu.open after AimPlan {
+    if !held(USE) { return; }
+    for who: entity, Body, !Pacing {
+        raise(Plans.slot, Plans.kind, Plans.way);
+        Plans.raised += 1;
+        who.add(Pacing);
+        who.add(Expires<Pacing>, {TURBO});
+    }
+}
+// A new press never waits.
+system PressPlan in Ends when pressed(USE) before Expiry<Pacing> { for who: entity, Pacing { who.remove(Pacing); } }

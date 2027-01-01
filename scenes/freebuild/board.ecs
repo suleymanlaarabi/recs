@@ -1,0 +1,102 @@
+// The board of an open piece: where its tiles lie, which one a ray meets, and how
+// they look. Walls and floors carry their tiles in their own plane. A stair and a
+// roof lay them flat near their foot, so the far ones are as easy to reach.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./rays.ecs";
+
+const NO_TILE: u32 = 99;
+// On the piece while it is open. `first`, `second` and `last` are the way of the
+// drawing, which a stair follows.
+struct Editing(picked: u32 = 0, over: u32 = NO_TILE, first: u32 = NO_TILE, second: u32 = NO_TILE, last: u32 = NO_TILE,
+               erases: bool = false, drawing: bool = false, began: duration = 0ns)
+
+// How many tiles each way, and where they end. A stair has large corners, narrow
+// sides and nothing in the middle.
+private const SIDES: [u32; Kind] = [3, 2, 3, 2];
+private const ENDS: [[f32; 4]; Kind] = [[0, 0.3333, 0.6667, 1], [0, 0.5, 1, 1], [0, 0.37, 0.63, 1], [0, 0.5, 1, 1]];
+private const HOLE: u32 = 4;
+fn every_tile(kind: Kind) -> u32 { return (1 << SIDES[kind] * SIDES[kind]) - 1; }
+private fn board_height(kind: Kind) -> f32 { return if kind == Kind.Floor { 0 } else { BOARD - HALF.y }; }
+
+// The tile that a ray of the world meets on the board of a piece.
+fn tile_under(placed: Placed, kind: Kind, from: Vec3, way: Vec3) -> u32 {
+    let a = turned_back(from - place_of(placed.slot), placed.turn);
+    let d = turned_back(way, placed.turn);
+    let upright = kind == Kind.Wall;
+    let off = if upright { -a.z } else { board_height(kind) - a.y };
+    let speed = if upright { d.z } else { d.y };
+    if off * speed <= 0 { return NO_TILE; }
+    let at = a + d * (off / speed);
+    let u = (at.x / HALF.x + 1) / 2;
+    let v = ((if upright { at.y / HALF.y } else { -at.z / HALF.z }) + 1) / 2;
+    if min(u, v) < 0 || max(u, v) >= 1 { return NO_TILE; }
+    let ends = ENDS[kind];
+    mut c = 0u32;
+    mut r = 0u32;
+    while u >= ends[c + 1] { c += 1; }
+    while v >= ends[r + 1] { r += 1; }
+    let tile = r * SIDES[kind] + c;
+    return if kind == Kind.Stair && tile == HOLE { NO_TILE } else { tile };
+}
+
+// A tile to pick is blue. `off` is what the edit leaves out. `half` reaches its
+// borders from its middle, and far beyond across it.
+surface TileLight(middle: Vec3 = Vec3 {}, half: Vec3 = Vec3 {1, 1, 1}, off: bool = false, over: bool = false, bright: bool = false) {
+    let d = p.position - middle;
+    let side = min(half.x - abs(d.x), min(half.y - abs(d.y), half.z - abs(d.z)));
+    let line = 1 - smoothstep(0.05, 0.08, side);
+    let tint = if off { #aab2ba } else if bright { #5cc4ff } else { #2f8fff };
+    let base: f32 = if off { 0.2 } else { 0.5 };
+    let lit: f32 = if over { 0.25 } else { 0 };
+    return Material {color: lerp(tint, #ffffff, line), glow: 0.45, alpha: min(base + lit + line * 0.5, 1)};
+}
+struct Tile(index: u32, low: f32 = 0)
+private prefab EditTile : Cube { Tile: {0} TileLight: {} NoShadowCast }
+
+fn lay_tiles(placed: Placed, kind: Kind) {
+    let ends = ENDS[kind];
+    let n = SIDES[kind];
+    let middle = place_of(placed.slot);
+    for r in 0..n { for c in 0..n {
+        let index = r * n + c;
+        if kind == Kind.Stair && index == HOLE { continue; }
+        let u = ends[c] + ends[c + 1] - 1;
+        let v = ends[r] + ends[r + 1] - 1;
+        let wide = (ends[c + 1] - ends[c]) * CELL - GAP;
+        let deep = (ends[r + 1] - ends[r]) * (if kind == Kind.Wall { STOREY } else { CELL }) - GAP;
+        let at = middle + turned_to(if kind == Kind.Wall { Vec3 {u * HALF.x, v * HALF.y, 0} } else { Vec3 {u * HALF.x, board_height(kind), -v * HALF.z} }, placed.turn);
+        let flat = kind != Kind.Wall;
+        let half = turned_to(if flat { Vec3 {wide / 2, CELL, deep / 2} } else { Vec3 {wide / 2, deep / 2, CELL} }, placed.turn);
+        spawn EditTile {
+            Tile: {index, at.y}
+            TileLight: {middle: at, half: {abs(half.x), abs(half.y), abs(half.z)}}
+            position: at
+            rotation: rotation_y(placed.turn as f32 * 90deg)
+            scale: if kind == Kind.Wall { Vec3 {wide, deep, GAP} } else { Vec3 {wide, GAP, deep} }
+        };
+    } }
+}
+private const GAP: f32 = 0.08;
+fn clear_tiles() { for id: entity, Tile { id.despawn(); } }
+
+fn light_tiles(e: &Editing, kind: Kind) {
+    for tile: Tile, &mut light: TileLight, &mut t: Transform3d {
+        let chosen = e.picked & 1 << tile.index != 0;
+        // A wall or a floor loses what is picked, a stair keeps only that, a roof raises it.
+        let off = match kind { Stair => e.picked != 0 && !chosen, Roof => false, _ => chosen };
+        let bright = kind == Kind.Roof && chosen;
+        let over = tile.index == e.over;
+        if light.off != off || light.over != over || light.bright != bright { light.off = off; light.over = over; light.bright = bright; }
+        let high = tile.low + (if bright { RAISED } else { 0 });
+        if t.position.y != high { t.position.y = high; }
+    }
+}
+
+// The shape to come of a stair or a roof.
+surface Sketch() {
+    let side = min(min(p.uv.x, 1 - p.uv.x), min(p.uv.y, 1 - p.uv.y));
+    return Material {color: #16305c, glow: 0.3, alpha: 0.22 + 0.4 * (1 - smoothstep(0.012, 0.025, side))};
+}
+sketch : MeshInstance { Sketch: {} Visible: {false} NoShadowCast }

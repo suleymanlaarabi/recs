@@ -137,6 +137,9 @@ impl Gen<'_> {
             g.initialize_cadences();
             g.initialize_ready();
             g.publish_observers(&initial);
+            if g.module.uses_audio() {
+                g.call("recs_audio_start", &[]);
+            }
             g.seed_spatial_audio();
             for slots in g.module.schedule.stage_slots(Stage::Startup) {
                 g.run_slots(slots, None);

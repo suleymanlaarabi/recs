@@ -1,0 +1,86 @@
+// A piece that appears in the body, or closes around it after an edit, makes
+// room: a stair or a floor carries it on top, a wall puts it on its side.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "./rays.ecs";
+use "./body.ecs";
+use "./camera.ecs";
+use "./build.ecs";
+use "./edit.ecs";
+
+// How much a body must rise to stand on a form, from its place in the axes of the
+// form. Nothing when no part of the form is under it.
+private fn lift_over(form: Form, p: Vec3) -> f32 {
+    let source = shape_of(copy(form));
+    if let &mesh = source[MeshData] {
+        let top = shape_hit(&mesh, Ray3d {Vec3 {p.x, CELL, p.z}, Vec3 {0, -1, 0}});
+        // Beside the ball of the feet, a slope is higher than under their middle.
+        if top.hit { return CELL - top.distance + RADIUS * (1 / top.normal.y - 1) - p.y; }
+    }
+    return 0;
+}
+
+inline fn rising(b: &Body) -> bool { return !b.grounded && b.velocity.y > 0; }
+
+system MakeRoom in Craft for (id: entity, f: changed Form, placed: Placed) after RaisePlan after CloseEdit {
+    let middle = place_of(placed.slot);
+    for &mut b: Body, t: Transform3d {
+        let here = t.position + b.shift;
+        let p = turned_back(here - middle, placed.turn);
+        if abs(p.x) > HALF.x + RADIUS || p.y > HALF.y || p.y + b.tall < -HALF.y { continue; }
+        if f.kind == Kind.Wall {
+            let near = RADIUS + THICK / 2;
+            if abs(p.z) >= near || f.cut != 0 && !blocked(here, b.tall) { continue; }
+            b.shift = middle + turned_to(Vec3 {p.x, p.y, if p.z < 0 { -near } else { near }}, placed.turn) - t.position;
+            continue;
+        }
+        if id.has(Fresh) && rising(&b) { continue; }
+        let lift = lift_over(copy(f), p);
+        if lift <= 0 { continue; }
+        if f.kind == Kind.Floor && lift >= FLOOR_LIFT && lift < b.tall + THICK {
+            // Too low in the jump: the head stays under the floor, if there is room.
+            let sink = b.tall + THICK - lift;
+            if cast(here + Vec3 {0, 0.5, 0}, Vec3 {0, -1, 0}, 3, false).distance - 0.5 > sink {
+                b.shift.y -= sink;
+                b.velocity.y = min(b.velocity.y, 0);
+                continue;
+            }
+        }
+        if lift >= LIFT || blocked(here + Vec3 {0, lift, 0}, b.tall) { continue; }
+        // The speed of a jump goes on: this is how a stair through the body throws it up.
+        b.shift.y += lift;
+        b.velocity.y = max(b.velocity.y, 0);
+    }
+}
+
+// The boost of the players: who jumps and builds a stair through the jump comes
+// out above it, and faster.
+system Propel in Craft for (id: entity, f: Form, placed: Placed, fresh: Fresh) after MakeRoom {
+    let middle = place_of(placed.slot);
+    for &mut b: Body, l: Leap, t: Transform3d, !Climb {
+        if l.made == 0ns || time.elapsed > l.made + JUMP_LASTS || l.made > fresh.born + EARLY_STAIR { continue; }
+        let here = t.position + b.shift;
+        mut p = turned_back(here - middle, placed.turn);
+        if abs(p.x) > HALF.x + RADIUS || abs(p.z) > HALF.z + RADIUS { continue; }
+        p.x = clamp(p.x, 0.01 - HALF.x, HALF.x - 0.01);
+        p.z = clamp(p.z, 0.01 - HALF.z, HALF.z - 0.01);
+        let over = lift_over(copy(f), p);
+        if over < -TOUCH || over >= LIFT { continue; }
+        // In the rise the steps carry the jump, later they make a new one.
+        let lift = if rising(&b) { max(over, min(over + PROPEL, PROPEL_MOST)) } else { max(over, 0) };
+        if blocked(here + Vec3 {0, lift, 0}, b.tall) { continue; }
+        b.shift.y += lift;
+        if !rising(&b) { b.velocity.y = sqrt(2 * GRAVITY * PROPEL); b.grounded = false; }
+        let speed = sqrt(b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z);
+        if speed > 1 && speed < THRUST_MOST {
+            let more = min(speed + THRUST, THRUST_MOST) / speed;
+            b.velocity.x *= more;
+            b.velocity.z *= more;
+        }
+        id.remove(Fresh);
+    }
+}
+// How near the steps the feet touch them.
+private const TOUCH: f32 = 0.12;

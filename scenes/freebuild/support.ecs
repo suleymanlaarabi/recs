@@ -1,0 +1,126 @@
+// What holds what. Pieces that share an edge hold each other, and something has
+// to touch the ground. When a piece leaves, what it alone held falls, one piece
+// after the other.
+use engine;
+use std;
+use kit;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "./pieces.ecs";
+
+// It has lost the ground and breaks when its turn comes.
+tag Doomed()
+on Expired<Doomed>(e) as DropPiece { emit Killed {e.target}; }
+
+// Where a piece can be joined: the edges of the grid that it touches, and the
+// face of a wall, which holds a stair along it.
+struct Joints(count: u32 = 0, at: [Slot; 12] = [Slot {}; 12])
+private const TOWARD: [Slot; 4] = [Slot {0, 0, -1}, Slot {-1, 0, 0}, Slot {0, 0, 1}, Slot {1, 0, 0}];
+// The quarter turns from the foot of each `Flight` to its top.
+private const LEAVES: [u32; 7] = [0, 0, 0, 1, 3, 2, 2];
+private const UP: Slot = Slot {0, 1, 0};
+private fn join(j: &mut Joints, s: Slot) { j.at[j.count] = s; j.count += 1; }
+
+private fn joints_of(s: Slot, form: Form, turn: u32) -> Joints {
+    mut out = Joints {};
+    if !odd(s.y) { for way in TOWARD { join(&mut out, s + way); } return out; }
+    if !odd(s.x) || !odd(s.z) {
+        let side = if odd(s.x) { Slot {1, 0, 0} } else { Slot {0, 0, 1} };
+        for edge in [s - UP, s + UP, s - side, s + side, s] { join(&mut out, edge); }
+        return out;
+    }
+    if form.kind == Kind.Roof { for way in TOWARD { join(&mut out, s - UP + way); } return out; }
+    // A stair holds by its foot, by its top and by the walls along it.
+    let top = turn + LEAVES[form.cut];
+    join(&mut out, s - UP + TOWARD[(turn + 2) % 4]);
+    join(&mut out, s + UP + TOWARD[top % 4]);
+    join(&mut out, s + TOWARD[(turn + 1) % 4]);
+    join(&mut out, s + TOWARD[(turn + 3) % 4]);
+    return out;
+}
+private fn joints_at(piece: entity) -> Joints {
+    if let placed, form = piece[Placed, Form] { return joints_of(placed.slot, copy(form), placed.turn); }
+    return Joints {};
+}
+
+// The places around an edge: four pieces in its planes, four middles. Around the
+// face of a wall: the wall and the middles on both sides.
+private const CROSS: [Vec2; 8] = [Vec2 {1, 0}, Vec2 {-1, 0}, Vec2 {0, 1}, Vec2 {0, -1}, Vec2 {1, 1}, Vec2 {1, -1}, Vec2 {-1, 1}, Vec2 {-1, -1}];
+private fn around(joint: Slot, i: u32) -> Slot {
+    let a = CROSS[i].x as i32;
+    let b = CROSS[i].y as i32;
+    if odd(joint.y) && odd(joint.x) != odd(joint.z) {
+        if i > 2 { return joint; }
+        let side = if i == 0 { 0 } else if i == 1 { 1 } else { -1 };
+        return joint + (if odd(joint.x) { Slot {0, 0, side} } else { Slot {side, 0, 0} });
+    }
+    return joint + (if odd(joint.x) { Slot {0, a, b} } else if odd(joint.y) { Slot {a, 0, b} } else { Slot {a, b, 0} });
+}
+// Who joins there from the place `i` around it, or nobody.
+private fn holder(joint: Slot, i: u32) -> entity {
+    let piece = who_stands(around(joint, i));
+    if piece == nobody || piece.has(Doomed) { return nobody; }
+    let own = joints_at(piece);
+    for k in 0..own.count { if own.at[k] == joint { return piece; } }
+    return nobody;
+}
+
+// Whether a piece could stand at a place.
+fn supported(s: Slot, kind: Kind, turn: u32) -> bool {
+    let own = joints_of(s, Form {kind, 0}, turn);
+    for k in 0..own.count {
+        if own.at[k].y == 0 { return true; }
+        for i in 0..8u32 { if holder(own.at[k], i) != nobody { return true; } }
+    }
+    return false;
+}
+
+private struct Reached(piece: entity, steps: u32)
+private resource Flood(open: Buffer<Reached> = [], seen: Buffer<u32> = [], round: u32 = 0)
+system PrepareFlood in Startup { Flood.seen.resize(cell_count(), 0); }
+
+private fn visit(piece: entity, steps: u32) {
+    if let placed = piece[Placed] {
+        let i = cell_index(placed.slot);
+        if Flood.seen[i] == Flood.round { return; }
+        Flood.seen[i] = Flood.round;
+        Flood.open.push(Reached {piece, steps});
+    }
+}
+// Follows the pieces from one of them, and dooms them all without a way down.
+private fn settle(first: entity) {
+    Flood.open.clear();
+    visit(first, 1);
+    mut next = 0u32;
+    while next < Flood.open.count {
+        let here = Flood.open[next];
+        let own = joints_at(here.piece);
+        for k in 0..own.count {
+            if own.at[k].y == 0 { return; }
+            for i in 0..8u32 {
+                let other = holder(own.at[k], i);
+                if other != nobody { visit(other, here.steps + 1); }
+            }
+        }
+        next += 1;
+    }
+    for r in Flood.open {
+        r.piece.add(Doomed);
+        r.piece.add(Expires<Doomed>, {COLLAPSE * r.steps});
+    }
+}
+
+on exit Placed(id, old) as LoseSupport after LeaveLattice {
+    // Its form is gone: every joint that it could have had.
+    mut own = joints_of(old.slot, Form {Kind.Roof, 0}, 0);
+    if odd(old.slot.x) && odd(old.slot.y) && odd(old.slot.z) {
+        for way in TOWARD { join(&mut own, old.slot + UP + way); join(&mut own, old.slot + way); }
+    }
+    for k in 0..own.count { for i in 0..8u32 {
+        let other = holder(own.at[k], i);
+        if other == nobody { continue; }
+        Flood.round += 1;
+        settle(other);
+    } }
+}

@@ -1,0 +1,69 @@
+// A piece that stands: its life, its construction and its end. Everything that
+// it does comes from small bricks: `Health`, `Regen` while it is being built.
+use engine;
+use std;
+use kit;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./shapes.ecs";
+use "../libs/arcade/sounds.ecs";
+
+// Planks with a frame, read from the place on the face.
+surface Planks() {
+    let side = min(min(p.uv.x, 1 - p.uv.x), min(p.uv.y, 1 - p.uv.y));
+    let row = fract(p.uv.y * 9);
+    let gap = detail(p, 0.3) * (1 - smoothstep(0.02, 0.07, min(row, 1 - row)));
+    let frame = 1 - smoothstep(0.022, 0.03, side);
+    let board = 0.92 + 0.16 * fract(floor(p.uv.y * 9) * 0.618);
+    return Material {color: lerp(p.color * (board * (1 - 0.45 * gap)), #6b4526, frame), roughness: 0.9};
+}
+
+const WOOD: Color = #d39a5c;
+const UNDRIED: Color = #7fd0ff;
+
+prefab Piece : MeshInstance {
+    Placed: {Slot {}}
+    Form: {}
+    Health: {PLATE_HEALTH * FIRST_SHARE, PLATE_HEALTH}
+    Regen: {PLATE_HEALTH * (1 - FIRST_SHARE) / PLATE_TIME.seconds() as f32}
+    Expires<Regen>: {PLATE_TIME}
+    Planks
+    color: UNDRIED
+    Tween<Color>: {to: WOOD, over: 260ms, ease: Ease.Out}
+}
+prefab WallPiece : Piece {
+    Health: {WALL_HEALTH * FIRST_SHARE, WALL_HEALTH}
+    Regen: {WALL_HEALTH * (1 - FIRST_SHARE) / WALL_TIME.seconds() as f32}
+    Expires<Regen>: {WALL_TIME}
+}
+
+// A slope throws who jumps through it, while it is fresh.
+struct Fresh(born: duration = 0ns)
+prefab SlopePiece : Piece { Fresh: {} Expires<Fresh>: {FRESH_TIME} }
+
+fn raise(slot: Slot, kind: Kind, turn: u32) {
+    let form = Form {kind, 0};
+    let at = place_of(slot);
+    let way = rotation_y(turn as f32 * 90deg);
+    if kind == Kind.Wall { spawn WallPiece { (ShapeOf, shape_of(form)) Placed: {slot, turn} Form: form position: at rotation: way }; }
+    else if kind == Kind.Floor { spawn Piece { (ShapeOf, shape_of(form)) Placed: {slot, turn} Form: form position: at rotation: way }; }
+    else { spawn SlopePiece { Fresh: {time.elapsed} (ShapeOf, shape_of(form)) Placed: {slot, turn} Form: form position: at rotation: way }; }
+    sfx(Sfx.Place);
+}
+
+// An edit changes the form, and what it draws follows.
+system Reshape for (id: entity, f: changed Form, Placed) { id.add((ShapeOf, shape_of(copy(f)))); }
+
+// A place whose piece has just been destroyed stays closed for a moment.
+struct Wreck(slot: Slot)
+fn wrecked(slot: Slot) -> bool { return any for w: Wreck where w.slot == slot; }
+on Expired<Wreck>(e) as ClearWreck { e.target.despawn(); }
+
+on Killed(k) as BreakPiece {
+    let placed = k.target[Placed] else { return; };
+    spawn { Wreck: {placed.slot} Expires<Wreck>: {REBUILD} };
+    let at = place_of(placed.slot);
+    emit SpawnParticleBurst {ParticleBurst {position: at, count: 26, velocity: {0, 1.5, 0}, spread: 4, acceleration: {0, -14, 0}, lifetime: 0.6, color: #b98049, size: 0.28}};
+    sfx(Sfx.Hit);
+    k.target.despawn();
+}

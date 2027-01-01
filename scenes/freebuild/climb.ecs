@@ -1,0 +1,39 @@
+// Climbing: a second press of the jump, in the air and close to an edge, pulls
+// the body up on it. One press never does it, so that a jump along a wall while
+// building stays a jump.
+use engine;
+use "./feel.ecs";
+use "./lattice.ecs";
+use "./rays.ecs";
+use "./body.ecs";
+
+system Grab in Motion for (who: entity, b: Body, i: Intent, l: Leap, t: Transform3d, !Climb) after Jump before Travel {
+    if b.grounded || !l.wanted || length(i.way) == 0 { return; }
+    let way = normalize(i.way);
+    let chest = t.position + Vec3 {0, 0.9, 0};
+    if cast(chest, way, GRAB, false).distance >= GRAB && cast(t.position + Vec3 {0, 0.3, 0}, way, GRAB, false).distance >= GRAB { return; }
+    // The edge, seen from above, a little behind the face.
+    let over = t.position + way * (GRAB + 0.1) + Vec3 {0, HIGHEST + 0.1, 0};
+    let edge = cast(over, Vec3 {0, -1, 0}, HIGHEST, false);
+    let rise = HIGHEST + 0.1 - edge.distance;
+    if edge.piece == nobody || rise < LOWEST || edge.normal.y < WALKABLE { return; }
+    let to = over - Vec3 {0, edge.distance - 0.02, 0};
+    // Room on the way up, and room to stand.
+    if blocked(to, b.tall) || blocked(Vec3 {t.position.x, to.y, t.position.z}, b.tall) { return; }
+    l.wanted = false;
+    b.velocity = Vec3 {};
+    who.add(Climb, {t.position, to, 0});
+}
+
+// Up first, then over.
+system Haul in Motion for (who: entity, b: Body, i: Intent, c: Climb, t: Transform3d) after Grab before Travel {
+    c.done = min(c.done + time.dt / CLIMB_TIME, 1);
+    let up = min(c.done / 0.65, 1);
+    let over = clamp((c.done - 0.45) / 0.55, 0, 1);
+    t.position = Vec3 {lerp(c.from.x, c.to.x, over), lerp(c.from.y, c.to.y, up * (2 - up)), lerp(c.from.z, c.to.z, over)};
+    if c.done < 1 { return; }
+    b.velocity = i.way * RUN;
+    b.grounded = true;
+    b.ground = Vec3 {0, 1, 0};
+    who.remove(Climb);
+}
