@@ -342,6 +342,13 @@ ENG_API void eng_poll(void)
             window = eng_find_native(event.key.windowID);
             if (window && !event.key.repeat && (unsigned)event.key.scancode < sizeof(window->keys))
                 eng_update_button(&window->keys[event.key.scancode], event.type == SDL_EVENT_KEY_DOWN);
+            // The letter that the layout prints, unlike the keys of a game.
+            if (window && event.type == SDL_EVENT_KEY_DOWN && eng_inspecting && !eng_types(window)
+                && ((window->keys[SDL_SCANCODE_LCTRL] | window->keys[SDL_SCANCODE_RCTRL]) & 1)) {
+                const bool back = !((window->keys[SDL_SCANCODE_LSHIFT] | window->keys[SDL_SCANCODE_RSHIFT]) & 1);
+                if (event.key.key == SDLK_Z) eng_edit_key = back ? 3 : 4;
+                else if (event.key.key == SDLK_Y) eng_edit_key = 4;
+            }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:

@@ -428,6 +428,22 @@ pub enum Decl {
     },
 }
 
+/// The base of a prefab, then the property, the component and the field of each
+/// thing it exposes.
+pub(crate) type Exposure = (Option<Symbol>, Vec<(Symbol, Symbol, Option<Symbol>)>);
+
+/// An entity written in the source, for the editor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Site {
+    /// Where its name starts.
+    pub name: u32,
+    /// The place after its brace.
+    pub at: u32,
+    /// The prefab it comes from, if that is one.
+    pub base: Symbol,
+    pub entries: List<Entry>,
+}
+
 /// A declared `surface`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Surface {
@@ -928,6 +944,11 @@ pub struct Ast<'source> {
     pub template_anchor: Option<Span>,
     /// The variable behind `time.scale`, when the program names it.
     pub(crate) time_scale: Option<Symbol>,
+    /// The entities written in scenes and prefabs, without the prefabs.
+    pub(crate) sites: Vec<Site>,
+    /// What each prefab exposes of its own components. Without a field, it is the
+    /// whole value.
+    pub(crate) exposures: std::collections::HashMap<Symbol, Exposure>,
     /// The names that only their file can use.
     pub privates: std::collections::HashSet<Symbol>,
     /// Names that stand for a type.

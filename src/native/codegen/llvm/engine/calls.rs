@@ -525,6 +525,13 @@ impl Gen<'_> {
                 let v = self.call("ui_aimed", &[call.value(self, 0)]);
                 self.ret(Some(v));
             }
+            Ui::Frame => {
+                self.call("ui_frame", &[call.value(self, 0)]);
+            }
+            Ui::Framed => {
+                let v = self.call("ui_framed", &[call.value(self, 0)]);
+                self.ret(Some(v));
+            }
             Ui::Command => {
                 let v = self.call("ui_command", &[]);
                 self.ret(Some(v));
@@ -1098,7 +1105,11 @@ impl Gen<'_> {
                 let pose = call.world_pose(self, 2);
                 let lens = call.record(self, 3, "eng_lens", 3);
                 let viewport = call.record(self, 4, "eng_viewport", 6);
-                self.call("eng_add_view", &[window, camera, pose, lens, viewport]);
+                let overlay = call.scalar(self, 4, 7);
+                self.call(
+                    "eng_add_view",
+                    &[window, camera, pose, lens, viewport, overlay],
+                );
             }
         }
     }

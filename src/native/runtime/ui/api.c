@@ -166,6 +166,8 @@ ENG_API bool ui_match(const char *text, size_t length, const char *part, size_t 
 ENG_API double ui_offset(uint64_t id);
 ENG_API void ui_aim(uint64_t window, float x, float y);
 ENG_API uint32_t ui_aimed(uint32_t depth);
+ENG_API void ui_frame(uint64_t id);
+ENG_API float ui_framed(uint32_t index);
 ENG_API void ui_focus_on(uint64_t id);
 ENG_API void ui_inspect_input(bool open, bool capture, uint8_t cursor);
 ENG_API void ui_prevent(void);

@@ -122,7 +122,7 @@ static void eng_place_local_light(uint64_t id, eng_pose pose, eng_color color, f
     eng_local_lights[eng_local_count++] = light;
 }
 
-static void eng_place_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect)
+static void eng_place_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect, bool overlay)
 {
     if (!(rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0
           && rect.x + rect.width <= 1 && rect.y + rect.height <= 1))
@@ -136,7 +136,7 @@ static void eng_place_view(uint64_t window, uint64_t camera, eng_pose pose, eng_
     }
     eng_views = eng_reserve(eng_views, &eng_view_capacity, eng_view_count + 1, sizeof(*eng_views));
     eng_views[eng_view_count++] = (eng_view){.window = window, .camera = camera,
-        .transform = pose, .lens = lens, .rect = rect, .stale = true};
+        .transform = pose, .lens = lens, .rect = rect, .overlay = overlay, .stale = true};
 }
 
 static int eng_view_order(const void *left, const void *right)

@@ -57,6 +57,8 @@ functions! {
         Inspect = "__engine_ui_inspect",
         Aim = "__engine_ui_aim",
         Aimed = "__engine_ui_aimed",
+        Frame = "__engine_ui_frame",
+        Framed = "__engine_ui_framed",
         Command = "__engine_ui_command",
         Prevent = "__engine_ui_prevent",
         Step = "__engine_ui_step",

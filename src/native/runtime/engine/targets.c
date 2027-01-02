@@ -131,7 +131,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         }
         eng_visibility *visibility = &eng_visibilities[i];
         eng_effect_view *effects = ENG_EFFECTS ? eng_view_effects(visibility, view) : NULL;
-        if (!(ENG_PERSISTENT && eng_cached_view(view, visibility, effects, mirrored))
+        if ((view->overlay || !(ENG_PERSISTENT && eng_cached_view(view, visibility, effects, mirrored)))
             && view->stale)
             eng_cull_view(view, visibility);
         GPU_MARK(cull);
@@ -142,6 +142,8 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         unsigned features = 0;
         if (ENG_EFFECTS) {
         features = eng_prepare_effects(view, visibility, effects, mirrored);
+        // The glow would cover what the view is drawn over.
+        if (view->overlay) features &= ~ENG_BLOOM;
 #if ENG_BLOOM_LAYOUT
         if (features & ENG_BLOOM) {
             eng_render_bloom_view(&target, view, visibility, effects, features,
@@ -172,7 +174,7 @@ static void eng_render_target(eng_target *window, gpu_image *surface)
         } else {
         gpu_uniform(GPU_OUTPUT, (float[4]){encode, 0, 0, 0}, 16);
         }
-        if (past_view) {
+        if (past_view && !view->overlay) {
             const eng_uniforms background = {.eye_or_clear = {red, green, blue, 1}};
             gpu_uniform(GPU_VIEW, &background, sizeof(background));
             gpu_draw(3, 1);

@@ -107,7 +107,7 @@ typedef struct {
     float intensity, range, angle, volume;
     eng_pose pose;
 } eng_local_light_op;
-typedef struct { uint8_t op; uint64_t window, camera; eng_lens lens; eng_viewport rect; eng_pose pose; } eng_view_op;
+typedef struct { uint8_t op; bool overlay; uint64_t window, camera; eng_lens lens; eng_viewport rect; eng_pose pose; } eng_view_op;
 typedef struct { uint8_t op, face; bool interactive; uint64_t id, camera, layers; eng_pose pose; } eng_display_op;
 
 static inline size_t eng_align(size_t bytes) { return (bytes + 7) & ~(size_t)7; }
@@ -340,10 +340,10 @@ static void eng_show_canvas(uint64_t camera)
 #endif
 }
 
-ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect)
+ENG_API void eng_add_view(uint64_t window, uint64_t camera, eng_pose pose, eng_lens lens, eng_viewport rect, bool overlay)
 {
     if (window != camera) eng_show_canvas(camera);
-    ENG_RECORD_POSED(ENG_VIEWS, eng_view_op, &pose, ENG_OP_VIEW, window, camera, lens, rect);
+    ENG_RECORD_POSED(ENG_VIEWS, eng_view_op, &pose, ENG_OP_VIEW, overlay, window, camera, lens, rect);
 }
 
 ENG_API void eng_display(uint64_t id, eng_pose pose, uint64_t camera, uint8_t face, bool interactive, uint64_t layers)

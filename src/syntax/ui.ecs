@@ -736,6 +736,8 @@ fn __engine_ui_index(id: entity) -> u32 { return 0; }
 fn __engine_ui_inspect(open: bool, capture: bool, cursor: u8) {}
 fn __engine_ui_aim(window: entity, x: f32, y: f32) {}
 fn __engine_ui_aimed(depth: u32) -> u32 { return 0; }
+fn __engine_ui_frame(id: entity) {}
+fn __engine_ui_framed(index: u32) -> f32 { return 0; }
 fn __engine_ui_command() -> u32 { return 0; }
 fn __engine_ui_match(text: &string, part: &string) -> bool { return true; }
 fn __engine_ui_focus(id: entity) {}
@@ -748,6 +750,8 @@ fn __ui_index(id: entity) -> u32 { return __engine_ui_index(id); }
 fn __ui_inspect(open: bool, capture: bool, cursor: u8) { __engine_ui_inspect(open, capture, cursor); }
 fn __ui_aim(window: entity, x: f32, y: f32) { __engine_ui_aim(window, x, y); }
 fn __ui_aimed(depth: u32) -> u32 { return __engine_ui_aimed(depth); }
+fn __ui_frame(id: entity) { __engine_ui_frame(id); }
+fn __ui_framed(index: u32) -> f32 { return __engine_ui_framed(index); }
 fn __ui_command() -> u32 { return __engine_ui_command(); }
 fn __engine_ui_action(fallback: entity) -> UiAction {
     return UiAction {fallback, false, false, Vec2 {}, 0, 0, 0, false, 0, false, fallback};

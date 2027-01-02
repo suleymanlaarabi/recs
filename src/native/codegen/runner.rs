@@ -83,6 +83,9 @@ impl Drop for Signals {
     }
 }
 
+/// Takes each line that the program prints, on a thread of its own.
+pub type Output = Box<dyn FnMut(&str) + Send>;
+
 /// Signal forwarding for the single-threaded run CLI. Create it before reading
 /// the source so pending requests survive compilation.
 pub struct Runner {
@@ -103,6 +106,7 @@ impl Runner {
         unit: Unit,
         arguments: &[OsString],
         profile: Option<&Path>,
+        output: Option<Output>,
     ) -> Result<ExitStatus, BuildError> {
         if !matches!(unit.artifact(), Artifact::Executable) {
             return Err(BuildError::Run(io::Error::new(
@@ -112,7 +116,7 @@ impl Runner {
         }
         let stage = Stage::new(&std::env::temp_dir().canonicalize()?)?;
         let file = unit.stage(&self.runtime, &stage)?.path;
-        self.execute(&file, arguments, profile)
+        self.execute(&file, arguments, profile, output)
     }
 
     fn execute(
@@ -120,6 +124,7 @@ impl Runner {
         executable: &Path,
         arguments: &[OsString],
         profile: Option<&Path>,
+        output: Option<Output>,
     ) -> Result<ExitStatus, BuildError> {
         // Keep the terminal's foreground process group and inherit the blocked
         // stop mask. The executable unblocks it after installing its handlers.
@@ -129,10 +134,25 @@ impl Runner {
         if let Some(profile) = profile {
             command.env("RECS_PROFILE_OUTPUT", profile);
         }
+        if output.is_some() {
+            command.stdout(std::process::Stdio::piped());
+        }
         let mut child = command.spawn().map_err(BuildError::Run)?;
+        let reader = (child.stdout.take().zip(output)).map(|(pipe, mut output)| {
+            std::thread::spawn(move || {
+                use io::BufRead;
+                for line in io::BufReader::new(pipe).lines().map_while(Result::ok) {
+                    output(&line);
+                }
+            })
+        });
         let mut forwarded = false;
         loop {
             if let Some(status) = child.try_wait().map_err(BuildError::Run)? {
+                // What the program printed last is still to be read.
+                if let Some(reader) = reader {
+                    let _ = reader.join();
+                }
                 return Ok(status);
             }
             let signal = self.signals.wait().map_err(BuildError::Run)?;

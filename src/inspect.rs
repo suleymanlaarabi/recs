@@ -5,12 +5,14 @@ mod editor;
 mod interface;
 mod mesh;
 mod play;
+mod scene;
 mod surfaces;
 pub use control::control;
 pub use editor::panel;
 pub use interface::Interface;
 pub use mesh::{meshes, triangles};
 pub use play::{Expectation, Image, Scenario, stage};
+pub use scene::{Scene, edit};
 pub use surfaces::{Conflict, Conflicts, conflicts, probe};
 
 use crate::source::{FileId, Program, Source, render_diagnostics};

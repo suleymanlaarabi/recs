@@ -74,7 +74,8 @@ static bool eng_control_closed(void)
     return SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED);
 }
 
-// One when the next click selects an entity, two when that is cancelled.
+// One when the next click selects an entity, two when that is cancelled, three
+// to undo an edit and four to redo it.
 ENG_API uint32_t ui_command(void)
 {
     // A capture needs the tables of a first drawn frame.
@@ -86,7 +87,8 @@ ENG_API uint32_t ui_command(void)
         eng_control_fd = fd ? atoi(fd) : -1;
         printf("@control ready\n");
     }
-    uint32_t request = 0;
+    uint32_t request = eng_edit_key;
+    eng_edit_key = 0;
     char command[sizeof(eng_control_line)];
     const uint64_t begin = recs_now();
     bool waited = false;

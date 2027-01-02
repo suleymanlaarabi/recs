@@ -103,7 +103,9 @@ tag KeepAlive()
 tag NoShadowCast()
 
 relation View(x: f32 = 0, y: f32 = 0, width: f32 = 1, height: f32 = 1,
-              order: i32 = 0, layers: u64 = 1, enabled: bool = true)
+              order: i32 = 0, layers: u64 = 1, enabled: bool = true,
+              // Draws over the earlier views, which stay around what it draws.
+              overlay: bool = false)
 
 prefab Spatial {
     Transform3d: {}

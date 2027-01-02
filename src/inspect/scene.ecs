@@ -1,0 +1,466 @@
+// The window of `recs edit`: lists on the left, the scene in the middle, the
+// inspector on the right, and the arrows that move the selected entity.
+// `src/inspect/scene.rs` writes a `__Site` on each entity of the source and
+// changes the text when this prints an `@edit` line. `editor/saved.rs` writes
+// the functions that know the components: `__edit_keep`, `__edit_put`...
+const __INSP_DOCKED: bool = true;
+const __EDIT_NONE: u32 = 3u32;
+// A release this close to the press is a click.
+const __EDIT_STILL: f32 = 5;
+
+tag __EditPort()
+// A part of the arrow of an axis: its shaft, then its tip.
+struct __EditArrow(axis: u32 = 0u32, tip: bool = false)
+enum __EditDo { Set, Add, Drop }
+// The values around a change are kept under `at` and `at + 1`.
+struct __EditStep(act: __EditDo = __EditDo.Set, site: u32 = 0u32, what: u32 = 0u32, at: u32 = 0u32)
+
+resource __Edit(
+    x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0,
+    yaw: f32 = 0, pitch: f32 = 0,
+    last: Vec2 = Vec2 {0, 0},
+    look: bool = false,
+    moved: f32 = 0,
+    // How long Ctrl is down, and whether it was for a command.
+    sink: f32 = 0,
+    chord: bool = false,
+    // The entity that the arrows move.
+    id: entity = __insp_none,
+    free: bool = false,
+    // From its place to the middle of what it draws, and the ticks before the
+    // renderer is asked again.
+    middle: Vec3 = Vec3 {},
+    ask: u32 = 0u32,
+    asked: bool = false,
+    shown: bool = false,
+    size: f32 = 0,
+    near: u32 = __EDIT_NONE,
+    held: u32 = __EDIT_NONE,
+    grab: f32 = 0,
+    // The change being made: its entity, its line in the source, its field.
+    of: entity = __insp_none,
+    site: u32 = 0u32,
+    field: u32 = __INSP_NONE,
+    quiet: u32 = 0u32,
+    serial: u32 = 0u32,
+    steps: Buffer<__EditStep> = [],
+    done: u32 = 0u32,
+)
+
+fn __insp_within(x: f32, y: f32) -> bool {
+    return x < __Edit.x || y < __Edit.y || x >= __Edit.x + __Edit.w || y >= __Edit.y + __Edit.h;
+}
+
+// A press in the scene takes an arrow, else turns the camera. A click selects
+// when the button goes up.
+fn __insp_press() {
+    if __Inspector.aim != __InspAim.None && !__Inspector.miss { return; }
+    __Inspector.aim = __InspAim.None;
+    __Inspector.miss = false;
+    if __Edit.near != __EDIT_NONE {
+        __Edit.held = __Edit.near;
+        __edit_begin(__Edit.id, __EDIT_POSITION);
+        __Edit.grab = __edit_along(__Edit.held);
+    } else {
+        __Edit.look = true;
+        __Edit.moved = 0;
+    }
+}
+
+// What the source says of the selected entity stops a change before it is made.
+fn __insp_locked(key: u32) -> bool {
+    if __Inspector.world { return true; }
+    let field = __edit_field(key);
+    if field == __INSP_NONE { return true; }
+    if let &s = __Inspector.sel[__Site] { return __edit_computed(s.facts, field); }
+    return true;
+}
+
+// A component that the prefab gives cannot leave one of its entities.
+fn __insp_removable(key: u32) -> bool {
+    if let &s = __Inspector.sel[__Site] {
+        let kind = key >> 12u32;
+        if __edit_written(s.facts, kind) { return true; }
+        mut n = 0u32;
+        while n < __Edit.done {
+            if __Edit.steps[n].act == __EditDo.Add && __Edit.steps[n].site == s.id && __Edit.steps[n].what == kind { return true; }
+            n += 1u32;
+        }
+    }
+    return false;
+}
+
+fn __insp_note() -> string {
+    if __Inspector.world { return "The values of resources are not written in the source: read only"; }
+    if __Inspector.seen == __insp_none || __Inspector.editing || __Inspector.aim != __InspAim.None || __Inspector.mode == __InspMode.Choose { return ""; }
+    if __Inspector.sel != __insp_none && __Inspector.sel.has(__Site) { return "Changes are saved in the source. Grey values are computed by code"; }
+    return "This part has no line of its own in the source: read only";
+}
+
+fn __edit_step(act: __EditDo, site: u32, what: u32) {
+    __Edit.steps.truncate(__Edit.done);
+    __Edit.steps.push(__EditStep {act, site, what, __Edit.serial});
+    __Edit.done += 1u32;
+    __Edit.serial += 2u32;
+}
+
+// The inspector asks before it changes the selected entity. What adds or removes
+// a component is done here, for every entity that the same line makes.
+fn __insp_before() -> bool {
+    if __Inspector.world { return false; }
+    let id = __Inspector.sel;
+    mut site = __INSP_NONE;
+    if let &s = id[__Site] { site = s.id; }
+    if site == __INSP_NONE { return false; }
+    let kind = __Inspector.key >> 12u32;
+    if __Inspector.op == __InspOp.Add || __Inspector.op == __InspOp.Remove {
+        let adds = __Inspector.op == __InspOp.Add;
+        if !adds && !__insp_removable(__Inspector.key) { return false; }
+        __edit_settle();
+        __Edit.of = id;
+        if adds { __edit_add(kind, site); println("@edit add {site} {kind}"); }
+        else {
+            __edit_lose(kind, __Edit.serial);
+            __edit_drop(kind, site);
+            println("@edit drop {site} {kind}");
+        }
+        __edit_step(if adds { __EditDo.Add } else { __EditDo.Drop }, site, kind);
+        __Edit.ask = 4u32;
+        return false;
+    }
+    if __insp_locked(__Inspector.key) { return false; }
+    __edit_begin(id, __edit_field(__Inspector.key));
+    return true;
+}
+
+fn __insp_after() {
+    if __Edit.field == __INSP_NONE { return; }
+    __Edit.quiet = 2u32;
+}
+
+// The first change of a field keeps what it was. A drag is one change.
+fn __edit_begin(id: entity, field: u32) {
+    if __Edit.field == field && __Edit.of == id { return; }
+    __edit_settle();
+    if let &s = id[__Site] {
+        __Edit.of = id;
+        __Edit.site = s.id;
+        __Edit.field = field;
+        __Edit.quiet = 2u32;
+        __edit_keep(field, __Edit.serial);
+        println("@edit was");
+        __edit_tell(field >> 12u32);
+    }
+}
+
+// The change is complete: the source follows.
+fn __edit_settle() {
+    if __Edit.field == __INSP_NONE { return; }
+    let field = __Edit.field;
+    __Edit.field = __INSP_NONE;
+    __edit_keep(field, __Edit.serial + 1u32);
+    __edit_spread(field, __Edit.site);
+    println("@edit set {__Edit.site} {field >> 12u32} {field & 4095u32}");
+    __edit_tell(field >> 12u32);
+    println("@edit end");
+    __edit_step(__EditDo.Set, __Edit.site, field);
+    __Edit.ask = 4u32;
+}
+
+fn __edit_undo(back: bool) {
+    if __Edit.field != __INSP_NONE || __Inspector.editing { return; }
+    if back && __Edit.done > 0u32 {
+        __Edit.done -= 1u32;
+        let s = copy(__Edit.steps[__Edit.done]);
+        match s.act {
+            Set => { __edit_put(s.what, s.at, s.site); }
+            Add => { __edit_drop(s.what, s.site); }
+            Drop => { __edit_regain(s.what, s.at, s.site); }
+        }
+        println("@edit undo");
+    } else if !back && __Edit.done < __Edit.steps.count {
+        let s = copy(__Edit.steps[__Edit.done]);
+        __Edit.done += 1u32;
+        match s.act {
+            Set => { __edit_put(s.what, s.at + 1u32, s.site); }
+            Add => { __edit_add(s.what, s.site); }
+            Drop => { __edit_drop(s.what, s.site); }
+        }
+        println("@edit redo");
+    }
+    __Edit.ask = 4u32;
+    __insp_refresh();
+}
+
+// The place of an element in the window. Its layout is relative to its parent.
+fn __edit_corner(id: entity) -> Vec2 {
+    mut at = Vec2 {0, 0};
+    mut node = id;
+    while true {
+        if let &l = node[UiLayout] { at.x += l.x; at.y += l.y; }
+        let up = pose_parent(node);
+        if up == node { break; }
+        node = up;
+    }
+    return at;
+}
+
+fn __edit_unit(axis: u32) -> Vec3 {
+    return Vec3 {if axis == 0u32 { 1 } else { 0 }, if axis == 1u32 { 1 } else { 0 }, if axis == 2u32 { 1 } else { 0 }};
+}
+
+// One unit of the position along an axis, in the world.
+fn __edit_axis(axis: u32) -> Vec3 {
+    let unit = __edit_unit(axis);
+    let up = pose_parent(__Edit.id);
+    if up == __Edit.id { return unit; }
+    let pose = world_pose(up);
+    return pose.rotation * Vec3 {unit.x * pose.scale.x, unit.y * pose.scale.y, unit.z * pose.scale.z};
+}
+
+fn __edit_heart() -> Vec3 { return world_pose(__Edit.id).position + __Edit.middle; }
+
+// Where the pointer is along an axis, in units of the position.
+fn __edit_along(axis: u32) -> f32 {
+    let ray = view_ray(@SCREEN@, __edit_eye, copy(__Edit.last));
+    let d = __edit_axis(axis);
+    let from = __edit_heart() - ray.origin;
+    let a = dot(d, d);
+    let b = dot(d, ray.direction);
+    let under = a - b * b;
+    if under < a * 0.0001 { return 0; }
+    return (b * dot(ray.direction, from) - dot(d, from)) / under;
+}
+
+// From +Y, where the meshes point, to a direction.
+fn __edit_turn(d: Vec3) -> Quat {
+    if d.y < -0.9999 { return Quat {1, 0, 0, 0}; }
+    let l = sqrt((1 + d.y) * 2);
+    return Quat {d.z / l, 0, -d.x / l, l * 0.5};
+}
+
+fn __edit_paint(axis: u32) -> Color {
+    if __Edit.held == axis || (__Edit.held == __EDIT_NONE && __Edit.near == axis) { return #ffd84a; }
+    return if axis == 0u32 { #f0465a } else if axis == 1u32 { #6cc644 } else { #3f8cff };
+}
+
+prefab __EditPart(axis: u32, tip: bool) : Spatial {
+    __EditArrow: {axis: axis, tip: tip}
+    RenderLayers: {9223372036854775808u64}
+    Color: {}
+    Visible: {false}
+    NoShadowCast
+}
+for __i in 0..3 {
+    __EditPart(axis: __i, tip: false) { CylinderMesh }
+    __EditPart(axis: __i, tip: true) { ConeMesh }
+}
+
+__edit_root : Root {
+    (ChildOf, @SCREEN@)
+    background: #00000000 z_index: 1000 theme: UiDark hit: Children
+    SplitPane {
+        width: 100% height: 100% hit: Children background: #00000000
+        initial_split: 0.17 min_first: 150 min_second: 400
+        first { __InspLists {} }
+        second {
+            SplitPane {
+                grow: 1 basis: 0 min_width: 0 min_height: 0 hit: Children background: #00000000
+                initial_split: 0.7 min_first: 200 min_second: 280
+                first { Node { __EditPort grow: 1 basis: 0 height: 100% hit: None background: #00000000 } }
+                second { Column { grow: 1 basis: 0 min_height: 0 min_width: 0 height: 100% background: #141b20 __InspDetail {} } }
+            }
+        }
+    }
+}
+
+// The view of the program gives the first place of the camera.
+system __EditBuild in Startup {
+    if let &mut w = @SCREEN@[Window] { w.fullscreen = true; w.relative_mouse = false; }
+    // The interface of the program would cover the scene.
+    for id: entity, UiRoot, &mut look: UiAppearance { if id != __edit_root { look.visibility = UiVisibility.Collapsed; } }
+    mut found = false;
+    for window: entity, &mut v: (View, as target) {
+        if target == __edit_eye || target == __edit_over { continue; }
+        v.enabled = false;
+        if found { continue; }
+        found = true;
+        let pose = world_pose(target);
+        if let &mut t = __edit_eye[Transform3d] { t.position = pose.position; t.rotation = pose.rotation; }
+        let turn = __insp_angles(pose.rotation);
+        __Edit.pitch = turn.x / 57.29577951;
+        __Edit.yaw = turn.y / 57.29577951;
+    }
+}
+
+fn __edit_fit(x: f32, y: f32, w: f32, h: f32) {
+    for window: entity, &mut v: (View, as target) {
+        if target != __edit_eye && target != __edit_over { continue; }
+        if v.x != x || v.y != y || v.width != w || v.height != h { v.x = x; v.y = y; v.width = w; v.height = h; }
+    }
+}
+
+// The camera of a first person scene: a drag looks around, WASD flies, Space
+// rises, Ctrl sinks and Shift goes faster.
+system __EditLook in __InspInput before __InspPointer {
+    // Sends what was printed, and says what the keys of the editor ask for.
+    let asks = __ui_command();
+    let size = window_size(@SCREEN@);
+    for id: entity, &l: UiLayout, __EditPort {
+        let at = __edit_corner(id);
+        if l.width != __Edit.w || l.height != __Edit.h || at.x != __Edit.x || at.y != __Edit.y {
+            __Edit.x = at.x;
+            __Edit.y = at.y;
+            __Edit.w = l.width;
+            __Edit.h = l.height;
+        }
+    }
+    if size.width > 0u32 && __Edit.w > 0 {
+        let w = size.width as f32;
+        let h = size.height as f32;
+        __edit_fit(__Edit.x / w, __Edit.y / h, __Edit.w / w, __Edit.h / h);
+    }
+    let at = window_input(@SCREEN@);
+    let step = Vec2 {at.x - __Edit.last.x, at.y - __Edit.last.y};
+    __Edit.last = Vec2 {at.x, at.y};
+    if key_pressed(@SCREEN@, Key.F11 | 32768u16) { if let &mut w = @SCREEN@[Window] { w.fullscreen = !w.fullscreen; } }
+    let ctrl = key_down(@SCREEN@, Key.LeftCtrl) || key_down(@SCREEN@, Key.RightCtrl);
+    if ctrl { __Edit.sink += time.dt; } else { __Edit.sink = 0; __Edit.chord = false; }
+    if asks == 3u32 || asks == 4u32 { __Edit.chord = true; __edit_undo(asks == 3u32); }
+    if let &mut t = __edit_eye[Transform3d] {
+        if __Edit.look && (step.x != 0 || step.y != 0) {
+            __Edit.moved += abs(step.x) + abs(step.y);
+            if __Edit.moved > __EDIT_STILL {
+                __Edit.yaw = wrap_angle(__Edit.yaw - step.x * 0.005);
+                __Edit.pitch = clamp(__Edit.pitch - step.y * 0.005, -1.5, 1.5);
+                t.rotation = rotation_euler(__Edit.pitch, __Edit.yaw, 0);
+            }
+        }
+        // A letter with Ctrl is a command. Ctrl sinks once it stays down.
+        if !__Edit.chord && __Edit.held == __EDIT_NONE {
+            mut go = Vec3 {};
+            if key_down(@SCREEN@, Key.W) { go.z -= 1; }
+            if key_down(@SCREEN@, Key.S) { go.z += 1; }
+            if key_down(@SCREEN@, Key.A) { go.x -= 1; }
+            if key_down(@SCREEN@, Key.D) { go.x += 1; }
+            if key_down(@SCREEN@, Key.Space) { go.y += 1; }
+            if __Edit.sink > 0.2 { go.y -= 1; }
+            let length = dot(go, go);
+            if length > 0 && (!ctrl || __Edit.sink > 0.2) {
+                let fast = if key_down(@SCREEN@, Key.LeftShift) { 3.0f32 } else { 1.0f32 };
+                t.position += rotation_y(__Edit.yaw) * go * (8 * fast * time.dt / sqrt(max(length, 1)));
+            }
+        }
+        if !__insp_within(at.x, at.y) {
+            let wheel = scene_wheel(@SCREEN@);
+            if wheel != 0 { t.position += t.rotation * Vec3 {0, 0, -wheel * 2.5}; }
+        }
+        if let &mut o = __edit_over[Transform3d] { if o.position != t.position || o.rotation != t.rotation { o.position = t.position; o.rotation = t.rotation; } }
+    }
+}
+
+system __EditMove in __InspInput after __InspPointer {
+    let down = mouse_down(@SCREEN@, MouseButton.Left | 32768u16);
+    // A click that missed leaves the next one free to look around.
+    if __Inspector.miss && __Inspector.aim == __InspAim.Select { __Inspector.aim = __InspAim.None; __Inspector.miss = false; }
+    if __Edit.look && !down {
+        __Edit.look = false;
+        if __Edit.moved <= __EDIT_STILL && !__Inspector.wait {
+            __Inspector.aim = __InspAim.Select;
+            __ui_aim(@SCREEN@, __Edit.last.x, __Edit.last.y);
+            __Inspector.wait = true;
+        }
+    }
+    let chosen = if __Inspector.world { __insp_none } else { __Inspector.seen };
+    if chosen != __Edit.id {
+        __Edit.id = chosen;
+        __Edit.free = false;
+        __Edit.held = __EDIT_NONE;
+        __Edit.middle = Vec3 {};
+        __Edit.asked = false;
+        __Edit.ask = 1u32;
+        if let &s, &t = chosen[__Site, Transform3d] { __Edit.free = !__edit_computed(s.facts, __EDIT_POSITION); }
+    }
+    __edit_middle();
+    if __Edit.held != __EDIT_NONE {
+        let moved = __edit_along(__Edit.held) - __Edit.grab;
+        mut now = Vec3 {};
+        if let &t = __Edit.id[Transform3d] { now = copy(t.position); }
+        // The axis runs through the entity, which has moved since the press.
+        let to = dot(now, __edit_unit(__Edit.held)) + moved;
+        let grid = if key_down(@SCREEN@, Key.LeftCtrl | 32768u16) { 1.0f32 } else { 100.0f32 };
+        let value = floor(to * grid + 0.5) / grid;
+        if moved != 0 {
+            if __Edit.held == 0u32 { now.x = value; } else if __Edit.held == 1u32 { now.y = value; } else { now.z = value; }
+            if let &mut t = __Edit.id[Transform3d] { if t.position != now { t.position = now; } }
+            __edit_spread(__EDIT_POSITION, __Edit.site);
+            __insp_refresh();
+        }
+        if !down { __Edit.held = __EDIT_NONE; }
+    }
+    // The arrows and the inspector both end here, once the button is up.
+    if __Edit.quiet > 0u32 {
+        __Edit.quiet -= 1u32;
+        // A transition shows its new variant one tick later.
+        if __Edit.quiet == 1u32 && __Edit.field != __INSP_NONE { __edit_spread(__Edit.field, __Edit.site); }
+    }
+    if !down && __Edit.quiet == 0u32 { __edit_settle(); }
+    __edit_arrows();
+}
+
+// The arrows start from the middle of what the entity draws: its own place can
+// be far from it.
+fn __edit_middle() {
+    if __Edit.asked {
+        let x = __ui_framed(0u32);
+        if x == x {
+            __Edit.middle = Vec3 {x, __ui_framed(1u32), __ui_framed(2u32)} - world_pose(__Edit.id).position;
+            __Edit.asked = false;
+        }
+    }
+    if __Edit.ask == 0u32 || __Edit.held != __EDIT_NONE { return; }
+    __Edit.ask -= 1u32;
+    if __Edit.ask == 0u32 && __Edit.id != __insp_none { __ui_frame(__Edit.id); __Edit.asked = true; }
+}
+
+// The arrows have the same size on the screen at any distance.
+fn __edit_arrows() {
+    mut shown = __Edit.free && __Edit.id != __insp_none;
+    mut near = __EDIT_NONE;
+    if shown {
+        let at = __edit_heart();
+        let from = project_to_view(@SCREEN@, __edit_eye, at);
+        shown = from.status == ProjectionState.Visible;
+        let size = from.depth * 0.15;
+        mut best = 12.0f32;
+        mut axis = 0u32;
+        while shown && axis < 3u32 {
+            let end = project_to_view(@SCREEN@, __edit_eye, at + normalize(__edit_axis(axis)) * size);
+            let along = end.position - from.position;
+            let off = __Edit.last - from.position;
+            let length = along.x * along.x + along.y * along.y;
+            let part = clamp((off.x * along.x + off.y * along.y) / max(length, 1), 0, 1);
+            let away = distance(off, along * part);
+            if length > 100 && away < best { best = away; near = axis; }
+            axis += 1u32;
+        }
+        if shown { __edit_draw(at, size); }
+    }
+    if __insp_within(__Edit.last.x, __Edit.last.y) || __Edit.look { near = __EDIT_NONE; }
+    if __Edit.near != near { __Edit.near = near; }
+    for &a: __EditArrow, &mut c: Color, &mut v: Visible {
+        if v.shown != shown { v.shown = shown; }
+        let paint = __edit_paint(a.axis);
+        if c != paint { c.r = paint.r; c.g = paint.g; c.b = paint.b; }
+    }
+}
+
+fn __edit_draw(at: Vec3, size: f32) {
+    for &a: __EditArrow, &mut t: Transform3d {
+        let d = normalize(__edit_axis(a.axis));
+        let place = at + d * (size * (if a.tip { 0.88f32 } else { 0.4f32 }));
+        let scale = if a.tip { Vec3 {0.11, 0.24, 0.11} * size } else { Vec3 {0.026, 0.78, 0.026} * size };
+        let turn = __edit_turn(d);
+        if t.position != place || t.scale != scale || t.rotation != turn { t.position = place; t.scale = scale; t.rotation = turn; }
+    }
+}

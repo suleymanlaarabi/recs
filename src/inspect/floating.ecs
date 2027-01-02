@@ -1,0 +1,52 @@
+// The panel of `--inspect`: it floats over the game. `editor.ecs` has the rest.
+__insp_root : Root {
+    (ChildOf, @SCREEN@)
+    background: #00000000 z_index: 1000
+    // The interface of the game does not get the click that selects.
+    hit: bind if __Inspector.aim != __InspAim.None { UiHit.Both } else { UiHit.Children }
+    theme: UiDark
+    Column {
+        position: Absolute overflow: Hidden
+        left: bind __insp_pixels(__Inspector.x) top: bind __insp_pixels(__Inspector.y)
+        width: bind __insp_pixels(__Inspector.w) height: bind __insp_pixels(__Inspector.h)
+        background: #141b20 radius: 12 border: {1, #3a4a55}
+        shown: bind __Inspector.open
+        Row {
+            height: 40 shrink: 0 padding: {0, 8, 0, 14} gap: 10 align: Center background: #1b252b
+            Icon { name: Search size: 16 color: #58c9b0 hit: None }
+            Text { value: "Inspector" grow: 1 weight: 700 size: 14 color: #f0f5f7 hit: None }
+            IconButton {
+                icon: Crosshair accessible_name: "Select in the game" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
+                color: bind if __Inspector.aim == __InspAim.Select { #8be3cf } else { #c5d1d8 }
+                on Activate { if __insp_touch() { __insp_aim_for(__InspAim.Select, 0u32, 0u32); } }
+            }
+            Text { value: "F1" size: 11 weight: 700 color: #8fa3af background: #0f1518 radius: 4 padding: {2, 6} hit: None }
+            IconButton {
+                icon: X accessible_name: "Hide the inspector" variant: Quiet density: Compact width: 28 height: 28 padding: 6 radius: 6
+                on Activate { if __insp_touch() { __Inspector.open = false; } }
+            }
+        }
+        SplitPane {
+            grow: 1 basis: 0 min_height: 0
+            initial_split: 0.31 min_first: 150 min_second: 300
+            first {
+                __InspLists {}
+            }
+            second {
+                __InspDetail {}
+            }
+        }
+        // Three lines in the corner that resizes the panel.
+        Node { position: Absolute right: 4 bottom: 4 width: 10 height: 2 radius: 1 background: #5d717d hit: None }
+        Node { position: Absolute right: 4 bottom: 4 width: 2 height: 10 radius: 1 background: #5d717d hit: None }
+    }
+}
+
+const __INSP_DOCKED: bool = false;
+fn __insp_within(x: f32, y: f32) -> bool { return x >= 0 && y >= 0 && x < __Inspector.w && y < __Inspector.h; }
+fn __insp_press() {}
+fn __insp_before() -> bool { return true; }
+fn __insp_after() {}
+fn __insp_locked(key: u32) -> bool { return false; }
+fn __insp_removable(key: u32) -> bool { return true; }
+fn __insp_note() -> string { return ""; }

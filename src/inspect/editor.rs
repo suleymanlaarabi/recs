@@ -9,9 +9,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::ops::Range;
 
+mod saved;
+pub(super) use saved::{Facts, Saved, Shape};
+
 /// How the type of a prefab held as a value starts.
 const PREFAB: &str = "prefab<";
 const PANEL: &str = include_str!("editor.ecs");
+const FLOATING: &str = include_str!("floating.ecs");
 /// Engine components that the panel edits on the entities of the program. It
 /// neither adds nor removes them: the compiler relies on where they are.
 const SHARED: [&str; 6] = [
@@ -22,6 +26,8 @@ const SHARED: [&str; 6] = [
     "DirectionalLight",
     "PointLight",
 ];
+/// What stays on the entities of an edited scene.
+const ESSENTIAL: [&str; 4] = ["Transform3d", "Window", "Camera3d", "CameraCanvas"];
 /// The prefab of an entity of the engine, by what it holds.
 const PARTS: [(&str, &str); 8] = [
     ("Camera3d", "Camera3d"),
@@ -35,6 +41,8 @@ const PARTS: [(&str, &str); 8] = [
 ];
 /// The tag of the entities of a prefab starts with this.
 const MADE: &str = "__Made_";
+/// What `recs edit` adds to each entity written in the source.
+pub(super) const SITE: &str = "__Site";
 /// Longer arrays show their length.
 const ITEMS: u32 = 16;
 /// Named entities shown by their name.
@@ -76,6 +84,8 @@ struct Kind {
     resource: bool,
     /// What an enum of entities can be. Empty for the other components.
     variants: Vec<Variant>,
+    /// Its declaration, unless it is a resource.
+    id: Option<DeclId>,
 }
 
 impl Kind {
@@ -105,6 +115,7 @@ struct Variant {
     name: String,
     /// Its fields, among the leaves of the component.
     leaves: Range<usize>,
+    fields: Vec<(String, Type)>,
     /// What follows its name to make a value, when one can be written.
     blank: Option<String>,
 }
@@ -123,7 +134,17 @@ struct List {
 
 /// Link the panel to the program.
 pub fn panel(program: &mut Program) -> Result<(), String> {
-    let (text, edits) = {
+    link(program, FLOATING, None).map(|_| ())
+}
+
+/// Link the inspector, placed on the screen by `shell`. With the `facts` of an
+/// edited scene, it can change every component and tells how to write them.
+pub(super) fn link(
+    program: &mut Program,
+    shell: &str,
+    facts: Option<&[Facts]>,
+) -> Result<Vec<Saved>, String> {
+    let (text, edits, saved) = {
         let source = program.source(FileId(0));
         let failure = |diagnostics: Vec<Diagnostic>| {
             let mut out = String::new();
@@ -180,7 +201,7 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
         }
         let resources = resources(&ast, &hir, &source);
         let (made, mut edits) = made(&ast, &source);
-        let (text, screen) = Writer {
+        let (text, screen, saved) = Writer {
             hir: &hir,
             source: &source,
             fields,
@@ -189,18 +210,20 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
             privates,
             resources,
             made,
+            facts,
         }
-        .write()?;
+        .write(shell)?;
         if let Some((range, name)) = screen {
             edits.push((range, name.into()));
         }
         edits.sort_by_key(|(range, _)| range.start);
-        (text, edits)
+        (text, edits, saved)
     };
     for (range, part) in edits.into_iter().rev() {
         program.rewrite(range, &part);
     }
-    program.link_generated("inspector.ecs", &text)
+    program.link_generated("inspector.ecs", &text)?;
+    Ok(saved)
 }
 
 /// A field of a resource: its name, its variable, the variants of a state, and
@@ -315,6 +338,7 @@ pub(super) fn window<'a>(
         machines: BTreeSet::new(),
         resources: Vec::new(),
         made: Vec::new(),
+        facts: None,
         privates: HashMap::new(),
     }
     .window()?;
@@ -343,6 +367,8 @@ struct Writer<'a> {
     resources: Vec<(&'a str, Vec<Held<'a>>)>,
     /// The prefabs that have a tag, the most derived first.
     made: Vec<String>,
+    /// What the source of an edited scene says of its entities.
+    facts: Option<&'a [Facts]>,
 }
 
 impl<'a> Writer<'a> {
@@ -377,18 +403,24 @@ impl<'a> Writer<'a> {
     }
 
     #[allow(clippy::type_complexity)]
-    fn write(&self) -> Result<(String, Option<(Range<usize>, &'static str)>), String> {
+    fn write(
+        &self,
+        shell: &str,
+    ) -> Result<(String, Option<(Range<usize>, &'static str)>, Vec<Saved>), String> {
         let kinds = self.kinds();
         let mut listed: Vec<usize> = (0..kinds.len())
             .filter(|&k| kinds[k].resource || kinds[k].movable || !self.shared(&kinds[k]))
             .collect();
-        listed.sort_by_key(|&k| (kinds[k].resource, kinds[k].name.to_lowercase()));
+        listed.sort_by_key(|&k| {
+            let kind = &kinds[k];
+            (kind.resource, kind.code != SITE, kind.name.to_lowercase())
+        });
         let total = listed.len();
         let held = listed.iter().filter(|&&k| kinds[k].resource).count();
         let (window, named) = self
             .window()
             .ok_or("recs: --inspect: the program needs a Window in its scene")?;
-        let mut out = PANEL
+        let mut out = format!("{PANEL}\n{shell}")
             .replace("@SCREEN@", window)
             .replace("@KINDS@", &total.to_string())
             .replace("@RESOURCES@", &(total - held).to_string())
@@ -416,7 +448,8 @@ impl<'a> Writer<'a> {
         self.items(&mut out, &kinds);
         self.edits(&mut out, &kinds);
         self.enums(&mut out, &kinds);
-        Ok((out, named))
+        let saved = (self.facts).map_or(Vec::new(), |facts| self.saved(&mut out, &kinds, facts));
+        Ok((out, named, saved))
     }
 
     /// A shared component says nothing about the entity: most have it.
@@ -477,9 +510,9 @@ impl<'a> Writer<'a> {
             }
             let name = self.name(id);
             let library = hir.library_names.contains_key(&index);
-            if name.is_empty()
-                || name.starts_with("__")
-                || (library && !SHARED.contains(&name))
+            if matches!(name, "" | "_")
+                || (name.starts_with("__") && name != SITE)
+                || (library && !SHARED.contains(&name) && !(self.facts.is_some() && placed(name)))
                 || !Engine::can_have_component(hir, id)
             {
                 continue;
@@ -529,17 +562,40 @@ impl<'a> Writer<'a> {
             } else {
                 Some(String::new())
             };
+            if name == SITE {
+                // Every entity of an edited scene, so all of them can change.
+                kinds.push(Kind {
+                    name: "Scene".into(),
+                    code: SITE.into(),
+                    record: true,
+                    leaves: Vec::new(),
+                    lists: Vec::new(),
+                    movable: false,
+                    blank: None,
+                    summary: String::new(),
+                    resource: false,
+                    variants: Vec::new(),
+                    id: None,
+                });
+                continue;
+            }
             kinds.push(Kind {
                 name: name.into(),
                 code: self.code(id).into(),
                 record,
                 leaves,
                 lists,
-                movable: !library && ignored && bound.is_empty(),
+                // The compiler folds nothing of an edited scene.
+                movable: if self.facts.is_some() {
+                    !ESSENTIAL.contains(&name)
+                } else {
+                    !library && ignored
+                } && bound.is_empty(),
                 blank,
                 summary,
                 resource: false,
                 variants,
+                id: Some(id),
             });
         }
         for (group, held) in &self.resources {
@@ -579,6 +635,7 @@ impl<'a> Writer<'a> {
                 summary: String::new(),
                 resource: true,
                 variants: Vec::new(),
+                id: None,
             });
         }
         kinds
@@ -630,15 +687,23 @@ impl<'a> Writer<'a> {
                 let name = self.hir.variant_names[index as usize].to_string();
                 let from = leaves.len();
                 let mut blank = Some(String::new());
+                let mut held = Vec::new();
                 if let Some(field) = fields.clone().find(|&field| self.field(field) == name)
                     && let Type::Record(payload) = self.hir.fields[field as usize].ty
                 {
                     self.leaves("", Type::Record(payload), &[], leaves);
                     blank = self.blank_fields(payload);
+                    held = (self.hir.declarations[payload.index()].fields.clone())
+                        .map(|index| {
+                            let ty = self.hir.fields[index as usize].ty;
+                            (self.field(index).to_owned(), ty)
+                        })
+                        .collect();
                 }
                 Variant {
                     name,
                     leaves: from..leaves.len(),
+                    fields: held,
                     blank,
                 }
             })
@@ -1144,7 +1209,7 @@ fn __insp_made(__e: entity) -> string {
         out.push_str("fn __insp_details() {\n    let __s = __Inspector.seen;\n");
         // What the program declares comes before what the engine does.
         let mut shown: Vec<_> = (kinds.iter().enumerate())
-            .filter(|(_, kind)| !kind.resource)
+            .filter(|(_, kind)| !kind.resource && kind.code != SITE)
             .collect();
         shown.sort_by_key(|(_, kind)| self.shared(kind));
         for (k, kind) in shown {
@@ -1159,7 +1224,11 @@ fn __insp_made(__e: entity) -> string {
             writeln!(out, "    if let {borrow}__c = __s[{}] {{ __insp_put(__InspKind.{head}, {}u32, \"{name}\", \"{note}\");{show} }}", kind.code, key(k, 0)).unwrap();
         }
         out.push_str("}\nfn __insp_choices() {\n    let __s = __Inspector.sel;\n");
-        let mut offered: Vec<_> = addable(kinds).collect();
+        // A scene has no value yet for a field that must name an entity.
+        let complete = |kind: &Kind| {
+            self.facts.is_none() || !kind.blank.as_ref().is_some_and(|blank| blank.contains("__"))
+        };
+        let mut offered: Vec<_> = addable(kinds).filter(|(_, kind)| complete(kind)).collect();
         offered.sort_by_key(|(_, kind)| kind.name.to_lowercase());
         for (k, kind) in offered {
             let (name, holds) = (&kind.name, &kind.summary);
@@ -1234,7 +1303,7 @@ fn __insp_made(__e: entity) -> string {
                 writeln!(out, "            {k} => {{ __insp_set{k}(); }}").unwrap();
                 continue;
             }
-            if !self.shared(&kinds[k]) {
+            if self.facts.is_some() || !self.shared(&kinds[k]) {
                 writeln!(out, "            {k} => {{ if let &mut __c = __s[{name}] {{ __insp_set{k}(&mut __c); }} }}").unwrap();
                 continue;
             }
@@ -1393,6 +1462,14 @@ fn __insp_made(__e: entity) -> string {
             out.push_str("    }\n}\n");
         }
     }
+}
+
+/// Whether an engine component describes something that a scene places. The
+/// others belong to the interface, to the input or to code.
+fn placed(name: &str) -> bool {
+    !name.starts_with("Ui")
+        && !name.ends_with("Mesh")
+        && !matches!(name, "WindowInput" | "WindowSize" | "MeshData" | "MeshPose")
 }
 
 /// Leaves with an axis share the row of their neighbors.

@@ -167,7 +167,8 @@ static void eng_take_aim(void)
     // Later views draw over the earlier ones.
     for (size_t i = eng_view_count; i-- > 0;) {
         const eng_view *view = &eng_views[i];
-        if (view->window != window->id) continue;
+        // What is drawn over the scene is a tool, not a part of it.
+        if (view->window != window->id || view->overlay) continue;
         const eng_viewport part = view->rect;
         eng_rect area = {(uint32_t)((double)part.x * width), (uint32_t)((double)part.y * height), 0, 0};
         area.w = (uint32_t)((double)(part.x + part.width) * width) - area.x;
@@ -193,5 +194,92 @@ static void eng_take_aim(void)
             }
         }
         return;
+    }
+}
+
+// The box around an entity and what is below it, for the editor: its center,
+// then half its size. Asked and answered as `ui_aim`.
+static struct {
+    uint32_t slot;
+    bool asked, found;
+    float low[3], high[3];
+} eng_frame;
+
+ENG_API void ui_frame(uint64_t id)
+{
+    eng_frame.slot = (uint32_t)id;
+    eng_frame.asked = true;
+}
+
+// Not a number while the answer is awaited, or when nothing is drawn.
+ENG_API float ui_framed(uint32_t index)
+{
+    if (eng_frame.asked || !eng_frame.found || index > 5) return NAN;
+    const float low = eng_frame.low[index % 3], high = eng_frame.high[index % 3];
+    return index < 3 ? (low + high) * 0.5f : (high - low) * 0.5f;
+}
+
+static bool eng_framed_slot(uint32_t slot)
+{
+    while (slot != eng_frame.slot) {
+        if (!ENG_HIERARCHY || !eng_nodes[slot].parent) return false;
+        slot = eng_nodes[slot].parent - 1;
+    }
+    return true;
+}
+
+static void eng_frame_box(eng_pose pose, const float *low, const float *high)
+{
+    float m[16];
+    eng_rotation_matrix(pose.rotation, m);
+    const float scale[3] = {pose.scale.x, pose.scale.y, pose.scale.z}, *at = &pose.position.x;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        float middle = at[axis], half = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            const float side = m[4*i + axis] * scale[i];
+            middle += side * (low[i] + high[i]) * 0.5f;
+            half += fabsf(side) * (high[i] - low[i]) * 0.5f;
+        }
+        eng_frame.low[axis] = fminf(eng_frame.low[axis], middle - half);
+        eng_frame.high[axis] = fmaxf(eng_frame.high[axis], middle + half);
+    }
+    eng_frame.found = true;
+}
+
+static void eng_take_frame(void)
+{
+    eng_frame.asked = eng_frame.found = false;
+    for (unsigned i = 0; i < 3; ++i) eng_frame.low[i] = INFINITY, eng_frame.high[i] = -INFINITY;
+    for (uint32_t slot = 0; ENG_HIERARCHY && slot < eng_ref_capacity; ++slot) {
+        const eng_instance_ref ref = eng_refs[slot];
+        if (!ref.instance || ref.pass != eng_mesh_pass || !eng_framed_slot(slot)) continue;
+        const eng_pose base = eng_drawn_pose(slot);
+        for (uint32_t k = 0; k < ref.count; ++k) {
+            const eng_shape *shape = &eng_scene.shapes[eng_batches[eng_instance_batches[ref.instance - 1 + k]].mesh];
+            eng_frame_box(ref.glyphs ? eng_glyph_pose(base, eng_glyph_rows[ref.glyphs - 1 + k]) : base, shape->low, shape->high);
+        }
+    }
+    for (const eng_run_rows *run = eng_runs; run; run = run->next) {
+        const char *at = run->rows;
+        for (uint32_t i = 0; i < run->count; ++i, at += ENG_POSED(eng_mesh_op)) {
+            const eng_mesh_op *op = (const void *)at;
+            if (!eng_framed_slot((uint32_t)op->id)) continue;
+            const eng_shape *shape = &eng_scene.shapes[op->mesh];
+            eng_frame_box(ENG_HIERARCHY ? eng_drawn_pose((uint32_t)op->id) : op->pose, shape->low, shape->high);
+        }
+    }
+    for (size_t i = 0; i < eng_avatar_count; ++i) {
+        const eng_avatar *avatar = &eng_avatars[i];
+        if (!eng_framed_slot((uint32_t)avatar->id)) continue;
+        const eng_model_header *file = eng_models[avatar->model].file;
+        const float high[3] = {file->low[0] + file->size[0], file->low[1] + file->size[1], file->low[2] + file->size[2]};
+        eng_frame_box(avatar->pose, file->low, high);
+    }
+    for (size_t i = 0; i < eng_placed_count; ++i) {
+        const eng_placed *placed = &eng_placed_rows[i];
+        if (placed->shape == UINT32_MAX || !eng_framed_slot((uint32_t)placed->id)) continue;
+        const eng_dynamic *mesh = &eng_dynamics[placed->shape];
+        const float r = mesh->radius, *c = &mesh->center.x;
+        eng_frame_box(placed->pose, (float[]){c[0] - r, c[1] - r, c[2] - r}, (float[]){c[0] + r, c[1] + r, c[2] + r});
     }
 }

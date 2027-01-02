@@ -44,6 +44,8 @@ struct eng_window {
 // The panel of `recs run --inspect` is open: it frees a captured pointer and
 // keeps the keys typed in a field. The game hears nothing when the panel has the pointer.
 static bool eng_inspecting, eng_input_muted;
+// What the keys of the editor asked for, as `ui_command` tells it.
+static uint32_t eng_edit_key;
 static bool eng_types(const eng_window *window);
 #if ENG_UI
 static bool ui_takes(const eng_window *window, float x, float y);
@@ -143,6 +145,7 @@ typedef struct {
     eng_pose transform;
     eng_lens lens;
     eng_viewport rect;
+    bool overlay;
     uint32_t left, top;
     uint32_t width, height;
     bool stale;

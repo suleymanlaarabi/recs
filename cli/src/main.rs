@@ -14,7 +14,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, diagnostics_json, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs guide <file> [library or file]...\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH] [--inspect]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs guide <file> [library or file]...\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH] [--inspect]\n       recs edit <file>\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -81,6 +81,7 @@ enum Action {
         inspect: bool,
         control: Option<u32>,
         given: Option<OsString>,
+        edit: bool,
     },
 }
 
@@ -121,8 +122,9 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
         "guide" => Action::Guide(args.collect()),
         "play" => Action::Play(play::Options::parse(args)?),
         "surfaces" => Action::Surfaces(surfaces::Options::parse(args)?),
-        mode @ ("build" | "run") => {
-            let run = mode == "run";
+        mode @ ("build" | "run" | "edit") => {
+            let edit = mode == "edit";
+            let run = mode != "build";
             let mut runtime_args = Vec::new();
             let mut ticks = false;
             let mut period = false;
@@ -179,7 +181,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         runtime_args.push(flag);
                         runtime_args.push(args.next()?);
                     }
-                    "--inspect" if !inspect => inspect = true,
+                    "--inspect" if !inspect && !edit => inspect = true,
                     "--given" if run && given.is_none() => given = Some(args.next()?),
                     "--control" if run && control.is_none() => {
                         control = Some(args.next()?.to_str()?.parse().ok()?)
@@ -209,7 +211,12 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
             Action::Build {
                 destination,
                 artifact: artifact.unwrap_or_default(),
-                optimization: optimization.unwrap_or(Optimization::O3),
+                // The editor starts sooner. It runs no system of the program.
+                optimization: optimization.unwrap_or(if edit {
+                    Optimization::O1
+                } else {
+                    Optimization::O3
+                }),
                 max_catch_up,
                 max_transition_waves,
                 run: run.then_some(runtime_args),
@@ -218,6 +225,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                 inspect,
                 control,
                 given,
+                edit,
             }
         }
         _ => return None,
@@ -263,6 +271,10 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
         }
         print!("{guide}");
         return Ok(0);
+    }
+    let mut scene = None;
+    if let Action::Build { edit: true, .. } = &action {
+        scene = Some(recs::inspect::edit(&mut program).map_err(|error| eprintln!("{error}"))?);
     }
     if let Action::Build { inspect: true, .. } = &action {
         recs::inspect::panel(&mut program).map_err(|error| eprintln!("{error}"))?;
@@ -320,6 +332,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                 unit,
                 &["--ticks".into(), "2".into(), "--screenshot".into(), sheet],
                 None,
+                None,
             )
             .map_err(|error| eprintln!("{error}"))?;
         return if status.success() { Ok(0) } else { Err(()) };
@@ -342,6 +355,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
             inspect: _,
             control: _,
             given: _,
+            edit: _,
         } => {
             let input = Path::new(&path);
             let diagnostic = |error| failure(&source, error);
@@ -374,6 +388,7 @@ fn compile(path: OsString, action: Action) -> Result<u8, ()> {
                         unit,
                         &arguments,
                         report.as_ref().map(native::Report::path).as_deref(),
+                        scene.map(follow),
                     )
                     .map_err(|error| eprintln!("{error}"))?;
                 if status.success()
@@ -436,6 +451,19 @@ fn check(source: &Source<'_>, emit: Option<Emit>) -> Result<(), ()> {
         dump("HIR", |out| hir.dump(out, source))?;
     }
     Ok(())
+}
+
+/// Change the sources as the editor prints its changes, and show the rest.
+fn follow(mut scene: recs::inspect::Scene) -> native::Output {
+    Box::new(move |line| {
+        if let Some(change) = scene.follow(line) {
+            if let Err(error) = change {
+                eprintln!("{error}");
+            }
+        } else if !line.starts_with("@control ") {
+            println!("{line}");
+        }
+    })
 }
 
 /// One object on the standard output. The status is 1 when an error remains.

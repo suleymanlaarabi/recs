@@ -233,11 +233,16 @@ impl<T: TokenStream> Parser<'_, T> {
         if parts.iter().any(|(part, _)| self.is(name, part)) {
             self.issue(name.span, "this name belongs to a part");
         }
+        let sites = self.ast.sites.len();
         let parts = self.nested(Self::mesh_parts)?;
+        // A part is geometry, not an entity.
+        self.ast.sites.truncate(sites);
         let span = self.span_from(start);
         let base = Some(self.known_name("Mesh3d", name.span));
         self.scenes.meshes.insert(name.symbol, parts.into());
         self.ast.mesh_names.insert(name.symbol);
+        let exposure = (base.map(|base| base.symbol), Vec::new());
+        self.ast.exposures.insert(name.symbol, exposure);
         let scene = Rc::new(Scene {
             span,
             name,
@@ -429,6 +434,7 @@ impl<T: TokenStream> Parser<'_, T> {
             self.require(Kind::RParen, "expected ) after prefab arguments")?;
         }
         self.require(Kind::LBrace, "expected { before world entries")?;
+        let at = self.previous_end;
         let mark = self.ast.entries.mark();
         let mut children = Vec::new();
         let mut aliases = Vec::new();
@@ -565,6 +571,21 @@ impl<T: TokenStream> Parser<'_, T> {
         let (exposed, aliases): (Vec<_>, Vec<_>) = aliases
             .into_iter()
             .partition(|alias: &Alias| alias.field.is_some() && named(&children, alias.component));
+        if prefab {
+            let own = aliases.iter().map(|alias| {
+                let field = alias.field.map(|field| field.symbol);
+                (alias.name.symbol, alias.component.symbol, field)
+            });
+            let exposure = (base.map(|base| base.symbol), own.collect());
+            self.ast.exposures.insert(name.symbol, exposure);
+        } else if self.synthetic.is_none() {
+            self.ast.sites.push(Site {
+                name: name.span.start,
+                at,
+                base: base.unwrap_or(name).symbol,
+                entries,
+            });
+        }
         Ok(Rc::new(Scene {
             span: self.span_from(name.span.start),
             name,

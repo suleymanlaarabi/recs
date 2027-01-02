@@ -326,7 +326,7 @@ static void eng_replay_views(const eng_stream *stream)
     for (const char *at = stream->data, *end = at + stream->count; at < end;) {
         if (*(const uint8_t *)at == ENG_OP_VIEW) {
             const eng_view_op *op = (const void *)at;
-            eng_place_view(op->window, op->camera, eng_replay_pose(op->camera, 8, &op->pose), op->lens, op->rect);
+            eng_place_view(op->window, op->camera, eng_replay_pose(op->camera, 8, &op->pose), op->lens, op->rect, op->overlay);
             at += ENG_POSED(eng_view_op);
         } else {
             const eng_display_op *op = (const void *)at;
@@ -460,6 +460,7 @@ ENG_API void eng_present(void)
 #if ENG_UI
     if (eng_canvas_count) ui_remember_views();
     if (eng_aim.asked) eng_take_aim();
+    if (eng_frame.asked) eng_take_frame();
 #endif
     eng_submit_packet();
 }
