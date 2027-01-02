@@ -1315,13 +1315,25 @@ static void ui_icon_path(cairo_t *cr, uint8_t name)
         cairo_close_path(cr);
         break;
     case 69:
-/* icon ChevronsDownUp */
-        cairo_move_to(cr, 7, 20);
-        cairo_line_to(cr, 12, 15);
-        cairo_line_to(cr, 17, 20);
-        cairo_move_to(cr, 7, 4);
-        cairo_line_to(cr, 12, 9);
-        cairo_line_to(cr, 17, 4);
+/* icon CopyMinus */
+        cairo_move_to(cr, 4, 16);
+        cairo_curve_to(cr, 2.9, 16, 2, 15.1, 2, 14);
+        cairo_line_to(cr, 2, 4);
+        cairo_curve_to(cr, 2, 2.9, 2.9, 2, 4, 2);
+        cairo_line_to(cr, 14, 2);
+        cairo_curve_to(cr, 15.1, 2, 16, 2.9, 16, 4);
+        cairo_move_to(cr, 12, 15);
+        cairo_line_to(cr, 18, 15);
+        cairo_move_to(cr, 10, 8);
+        cairo_line_to(cr, 20, 8);
+        cairo_curve_to(cr, 21.0972, 8, 22, 8.90283, 22, 10);
+        cairo_line_to(cr, 22, 20);
+        cairo_curve_to(cr, 22, 21.0972, 21.0972, 22, 20, 22);
+        cairo_line_to(cr, 10, 22);
+        cairo_curve_to(cr, 8.90283, 22, 8, 21.0972, 8, 20);
+        cairo_line_to(cr, 8, 10);
+        cairo_curve_to(cr, 8, 8.90283, 8.90283, 8, 10, 8);
+        cairo_close_path(cr);
         break;
     }
 }

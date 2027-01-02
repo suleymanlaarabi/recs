@@ -80,7 +80,7 @@ ICONS = {
     "Folder": "folder",
     "Type": "type",
     "AppWindow": "app-window",
-    "ChevronsDownUp": "chevrons-down-up",
+    "CopyMinus": "copy-minus",
 }
 
 

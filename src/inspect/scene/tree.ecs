@@ -370,8 +370,7 @@ prefab __EditTree : Column {
             Button {
                 label: "" accessible_name: "Collapse all" variant: Quiet density: Compact width: 30 height: 30 min_height: 0 padding: 0 shrink: 0 radius: 6
                 direction: Row align: Center justify: Center background: #00000000 shown: bind __Tree.tab != __TreeTab.Resources
-                Icon { name: ChevronsDownUp size: 15 hit: None color: bind if __Tree.open.count == 0u32 && __Tree.group == __INSP_NONE { #4a5a65 } else { #a9bac4 } }
-                Tooltip { value: "Collapse all" }
+                Icon { name: CopyMinus size: 15 hit: None color: bind if __Tree.open.count == 0u32 && __Tree.group == __INSP_NONE { #4a5a65 } else { #a9bac4 } }
                 on Activate { if __insp_touch() { __tree_collapse(); } }
             }
         }

@@ -3,7 +3,7 @@ use ui;
 resource SceneOptions(
     settings_open: bool = false,
     // Without them, the engine draws no shadow map and no contact shadow.
-    shadows_enabled: bool = true,
+    shadows_enabled: bool = false,
 )
 
 const fn hud_theme() -> UiTheme {
