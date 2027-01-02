@@ -109,7 +109,7 @@ prefab __InspLists : Column {
         first {
             Column {
                 grow: 1 basis: 0 min_height: 0 gap: 6 padding: {10, 2, 2, 10}
-                __InspSearch(search: 0u32) { value: bind __Inspector.search accessible_name: "Filter the components" hint: "Filter" on EditRequested(e) { __Inspector.search = copy(e.value); __insp_refresh(); } }
+                __InspSearch(search: 0u32) { value: bind __Inspector.search accessible_name: "Filter the components" hint: "Filter" }
                 __InspArea(area: 0u32) {
                     for i in 0..@KINDS@ { __InspPick(list: 0u32, slot: i) {} }
                 }
@@ -131,4 +131,5 @@ prefab __InspLists : Column {
     }
 }
 
+fn __insp_seek(text: string) { __Inspector.search = copy(text); __insp_refresh(); }
 fn __insp_sought() -> string { return copy(__Inspector.search); }

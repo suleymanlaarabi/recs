@@ -94,9 +94,12 @@ fn __insp_press() {
 
 // What the source says of the selected entity stops a change before it is made.
 fn __insp_locked(key: u32) -> bool {
-    if __Inspector.world { return true; }
     let field = __edit_field(key);
     if field == __INSP_NONE { return true; }
+    if __Inspector.world {
+        let facts = __edit_resource_facts(key >> 12u32);
+        return facts == __INSP_NONE || __edit_computed(facts, field);
+    }
     if let &s = __Inspector.sel[__Site] { return __edit_computed(s.facts, field); }
     return true;
 }
@@ -204,12 +207,10 @@ fn __edit_step(act: __EditDo, site: u32, what: u32) {
 // The inspector asks before it changes the selected entity. What adds or removes
 // a component is done here, for every entity that the same line makes.
 fn __insp_before() -> bool {
-    if __Inspector.world { return false; }
-    let id = __Inspector.sel;
-    mut site = __INSP_NONE;
-    if let &s = id[__Site] { site = s.id; }
-    if site == __INSP_NONE { return false; }
     let kind = __Inspector.key >> 12u32;
+    let id = if __Inspector.world { __insp_none } else { __Inspector.sel };
+    let site = __edit_site(id, kind);
+    if site == __INSP_NONE { return false; }
     if __Inspector.op == __InspOp.Add || __Inspector.op == __InspOp.Remove {
         let adds = __Inspector.op == __InspOp.Add;
         if !adds && !__insp_removable(__Inspector.key) { return false; }
@@ -235,19 +236,25 @@ fn __insp_after() {
     __Edit.quiet = 2u32;
 }
 
+// The place in the source of an entity, or of a resource.
+fn __edit_site(id: entity, kind: u32) -> u32 {
+    if let &s = id[__Site] { return s.id; }
+    return __edit_resource_site(kind);
+}
+
 // The first change of a field keeps what it was. A drag is one change.
 fn __edit_begin(id: entity, field: u32) {
     if __Edit.field == field && __Edit.of == id { return; }
     __edit_settle();
-    if let &s = id[__Site] {
-        __Edit.of = id;
-        __Edit.site = s.id;
-        __Edit.field = field;
-        __Edit.quiet = 2u32;
-        __edit_keep(field, __Edit.serial);
-        println("@edit was");
-        __edit_tell(field >> 12u32);
-    }
+    let site = __edit_site(id, field >> 12u32);
+    if site == __INSP_NONE { return; }
+    __Edit.of = id;
+    __Edit.site = site;
+    __Edit.field = field;
+    __Edit.quiet = 2u32;
+    __edit_keep(field, __Edit.serial);
+    println("@edit was");
+    __edit_tell(field >> 12u32);
 }
 
 // The change is complete: the source follows.
@@ -364,7 +371,7 @@ prefab __EditLineOf(bar: u32) : Node {
 }
 prefab __EditBar(bar: u32) : Row {
     width: 8 height: 100% shrink: 0 align: Center hit: None
-    background: bind if __Edit.near_bar == bar { #22303a } else { #11171b }
+    background: bind if __Edit.near_bar == bar { #22303aff } else { #22303a00 }
     Row {
         grow: 1 height: 100% align: Center justify: Center hit: None
         Node {
@@ -383,8 +390,9 @@ __edit_root : Root {
         Row {
             width: bind __insp_pixels(__Edit.left) shrink: 0 height: 100% background: #161d22
             __EditTree {}
-            __EditBar(bar: 1u32) {}
             __EditLineOf(bar: 1u32) {}
+            // Over the pane, whose tabs reach its edge.
+            __EditBar(bar: 1u32) { position: Absolute top: 0 right: 1 }
         }
         Column {
             grow: 1 basis: 0 min_width: 0 height: 100% align: Center padding: {10, 0} hit: Children background: #00000000

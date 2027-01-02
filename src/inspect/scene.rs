@@ -1,7 +1,8 @@
 //! `recs edit`: the build of a scene that the editor changes, and the text that
 //! follows. Each entity written in the source gets a `__Site` with its number,
 //! so the running world can name the line that made it. A query reads it, so the
-//! compiler folds none of these entities. `scene.ecs` is the editor itself.
+//! compiler folds none of these entities. A resource has a number too: its lines
+//! are its fields. `scene.ecs` is the editor itself.
 use super::editor::{self, Facts, SITE, Said, Saved, Shape};
 use crate::source::{FileId, Program, render_diagnostics};
 use crate::syntax::ast::{Ast, Decl, WorldKey};
@@ -37,11 +38,13 @@ pub struct Scene {
     asked: Option<Asked>,
 }
 
-/// An entity of the source.
+/// An entity of the source, or a resource.
 struct Site {
     file: usize,
     /// The place after its brace.
     at: usize,
+    /// Its lines are the fields of a resource with their first value.
+    resource: bool,
     lines: Vec<Line>,
     /// The properties that its prefab gives a name.
     names: Arc<Vec<Property>>,
@@ -104,7 +107,7 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
     let starts: Vec<_> = (program.files())
         .map(|(path, start)| (path.to_owned(), start))
         .collect();
-    let (systems, window, mut sites, facts, names) = {
+    let (systems, window, mut sites, facts, names, held) = {
         let source = program.source(FileId(0));
         let failure = |diagnostics: Vec<_>| {
             let mut out = String::new();
@@ -137,8 +140,9 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
             .or_else(|| ast.sites.iter().find(|site| named(site.name, "Window")))
             .ok_or("recs: edit: the window must be written in the scene")?
             .at as usize;
-        let (sites, facts, names) = read(&ast, &source, &starts);
-        (systems, window, sites, facts, names)
+        let (mut sites, facts, names) = read(&ast, &source, &starts);
+        let held = resources(&ast, &source, &starts, &mut sites);
+        (systems, window, sites, facts, names, held)
     };
     let text = program.source(FileId(0)).text().to_owned();
     let mut files = Vec::new();
@@ -166,9 +170,16 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
         program.rewrite(at..at, &mark);
     }
     program.link_generated("marks.ecs", MARKS)?;
+    let resources = (held.into_iter())
+        .map(|(name, site, facts)| {
+            known.push(facts);
+            (name, site, known.len() - 1)
+        })
+        .collect();
     let said = Said {
         facts: known,
         names,
+        resources,
     };
     let saved = editor::link(program, SHELL, Some(&said))?;
     sites.shrink_to_fit();
@@ -182,6 +193,97 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
     })
 }
 
+/// The name at a place of the text.
+fn word(text: &str, at: u32) -> &str {
+    let rest = &text[at as usize..];
+    let end = rest.find(|c: char| c != '_' && !c.is_alphanumeric());
+    &rest[..end.unwrap_or(rest.len())]
+}
+
+/// The names of the program that a written value can use.
+fn names<'a>(ast: &Ast<'_>, source: &crate::source::Source<'a>) -> Names<'a> {
+    let spelling = |symbol| ast.spelling(source, symbol).unwrap_or("");
+    let entities = ast.sites.iter().map(|site| word(source.text(), site.name));
+    let mut names = Names {
+        entities: entities.collect(),
+        types: HashSet::new(),
+        variants: HashSet::new(),
+    };
+    for (_, node) in ast.declarations() {
+        match node.kind {
+            Decl::Struct { name, .. } => {
+                names.types.insert(spelling(name.symbol));
+            }
+            Decl::Enum { name, variants } => {
+                names.types.insert(spelling(name.symbol));
+                let variants = ast.variants(variants).iter();
+                (names.variants).extend(variants.map(|name| spelling(name.symbol)));
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The resources of the source, added to the sites: the name of each one, its
+/// number, and the fields whose first value is code.
+fn resources(
+    ast: &Ast<'_>,
+    source: &crate::source::Source<'_>,
+    starts: &[(PathBuf, usize)],
+    sites: &mut Vec<Site>,
+) -> Vec<(String, usize, Facts)> {
+    let text = source.text();
+    let names = names(ast, source);
+    let mut found: Vec<(String, usize, Facts)> = Vec::new();
+    for (id, path) in ast.grouped() {
+        let Some((group, field)) = path.split_once('.') else {
+            continue;
+        };
+        let node = ast.declaration(id);
+        let value = match node.kind {
+            Decl::Global { value, .. } => ast.expression(value).span.range(),
+            Decl::State { initial, .. } => initial.span.range(),
+            _ => continue,
+        };
+        // A buffer without a first value has nothing to write over.
+        let whole = node.span.range().start..value.end;
+        if field.contains('.') || value.start <= whole.start {
+            continue;
+        }
+        let Some(written) = text.get(value.clone()) else {
+            continue;
+        };
+        let file = starts.partition_point(|(_, start)| *start <= whole.start) - 1;
+        let (path, start) = &starts[file];
+        // The standard library is not a file of the user.
+        if !path.is_file() {
+            continue;
+        }
+        let at = (found.iter().position(|(name, ..)| name == group)).unwrap_or_else(|| {
+            found.push((group.to_owned(), sites.len(), Facts::default()));
+            sites.push(Site {
+                file,
+                at: whole.start - start,
+                resource: true,
+                lines: Vec::new(),
+                names: Arc::default(),
+            });
+            found.len() - 1
+        });
+        let (_, site, facts) = &mut found[at];
+        if !names.literal(written) {
+            (facts.computed).push((group.to_owned(), Some(field.to_owned())));
+        }
+        sites[*site].lines.push(Line {
+            name: field.to_owned(),
+            whole: whole.start - start..whole.end - start,
+            value: Some(value.start - start..value.end - start),
+        });
+    }
+    found
+}
+
 /// The entities of the source in their order, and what each one says.
 fn read(
     ast: &Ast<'_>,
@@ -190,33 +292,14 @@ fn read(
 ) -> (Vec<Site>, Vec<Facts>, Vec<(usize, String)>) {
     let text = source.text();
     let spelling = |symbol| ast.spelling(source, symbol).unwrap_or("");
-    let word = |at: u32| {
-        let rest = &text[at as usize..];
-        let end = rest.find(|c: char| c != '_' && !c.is_alphanumeric());
-        &rest[..end.unwrap_or(rest.len())]
-    };
+    let word = |at: u32| word(text, at);
+    let names = names(ast, source);
     let mut records: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut names = Names {
-        entities: ast.sites.iter().map(|site| word(site.name)).collect(),
-        types: HashSet::new(),
-        variants: HashSet::new(),
-    };
     for (_, node) in ast.declarations() {
-        match node.kind {
-            Decl::Struct { name, fields } => {
-                let fields = ast.fields(fields).iter();
-                let fields = fields.map(|field| spelling(field.name.symbol)).collect();
-                records.insert(spelling(name.symbol), fields);
-                names.types.insert(spelling(name.symbol));
-            }
-            Decl::Enum { name, variants } => {
-                names.types.insert(spelling(name.symbol));
-                let variants = ast.variants(variants).iter();
-                names
-                    .variants
-                    .extend(variants.map(|name| spelling(name.symbol)));
-            }
-            _ => {}
+        if let Decl::Struct { name, fields } = node.kind {
+            let fields = ast.fields(fields).iter();
+            let fields = fields.map(|field| spelling(field.name.symbol)).collect();
+            records.insert(spelling(name.symbol), fields);
         }
     }
     let mut order: Vec<_> = ast.sites.iter().collect();
@@ -293,6 +376,7 @@ fn read(
         sites.push(Site {
             file,
             at: site.at as usize - start,
+            resource: false,
             lines,
             names: exposed,
         });
@@ -453,6 +537,13 @@ impl Scene {
         };
         let all = now;
         let (was, now) = (&was[range.clone()], &now[range]);
+        if site.resource {
+            let line = site.lines.iter().find(|line| line.name == name);
+            let value = (line.and_then(|line| line.value.clone()))
+                .ok_or_else(|| format!("{}.{name} has no first value", saved.name))?;
+            let new = shape.again(&text[value.clone()], was, now)?;
+            return Ok(part(value, new));
+        }
         let fits = |property: &&Property| {
             property.component == saved.name
                 && match &property.field {

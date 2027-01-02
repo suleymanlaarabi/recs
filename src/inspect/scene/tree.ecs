@@ -43,6 +43,15 @@ fn __tree_turn(tab: __TreeTab) {
     __insp_refresh();
 }
 
+// The selection stays, even out of sight.
+fn __tree_collapse() {
+    __Tree.open.clear();
+    __Tree.group = __INSP_NONE;
+    __Tree.stale = 1u32;
+    for &v: __InspView, &mut s: UiScroll { if v.area == 1u32 { s.offset_y = 0; } }
+    __insp_refresh();
+}
+
 fn __tree_name(id: entity) -> string {
     let name = __insp_named_entity(id);
     return if name == "" { "Group" } else { name };
@@ -347,19 +356,27 @@ prefab __TreeTabs(tab: __TreeTab, label: string) : Column {
 prefab __EditTree : Column {
     grow: 1 basis: 0 min_width: 0 min_height: 0
     Row {
-        shrink: 0 padding: {2, 6, 0, 6} background: #11171b
+        shrink: 0 background: #11171b
         __TreeTabs(tab: __TreeTab.Entities, label: "Entities") {}
         __TreeTabs(tab: __TreeTab.Prefabs, label: "Prefabs") {}
         __TreeTabs(tab: __TreeTab.Components, label: "Components") {}
         __TreeTabs(tab: __TreeTab.Resources, label: "Resources") {}
     }
     Column {
-        grow: 1 basis: 0 min_height: 0 gap: 8 padding: {10, 4, 8, 10}
+        grow: 1 basis: 0 min_height: 0 gap: 8 padding: {10, 12, 8, 10}
         Row {
-            shrink: 0 padding: {0, 8, 0, 0}
-            __InspSearch(search: 0u32) { value: bind __Tree.search accessible_name: "Search" hint: "Search" grow: 1 on EditRequested(e) { __Tree.search = copy(e.value); __Tree.stale = 1u32; __insp_refresh(); } }
+            shrink: 0 align: Center gap: 4 padding: {0, 11, 0, 0}
+            __InspSearch(search: 0u32) { value: bind __Tree.search accessible_name: "Search" hint: "Search" grow: 1 }
+            Button {
+                label: "" accessible_name: "Collapse all" variant: Quiet density: Compact width: 30 height: 30 min_height: 0 padding: 0 shrink: 0 radius: 6
+                direction: Row align: Center justify: Center background: #00000000 shown: bind __Tree.tab != __TreeTab.Resources
+                Icon { name: ChevronsDownUp size: 15 hit: None color: bind if __Tree.open.count == 0u32 && __Tree.group == __INSP_NONE { #4a5a65 } else { #a9bac4 } }
+                Tooltip { value: "Collapse all" }
+                on Activate { if __insp_touch() { __tree_collapse(); } }
+            }
         }
         __InspArea(area: 1u32) { for i in 0..96 { __TreePick(slot: i) {} } }
     }
 }
+fn __insp_seek(text: string) { __Tree.search = copy(text); __Tree.stale = 1u32; __insp_refresh(); }
 fn __insp_sought() -> string { return copy(__Tree.search); }

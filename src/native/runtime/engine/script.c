@@ -178,6 +178,17 @@ static void eng_move_pointer(SDL_WindowID window, float dx, float dy)
         .x = eng_pointer_x, .y = eng_pointer_y, .xrel = dx, .yrel = dy}});
 }
 
+// A key writes its character in the field that has the focus, as a keyboard does.
+static void eng_type(SDL_WindowID window, SDL_Keycode key)
+{
+    // The event keeps the address of its text.
+    static char typed[128][2];
+    if (key < ' ' || key > '~')
+        return;
+    typed[key][0] = (char)key;
+    eng_push((SDL_Event){.text = {.type = SDL_EVENT_TEXT_INPUT, .windowID = window, .text = typed[key]}});
+}
+
 static bool eng_step_held(const eng_step *step, uint64_t tick)
 {
     return tick >= step->first && tick <= step->last;
@@ -208,10 +219,13 @@ static void eng_play_script(void)
             const bool down = tick == step->first;
             if (!(down || tick == step->last + 1) || eng_held(step, tick - 1) == down || eng_held(step, tick) != down)
                 continue;
-            if (step->kind == ENG_KEY)
+            if (step->kind == ENG_KEY) {
+                const SDL_Keycode key = SDL_GetKeyFromScancode(step->code, SDL_KMOD_NONE, false);
                 eng_push((SDL_Event){.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .windowID = window,
-                    .scancode = step->code, .key = SDL_GetKeyFromScancode(step->code, SDL_KMOD_NONE, false), .down = down}});
-            else {
+                    .scancode = step->code, .key = key, .down = down}});
+                if (down && SDL_TextInputActive(eng_windows[0].native))
+                    eng_type(window, key);
+            } else {
                 if (down) eng_script_buttons |= SDL_BUTTON_MASK(step->code);
                 else eng_script_buttons &= ~SDL_BUTTON_MASK(step->code);
                 eng_push((SDL_Event){.button = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,

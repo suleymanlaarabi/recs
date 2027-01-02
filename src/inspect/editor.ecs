@@ -207,11 +207,16 @@ prefab __InspArea(area: u32) : Row {
     Scroll {
         __InspView: {area: area}
         grow: 1 basis: 0 height: 100%
+        // The height never depends on the lines in sight: a list shorter for one
+        // tick would pull the scroll back.
         Column {
-            width: 100% shrink: 0
-            Node { shrink: 0 height: bind __insp_pixels(__insp_before(__InspView.area)) }
-            Column { width: 100% shrink: 0 gap: if area == 2u32 { 2 } else { 0 } slot children }
-            Node { shrink: 0 height: bind __insp_pixels(__insp_after(__InspView.area)) }
+            width: 100% shrink: 0 overflow: Hidden
+            height: bind __insp_full(__InspView.area)
+            Column {
+                position: if area == 0u32 { UiPositionMode.Flow } else { UiPositionMode.Absolute }
+                left: 0 top: bind __insp_pixels(__insp_before(__InspView.area))
+                width: 100% shrink: 0 gap: if area == 2u32 { 2 } else { 0 } slot children
+            }
         }
     }
     Node {
@@ -234,9 +239,9 @@ fn __insp_before(area: u32) -> f32 {
     if area == 1u32 { return __Inspector.first as f32 * 30; }
     return if area == 2u32 { __Inspector.top as f32 * __INSP_STEP } else { 0 };
 }
-fn __insp_after(area: u32) -> f32 {
-    if area == 1u32 { return max(0, (__Inspector.total as f32 - __Inspector.first as f32 - __INSP_PAGE as f32) * 30); }
-    return if area == 2u32 { max(0, (__Inspector.length as f32 - __Inspector.top as f32 - __INSP_ROWS as f32) * __INSP_STEP) } else { 0 };
+fn __insp_full(area: u32) -> UiLength {
+    if area == 0u32 { return UiLength {0, UiUnit.Auto}; }
+    return __insp_pixels(if area == 1u32 { __Inspector.total as f32 * 30 } else { __Inspector.length as f32 * __INSP_STEP });
 }
 
 // One value: a letter to drag, then a field to type in.
@@ -455,7 +460,16 @@ fn __insp_hover_row(id: entity, inside: bool) {
 prefab __InspSearch(search: u32) : Row {
     height: 30 shrink: 0 align: Center radius: 6 background: #0c1114 border: {1, #35434d} padding: {0, 0, 0, 8}
     Icon { name: Search size: 14 color: #7d909c hit: None }
-    field : TextInput { __InspSought: {search: search} grow: 1 basis: 0 min_width: 0 height: 100% size: 13 padding: {0, 8} density: Compact background: #00000000 border: {0, #00000000} }
+    field : TextInput {
+        __InspSought: {search: search}
+        grow: 1 basis: 0 min_width: 0 height: 100% size: 13 padding: {0, 8} density: Compact background: #00000000 border: {0, #00000000}
+        on EditRequested(e) {
+            if let &f = self[__InspSought] {
+                if f.search == 0u32 { __insp_seek(copy(e.value)); }
+                else { __Inspector.sought = copy(e.value); __insp_turn_to(0); }
+            }
+        }
+    }
     Row {
         position: Absolute left: 22 top: 0 height: 28 align: Center hit: None
         shown: bind (if search == 0u32 { __insp_sought() == "" } else { __Inspector.sought == "" })
@@ -525,7 +539,7 @@ prefab __InspDetail : Column {
     Row {
         shrink: 0 padding: {0, 12, 0, 0}
         shown: bind __Inspector.mode == __InspMode.Choose
-        __InspSearch(search: 1u32) { value: bind __Inspector.sought accessible_name: "Filter the components to add" hint: "Type a name, Enter adds the first one" grow: 1 on EditRequested(e) { __Inspector.sought = copy(e.value); __insp_turn_to(0); } }
+        __InspSearch(search: 1u32) { value: bind __Inspector.sought accessible_name: "Filter the components to add" hint: "Type a name, Enter adds the first one" grow: 1 }
     }
     Column {
         grow: 1 basis: 0 align: Center justify: Center gap: 10
@@ -560,7 +574,7 @@ fn __insp_hint() -> string {
     if __Inspector.aim == __InspAim.Select { return "Click something in the game, Escape cancels"; }
     if __Inspector.aim == __InspAim.Target { return "Click the entity in the game or in the list, Escape cancels"; }
     if __Inspector.editing { return "Enter applies, Escape cancels"; }
-    if __Inspector.mode == __InspMode.Choose { return if __Inspector.length == 0u32 { "No component to add has this name" } else { "{__Inspector.length} to choose from. Click one to add it with its default values" }; }
+    if __Inspector.mode == __InspMode.Choose { return if __Inspector.length == 0u32 { "No component to add has this name" } else { "" }; }
     if __insp_still() { return "Scenery that nothing in the program moves: read only"; }
     if __INSP_DOCKED { return ""; }
     return "Drag a handle to change a number. Shift: larger steps, Ctrl: smaller";

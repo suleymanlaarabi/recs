@@ -3,6 +3,7 @@
 //! side needs to turn the printed values into source text.
 use super::{FIELD_BITS, Kind, Writer, key};
 use crate::ir::Type;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// How a value is written in a scene.
@@ -55,6 +56,8 @@ pub struct Said {
     pub facts: Vec<Facts>,
     /// The entities that a line gives a name, by their number.
     pub names: Vec<(usize, String)>,
+    /// The resources: their name, their number among the entities, and their facts.
+    pub resources: Vec<(String, usize, usize)>,
 }
 
 impl Writer<'_> {
@@ -62,33 +65,71 @@ impl Writer<'_> {
     /// each prefab, and the names of the source.
     pub(super) fn groups(&self, out: &mut String, kinds: &[Kind], listed: &[usize], said: &Said) {
         // Without the parts of the editor itself.
-        for &k in listed.iter().filter(|&&k| !kinds[k].resource && kinds[k].id.is_some()) {
-            writeln!(out, "query __InspHeld{k}(__id: entity, {}, {})", kinds[k].code, super::SITE).unwrap();
+        for &k in listed
+            .iter()
+            .filter(|&&k| !kinds[k].resource && kinds[k].id.is_some())
+        {
+            writeln!(
+                out,
+                "query __InspHeld{k}(__id: entity, {}, {})",
+                kinds[k].code,
+                super::SITE
+            )
+            .unwrap();
         }
         out.push_str("fn __insp_members(slot: u32) {\n    match slot {\n");
-        for (slot, &k) in listed.iter().enumerate().filter(|(_, k)| kinds[**k].id.is_some()) {
-            writeln!(out, "        {slot} => {{ for __id in __InspHeld{k} {{ __insp_member(__id); }} }}").unwrap();
+        for (slot, &k) in listed
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| kinds[**k].id.is_some())
+        {
+            writeln!(
+                out,
+                "        {slot} => {{ for __id in __InspHeld{k} {{ __insp_member(__id); }} }}"
+            )
+            .unwrap();
         }
         out.push_str("        _ => {}\n    }\n}\n");
         let mut made: Vec<_> = self.made.iter().enumerate().collect();
         made.sort_by_key(|(_, name)| name.to_lowercase());
         for (n, name) in &made {
-            writeln!(out, "query __InspMade{n}(__id: entity, {}{name})", super::MADE).unwrap();
+            writeln!(
+                out,
+                "query __InspMade{n}(__id: entity, {}{name})",
+                super::MADE
+            )
+            .unwrap();
         }
         out.push_str("fn __insp_prefabs() {\n");
         for (n, name) in &made {
-            writeln!(out, "    __insp_prefab({n}u32, \"{name}\", __InspMade{n}.count as u32);").unwrap();
+            writeln!(
+                out,
+                "    __insp_prefab({n}u32, \"{name}\", __InspMade{n}.count as u32);"
+            )
+            .unwrap();
         }
         out.push_str("}\nfn __insp_makes(slot: u32) {\n    match slot {\n");
         for (n, _) in &made {
-            writeln!(out, "        {n} => {{ for __id in __InspMade{n} {{ __insp_member(__id); }} }}").unwrap();
+            writeln!(
+                out,
+                "        {n} => {{ for __id in __InspMade{n} {{ __insp_member(__id); }} }}"
+            )
+            .unwrap();
         }
         out.push_str("        _ => {}\n    }\n}\n");
         for (head, empty) in [("name", "\"\""), ("count", "0u32")] {
             let ty = if head == "name" { "string" } else { "u32" };
-            writeln!(out, "fn __insp_group_{head}(made: bool, at: u32) -> {ty} {{\n    if made {{ match at {{").unwrap();
+            writeln!(
+                out,
+                "fn __insp_group_{head}(made: bool, at: u32) -> {ty} {{\n    if made {{ match at {{"
+            )
+            .unwrap();
             for (n, name) in &made {
-                let value = if head == "name" { format!("\"{name}\"") } else { format!("__InspMade{n}.count as u32") };
+                let value = if head == "name" {
+                    format!("\"{name}\"")
+                } else {
+                    format!("__InspMade{n}.count as u32")
+                };
                 writeln!(out, "        {n} => {{ return {value}; }}").unwrap();
             }
             out.push_str("        _ => {}\n    } } else { match at {\n");
@@ -105,13 +146,30 @@ impl Writer<'_> {
         // The most derived prefab comes first.
         out.push_str("fn __insp_copies(__e: entity) -> u32 {\n");
         for (n, name) in self.made.iter().enumerate() {
-            writeln!(out, "    if __e.has({}{name}) {{ return __InspMade{n}.count as u32; }}", super::MADE).unwrap();
+            writeln!(
+                out,
+                "    if __e.has({}{name}) {{ return __InspMade{n}.count as u32; }}",
+                super::MADE
+            )
+            .unwrap();
         }
-        out.push_str("    return 0u32;\n}\nfn __edit_name(site: u32) -> string {\n    match site {\n");
+        out.push_str(
+            "    return 0u32;\n}\nfn __edit_name(site: u32) -> string {\n    match site {\n",
+        );
         for (site, name) in &said.names {
             writeln!(out, "        {site} => {{ return \"{name}\"; }}").unwrap();
         }
         out.push_str("        _ => {}\n    }\n    return \"\";\n}\n");
+        let [mut sites, mut facts] = [const { String::new() }; 2];
+        for (k, kind) in kinds.iter().enumerate().filter(|(_, kind)| kind.resource) {
+            if let Some((_, site, fact)) = said.resources.iter().find(|held| held.0 == kind.name) {
+                writeln!(sites, "        {k} => {{ return {site}u32; }}").unwrap();
+                writeln!(facts, "        {k} => {{ return {fact}u32; }}").unwrap();
+            }
+        }
+        for (head, arms) in [("site", sites), ("facts", facts)] {
+            writeln!(out, "fn __edit_resource_{head}(kind: u32) -> u32 {{\n    match kind {{\n{arms}        _ => {{}}\n    }}\n    return __INSP_NONE;\n}}").unwrap();
+        }
     }
 
     fn shape(&self, ty: Type) -> Option<Shape> {
@@ -263,10 +321,6 @@ impl Writer<'_> {
                 unit: false,
                 blank: None,
             };
-            let Some(id) = kind.id else {
-                all.push(saved);
-                continue;
-            };
             if kind.movable {
                 saved.blank = (kind.blank.as_ref())
                     .filter(|blank| !blank.contains("__"))
@@ -280,10 +334,25 @@ impl Writer<'_> {
             }
             // The fields: their name, type, and place in the component.
             let mut parts: Vec<(String, Type, String)> = Vec::new();
-            if kind.name == "Color" {
+            // The variants of the states of a resource.
+            let mut states: HashMap<&str, &[String]> = HashMap::new();
+            if kind.resource {
+                let held = self.resources.iter().find(|(name, _)| *name == kind.name);
+                for (name, id, variants, bound) in held.into_iter().flat_map(|(_, held)| held) {
+                    let ty = match self.hir.declarations[id.index()].result {
+                        Some(ty) if variants.is_empty() && !bound => ty,
+                        _ => Type::Unit,
+                    };
+                    if !variants.is_empty() {
+                        states.insert(name, variants);
+                    }
+                    parts.push(((*name).into(), ty, format!("{code}.{name}")));
+                }
+            }
+            if let Some(id) = kind.id.filter(|_| kind.name == "Color") {
                 saved.unit = true;
                 parts.push((String::new(), Type::Record(id), "__c".into()));
-            } else if kind.variants.is_empty() && kind.record {
+            } else if let Some(id) = kind.id.filter(|_| kind.variants.is_empty() && kind.record) {
                 for index in self.hir.declarations[id.index()].fields.clone() {
                     let name = self.field(index);
                     let ty = self.hir.fields[index as usize].ty;
@@ -357,6 +426,29 @@ impl Writer<'_> {
             }
             let mut lines = String::new();
             for (f, (name, ty, at)) in parts.iter().enumerate() {
+                // A state changes by transition: its place among the variants is kept.
+                if let Some(variants) = states.get(&**name) {
+                    saved
+                        .fields
+                        .push((name.clone(), Some(Shape::Enum(String::new()))));
+                    let t = slot("u32".into());
+                    let id = key(k, f);
+                    let [mut names, mut stores, mut puts] = [const { String::new() }; 3];
+                    for (n, variant) in variants.iter().enumerate() {
+                        write!(names, " {variant} => {{ println(\"@edit = {variant}\"); }}")
+                            .unwrap();
+                        write!(stores, " {variant} => {{ __v = {n}u32; }}").unwrap();
+                        write!(
+                            puts,
+                            " if __w.v == {n}u32 {{ transition {at} -> {variant}; }}"
+                        )
+                        .unwrap();
+                    }
+                    writeln!(lines, "    match {at} {{{names} }}").unwrap();
+                    writeln!(keep, "        {id} => {{ mut __v = 0u32; match {at} {{{stores} }} spawn {{ __EditWas{t}: {{at: at, v: __v}} }}; }}").unwrap();
+                    writeln!(put, "        {id} => {{ for &__w: __EditWas{t} {{ if __w.at == at {{{puts} }} }} }}").unwrap();
+                    continue;
+                }
                 let parts = (!name.starts_with("__"))
                     .then(|| Some((self.shape(*ty)?, self.spell(*ty)?, self.blank(*ty)?)))
                     .flatten();
@@ -386,11 +478,23 @@ impl Writer<'_> {
                 } else {
                     at.clone()
                 };
+                if kind.resource {
+                    writeln!(
+                        keep,
+                        "        {id} => {{ spawn {{ __EditWas{t}: {{at: at, v: {read}}} }}; }}"
+                    )
+                    .unwrap();
+                    writeln!(put, "        {id} => {{ for &__w: __EditWas{t} {{ if __w.at == at {{ {} }} }} }}", set("__w.v")).unwrap();
+                    continue;
+                }
                 writeln!(keep, "        {id} => {{ if let &__c = __s[{code}] {{ spawn {{ __EditWas{t}: {{at: at, v: {read}}} }}; }} }}").unwrap();
                 writeln!(put, "        {id} => {{ for &__w: __EditWas{t} {{ if __w.at == at {{ for &__m: __Site, &mut __c: {code} {{ if __m.id == site {{ {} }} }} }} }} }}", set("__w.v")).unwrap();
                 writeln!(spread, "        {id} => {{ mut __v: {spelled} = {blank}; if let &__c = __s[{code}] {{ __v = {read}; }} for &__m: __Site, &mut __c: {code} {{ if __m.id == site {{ {} }} }} }}", set("__v")).unwrap();
             }
-            if !lines.is_empty() {
+            if kind.resource && !lines.is_empty() {
+                writeln!(out, "fn __edit_tell{k}() {{\n{lines}}}").unwrap();
+                writeln!(tell, "        {k} => {{ __edit_tell{k}(); }}").unwrap();
+            } else if !lines.is_empty() {
                 writeln!(out, "fn __edit_tell{k}(__c: &{code}) {{\n{lines}}}").unwrap();
                 writeln!(
                     tell,

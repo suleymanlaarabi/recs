@@ -159,7 +159,7 @@ The process prints the values of a component before and after a gesture (`@edit 
 - Port-Soleil: 140,270 entities can be edited, none folded. It opens in 70 s at `-O0`. A drag of an arrow and of a scale on a wind turbine changed one line of `main.ecs`, which still passed `recs check`.
 - Not checked: a real window, redo, typed text, and the frame time.
 
-Known limits: resources, buffers and relations are read only. A value computed by code is locked as a whole field: `{i * 1.5, 2, 0}` locks the three axes. A component that no entity of the scene has is not offered. A file changed by another program stops the writing until the editor starts again.
+Known limits: buffers and relations are read only. A value computed by code is locked as a whole field: `{i * 1.5, 2, 0}` locks the three axes. A component that no entity of the scene has is not offered. A file changed by another program stops the writing until the editor starts again.
 
 ## 8. Open questions
 

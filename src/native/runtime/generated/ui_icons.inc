@@ -1314,5 +1314,14 @@ static void ui_icon_path(cairo_t *cr, uint8_t name)
         cairo_curve_to(cr, 2, 4.90283, 2.90283, 4, 4, 4);
         cairo_close_path(cr);
         break;
+    case 69:
+/* icon ChevronsDownUp */
+        cairo_move_to(cr, 7, 20);
+        cairo_line_to(cr, 12, 15);
+        cairo_line_to(cr, 17, 20);
+        cairo_move_to(cr, 7, 4);
+        cairo_line_to(cr, 12, 9);
+        cairo_line_to(cr, 17, 4);
+        break;
     }
 }
