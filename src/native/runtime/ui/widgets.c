@@ -723,7 +723,21 @@ static bool ui_widget_default(ui_input *input, ui_node *node, ui_action action)
     ui_node *parent = ui_parent(node);
     unsigned kind = node->style.widget.kind;
     if (kind == UI_WIDGET_SPLIT_HANDLE && parent && (action.kind == 1 || action.kind == 2 || action.kind == 3)) {
-        if (action.kind != 1 && action.pointer_captured) {
+        // A double click gives the panes their first sizes back.
+        static uint64_t pressed, pressed_at;
+        static bool twice;
+        if (action.kind == 1) {
+            const uint64_t now = SDL_GetTicks();
+            twice = pressed == node->id + 1 && now - pressed_at < 400;
+            const float split = parent->style.widget.initial_split;
+            pressed = twice ? 0 : node->id + 1;
+            pressed_at = now;
+            if (twice && isfinite(split) && parent->split != split) {
+                parent->split = fminf(1, fmaxf(0, split));
+                ui_widget_invalidate(parent);
+            }
+        }
+        if (action.kind != 1 && action.pointer_captured && !twice) {
             bool vertical = parent->style.widget.axis == 1;
             float offset = vertical ? action.y - parent->screen_y - parent->box.cy
                                     : action.x - parent->screen_x - parent->box.cx;

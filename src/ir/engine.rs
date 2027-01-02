@@ -52,7 +52,7 @@ functions! {
         Number = "__engine_ui_number",
         Match = "__engine_ui_match",
         Offset = "__engine_ui_offset",
-        Blur = "__engine_ui_blur",
+        Focus = "__engine_ui_focus",
         Index = "__engine_ui_index",
         Inspect = "__engine_ui_inspect",
         Aim = "__engine_ui_aim",

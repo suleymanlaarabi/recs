@@ -897,6 +897,8 @@ impl InstanceSet {
     }
 }
 
+const PRIVATE_PATH: &str = "__private_";
+
 #[derive(Default)]
 pub struct Ast<'source> {
     pub(crate) persist_import: Option<Span>,
@@ -1017,6 +1019,20 @@ impl Ast<'_> {
         } else {
             span
         }
+    }
+
+    /// How a generated file names a declaration that is private to another one.
+    /// The symbols of private names come first and in the order of the text, so
+    /// they stay the same when generated files are added after it.
+    pub(crate) fn private_path(&self, symbol: Symbol) -> Option<String> {
+        (self.privates.contains(&symbol)).then(|| format!("{PRIVATE_PATH}{}", symbol.index()))
+    }
+
+    /// The private declaration that `private_path` names.
+    pub(crate) fn private_at(&self, path: &str) -> Option<Symbol> {
+        let index: usize = path.strip_prefix(PRIVATE_PATH)?.parse().ok()?;
+        let symbol = (index < self.symbols.len()).then(|| Symbol::from_index(index))?;
+        self.privates.contains(&symbol).then_some(symbol)
     }
 
     pub fn spelling<'a>(&self, source: &Source<'a>, symbol: Symbol) -> Option<&'a str> {

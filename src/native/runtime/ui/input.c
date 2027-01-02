@@ -622,6 +622,7 @@ static void ui_commit(eng_window *window, uint32_t *roots, size_t count)
     ui_editor_commit(window, in);
     }
 }
+static void ui_follow_cursor(ui_input *in);
 static void ui_rehit(eng_window *window)
 {
     if (!window->routing)
@@ -633,6 +634,7 @@ static void ui_rehit(eng_window *window)
             ui_change(in, &p->owner, 0);
         ui_change(in, &p->hover, p->present ? ui_hit(in, p->x, p->y) : 0);
     }
+    ui_follow_cursor(in);
 }
 static void ui_request(ui_node *n, bool click, bool activate, float x, float y, int delta)
 {
@@ -764,6 +766,8 @@ static void ui_pointer_event(ui_input *in, uint64_t device, float x, float y, in
             *p = in->pointers[--in->used];
         }
     }
+    if (!device)
+        ui_follow_cursor(in);
 }
 static void ui_key_default(ui_input *in, SDL_Scancode code, bool down, bool shift, uint64_t device)
 {

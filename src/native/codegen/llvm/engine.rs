@@ -813,7 +813,7 @@ impl Gen<'_> {
             ("ui_number", F64, vec![PCHAR, SIZE]),
             ("ui_match", BOOL, vec![PCHAR, SIZE, PCHAR, SIZE]),
             ("ui_offset", F64, vec![U64]),
-            ("ui_blur", VOID, vec![]),
+            ("ui_focus_on", VOID, vec![U64]),
             ("ui_inspect_input", VOID, vec![BOOL, BOOL, U8]),
             ("ui_aim", VOID, vec![U64, F32, F32]),
             ("ui_aimed", U32, vec![U32]),

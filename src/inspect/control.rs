@@ -26,7 +26,11 @@ pub fn control(program: &mut Program) -> Result<(), String> {
             .ok_or("recs: --control: the program needs a Window in its scene")?;
         let mut edits: Vec<(usize, String)> = Vec::new();
         let mut origins = BTreeSet::new();
-        marks(source.text(), &tokens(&source), &mut edits, &mut origins);
+        marks(source.text(), &tokens(&source), PLACES, &mut |at, name| {
+            let tag = format!("__From_{name}");
+            edits.push((at, format!(" {tag} ")));
+            origins.insert(tag);
+        });
         let mut printer = Printer {
             ast: &ast,
             source: &source,
@@ -36,7 +40,7 @@ pub fn control(program: &mut Program) -> Result<(), String> {
         let mut shown = Vec::new();
         for (_, node) in ast.declarations() {
             let own = node.span.file == source.id();
-            // The generated file cannot name what is private to another one.
+            // What is private to a file is left out.
             let open = |name: crate::syntax::ast::Name| own && !ast.privates.contains(&name.symbol);
             match node.kind {
                 Decl::Struct { name, .. } | Decl::Enum { name, .. } => {
@@ -116,12 +120,13 @@ pub fn control(program: &mut Program) -> Result<(), String> {
     program.link_generated("control.ecs", &text)
 }
 
-/// Tag each prefab and each top-level entity, right after its brace.
-fn marks(
+/// The name of each prefab and of `limit` top-level entities, with the place
+/// right after its brace.
+pub(super) fn marks(
     text: &str,
     tokens: &[crate::syntax::Token],
-    edits: &mut Vec<(usize, String)>,
-    origins: &mut BTreeSet<String>,
+    limit: usize,
+    mark: &mut dyn FnMut(usize, &str),
 ) {
     let word = |i: usize| {
         tokens
@@ -149,11 +154,9 @@ fn marks(
                             name,
                             "mesh" | "machine" | "track" | "surface" | "animation" | "persist"
                         );
-                    if name != "_" && (prefab || scene && next == Kind::Colon && places < PLACES) {
+                    if name != "_" && (prefab || scene && next == Kind::Colon && places < limit) {
                         places += usize::from(!prefab);
-                        let tag = format!("__From_{name}");
-                        edits.push((tokens[i].end as usize, format!(" {tag} ")));
-                        origins.insert(tag);
+                        mark(tokens[i].end as usize, name);
                     }
                 }
                 depth += 1;

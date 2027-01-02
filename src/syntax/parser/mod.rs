@@ -677,6 +677,7 @@ impl<'a, Stream: TokenStream> Parser<'a, Stream> {
             if let Some(symbol) = self
                 .chosen_symbol(span.start)
                 .or_else(|| self.bound_symbol(text))
+                .or_else(|| self.ast.private_at(text))
             {
                 return Name { symbol, span };
             }

@@ -304,17 +304,21 @@ ENG_API double ui_offset(uint64_t id)
     const ui_node *n = ui_lookup(id);
     return n ? n->offset[1] : 0;
 }
-ENG_API void ui_blur(void)
+ENG_API void ui_focus_on(uint64_t id)
 {
-    for (size_t i = 0; i < eng_window_count; ++i)
-        if (eng_windows[i].routing)
-            ui_focus(eng_windows[i].routing, 0, false);
+    ui_node *n = ui_lookup(id);
+    for (size_t i = 0; i < eng_window_count; ++i) {
+        ui_input *in = eng_windows[i].routing;
+        if (in)
+            ui_focus(in, ui_eligible(in, n) ? id + 1 : 0, false);
+    }
 }
-// Follows `__InspCursor` of the inspector. Zero is the cursor of the system.
+// Zero is the cursor of the system.
 static void ui_show_cursor(uint8_t shape)
 {
     static const SDL_SystemCursor shapes[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_EW_RESIZE,
-        SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_CROSSHAIR};
+        SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_CROSSHAIR,
+        SDL_SYSTEM_CURSOR_NS_RESIZE};
     static SDL_Cursor *cursors[SDL_arraysize(shapes)];
     static uint8_t shown;
     if (shape == shown || eng_virtual || eng_offscreen) return;
@@ -323,9 +327,35 @@ static void ui_show_cursor(uint8_t shape)
     // A desktop without this shape keeps the one it shows.
     if (cursors[shape]) SDL_SetCursor(cursors[shape]);
 }
+// The cursor of the control that the mouse holds, or else is over: the divider
+// of a SplitPane and a text field have theirs.
+static uint8_t ui_cursor_of(ui_input *in)
+{
+    for (size_t i = 0; i < in->used; i++) {
+        const ui_pointer *p = in->pointers + i;
+        ui_node *n = p->device ? NULL : ui_owner(p->owner ? p->owner : p->hover);
+        if (!n || !ui_eligible(in, n))
+            continue;
+        if (UI_WIDGETS && n->style.widget.kind == UI_WIDGET_SPLIT_HANDLE) {
+            const ui_node *pane = ui_parent(n);
+            return pane && pane->style.widget.axis == 1 ? 6 : 1;
+        }
+        return n->style.control.role == 4 ? 4 : 0;
+    }
+    return 0;
+}
+static void ui_follow_cursor(ui_input *in)
+{
+    // The inspector chooses at each tick.
+    if (!eng_inspecting)
+        ui_show_cursor(ui_cursor_of(in));
+}
 ENG_API void ui_inspect_input(bool open, bool capture, uint8_t cursor)
 {
     eng_input_muted = open && capture;
+    for (size_t i = 0; open && !cursor && i < eng_window_count; ++i)
+        if (eng_windows[i].routing)
+            cursor = ui_cursor_of(eng_windows[i].routing);
     ui_show_cursor(open ? cursor : 0);
     if (eng_inspecting == open)
         return;

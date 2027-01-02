@@ -14,7 +14,7 @@ use recs::native::{self, Artifact, CompileError, Diagnostics, Optimization};
 use recs::source::{Diagnostic, FileId, Program, Source, diagnostics_json, render_diagnostics};
 use recs::{lower_compact, parse_compact};
 
-const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs guide <file> [library or file]...\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
+const USAGE: &str = "Usage: recs persist inspect|freeze|validate <file>\n       recs save list|inspect|validate|export|diff [slots] [--profile ID] [--game FILE]\n       recs check <file> [--emit=ast|--emit=hir|--emit=meshes|--json]\n       recs play <file> <scenario>... [--json] [--state NAMES] [--images DIR]\n       recs surfaces <file> [--json] [--ticks N] [--gap METRES] [--near X,Z] [--radius METRES] [--limit N]\n       recs guide <file> [library or file]...\n       recs mesh <file> ['Name(argument: value)'] [-o sheet.png]\n       recs build <file> [-o PATH] [--emit=llvm-ir|obj] [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--explain PATH] [--inspect]\n       recs run <file> [-O0|-O1|-O3] [--max-catch-up N] [--max-transition-waves N] [--ticks N] [--tick-period D] [--report-lag] [--profile PATH] [--state NAMES] [--inspect] [--control FD] [--given SCENARIO] [--ticks N --input SCRIPT] [--ticks N --screenshot PNG]";
 const FILE: FileId = FileId(0);
 const RUNTIME: native::Runtime = native::Runtime {
     bitcode: native::Archives {
@@ -179,7 +179,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<(OsString, Acti
                         runtime_args.push(flag);
                         runtime_args.push(args.next()?);
                     }
-                    "--inspect" if run && !inspect => inspect = true,
+                    "--inspect" if !inspect => inspect = true,
                     "--given" if run && given.is_none() => given = Some(args.next()?),
                     "--control" if run && control.is_none() => {
                         control = Some(args.next()?.to_str()?.parse().ok()?)

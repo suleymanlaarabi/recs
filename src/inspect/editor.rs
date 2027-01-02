@@ -4,11 +4,13 @@
 //! ordinary RECS code, so edits publish like those of any system.
 use crate::ir::{DeclarationKind, Engine, FieldId, Hir, Known, StaticKey, Type, integer_bounds};
 use crate::source::{Diagnostic, FileId, Program, Source, render_diagnostics};
-use crate::syntax::ast::{Decl, DeclId, Name};
+use crate::syntax::ast::{Ast, Decl, DeclId, Name};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::ops::Range;
 
+/// How the type of a prefab held as a value starts.
+const PREFAB: &str = "prefab<";
 const PANEL: &str = include_str!("editor.ecs");
 /// Engine components that the panel edits on the entities of the program. It
 /// neither adds nor removes them: the compiler relies on where they are.
@@ -20,6 +22,19 @@ const SHARED: [&str; 6] = [
     "DirectionalLight",
     "PointLight",
 ];
+/// The prefab of an entity of the engine, by what it holds.
+const PARTS: [(&str, &str); 8] = [
+    ("Camera3d", "Camera3d"),
+    ("DirectionalLight", "DirectionalLight"),
+    ("BoxMesh", "Cube"),
+    ("CylinderMesh", "Cylinder"),
+    ("SphereMesh", "Sphere"),
+    ("TorusMesh", "Torus"),
+    ("ConeMesh", "Cone"),
+    ("TriangularPrismMesh", "TriangularPrism"),
+];
+/// The tag of the entities of a prefab starts with this.
+const MADE: &str = "__Made_";
 /// Longer arrays show their length.
 const ITEMS: u32 = 16;
 /// Named entities shown by their name.
@@ -40,10 +55,14 @@ struct Leaf {
     turn: bool,
     /// The last channel of the color at this path.
     tint: Option<String>,
+    /// The variants of a state of a resource, which changes by transition.
+    states: Vec<String>,
 }
 
 struct Kind {
     name: String,
+    /// What the generated code writes for it.
+    code: String,
     record: bool,
     leaves: Vec<Leaf>,
     lists: Vec<List>,
@@ -51,8 +70,43 @@ struct Kind {
     movable: bool,
     /// The value before any edit, when one can be written.
     blank: Option<String>,
-    /// A global variable holds the value until the component is added.
-    draft: bool,
+    /// What it holds, in a few words.
+    summary: String,
+    /// A resource. Its code stands for its value.
+    resource: bool,
+    /// What an enum of entities can be. Empty for the other components.
+    variants: Vec<Variant>,
+}
+
+impl Kind {
+    /// Where its fields are in the generated code.
+    fn base(&self) -> &str {
+        if self.resource { &self.code } else { "__c" }
+    }
+
+    /// The parameter of the functions that read it.
+    fn input(&self) -> String {
+        if self.resource {
+            return String::new();
+        }
+        format!("__c: {}{}", self.borrow(), self.code)
+    }
+
+    /// How a function takes it. In a type, the name of an enum without fields
+    /// is its value.
+    fn borrow(&self) -> &'static str {
+        let value = self.leaves.is_empty() && !self.variants.is_empty();
+        if self.record && !value { "&" } else { "" }
+    }
+}
+
+/// A variant of an enum of entities. It changes through a transition.
+struct Variant {
+    name: String,
+    /// Its fields, among the leaves of the component.
+    leaves: Range<usize>,
+    /// What follows its name to make a value, when one can be written.
+    blank: Option<String>,
 }
 
 /// The buffer or the long array at a leaf, shown on its own.
@@ -69,7 +123,7 @@ struct List {
 
 /// Link the panel to the program.
 pub fn panel(program: &mut Program) -> Result<(), String> {
-    let (text, screen) = {
+    let (text, edits) = {
         let source = program.source(FileId(0));
         let failure = |diagnostics: Vec<Diagnostic>| {
             let mut out = String::new();
@@ -80,24 +134,170 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
         let hir = crate::lower_compact(&source).map_err(failure)?;
         // The HIR has no spelling for the fields of the engine.
         let spelling = |name: Name| ast.spelling(&source, name.symbol).unwrap_or("");
+        let code = |name: Name| {
+            let code = ast.private_path(name.symbol);
+            code.unwrap_or_else(|| spelling(name).into())
+        };
         let mut fields = HashMap::new();
+        let mut prefabs = HashMap::new();
         for (_, node) in ast.declarations() {
-            if let Decl::Struct { name, fields: list } = node.kind {
-                let names = ast.fields(list).iter().map(|field| spelling(field.name));
-                fields.insert(spelling(name), names.collect());
+            match node.kind {
+                Decl::Struct { name, fields: list } => {
+                    let names = ast.fields(list).iter().map(|field| spelling(field.name));
+                    fields.insert(code(name), names.collect());
+                }
+                // `prefab<Base>`: its values are the names of prefabs.
+                Decl::Enum { name, variants } if spelling(name).starts_with(PREFAB) => {
+                    let names = ast.variants(variants).iter().map(|&name| code(name));
+                    prefabs.insert(spelling(name), names.collect());
+                }
+                _ => {}
             }
         }
-        Writer {
+        let machines = (ast.machines.iter())
+            .map(|machine| code(machine.name))
+            .collect();
+        let mut privates: HashMap<_, _> = (ast.privates.iter())
+            .filter_map(|&symbol| {
+                let start = ast.symbols[symbol.index()].start;
+                Some((start, ast.private_path(symbol)?))
+            })
+            .collect();
+        for (_, node) in ast.declarations() {
+            let Decl::Enum { name, .. } = node.kind else {
+                continue;
+            };
+            let Some(base) = spelling(name).strip_prefix(PREFAB) else {
+                continue;
+            };
+            let base = base.trim_end_matches('>').trim();
+            let hidden = (ast.privates.iter())
+                .find(|symbol| ast.spelling(&source, **symbol) == Some(base))
+                .and_then(|&symbol| ast.private_path(symbol));
+            if let Some(hidden) = hidden {
+                privates.insert(name.span.start, format!("{PREFAB}{hidden}>"));
+            }
+        }
+        let resources = resources(&ast, &hir, &source);
+        let (made, mut edits) = made(&ast, &source);
+        let (text, screen) = Writer {
             hir: &hir,
             source: &source,
             fields,
+            prefabs,
+            machines,
+            privates,
+            resources,
+            made,
         }
-        .write()?
+        .write()?;
+        if let Some((range, name)) = screen {
+            edits.push((range, name.into()));
+        }
+        edits.sort_by_key(|(range, _)| range.start);
+        (text, edits)
     };
-    if let Some((range, name)) = screen {
-        program.rewrite(range, name);
+    for (range, part) in edits.into_iter().rev() {
+        program.rewrite(range, &part);
     }
     program.link_generated("inspector.ecs", &text)
+}
+
+/// A field of a resource: its name, its variable, the variants of a state, and
+/// whether it follows an expression.
+type Held<'a> = (&'a str, DeclId, Vec<String>, bool);
+
+/// The public resources of the program with their fields.
+fn resources<'a>(
+    ast: &'a Ast<'_>,
+    hir: &Hir,
+    source: &Source<'_>,
+) -> Vec<(&'a str, Vec<Held<'a>>)> {
+    let hidden: BTreeSet<_> = (ast.privates.iter())
+        .filter_map(|&symbol| ast.spelling(source, symbol))
+        .collect();
+    let mut found: Vec<(&str, Vec<Held>)> = Vec::new();
+    for (id, path) in ast.grouped() {
+        let Some((group, field)) = path.split_once('.') else {
+            continue;
+        };
+        if group.starts_with("__") || field.starts_with("__") || hidden.contains(group) {
+            continue;
+        }
+        // What a save holds: the field of a resource, which has its own line, or
+        // the table of the entities of a prefab.
+        if field.contains('.') || ast.kept_tables.contains(&id) {
+            continue;
+        }
+        let kind = ast.declaration(id).kind;
+        let bound = matches!(kind, Decl::Derive { .. });
+        let mut states = Vec::new();
+        if let Decl::State { ty, .. } = kind {
+            for (_, node) in ast.declarations() {
+                if let Decl::Enum { name, variants } = node.kind
+                    && name.symbol == ty.name.symbol
+                {
+                    let names = ast.variants(variants).iter();
+                    states = names
+                        .filter_map(|name| ast.spelling(source, name.symbol))
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+        } else if hir.declarations[id.index()].result.is_none() {
+            continue;
+        }
+        match found.iter_mut().find(|(name, _)| *name == group) {
+            Some((_, fields)) => fields.push((field, id, states, bound)),
+            None => found.push((group, vec![(field, id, states, bound)])),
+        }
+    }
+    found
+}
+
+/// The prefabs of the program that are not interface, the most derived first,
+/// and the edits that tag what each one makes.
+fn made(ast: &Ast<'_>, source: &Source<'_>) -> (Vec<String>, Vec<(Range<usize>, String)>) {
+    let mut bases = HashMap::new();
+    for (_, node) in ast.declarations() {
+        if let Decl::Prefab { name, base, .. } = node.kind {
+            bases.insert(name.symbol, (name, base));
+        }
+    }
+    let mut depths: BTreeMap<String, usize> = BTreeMap::new();
+    for &(name, _) in bases.values() {
+        let mut depth = 0;
+        let mut at = name.symbol;
+        let mut root = name.symbol;
+        while let Some(&(_, base)) = bases.get(&at) {
+            root = at;
+            let Some(base) = base.filter(|_| depth < bases.len()) else {
+                break;
+            };
+            at = base.symbol;
+            depth += 1;
+        }
+        let text = ast.spelling(source, name.symbol).unwrap_or("");
+        let own = source.text().get(name.span.range()) == Some(text);
+        if own && !text.starts_with("__") && ast.spelling(source, root) != Some("Node") {
+            let known = depths.entry(text.into()).or_default();
+            *known = depth.max(*known);
+        }
+    }
+    let mut edits = Vec::new();
+    super::control::marks(
+        source.text(),
+        &crate::syntax::tokens(source),
+        0,
+        &mut |at, name| {
+            if depths.contains_key(name) {
+                edits.push((at..at, format!(" {MADE}{name} ")));
+            }
+        },
+    );
+    let mut names: Vec<_> = depths.into_iter().collect();
+    names.sort_by_key(|(_, depth)| std::cmp::Reverse(*depth));
+    (names.into_iter().map(|(name, _)| name).collect(), edits)
 }
 
 /// The name of the first window of the program, and the edit that gives it one.
@@ -111,6 +311,11 @@ pub(super) fn window<'a>(
         hir,
         source,
         fields,
+        prefabs: HashMap::new(),
+        machines: BTreeSet::new(),
+        resources: Vec::new(),
+        made: Vec::new(),
+        privates: HashMap::new(),
     }
     .window()?;
     // The text belongs to the source, which outlives the writer.
@@ -127,7 +332,17 @@ pub(super) fn window<'a>(
 struct Writer<'a> {
     hir: &'a Hir,
     source: &'a Source<'a>,
-    fields: HashMap<&'a str, Vec<&'a str>>,
+    /// The names of the fields, by the code of their record.
+    fields: HashMap<String, Vec<&'a str>>,
+    /// The prefabs that each `prefab<Base>` accepts, in the order of its values.
+    prefabs: HashMap<&'a str, Vec<String>>,
+    /// The enums of entities.
+    machines: BTreeSet<String>,
+    /// What the generated code writes for a private name, by its place.
+    privates: HashMap<u32, String>,
+    resources: Vec<(&'a str, Vec<Held<'a>>)>,
+    /// The prefabs that have a tag, the most derived first.
+    made: Vec<String>,
 }
 
 impl<'a> Writer<'a> {
@@ -141,32 +356,63 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The name of a declaration in the generated code.
+    fn code(&self, id: DeclId) -> &str {
+        let name = self.hir.declarations[id.index()].name;
+        (name.filter(|_| !self.hir.library_names.contains_key(&id.index())))
+            .and_then(|span| self.privates.get(&span.start))
+            .map_or_else(|| self.name(id), |code| code)
+    }
+
+    /// A path with the private enums of its indices by their name.
+    fn readable(&self, path: &str) -> String {
+        let mut path = path.to_owned();
+        for (&start, code) in &self.privates {
+            let text = &self.source.text()[start as usize..];
+            let end = text.find(|c: char| c != '_' && !c.is_alphanumeric());
+            let name = &text[..end.unwrap_or(text.len())];
+            path = path.replace(&format!("[{code}."), &format!("[{name}."));
+        }
+        path
+    }
+
     #[allow(clippy::type_complexity)]
     fn write(&self) -> Result<(String, Option<(Range<usize>, &'static str)>), String> {
         let kinds = self.kinds();
-        let listed: Vec<usize> = (0..kinds.len())
-            .filter(|&k| kinds[k].movable || !self.shared(&kinds[k]))
+        let mut listed: Vec<usize> = (0..kinds.len())
+            .filter(|&k| kinds[k].resource || kinds[k].movable || !self.shared(&kinds[k]))
             .collect();
-        if listed.is_empty() {
-            return Err(
-                "recs: --inspect: the program puts no component of its own on an entity".into(),
-            );
-        }
+        listed.sort_by_key(|&k| (kinds[k].resource, kinds[k].name.to_lowercase()));
+        let total = listed.len();
+        let held = listed.iter().filter(|&&k| kinds[k].resource).count();
         let (window, named) = self
             .window()
             .ok_or("recs: --inspect: the program needs a Window in its scene")?;
         let mut out = PANEL
             .replace("@SCREEN@", window)
-            .replace("@KINDS@", &listed.len().to_string());
+            .replace("@KINDS@", &total.to_string())
+            .replace("@RESOURCES@", &(total - held).to_string())
+            .replace(
+                "@WORLD@",
+                if total > 0 && held == total {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
         self.lists(&mut out, &kinds, &listed);
+        let all = listed.clone();
+        listed.truncate(total - held);
         self.labels(&mut out, &kinds, &listed);
-        let count = kinds.len();
+        self.places(&mut out);
+        // An array is never empty.
+        let count = kinds.len().max(1);
         writeln!(
             out,
             "resource __InspectorShut(kinds: [bool; {count}] = [false; {count}])"
         )
         .unwrap();
-        self.details(&mut out, &kinds);
+        self.details(&mut out, &kinds, &all);
         self.items(&mut out, &kinds);
         self.edits(&mut out, &kinds);
         self.enums(&mut out, &kinds);
@@ -246,59 +492,163 @@ impl<'a> Writer<'a> {
             let mut leaves = Vec::new();
             self.leaves("", Type::Record(id), &bound, &mut leaves);
             leaves.truncate((1 << FIELD_BITS) - 1);
-            let mut lists = Vec::new();
-            let mut first = leaves.len() + 1;
-            for (at, leaf) in leaves.iter().enumerate().filter(|(_, leaf)| !leaf.frozen) {
-                let (Type::Buffer(shape) | Type::Array(shape)) = leaf.ty else {
-                    continue;
-                };
-                let array = &hir.arrays[shape.index()];
-                let mut items = Vec::new();
-                self.leaves("", array.element, &[], &mut items);
-                let end = first + items.len();
-                if array.index.is_some() || items.is_empty() || end > 1 << FIELD_BITS {
-                    continue;
-                }
-                let grows = matches!(leaf.ty, Type::Buffer(_));
-                lists.push(List {
-                    leaf: at,
-                    first,
-                    items,
-                    length: (!grows).then_some(array.length),
-                    blank: self.blank(array.element).filter(|_| grows),
-                });
-                first = end;
-            }
+            let variants = self.variants(id, &mut leaves);
+            let lists = if variants.is_empty() {
+                self.long(&leaves)
+            } else {
+                Vec::new()
+            };
             let ignored = hir
                 .engine
                 .as_ref()
                 .is_none_or(|engine| engine.ignores(hir, id));
-            let draft = record && self.plain(Type::Record(id));
-            let defaults = || {
-                let mut fields = hir.declarations[index].fields.clone();
-                fields.all(|field| hir.fields[field as usize].has_default)
+            let mut names: Vec<&str> = variants.iter().map(|v| &*v.name).collect();
+            if names.is_empty() {
+                let fields = self.fields.get(self.code(id));
+                let fields = fields.into_iter().flatten();
+                names.extend(fields.filter(|name| !name.starts_with("__")));
+            }
+            let summary = if record {
+                names.join(", ")
+            } else {
+                "tag".into()
             };
-            let blank = match draft {
-                true => self.blank(Type::Record(id)),
-                false => defaults().then(|| "{}".into()),
+            let blank = if !variants.is_empty() {
+                (variants.iter())
+                    .find_map(|v| {
+                        Some(format!(
+                            "{}.{} {}",
+                            self.code(id),
+                            v.name,
+                            v.blank.as_ref()?
+                        ))
+                    })
+                    .map(|value| value.trim_end().into())
+            } else if record {
+                self.blank(Type::Record(id))
+            } else {
+                Some(String::new())
             };
             kinds.push(Kind {
                 name: name.into(),
+                code: self.code(id).into(),
                 record,
                 leaves,
                 lists,
                 movable: !library && ignored && bound.is_empty(),
                 blank,
-                draft,
+                summary,
+                resource: false,
+                variants,
+            });
+        }
+        for (group, held) in &self.resources {
+            let mut leaves = Vec::new();
+            for (field, id, states, bound) in held {
+                let from = leaves.len();
+                if states.is_empty() {
+                    let ty = self.hir.declarations[id.index()].result.unwrap();
+                    self.leaves(field, ty, &[], &mut leaves);
+                } else {
+                    leaves.push(Leaf {
+                        path: (*field).into(),
+                        ty: Type::Unit,
+                        frozen: false,
+                        label: (*field).into(),
+                        axis: String::new(),
+                        turn: false,
+                        tint: None,
+                        states: states.clone(),
+                    });
+                }
+                if *bound {
+                    leaves[from..]
+                        .iter_mut()
+                        .for_each(|leaf| leaf.frozen = true);
+                }
+            }
+            leaves.truncate((1 << FIELD_BITS) - 1);
+            kinds.push(Kind {
+                name: (*group).into(),
+                code: (*group).into(),
+                record: true,
+                lists: self.long(&leaves),
+                leaves,
+                movable: false,
+                blank: None,
+                summary: String::new(),
+                resource: true,
+                variants: Vec::new(),
             });
         }
         kinds
     }
 
+    /// The buffers and the long arrays among the leaves.
+    fn long(&self, leaves: &[Leaf]) -> Vec<List> {
+        let mut lists = Vec::new();
+        let mut first = leaves.len() + 1;
+        for (at, leaf) in leaves.iter().enumerate().filter(|(_, leaf)| !leaf.frozen) {
+            let (Type::Buffer(shape) | Type::Array(shape)) = leaf.ty else {
+                continue;
+            };
+            let array = &self.hir.arrays[shape.index()];
+            let mut items = Vec::new();
+            self.leaves("", array.element, &[], &mut items);
+            let end = first + items.len();
+            if array.index.is_some() || items.is_empty() || end > 1 << FIELD_BITS {
+                continue;
+            }
+            let grows = matches!(leaf.ty, Type::Buffer(_));
+            lists.push(List {
+                leaf: at,
+                first,
+                items,
+                length: (!grows).then_some(array.length),
+                blank: self.blank(array.element).filter(|_| grows),
+            });
+            first = end;
+        }
+        lists
+    }
+
+    /// The variants of an enum of entities. Its leaves keep the fields that each
+    /// one has, with their path from the variant.
+    fn variants(&self, id: DeclId, leaves: &mut Vec<Leaf>) -> Vec<Variant> {
+        if !self.machines.contains(self.code(id)) {
+            return Vec::new();
+        }
+        leaves.clear();
+        let fields = self.hir.declarations[id.index()].fields.clone();
+        let state = self.hir.fields[fields.start as usize].ty;
+        let Type::Enum(state) = state else {
+            return Vec::new();
+        };
+        let names = self.hir.declarations[state.index()].variants.clone();
+        names
+            .map(|index| {
+                let name = self.hir.variant_names[index as usize].to_string();
+                let from = leaves.len();
+                let mut blank = Some(String::new());
+                if let Some(field) = fields.clone().find(|&field| self.field(field) == name)
+                    && let Type::Record(payload) = self.hir.fields[field as usize].ty
+                {
+                    self.leaves("", Type::Record(payload), &[], leaves);
+                    blank = self.blank_fields(payload);
+                }
+                Variant {
+                    name,
+                    leaves: from..leaves.len(),
+                    blank,
+                }
+            })
+            .collect()
+    }
+
     fn field(&self, index: u32) -> &'a str {
         let owner = self.hir.fields[index as usize].owner;
         let first = self.hir.declarations[owner.index()].fields.start;
-        let names = self.fields.get(self.name(owner));
+        let names = self.fields.get(self.code(owner));
         names
             .and_then(|names| names.get((index - first) as usize))
             .copied()
@@ -311,10 +661,11 @@ impl<'a> Writer<'a> {
             path,
             ty,
             frozen: false,
-            label: label.replace('[', " ").replace(']', ""),
+            label: self.readable(label).replace('[', " ").replace(']', ""),
             axis: String::new(),
             turn: false,
             tint: None,
+            states: Vec::new(),
         };
         let first = out.len();
         match ty {
@@ -398,9 +749,12 @@ impl<'a> Writer<'a> {
     }
 
     fn variant(&self, id: DeclId, index: u32) -> String {
+        if let Some(prefabs) = self.prefabs.get(self.name(id)) {
+            return prefabs[index as usize].clone();
+        }
         let first = self.hir.declarations[id.index()].variants.start;
         let variant = &self.hir.variant_names[(first + index) as usize];
-        format!("{}.{variant}", self.name(id))
+        format!("{}.{variant}", self.code(id))
     }
 
     /// A value with zero in each field that has no default.
@@ -415,49 +769,48 @@ impl<'a> Writer<'a> {
             Type::Array(id) => {
                 let array = &self.hir.arrays[id.index()];
                 let length = match array.index {
-                    Some(names) => self.name(names).into(),
+                    Some(names) => self.code(names).into(),
                     None => array.length.to_string(),
                 };
                 format!("[{}; {length}]", self.blank(array.element)?)
             }
             Type::Record(id) => {
-                let mut fields = Vec::new();
-                for index in self.hir.declarations[id.index()].fields.clone() {
-                    let field = &self.hir.fields[index as usize];
-                    if !field.has_default {
-                        fields.push(format!("{}: {}", self.field(index), self.blank(field.ty)?));
-                    }
-                }
-                format!("{} {{{}}}", self.name(id), fields.join(", "))
+                format!("{} {}", self.code(id), self.blank_fields(id)?)
             }
             _ => return None,
         })
     }
 
-    /// Whether a global variable can hold a draft of the type.
-    fn plain(&self, ty: Type) -> bool {
-        match ty {
-            Type::Record(id) => (self.hir.declarations[id.index()].fields.clone())
-                .all(|field| self.plain(self.hir.fields[field as usize].ty)),
-            Type::Array(id) => self.plain(self.hir.arrays[id.index()].element),
-            Type::Bool | Type::String | Type::Duration | Type::Entity => true,
-            Type::Int { .. } | Type::Float { .. } | Type::Enum(_) => true,
-            _ => false,
+    fn blank_fields(&self, id: DeclId) -> Option<String> {
+        let mut fields = Vec::new();
+        for index in self.hir.declarations[id.index()].fields.clone() {
+            let field = &self.hir.fields[index as usize];
+            if !field.has_default && !matches!(field.ty, Type::Buffer(_)) {
+                fields.push(format!("{}: {}", self.field(index), self.blank(field.ty)?));
+            }
         }
+        Some(format!("{{{}}}", fields.join(", ")))
     }
 
     fn lists(&self, out: &mut String, kinds: &[Kind], listed: &[usize]) {
-        let name = |k: usize| &kinds[k].name;
-        for &k in listed {
-            writeln!(out, "query __InspHave{k}(__id: entity, {})", name(k)).unwrap();
+        let all = listed;
+        let listed: Vec<usize> = (all.iter().copied())
+            .filter(|&k| !kinds[k].resource)
+            .collect();
+        for &k in &listed {
+            writeln!(out, "query __InspHave{k}(__id: entity, {})", kinds[k].code).unwrap();
         }
         out.push_str("fn __insp_kinds() {\n");
-        for (slot, &k) in listed.iter().enumerate() {
-            let name = name(k);
+        for (slot, &k) in all.iter().enumerate() {
+            let name = &kinds[k].name;
+            if kinds[k].resource {
+                writeln!(out, "    __insp_type({slot}u32, \"{name}\", \"\", 2u32);").unwrap();
+                continue;
+            }
             writeln!(
                 out,
-                "    __insp_type({slot}u32, \"{name}\", __InspHave{k}.count as u32, {});",
-                !kinds[k].record
+                "    __insp_type({slot}u32, \"{name}\", \"{{__InspHave{k}.count}}\", {}u32);",
+                u32::from(!kinds[k].record)
             )
             .unwrap();
         }
@@ -474,11 +827,11 @@ impl<'a> Writer<'a> {
         // The selection and the answer of a click only ever hold rows of these
         // queries. The compiler relies on that to know what an edit can reach.
         out.push_str(
-            "        _ => {}\n    }\n}\nfn __insp_find() {\n    match __Inspector.kind {\n",
+            "        _ => { __Inspector.total = 0u32; }\n    }\n}\nfn __insp_find() {\n    match __Inspector.kind {\n",
         );
         let find = |slot: usize, k: usize| {
             format!(
-                "for __i, __id in __InspHave{k} {{ if __id == __Inspector.wanted {{ __Inspector.sel = __id; __Inspector.kind = {slot}u32; __Inspector.first = __i as u32 / __INSP_PAGE * __INSP_PAGE; break; }} }}"
+                "for __i, __id in __InspHave{k} {{ if __id == __Inspector.wanted {{ __Inspector.sel = __id; __Inspector.kind = {slot}u32; __Inspector.spot = __i as u32; break; }} }}"
             )
         };
         for (slot, &k) in listed.iter().enumerate() {
@@ -495,10 +848,61 @@ impl<'a> Writer<'a> {
             .unwrap();
         }
         out.push_str("}\nfn __insp_seek(slot: u32) -> bool {\n");
-        for &k in listed {
+        for &k in &listed {
             writeln!(out, "    for __id in __InspHave{k} {{ if __ui_index(__id) == slot {{ __Inspector.hit = __id; return true; }} }}").unwrap();
         }
         out.push_str("    return false;\n}\n");
+    }
+
+    /// The entity of a slot, its parent, and the prefab that made it.
+    fn places(&self, out: &mut String) {
+        let engine = self.hir.engine.as_ref();
+        let posed = (engine.and_then(|engine| engine.id(Known::Transform3d)))
+            .is_some_and(|id| Engine::can_have_component(self.hir, id));
+        out.push_str("fn __insp_any(slot: u32) -> bool {\n");
+        if posed {
+            out.push_str("    for __id in __InspPosed { if __ui_index(__id) == slot { __Inspector.hit = __id; return true; } }\n");
+        }
+        out.push_str("    return false;\n}\n");
+        if posed {
+            out.push_str("query __InspPosed(__id: entity, Transform3d)\n");
+        }
+        out.push_str(
+            "query __InspTied(__id: entity, (ChildOf, as __up))
+fn __insp_parent(id: entity) -> entity {
+    for __id, __up in __InspTied { if __id == id { return __up; } }
+    return __insp_none;
+}
+fn __insp_crowd(id: entity) -> bool {
+    mut n = 0u32;
+    for __id, __up in __InspTied { if __up == id { n += 1u32; } }
+    return n > 64u32;
+}
+fn __insp_made(__e: entity) -> string {
+",
+        );
+        for name in &self.made {
+            writeln!(out, "    if __e.has({MADE}{name}) {{ return \"{name}\"; }}").unwrap();
+        }
+        let mut parts = String::new();
+        for (part, name) in PARTS {
+            let known = (self.hir.engine.as_ref()).is_some_and(|engine| {
+                let known = (0..self.hir.declarations.len()).map(DeclId::from_index);
+                engine.anchor.is_some()
+                    && known
+                        .filter(|id| self.hir.library_names.contains_key(&id.index()))
+                        .any(|id| self.name(id) == part && Engine::can_have_component(self.hir, id))
+            });
+            if known {
+                writeln!(parts, "    if __e.has({part}) {{ return \"{name}\"; }}").unwrap();
+            }
+        }
+        out.push_str("    return \"\";\n}\nfn __insp_part(__e: entity) -> string {\n");
+        out.push_str(&parts);
+        out.push_str("    return \"\";\n}\n");
+        for name in &self.made {
+            writeln!(out, "tag {MADE}{name}()").unwrap();
+        }
     }
 
     /// The entities that the program names at the top level.
@@ -556,6 +960,14 @@ impl<'a> Writer<'a> {
             let label = &leaf.label;
             let joins = previous.is_some_and(|p| joined(p, leaf));
             previous = Some(leaf);
+            if !leaf.states.is_empty() {
+                writeln!(
+                    out,
+                    "    __insp_put(__InspKind.Cycle, {key}u32, \"{label}\", \"{{{place}}}\");"
+                )
+                .unwrap();
+                continue;
+            }
             let value = match leaf.ty {
                 Type::Float { .. } if leaf.turn => {
                     format!("{{__insp_angles({place}).{}}}", leaf.axis.to_lowercase())
@@ -633,7 +1045,7 @@ impl<'a> Writer<'a> {
         };
         for (k, kind, list) in lists() {
             let leaf = &kind.leaves[list.leaf];
-            let base = place("__c", &leaf.path);
+            let base = place(kind.base(), &leaf.path);
             let count = match list.length {
                 Some(length) => format!("{length}u32"),
                 None => format!("{base}.count"),
@@ -648,7 +1060,7 @@ impl<'a> Writer<'a> {
                 ""
             };
             let field = key(k, list.leaf + 1);
-            writeln!(out, "fn __insp_many{field}(__c: &{}) {{\n    let __n = __insp_page({count}, max(1u32, __INSP_ROWS / {}u32), {});\n    mut __i = __Inspector.from;\n    while __i < __n {{\n    __Inspector.at = __i;", kind.name, rows + usize::from(rows > 1), list.blank.is_some()).unwrap();
+            writeln!(out, "fn __insp_many{field}({}) {{\n    let __n = __insp_page({count}, {}u32, {});\n    mut __i = __Inspector.at;\n    while __i < __n {{\n    __Inspector.at = __i;", kind.input(), rows + usize::from(rows > 1), list.blank.is_some()).unwrap();
             if rows == 1 {
                 items
                     .iter_mut()
@@ -665,20 +1077,21 @@ impl<'a> Writer<'a> {
             if rows == 1 {
                 out.push_str(drop);
             }
-            out.push_str("    __i += 1u32;\n    }\n}\n");
+            writeln!(
+                out,
+                "    __i += 1u32;\n    }}\n    __insp_page_end({count} as u32 * {}u32);\n}}",
+                rows + usize::from(rows > 1)
+            )
+            .unwrap();
         }
         out.push_str("fn __insp_items() {\n    match __Inspector.list_key {\n");
         for (k, kind, list) in lists() {
-            let (field, name) = (key(k, list.leaf + 1), &kind.name);
-            let draft = match kind.draft && kind.movable && kind.blank.is_some() {
-                true => {
-                    format!(
-                        "if __insp_drafting() {{ __insp_many{field}(&__Draft{k}.value); }} else "
-                    )
-                }
-                false => String::new(),
-            };
-            writeln!(out, "        {field} => {{ {draft}if let &__c = __Inspector.sel[{name}] {{ __insp_many{field}(&__c); }} else {{ __insp_leave(); }} }}").unwrap();
+            let (field, name) = (key(k, list.leaf + 1), &kind.code);
+            if kind.resource {
+                writeln!(out, "        {field} => {{ __insp_many{field}(); }}").unwrap();
+                continue;
+            }
+            writeln!(out, "        {field} => {{ if let &__c = __Inspector.sel[{name}] {{ __insp_many{field}(&__c); }} else {{ __insp_leave(); }} }}").unwrap();
         }
         out.push_str("        _ => {}\n    }\n}\nfn __insp_list_name() -> string {\n    match __Inspector.list_key {\n");
         for (k, kind, list) in lists() {
@@ -693,81 +1106,91 @@ impl<'a> Writer<'a> {
         out.push_str("        _ => { return \"\"; }\n    }\n}\n");
     }
 
-    fn details(&self, out: &mut String, kinds: &[Kind]) {
+    fn details(&self, out: &mut String, kinds: &[Kind], listed: &[usize]) {
         for (k, kind) in kinds.iter().enumerate().filter(|(_, kind)| kind.record) {
-            writeln!(out, "fn __insp_show{k}(__c: &{}) {{", kind.name).unwrap();
-            self.rows(out, k, "__c", 1, &kind.leaves, &kind.lists);
+            writeln!(out, "fn __insp_show{k}({}) {{", kind.input()).unwrap();
+            if kind.variants.is_empty() {
+                self.rows(out, k, kind.base(), 1, &kind.leaves, &kind.lists);
+            } else {
+                out.push_str("    match __c {\n");
+                for variant in &kind.variants {
+                    let (name, leaves) = (&variant.name, &kind.leaves[variant.leaves.clone()]);
+                    let fields = if leaves.is_empty() { "" } else { "(__w)" };
+                    writeln!(out, "    {name}{fields} => {{ __insp_put(__InspKind.Cycle, {}u32, \"state\", \"{name}\");", key(k, 1)).unwrap();
+                    self.rows(out, k, "__w", variant.leaves.start + 2, leaves, &[]);
+                    out.push_str("    }\n");
+                }
+                out.push_str("    }\n");
+            }
             out.push_str("}\n");
         }
-        out.push_str("fn __insp_details() {\n    let __s = __Inspector.sel;\n");
-        for (k, kind) in kinds.iter().enumerate() {
+        out.push_str("fn __insp_resource() -> string {\n    match __Inspector.kind {\n");
+        for (slot, &k) in listed
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| kinds[**k].resource)
+        {
+            writeln!(out, "        {slot} => {{ return \"{}\"; }}", kinds[k].name).unwrap();
+        }
+        out.push_str("        _ => { return \"\"; }\n    }\n}\nfn __insp_world() {\n    match __Inspector.kind {\n");
+        for (slot, &k) in listed
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| kinds[**k].resource)
+        {
+            writeln!(out, "        {slot} => {{ __insp_show{k}(); }}").unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n}\n");
+        out.push_str("fn __insp_details() {\n    let __s = __Inspector.seen;\n");
+        // What the program declares comes before what the engine does.
+        let mut shown: Vec<_> = (kinds.iter().enumerate())
+            .filter(|(_, kind)| !kind.resource)
+            .collect();
+        shown.sort_by_key(|(_, kind)| self.shared(kind));
+        for (k, kind) in shown {
             let (name, head) = (&kind.name, if kind.movable { "Header" } else { "Frozen" });
             let note = if kind.record { "" } else { "tag" };
-            let (borrow, show) = if kind.record {
-                (
-                    "&",
-                    format!(" if !__InspectorShut.kinds[{k}] {{ __insp_show{k}(&__c); }}"),
-                )
-            } else {
-                ("", String::new())
-            };
-            writeln!(out, "    if let {borrow}__c = __s[{name}] {{ __insp_put(__InspKind.{head}, {}u32, \"{name}\", \"{note}\");{show} }}", key(k, 0)).unwrap();
-        }
-        out.push_str("}\nfn __insp_choices() {\n    let __s = __Inspector.sel;\n");
-        for (k, kind) in addable(kinds) {
-            let name = &kind.name;
-            writeln!(out, "    if let __c = __s[{name}] {{}} else {{ __insp_put(__InspKind.Choice, {}u32, \"{name}\", \"Choose\"); }}", key(k, 0)).unwrap();
-        }
-        out.push_str("}\nfn __insp_filling() {\n    match __Inspector.draft {\n");
-        for (k, kind) in addable(kinds) {
-            let show = if kind.draft {
-                format!(" if !__InspectorShut.kinds[{k}] {{ __insp_show{k}(&__Draft{k}.value); }}")
+            let borrow = kind.borrow();
+            let show = if kind.record {
+                format!(" if !__InspectorShut.kinds[{k}] {{ __insp_show{k}({borrow}__c); }}")
             } else {
                 String::new()
             };
+            writeln!(out, "    if let {borrow}__c = __s[{}] {{ __insp_put(__InspKind.{head}, {}u32, \"{name}\", \"{note}\");{show} }}", kind.code, key(k, 0)).unwrap();
+        }
+        out.push_str("}\nfn __insp_choices() {\n    let __s = __Inspector.sel;\n");
+        let mut offered: Vec<_> = addable(kinds).collect();
+        offered.sort_by_key(|(_, kind)| kind.name.to_lowercase());
+        for (k, kind) in offered {
+            let (name, holds) = (&kind.name, &kind.summary);
             writeln!(
                 out,
-                "        {} => {{ __insp_put(__InspKind.Frozen, {}u32, \"{}\", \"\");{show} }}",
-                key(k, 0),
-                key(k, 0),
-                kind.name
+                "    if !__s.has({}) {{ __insp_choice({}u32, \"{name}\", \"{holds}\"); }}",
+                kind.code,
+                key(k, 0)
             )
             .unwrap();
         }
-        out.push_str("        _ => {}\n    }\n}\nfn __insp_begin(key: u32) {\n    match key {\n");
-        for (k, kind) in addable(kinds).filter(|(_, kind)| kind.draft) {
-            writeln!(
-                out,
-                "        {} => {{ __Draft{k}.value = {}; }}",
-                key(k, 0),
-                kind.blank.as_ref().unwrap()
-            )
-            .unwrap();
-        }
-        out.push_str("        _ => {}\n    }\n}\n");
-        for (k, kind) in addable(kinds).filter(|(_, kind)| kind.draft) {
-            writeln!(
-                out,
-                "resource __Draft{k}(value: {} = {})",
-                kind.name,
-                kind.blank.as_ref().unwrap()
-            )
-            .unwrap();
-        }
+        out.push_str("}\n");
     }
 
     fn edits(&self, out: &mut String, kinds: &[Kind]) {
         let mut writable = BTreeSet::new();
         for (k, kind) in kinds.iter().enumerate() {
+            if !kind.variants.is_empty() {
+                self.transitions(out, k, kind);
+                writable.insert(k);
+                continue;
+            }
             let mut arms = String::new();
             let leaves = kind.leaves.iter().enumerate();
             for (at, leaf) in leaves.filter(|(_, leaf)| !leaf.frozen) {
-                if let Some(edit) = self.edit(leaf, &place("__c", &leaf.path)) {
+                if let Some(edit) = self.edit(leaf, &place(kind.base(), &leaf.path)) {
                     writeln!(arms, "        {} => {{ {edit} }}", key(k, at + 1)).unwrap();
                 }
             }
             for list in &kind.lists {
-                let base = place("__c", &kind.leaves[list.leaf].path);
+                let base = place(kind.base(), &kind.leaves[list.leaf].path);
                 let count = match list.length {
                     Some(length) => format!("{length}u32"),
                     None => format!("{base}.count"),
@@ -798,15 +1221,19 @@ impl<'a> Writer<'a> {
             }
             if !arms.is_empty() {
                 writable.insert(k);
-                writeln!(out, "fn __insp_set{k}(__c: &mut {}) {{\n    match __Inspector.key {{\n{arms}        _ => {{}}\n    }}\n}}", kind.name).unwrap();
+                writeln!(out, "fn __insp_set{k}({}) {{\n    match __Inspector.key {{\n{arms}        _ => {{}}\n    }}\n}}", kind.input().replace('&', "&mut ")).unwrap();
             }
         }
         out.push_str(
             "fn __insp_apply() {\n    let __s = __Inspector.sel;\n    let __k = __Inspector.key >> ",
         );
-        writeln!(out, "{FIELD_BITS}u32;\n    let __set = __Inspector.op != __InspOp.Remove && __Inspector.op != __InspOp.Add;\n    if __set && !__insp_drafting() {{\n        match __k {{").unwrap();
+        writeln!(out, "{FIELD_BITS}u32;\n    if __Inspector.op != __InspOp.Remove && __Inspector.op != __InspOp.Add {{\n        match __k {{").unwrap();
         for &k in &writable {
-            let name = &kinds[k].name;
+            let name = &kinds[k].code;
+            if kinds[k].resource || !kinds[k].variants.is_empty() {
+                writeln!(out, "            {k} => {{ __insp_set{k}(); }}").unwrap();
+                continue;
+            }
             if !self.shared(&kinds[k]) {
                 writeln!(out, "            {k} => {{ if let &mut __c = __s[{name}] {{ __insp_set{k}(&mut __c); }} }}").unwrap();
                 continue;
@@ -814,41 +1241,82 @@ impl<'a> Writer<'a> {
             // Only beside a component of the lists. Without one the entity may
             // look like the scenery, which must stay fixed for the compiler.
             write!(out, "            {k} => {{ ").unwrap();
-            for kind in kinds.iter().filter(|kind| !self.shared(kind)) {
+            for kind in kinds
+                .iter()
+                .filter(|kind| !kind.resource && !self.shared(kind))
+            {
                 let (name, borrow) = (name, if kind.record { "&" } else { "" });
-                write!(out, "if let {borrow}__h, &mut __c = __s[{}, {name}] {{ __insp_set{k}(&mut __c); }} else ", kind.name).unwrap();
+                write!(out, "if let {borrow}__h, &mut __c = __s[{}, {name}] {{ __insp_set{k}(&mut __c); }} else ", kind.code).unwrap();
             }
             out.push_str("{ __Inspector.ok = false; } }\n");
         }
-        out.push_str(
-            "            _ => {}\n        }\n    } else if __set {\n        match __k {\n",
-        );
-        for (k, _) in addable(kinds).filter(|(k, kind)| kind.draft && writable.contains(k)) {
-            writeln!(
-                out,
-                "            {k} => {{ __insp_set{k}(&mut __Draft{k}.value); }}"
-            )
-            .unwrap();
-        }
         out.push_str("            _ => {}\n        }\n    } else if __Inspector.op == __InspOp.Remove {\n        match __k {\n");
         for (k, kind) in kinds.iter().enumerate().filter(|(_, kind)| kind.movable) {
-            writeln!(out, "            {k} => {{ __s.remove({}); }}", kind.name).unwrap();
+            writeln!(out, "            {k} => {{ __s.remove({}); }}", kind.code).unwrap();
         }
         out.push_str("            _ => {}\n        }\n    } else if __Inspector.op == __InspOp.Add {\n        match __k {\n");
         for (k, kind) in addable(kinds) {
-            let value = match (kind.record, kind.draft) {
-                (_, true) => format!(", copy(__Draft{k}.value)"),
-                (true, _) => ", {}".into(),
-                _ => String::new(),
+            let value = match &**kind.blank.as_ref().unwrap() {
+                "" => String::new(),
+                value => format!(", {value}"),
             };
             writeln!(
                 out,
                 "            {k} => {{ __s.add({}{value}); }}",
-                kind.name
+                kind.code
             )
             .unwrap();
         }
         out.push_str("            _ => {}\n        }\n    }\n}\n");
+    }
+
+    /// Another variant is a transition, as in the program. The fields of the
+    /// active one change in place.
+    fn transitions(&self, out: &mut String, k: usize, kind: &Kind) {
+        let code = &kind.code;
+        writeln!(out, "fn __insp_set{k}() {{\n    let __s = __Inspector.sel;\n    if __Inspector.key != {}u32 {{", key(k, 1)).unwrap();
+        for variant in kind.variants.iter().filter(|v| !v.leaves.is_empty()) {
+            writeln!(
+                out,
+                "        if let &mut __w = __s[{code}.{}] {{\n            match __Inspector.key {{",
+                variant.name
+            )
+            .unwrap();
+            for at in variant.leaves.clone() {
+                let leaf = &kind.leaves[at];
+                if let Some(edit) = self.edit(leaf, &place("__w", &leaf.path)) {
+                    writeln!(out, "                {} => {{ {edit} }}", key(k, at + 2)).unwrap();
+                }
+            }
+            out.push_str("                _ => {}\n            }\n        }\n");
+        }
+        out.push_str("        return;\n    }\n    mut __n = 0u32;\n");
+        writeln!(
+            out,
+            "    if let &__c = __s[{code}] {{\n        match __c {{"
+        )
+        .unwrap();
+        // The variants that a value can be written for.
+        let open: Vec<_> = (kind.variants.iter())
+            .filter(|variant| variant.blank.is_some())
+            .collect();
+        let count = open.len().max(1);
+        for variant in &kind.variants {
+            let at = (open.iter().position(|v| v.name == variant.name)).unwrap_or(0);
+            let (next, back) = ((at + 1) % count, (at + count - 1) % count);
+            writeln!(out, "            {} => {{ __n = if __Inspector.op == __InspOp.Back {{ {back}u32 }} else {{ {next}u32 }}; }}", variant.name).unwrap();
+        }
+        out.push_str("        }\n    }\n    match __n {\n");
+        for (at, variant) in open.iter().enumerate() {
+            let fields = variant.blank.as_ref().unwrap();
+            writeln!(
+                out,
+                "        {at} => {{ transition __s[{code}] -> {} {fields}; }}",
+                variant.name
+            )
+            .unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n}\n");
     }
 
     /// The statements that change a leaf.
@@ -858,6 +1326,18 @@ impl<'a> Writer<'a> {
                 "let __v = __insp_number({low}, {high}, {whole}, {step}); if __Inspector.ok {{ {place} = __v as {ty}; }}"
             )
         };
+        if !leaf.states.is_empty() {
+            let count = leaf.states.len();
+            let mut arms = String::new();
+            for (at, state) in leaf.states.iter().enumerate() {
+                let (next, back) = (
+                    &leaf.states[(at + 1) % count],
+                    &leaf.states[(at + count - 1) % count],
+                );
+                write!(arms, " {state} => {{ if __Inspector.op == __InspOp.Back {{ transition {place} -> {back}; }} else {{ transition {place} -> {next}; }} }}").unwrap();
+            }
+            return Some(format!("match {place} {{{arms} }}"));
+        }
         Some(match leaf.ty {
             Type::Bool => format!("{place} = !{place};"),
             Type::Enum(id) => format!("{place} = __insp_next{}({place});", id.index()),
@@ -899,7 +1379,7 @@ impl<'a> Writer<'a> {
         }
         for (index, id) in used.into_iter().collect::<BTreeMap<_, _>>() {
             let count = self.hir.declarations[index].variants.len() as u32;
-            let name = self.name(id);
+            let name = self.code(id);
             writeln!(
                 out,
                 "fn __insp_next{index}(__v: {name}) -> {name} {{\n    match __v {{"

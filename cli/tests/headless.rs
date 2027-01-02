@@ -298,7 +298,7 @@ system Bring { if key_pressed(Key.B) { hero.add(Marked); hero.add(Bag, {}); } }
 fn inspect(name: &str, row: u32, script: &str) -> String {
     let fixture = fixture(name);
     fs::write(fixture.0.join("game.ecs"), INSPECTED).unwrap();
-    let script = format!("10:MouseLeft@80,117 20:MouseLeft@80,{row} {script}");
+    let script = format!("10:MouseLeft@80,177 20:MouseLeft@80,{row} {script}");
     let state = "Health,Unit,Marked,Seen,Transform3d";
     let result = run(
         &fixture,
@@ -317,7 +317,7 @@ fn inspect(name: &str, row: u32, script: &str) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-const HERO: u32 = 331;
+const HERO: u32 = 337;
 /// The game sees neither the clicks nor the typing.
 const IDLE: &str = "{clicks: 0, keys: 0}";
 
@@ -326,31 +326,31 @@ fn the_inspector_edits_fields() {
     let edited = inspect(
         "inspect-edit",
         HERO,
-        "30:MouseLeft@600,156 34:Backspace 42:Enter",
+        "30:MouseLeft@600,152 34:Backspace 42:Enter",
     );
     assert!(
         edited.contains("{value: 1, max: 200}") && edited.contains(IDLE),
         "{edited}"
     );
     // Escape gives the edit up, and an empty number is refused.
-    let script = "30:MouseLeft@600,156 34:Backspace 42:Escape";
+    let script = "30:MouseLeft@600,152 34:Backspace 42:Escape";
     let kept = inspect("inspect-escape", HERO, script);
     assert!(kept.contains("{value: 10, max: 200}"), "{kept}");
-    let script = "30:MouseLeft@600,156 34:Backspace 37:Backspace 42:Enter";
+    let script = "30:MouseLeft@600,152 34:Backspace 37:Backspace 42:Enter";
     let kept = inspect("inspect-empty", HERO, script);
     assert!(kept.contains("{value: 10, max: 200}"), "{kept}");
     // A number follows its name, and stops at the bounds of its type.
-    let script = "30:Move@300,188 34-60:MouseLeft@300,188 40:Move@700,188";
+    let script = "30:Move@300,184 34-60:MouseLeft@300,184 40:Move@700,184";
     let dragged = inspect("inspect-value", HERO, script);
     assert!(dragged.contains("{value: 10, max: 255}"), "{dragged}");
-    // A bar left while it was dragged does not hold the next drag.
-    let script = "24:Move@243,150 28-40:MouseLeft@243,150 32:Move@400,170 \
-        50:Move@300,188 54-70:MouseLeft@300,188 60:Move@700,188";
+    // The divider of the panes moves and does not hold the next drag.
+    let script = "24:Move@253,420 28-40:MouseLeft@253,420 32:Move@270,420 \
+        50:Move@300,184 54-70:MouseLeft@300,184 60:Move@700,184";
     let dragged = inspect("inspect-bar", HERO, script);
     assert!(dragged.contains("{value: 10, max: 255}"), "{dragged}");
     // With `Unit` folded, the position and the rotation of the same entity.
-    let script = "30:MouseLeft@400,222 40:MouseLeft@500,292 44:Backspace 50:Enter \
-        60:Move@453,324 64-80:MouseLeft@453,324 70:Move@553,324";
+    let script = "30:MouseLeft@400,216 40:MouseLeft@490,280 44:Backspace 50:Enter \
+        60:Move@453,312 64-80:MouseLeft@453,312 70:Move@553,324";
     let placed = inspect("inspect-place", HERO, script);
     assert!(
         placed.contains("position: {x: 1, y: 0, z: 0}, rotation: {x: 0.4226"),
@@ -359,11 +359,12 @@ fn the_inspector_edits_fields() {
 }
 
 /// `other` shows a sphere through a child without a component of the program.
+/// The components are private to the file, which the panel is not part of.
 const DRAWN: &str = r#"
 use engine;
-struct Slot(id: u32, at: Vec2 = Vec2 {1, 2})
-struct Bag(items: Buffer<u32> = [], slots: Buffer<Slot> = [], owner: entity = hero, cells: [f32; 20] = [1.5; 20])
-tag Boat()
+private struct Slot(id: u32, at: Vec2 = Vec2 {1, 2})
+private struct Bag(items: Buffer<u32> = [], slots: Buffer<Slot> = [], owner: entity = hero, cells: [f32; 20] = [1.5; 20])
+private tag Boat()
 hero : Cube { position: {3, 0, -6} Bag: {} }
 other : Spatial { position: {3, 1.5, -6} Boat Sphere { } }
 Cube { position: {-2, -2, -8} }
@@ -405,7 +406,7 @@ fn the_inspector_selects_what_the_game_draws() {
     // Through its child, in a window with and without a name. Its only listed
     // component is then removed.
     let script =
-        "10:MouseLeft@681,37 20:MouseLeft@865,175 35:MouseLeft@740,122 50:MouseLeft@715,122";
+        "10:MouseLeft@681,37 20:MouseLeft@865,175 35:MouseLeft@740,120 50:MouseLeft@715,120";
     for (name, screen) in [
         ("inspect-named", "screen : Window"),
         ("inspect-unnamed", "Window"),
@@ -421,7 +422,7 @@ fn the_inspector_selects_what_the_game_draws() {
         assert!(drawn(name, "Window", &script).ends_with("other\n"));
     }
     // The owner of the bag becomes the entity under the pointer.
-    let script = format!("{SELECT_HERO} 35:MouseLeft@739,220 50:MouseLeft@865,175");
+    let script = format!("{SELECT_HERO} 35:MouseLeft@739,216 50:MouseLeft@865,175");
     assert!(drawn("inspect-target", "Window", &script).contains("1.5 true"));
 }
 

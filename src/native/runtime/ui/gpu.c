@@ -487,6 +487,15 @@ static uint32_t ui_paint_parts(ui_view *v, ui_node *n, float px, float py, uint3
     float k = v->scale, x = px + b.x * k, y = py + b.y * k;
     float w = roundf(x + b.w * k) - roundf(x), h = roundf(y + b.h * k) - roundf(y);
     ui_quad q = {.rect = {roundf(x), roundf(y), w, h}, .clip = clip};
+    if (UI_WIDGETS && s->widget.kind == UI_WIDGET_SPLIT_HANDLE) {
+        // A thin line in the middle of what the pointer can hold.
+        const ui_node *pane = ui_parent(n);
+        const int axis = pane && pane->style.widget.axis == 1;
+        const float whole = q.rect[2 + axis];
+        const float line = fminf(whole, fmaxf(1, roundf((n->hover || n->pressed ? 3 : 1) * k)));
+        q.rect[axis] += floorf((whole - line) / 2);
+        q.rect[2 + axis] = axis ? (h = line) : (w = line);
+    }
     float factor = 1;
     for (int i = 0; i < 4; i++) {
         float sum = (s->radius.v[i] + s->radius.v[(i + 1) % 4]) * k;

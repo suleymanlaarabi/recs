@@ -493,8 +493,8 @@ impl Gen<'_> {
                 let v = self.call("ui_offset", &[call.value(self, 0)]);
                 self.ret(Some(v));
             }
-            Ui::Blur => {
-                self.call("ui_blur", &[]);
+            Ui::Focus => {
+                self.call("ui_focus_on", &[call.value(self, 0)]);
             }
             Ui::Index => {
                 let id = call.value(self, 0);
