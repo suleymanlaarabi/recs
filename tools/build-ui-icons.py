@@ -75,6 +75,11 @@ ICONS = {
     "Swords": "swords",
     "Target": "target",
     "Bomb": "bomb",
+    "Camera": "camera",
+    "Box": "box",
+    "Folder": "folder",
+    "Type": "type",
+    "AppWindow": "app-window",
 }
 
 

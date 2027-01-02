@@ -2,7 +2,7 @@
 //! follows. Each entity written in the source gets a `__Site` with its number,
 //! so the running world can name the line that made it. A query reads it, so the
 //! compiler folds none of these entities. `scene.ecs` is the editor itself.
-use super::editor::{self, Facts, SITE, Saved, Shape};
+use super::editor::{self, Facts, SITE, Said, Saved, Shape};
 use crate::source::{FileId, Program, render_diagnostics};
 use crate::syntax::ast::{Ast, Decl, WorldKey};
 use crate::syntax::{TokenKind as Kind, scene_properties};
@@ -14,7 +14,7 @@ use std::sync::Arc;
 mod text;
 use text::{Names, lex, parts};
 
-const SHELL: &str = include_str!("scene.ecs");
+const SHELL: &str = concat!(include_str!("scene.ecs"), include_str!("scene/tree.ecs"));
 /// What the edited scene itself names, known before the editor is written. The
 /// second camera draws the arrows over the scene.
 const MARKS: &str = "use engine;
@@ -104,7 +104,7 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
     let starts: Vec<_> = (program.files())
         .map(|(path, start)| (path.to_owned(), start))
         .collect();
-    let (systems, window, mut sites, facts) = {
+    let (systems, window, mut sites, facts, names) = {
         let source = program.source(FileId(0));
         let failure = |diagnostics: Vec<_>| {
             let mut out = String::new();
@@ -137,8 +137,8 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
             .or_else(|| ast.sites.iter().find(|site| named(site.name, "Window")))
             .ok_or("recs: edit: the window must be written in the scene")?
             .at as usize;
-        let (sites, facts) = read(&ast, &source, &starts);
-        (systems, window, sites, facts)
+        let (sites, facts, names) = read(&ast, &source, &starts);
+        (systems, window, sites, facts, names)
     };
     let text = program.source(FileId(0)).text().to_owned();
     let mut files = Vec::new();
@@ -166,7 +166,11 @@ pub fn edit(program: &mut Program) -> Result<Scene, String> {
         program.rewrite(at..at, &mark);
     }
     program.link_generated("marks.ecs", MARKS)?;
-    let saved = editor::link(program, SHELL, Some(&known))?;
+    let said = Said {
+        facts: known,
+        names,
+    };
+    let saved = editor::link(program, SHELL, Some(&said))?;
     sites.shrink_to_fit();
     Ok(Scene {
         files,
@@ -183,7 +187,7 @@ fn read(
     ast: &Ast<'_>,
     source: &crate::source::Source<'_>,
     starts: &[(PathBuf, usize)],
-) -> (Vec<Site>, Vec<Facts>) {
+) -> (Vec<Site>, Vec<Facts>, Vec<(usize, String)>) {
     let text = source.text();
     let spelling = |symbol| ast.spelling(source, symbol).unwrap_or("");
     let word = |at: u32| {
@@ -221,6 +225,7 @@ fn read(
     let mut properties = HashMap::new();
     let mut sites = Vec::new();
     let mut all = Vec::new();
+    let mut given = Vec::new();
     for site in order {
         let exposed = (properties.entry(site.base))
             .or_insert_with(|| Arc::new(exposed(ast, site.base, &spelling, &records)));
@@ -278,6 +283,11 @@ fn read(
                 value: value.map(local),
             });
         }
+        // `door : Cube {}`, or `door {}` without a prefab.
+        let name = word(site.name);
+        if name != spelling(site.base) || name.starts_with(|c: char| c.is_lowercase()) {
+            given.push((sites.len(), name.to_owned()));
+        }
         facts.computed.sort();
         facts.written.sort();
         sites.push(Site {
@@ -288,7 +298,7 @@ fn read(
         });
         all.push(facts);
     }
-    (sites, all)
+    (sites, all, given)
 }
 
 /// The properties that an entity of a prefab accepts.

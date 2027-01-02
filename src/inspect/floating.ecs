@@ -49,4 +49,86 @@ fn __insp_before() -> bool { return true; }
 fn __insp_after() {}
 fn __insp_locked(key: u32) -> bool { return false; }
 fn __insp_removable(key: u32) -> bool { return true; }
-fn __insp_note() -> string { return ""; }
+fn __insp_resolved() -> bool { return false; }
+fn __insp_resizes() -> bool { return false; }
+fn __insp_written(id: entity) -> string { return ""; }
+fn __insp_badge() -> string { return ""; }
+
+// The lists on the left, a page at a time.
+fn __insp_side() {
+    __insp_kinds();
+    __Inspector.shown = 0u32;
+    __insp_list();
+    mut n = __Inspector.shown;
+    while n < __INSP_PAGE { __insp_line(1u32, n, "", "", 0u32, false, false); n += 1u32; }
+}
+
+fn __insp_type(slot: u32, name: string, note: string, icon: u32) {
+    let shown = __ui_match(&name, &__Inspector.search);
+    __insp_line(0u32, slot, name, note, icon, shown, __Inspector.kind == slot);
+}
+
+prefab __InspPick(list: u32, slot: u32) : Button {
+    __InspLine: {list: list, slot: slot}
+    variant: Quiet density: Compact shrink: 0 width: 100% height: 30 padding: {0, 8} radius: 6
+    direction: Row align: Center justify: Start gap: 8
+    accessible_name: bind __InspLine.text
+    // The entities follow the scroll at once: a list shorter for one tick would jump.
+    shown: bind if __InspLine.list == 1u32 { !__Inspector.world && __Inspector.first + __InspLine.slot < __Inspector.total } else { __InspLine.shown }
+    background: bind if __InspLine.active { #24564f } else { #00000000 }
+    Icon {
+        name: bind if __InspLine.list == 1u32 { IconName.MapPin } else if __InspLine.icon == 1u32 { IconName.Check } else if __InspLine.icon == 2u32 { IconName.Settings } else { IconName.Package }
+        size: 14 hit: None color: bind if __InspLine.active { #8be3cf } else { #6f8492 }
+    }
+    Text { value: bind __InspLine.text hit: None grow: 1 basis: 0 size: 13 weight: 500 wrap: NoWrap max_lines: 1 ellipsis: true color: #e4ebef }
+    Text { value: bind __InspLine.note hit: None size: 12 weight: 400 wrap: NoWrap color: bind if __InspLine.active { #a9d8cd } else { #7d909c } }
+    on Activate {
+        if __insp_touch() {
+            if list == 0u32 {
+                if __Inspector.aim != __InspAim.Target || slot >= @RESOURCES@u32 {
+                    __insp_leave();
+                    if __Inspector.world || slot >= @RESOURCES@u32 { __insp_turn_to(0); }
+                    __Inspector.world = slot >= @RESOURCES@u32;
+                }
+                __Inspector.kind = slot;
+                __Inspector.spot = 0u32;
+                __Inspector.reveal = 4u32;
+                __insp_refresh();
+            }
+            else if slot < __Inspector.shown { __insp_choose(__Inspector.ids[slot]); }
+        }
+    }
+}
+
+// The components and the entities of the chosen one.
+prefab __InspLists : Column {
+    grow: 1 basis: 0 min_width: 0 min_height: 0
+    SplitPane {
+        axis: Vertical grow: 1 basis: 0 min_height: 0 background: #171f25
+        initial_split: 0.52 min_first: 90 min_second: 70
+        first {
+            Column {
+                grow: 1 basis: 0 min_height: 0 gap: 6 padding: {10, 2, 2, 10}
+                __InspSearch(search: 0u32) { value: bind __Inspector.search accessible_name: "Filter the components" hint: "Filter" on EditRequested(e) { __Inspector.search = copy(e.value); __insp_refresh(); } }
+                __InspArea(area: 0u32) {
+                    for i in 0..@KINDS@ { __InspPick(list: 0u32, slot: i) {} }
+                }
+            }
+        }
+        second {
+            Column {
+                grow: 1 basis: 0 min_height: 0 gap: 4 padding: {2, 2, 10, 10}
+                Row {
+                    height: 24 shrink: 0 align: Center gap: 4 padding: {0, 12, 0, 8}
+                    Text { value: "ENTITIES" size: 11 weight: 700 color: #7d909c grow: 1 }
+                    Text { value: bind if __Inspector.world || __Inspector.total == 0u32 { "none" } else { "{__Inspector.total}" } size: 12 color: #a9b9c3 }
+                }
+                __InspArea(area: 1u32) {
+                    for i in 0..96 { __InspPick(list: 1u32, slot: i) {} }
+                }
+            }
+        }
+    }
+}
+
+fn __insp_sought() -> string { return copy(__Inspector.search); }

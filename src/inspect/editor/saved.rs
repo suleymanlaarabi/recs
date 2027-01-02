@@ -50,7 +50,70 @@ pub struct Facts {
     pub written: Vec<String>,
 }
 
+/// What the source says of an edited scene.
+pub struct Said {
+    pub facts: Vec<Facts>,
+    /// The entities that a line gives a name, by their number.
+    pub names: Vec<(usize, String)>,
+}
+
 impl Writer<'_> {
+    /// What the tree on the left shows: the entities of each component and of
+    /// each prefab, and the names of the source.
+    pub(super) fn groups(&self, out: &mut String, kinds: &[Kind], listed: &[usize], said: &Said) {
+        // Without the parts of the editor itself.
+        for &k in listed.iter().filter(|&&k| !kinds[k].resource && kinds[k].id.is_some()) {
+            writeln!(out, "query __InspHeld{k}(__id: entity, {}, {})", kinds[k].code, super::SITE).unwrap();
+        }
+        out.push_str("fn __insp_members(slot: u32) {\n    match slot {\n");
+        for (slot, &k) in listed.iter().enumerate().filter(|(_, k)| kinds[**k].id.is_some()) {
+            writeln!(out, "        {slot} => {{ for __id in __InspHeld{k} {{ __insp_member(__id); }} }}").unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n}\n");
+        let mut made: Vec<_> = self.made.iter().enumerate().collect();
+        made.sort_by_key(|(_, name)| name.to_lowercase());
+        for (n, name) in &made {
+            writeln!(out, "query __InspMade{n}(__id: entity, {}{name})", super::MADE).unwrap();
+        }
+        out.push_str("fn __insp_prefabs() {\n");
+        for (n, name) in &made {
+            writeln!(out, "    __insp_prefab({n}u32, \"{name}\", __InspMade{n}.count as u32);").unwrap();
+        }
+        out.push_str("}\nfn __insp_makes(slot: u32) {\n    match slot {\n");
+        for (n, _) in &made {
+            writeln!(out, "        {n} => {{ for __id in __InspMade{n} {{ __insp_member(__id); }} }}").unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n}\n");
+        for (head, empty) in [("name", "\"\""), ("count", "0u32")] {
+            let ty = if head == "name" { "string" } else { "u32" };
+            writeln!(out, "fn __insp_group_{head}(made: bool, at: u32) -> {ty} {{\n    if made {{ match at {{").unwrap();
+            for (n, name) in &made {
+                let value = if head == "name" { format!("\"{name}\"") } else { format!("__InspMade{n}.count as u32") };
+                writeln!(out, "        {n} => {{ return {value}; }}").unwrap();
+            }
+            out.push_str("        _ => {}\n    } } else { match at {\n");
+            for (slot, &k) in listed.iter().enumerate() {
+                let value = match (head, kinds[k].id.is_none()) {
+                    ("name", _) => format!("\"{}\"", kinds[k].name),
+                    (_, true) => continue,
+                    _ => format!("__InspHeld{k}.count as u32"),
+                };
+                writeln!(out, "        {slot} => {{ return {value}; }}").unwrap();
+            }
+            writeln!(out, "        _ => {{}}\n    }} }}\n    return {empty};\n}}").unwrap();
+        }
+        // The most derived prefab comes first.
+        out.push_str("fn __insp_copies(__e: entity) -> u32 {\n");
+        for (n, name) in self.made.iter().enumerate() {
+            writeln!(out, "    if __e.has({}{name}) {{ return __InspMade{n}.count as u32; }}", super::MADE).unwrap();
+        }
+        out.push_str("    return 0u32;\n}\nfn __edit_name(site: u32) -> string {\n    match site {\n");
+        for (site, name) in &said.names {
+            writeln!(out, "        {site} => {{ return \"{name}\"; }}").unwrap();
+        }
+        out.push_str("        _ => {}\n    }\n    return \"\";\n}\n");
+    }
+
     fn shape(&self, ty: Type) -> Option<Shape> {
         Some(match ty {
             Type::Bool => Shape::Plain,

@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 mod saved;
-pub(super) use saved::{Facts, Saved, Shape};
+pub(super) use saved::{Facts, Said, Saved, Shape};
 
 /// How the type of a prefab held as a value starts.
 const PREFAB: &str = "prefab<";
@@ -29,7 +29,7 @@ const SHARED: [&str; 6] = [
 /// What stays on the entities of an edited scene.
 const ESSENTIAL: [&str; 4] = ["Transform3d", "Window", "Camera3d", "CameraCanvas"];
 /// The prefab of an entity of the engine, by what it holds.
-const PARTS: [(&str, &str); 8] = [
+const PARTS: [(&str, &str); 17] = [
     ("Camera3d", "Camera3d"),
     ("DirectionalLight", "DirectionalLight"),
     ("BoxMesh", "Cube"),
@@ -38,6 +38,15 @@ const PARTS: [(&str, &str); 8] = [
     ("TorusMesh", "Torus"),
     ("ConeMesh", "Cone"),
     ("TriangularPrismMesh", "TriangularPrism"),
+    ("MeshData", "Mesh"),
+    ("Window", "Window"),
+    ("PointLight", "PointLight"),
+    ("SpotLight", "SpotLight"),
+    ("Text3d", "Text3d"),
+    ("Fog", "Fog"),
+    ("UiRoot", "Interface"),
+    ("UiText", "Text"),
+    ("UiNode", "Node"),
 ];
 /// The tag of the entities of a prefab starts with this.
 const MADE: &str = "__Made_";
@@ -142,7 +151,7 @@ pub fn panel(program: &mut Program) -> Result<(), String> {
 pub(super) fn link(
     program: &mut Program,
     shell: &str,
-    facts: Option<&[Facts]>,
+    facts: Option<&Said>,
 ) -> Result<Vec<Saved>, String> {
     let (text, edits, saved) = {
         let source = program.source(FileId(0));
@@ -368,7 +377,7 @@ struct Writer<'a> {
     /// The prefabs that have a tag, the most derived first.
     made: Vec<String>,
     /// What the source of an edited scene says of its entities.
-    facts: Option<&'a [Facts]>,
+    facts: Option<&'a Said>,
 }
 
 impl<'a> Writer<'a> {
@@ -448,7 +457,10 @@ impl<'a> Writer<'a> {
         self.items(&mut out, &kinds);
         self.edits(&mut out, &kinds);
         self.enums(&mut out, &kinds);
-        let saved = (self.facts).map_or(Vec::new(), |facts| self.saved(&mut out, &kinds, facts));
+        let saved = (self.facts).map_or(Vec::new(), |said| {
+            self.groups(&mut out, &kinds, &all, said);
+            self.saved(&mut out, &kinds, &said.facts)
+        });
         Ok((out, named, saved))
     }
 
@@ -940,8 +952,8 @@ fn __insp_parent(id: entity) -> entity {
 }
 fn __insp_crowd(id: entity) -> bool {
     mut n = 0u32;
-    for __id, __up in __InspTied { if __up == id { n += 1u32; } }
-    return n > 64u32;
+    for __id: entity, (ChildOf, = id) { n += 1u32; if n > 64u32 { return true; } }
+    return false;
 }
 fn __insp_made(__e: entity) -> string {
 ",

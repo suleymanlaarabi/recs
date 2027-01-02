@@ -1,4 +1,4 @@
-// The window of `recs edit`: lists on the left, the scene in the middle, the
+// The window of `recs edit`: the tree of `scene/tree.ecs` on the left, the scene in the middle, the
 // inspector on the right, and the arrows that move the selected entity.
 // `src/inspect/scene.rs` writes a `__Site` on each entity of the source and
 // changes the text when this prints an `@edit` line. `editor/saved.rs` writes
@@ -7,29 +7,51 @@ const __INSP_DOCKED: bool = true;
 const __EDIT_NONE: u32 = 3u32;
 // A release this close to the press is a click.
 const __EDIT_STILL: f32 = 5;
+const __EDIT_TAP: f32 = 0.25;
 
-tag __EditPort()
 // A part of the arrow of an axis: its shaft, then its tip.
 struct __EditArrow(axis: u32 = 0u32, tip: bool = false)
+// An edge of the box around the selected entity.
+struct __EditEdge(at: u32 = 0u32)
 enum __EditDo { Set, Add, Drop }
 // The values around a change are kept under `at` and `at + 1`.
 struct __EditStep(act: __EditDo = __EditDo.Set, site: u32 = 0u32, what: u32 = 0u32, at: u32 = 0u32)
 
 resource __Edit(
     x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0,
+    // The width of the panes, and the one being resized, from 1.
+    left: f32 = 320, right: f32 = 380,
+    near_bar: u32 = 0u32, bar: u32 = 0u32,
+    // From the pointer to the edge that it holds.
+    grip: f32 = 0,
     yaw: f32 = 0, pitch: f32 = 0,
     last: Vec2 = Vec2 {0, 0},
     look: bool = false,
     moved: f32 = 0,
-    // How long Ctrl is down, and whether it was for a command.
-    sink: f32 = 0,
+    // How long Ctrl is down, where the camera was, and whether it is for a command.
+    ctrl: f32 = 0,
+    home: Vec3 = Vec3 {},
     chord: bool = false,
+    // A command on a key that also moves, until it goes up, and for how long.
+    tap: u32 = 0u32,
+    tapped: f32 = 0,
+    // A click selects the exact part. Otherwise the whole object, and a second
+    // click goes one step inside.
+    part: bool = false,
+    inside: entity = __insp_none,
+    clicked: duration = 0s,
+    clicked_at: Vec2 = Vec2 {0, 0},
+    twice: bool = false,
+    // How many entities the line of the selected one makes.
+    copies: u32 = 0u32,
     // The entity that the arrows move.
     id: entity = __insp_none,
     free: bool = false,
     // From its place to the middle of what it draws, and the ticks before the
     // renderer is asked again.
     middle: Vec3 = Vec3 {},
+    half: Vec3 = Vec3 {},
+    boxed: bool = false,
     ask: u32 = 0u32,
     asked: bool = false,
     shown: bool = false,
@@ -48,12 +70,15 @@ resource __Edit(
 )
 
 fn __insp_within(x: f32, y: f32) -> bool {
-    return x < __Edit.x || y < __Edit.y || x >= __Edit.x + __Edit.w || y >= __Edit.y + __Edit.h;
+    return __Edit.near_bar != 0u32 || x < __Edit.x || x >= __Edit.x + __Edit.w;
 }
+fn __insp_resizes() -> bool { return __Edit.near_bar != 0u32; }
 
 // A press in the scene takes an arrow, else turns the camera. A click selects
 // when the button goes up.
 fn __insp_press() {
+    // A button over the scene keeps its press.
+    if !scene_pressed(@SCREEN@, MouseButton.Left | 32768u16) { return; }
     if __Inspector.aim != __InspAim.None && !__Inspector.miss { return; }
     __Inspector.aim = __InspAim.None;
     __Inspector.miss = false;
@@ -90,17 +115,89 @@ fn __insp_removable(key: u32) -> bool {
     return false;
 }
 
-fn __insp_note() -> string {
-    if __Inspector.world { return "The values of resources are not written in the source: read only"; }
-    if __Inspector.seen == __insp_none || __Inspector.editing || __Inspector.aim != __InspAim.None || __Inspector.mode == __InspMode.Choose { return ""; }
-    if __Inspector.sel != __insp_none && __Inspector.sel.has(__Site) { return "Changes are saved in the source. Grey values are computed by code"; }
-    return "This part has no line of its own in the source: read only";
+fn __insp_written(id: entity) -> string {
+    if let &s = id[__Site] { return __edit_name(s.id); }
+    return "";
+}
+
+fn __insp_badge() -> string { return if __Edit.copies > 1u32 && !__Inspector.world { "Changes {__Edit.copies} copies" } else { "" }; }
+
+fn __edit_up(id: entity) -> entity {
+    let up = pose_parent(id);
+    return if up == id { __insp_none } else { up };
+}
+
+// Something that a click can choose: it has a name or a prefab, and is not as
+// large as a scene.
+fn __edit_level(id: entity) -> bool { return (__insp_written(id) != "" || __insp_label(id) != "" || __insp_made(id) != "") && !__insp_crowd(id); }
+
+// What a click selects. The object is the outermost prefab placed several times,
+// else the nearest one. Once inside an object, a click stays at that depth.
+fn __insp_resolved() -> bool {
+    mut levels = [__insp_none; 16];
+    mut count = 0u32;
+    if __ui_aimed(0u32) != __INSP_NONE && __insp_any(__ui_aimed(0u32)) {
+        mut at = __Inspector.hit;
+        while at != __insp_none && count < 16u32 {
+            if count == 0u32 || __edit_level(at) { levels[count] = at; count += 1u32; }
+            at = __edit_up(at);
+        }
+    }
+    __Tree.follow = true;
+    let twice = __Edit.twice;
+    __Edit.twice = false;
+    if count == 0u32 { __Edit.inside = __insp_none; __insp_choose(__insp_none); return true; }
+    mut pick = 0u32;
+    if !__Edit.part {
+        pick = min(1u32, count - 1u32);
+        mut n = 1u32;
+        while n < count { if __insp_copies(levels[n]) > 1u32 { pick = n; } n += 1u32; }
+        mut inside = count;
+        n = 1u32;
+        while n < count {
+            if twice && levels[n] == __Inspector.seen { inside = n; }
+            if !twice && levels[n] == __Edit.inside { inside = n; }
+            n += 1u32;
+        }
+        if twice && inside == count && levels[0] == __Inspector.seen { return __edit_keep_choice(); }
+        if inside < count { pick = inside - 1u32; __Edit.inside = levels[inside]; } else { __Edit.inside = __insp_none; }
+    }
+    __insp_choose(levels[pick]);
+    return true;
+}
+
+fn __edit_keep_choice() -> bool { __Inspector.aim = __InspAim.None; return true; }
+
+// Escape selects what holds the entity, then nothing.
+fn __edit_out() {
+    mut up = __Inspector.seen;
+    if up == __insp_none { return; }
+    while true {
+        up = __edit_up(up);
+        if up == __insp_none || __edit_level(up) { break; }
+    }
+    mut above = up;
+    while above != __insp_none {
+        above = __edit_up(above);
+        if above == __insp_none || __edit_level(above) { break; }
+    }
+    __Edit.inside = above;
+    __Tree.follow = true;
+    __insp_visit(up);
+}
+
+// Brings the camera in front of the selected entity.
+fn __edit_look_at() {
+    if __Edit.id == __insp_none { return; }
+    let far = max(1, sqrt(dot(__Edit.half, __Edit.half)) * 2.4);
+    if let &mut t = __edit_eye[Transform3d] { t.position = __edit_heart() + t.rotation * Vec3 {0, 0, far}; }
 }
 
 fn __edit_step(act: __EditDo, site: u32, what: u32) {
     __Edit.steps.truncate(__Edit.done);
     __Edit.steps.push(__EditStep {act, site, what, __Edit.serial});
     __Edit.done += 1u32;
+    __Tree.stale = 4u32;
     __Edit.serial += 2u32;
 }
 
@@ -189,20 +286,8 @@ fn __edit_undo(back: bool) {
         println("@edit redo");
     }
     __Edit.ask = 4u32;
+    __Tree.stale = 4u32;
     __insp_refresh();
-}
-
-// The place of an element in the window. Its layout is relative to its parent.
-fn __edit_corner(id: entity) -> Vec2 {
-    mut at = Vec2 {0, 0};
-    mut node = id;
-    while true {
-        if let &l = node[UiLayout] { at.x += l.x; at.y += l.y; }
-        let up = pose_parent(node);
-        if up == node { break; }
-        node = up;
-    }
-    return at;
 }
 
 fn __edit_unit(axis: u32) -> Vec3 {
@@ -256,20 +341,64 @@ for __i in 0..3 {
     __EditPart(axis: __i, tip: true) { ConeMesh }
 }
 
+// An edge runs along one axis, at one of four corners of the two others.
+prefab __EditLine(at: u32) : Spatial {
+    __EditEdge: {at: at}
+    RenderLayers: {9223372036854775808u64}
+    Color: {88, 220, 190}
+    Visible: {false}
+    BoxMesh NoShadowCast
+}
+for __i in 0..12 { __EditLine(at: __i) {} }
+
+prefab __EditMode(label: string, part: bool) : Button {
+    label: label variant: Quiet density: Compact height: 26 padding: {0, 12} size: 12 weight: 600 radius: 6
+    background: bind if __Edit.part == part { #2f6f64ff } else { #2f6f6400 }
+    color: bind if __Edit.part == part { #ffffff } else { #a9b9c3 }
+    on Activate { __Edit.part = part; __Edit.inside = __insp_none; }
+}
+
+// The edge of a pane: a line along the scene and a handle, lit under the pointer.
+prefab __EditLineOf(bar: u32) : Node {
+    width: 1 height: 100% shrink: 0 hit: None background: bind if __Edit.near_bar == bar { #58c9b0 } else { #2f3d47 }
+}
+prefab __EditBar(bar: u32) : Row {
+    width: 8 height: 100% shrink: 0 align: Center hit: None
+    background: bind if __Edit.near_bar == bar { #22303a } else { #11171b }
+    Row {
+        grow: 1 height: 100% align: Center justify: Center hit: None
+        Node {
+            width: 3 radius: 2 hit: None
+            height: bind __insp_pixels(if __Edit.bar == bar { 64.0f32 } else { 40.0f32 })
+            background: bind if __Edit.near_bar == bar { #58c9b0 } else { #4a5c68 }
+        }
+    }
+}
+
 __edit_root : Root {
     (ChildOf, @SCREEN@)
     background: #00000000 z_index: 1000 theme: UiDark hit: Children
-    SplitPane {
+    Row {
         width: 100% height: 100% hit: Children background: #00000000
-        initial_split: 0.17 min_first: 150 min_second: 400
-        first { __InspLists {} }
-        second {
-            SplitPane {
-                grow: 1 basis: 0 min_width: 0 min_height: 0 hit: Children background: #00000000
-                initial_split: 0.7 min_first: 200 min_second: 280
-                first { Node { __EditPort grow: 1 basis: 0 height: 100% hit: None background: #00000000 } }
-                second { Column { grow: 1 basis: 0 min_height: 0 min_width: 0 height: 100% background: #141b20 __InspDetail {} } }
+        Row {
+            width: bind __insp_pixels(__Edit.left) shrink: 0 height: 100% background: #161d22
+            __EditTree {}
+            __EditBar(bar: 1u32) {}
+            __EditLineOf(bar: 1u32) {}
+        }
+        Column {
+            grow: 1 basis: 0 min_width: 0 height: 100% align: Center padding: {10, 0} hit: Children background: #00000000
+            Row {
+                shrink: 0 gap: 2 padding: 3 radius: 9 background: #161d22e6 border: {1, #2a363f}
+                __EditMode(label: "Object", part: false) {}
+                __EditMode(label: "Part", part: true) {}
             }
+        }
+        Row {
+            width: bind __insp_pixels(__Edit.right) shrink: 0 height: 100% background: #161d22
+            __EditLineOf(bar: 2u32) {}
+            __EditBar(bar: 2u32) {}
+            __InspDetail {}
         }
     }
 }
@@ -300,33 +429,68 @@ fn __edit_fit(x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
+// The panes, and the line between two of them that a drag moves.
+fn __edit_panes(width: f32, height: f32) {
+    let x = __Edit.last.x;
+    let down = mouse_down(@SCREEN@, MouseButton.Left | 32768u16);
+    if !down { __Edit.bar = 0u32; }
+    if __Edit.bar == 1u32 { __Edit.left = clamp(x + __Edit.grip, 200, max(200, width - __Edit.right - 200)); }
+    if __Edit.bar == 2u32 { __Edit.right = clamp(width - x - __Edit.grip, 260, max(260, width - __Edit.left - 200)); }
+    mut near = __Edit.bar;
+    if near == 0u32 && (!down || mouse_pressed(@SCREEN@, MouseButton.Left | 32768u16)) {
+        if x > __Edit.left - 10 && x < __Edit.left + 3 { near = 1u32; }
+        if x > width - __Edit.right - 3 && x < width - __Edit.right + 10 { near = 2u32; }
+        if mouse_pressed(@SCREEN@, MouseButton.Left | 32768u16) { __Edit.bar = near; __Edit.grip = (if near == 1u32 { __Edit.left } else { width - __Edit.right }) - x; }
+    }
+    if __Edit.near_bar != near { __Edit.near_bar = near; }
+    __Edit.x = __Edit.left;
+    __Edit.w = max(1, width - __Edit.left - __Edit.right);
+    __Edit.h = height;
+    // The panes cover the edges, which fall between two pixels.
+    let from = max(0, __Edit.x - 1);
+    __edit_fit(from / width, 0, min(width - from, __Edit.w + 2) / width, 1);
+}
+
+// Ctrl goes down and is also half of Ctrl+Z, on a key that moves in some layouts.
+// There, a short press right after Ctrl is the command, and the camera goes back.
+fn __edit_command(asks: u32, ctrl: bool, moving: bool, dt: f32) {
+    if !ctrl { __Edit.ctrl = 0; __Edit.chord = false; }
+    else {
+        if __Edit.ctrl == 0 { if let &t = __edit_eye[Transform3d] { __Edit.home = copy(t.position); } }
+        __Edit.ctrl += dt;
+    }
+    if asks == 3u32 || asks == 4u32 {
+        if __Edit.chord || !moving { __Edit.chord = true; __edit_undo(asks == 3u32); }
+        else if __Edit.ctrl < 0.6 && !__Edit.look { __Edit.tap = asks; __Edit.tapped = 0; }
+        return;
+    }
+    if __Edit.tap == 0u32 { return; }
+    __Edit.tapped += dt;
+    if __Edit.tapped > __EDIT_TAP { __Edit.tap = 0u32; }
+    else if !moving {
+        __edit_undo(__Edit.tap == 3u32);
+        __Edit.chord = true;
+        __Edit.tap = 0u32;
+        if let &mut t = __edit_eye[Transform3d] { t.position = __Edit.home; }
+    }
+}
+
 // The camera of a first person scene: a drag looks around, WASD flies, Space
 // rises, Ctrl sinks and Shift goes faster.
 system __EditLook in __InspInput before __InspPointer {
     // Sends what was printed, and says what the keys of the editor ask for.
     let asks = __ui_command();
     let size = window_size(@SCREEN@);
-    for id: entity, &l: UiLayout, __EditPort {
-        let at = __edit_corner(id);
-        if l.width != __Edit.w || l.height != __Edit.h || at.x != __Edit.x || at.y != __Edit.y {
-            __Edit.x = at.x;
-            __Edit.y = at.y;
-            __Edit.w = l.width;
-            __Edit.h = l.height;
-        }
-    }
-    if size.width > 0u32 && __Edit.w > 0 {
-        let w = size.width as f32;
-        let h = size.height as f32;
-        __edit_fit(__Edit.x / w, __Edit.y / h, __Edit.w / w, __Edit.h / h);
-    }
     let at = window_input(@SCREEN@);
     let step = Vec2 {at.x - __Edit.last.x, at.y - __Edit.last.y};
     __Edit.last = Vec2 {at.x, at.y};
+    if size.width > 0u32 { __edit_panes(size.width as f32, size.height as f32); }
     if key_pressed(@SCREEN@, Key.F11 | 32768u16) { if let &mut w = @SCREEN@[Window] { w.fullscreen = !w.fullscreen; } }
     let ctrl = key_down(@SCREEN@, Key.LeftCtrl) || key_down(@SCREEN@, Key.RightCtrl);
-    if ctrl { __Edit.sink += time.dt; } else { __Edit.sink = 0; __Edit.chord = false; }
-    if asks == 3u32 || asks == 4u32 { __Edit.chord = true; __edit_undo(asks == 3u32); }
+    let moving = key_down(@SCREEN@, Key.W) || key_down(@SCREEN@, Key.A) || key_down(@SCREEN@, Key.S) || key_down(@SCREEN@, Key.D);
+    __edit_command(asks, ctrl, moving, time.dt);
+    if key_pressed(@SCREEN@, Key.F) { __edit_look_at(); }
+    if key_pressed(@SCREEN@, Key.Escape) && !__Inspector.editing && __Inspector.aim == __InspAim.None && __Inspector.mode == __InspMode.Browse { __edit_out(); }
     if let &mut t = __edit_eye[Transform3d] {
         if __Edit.look && (step.x != 0 || step.y != 0) {
             __Edit.moved += abs(step.x) + abs(step.y);
@@ -336,7 +500,6 @@ system __EditLook in __InspInput before __InspPointer {
                 t.rotation = rotation_euler(__Edit.pitch, __Edit.yaw, 0);
             }
         }
-        // A letter with Ctrl is a command. Ctrl sinks once it stays down.
         if !__Edit.chord && __Edit.held == __EDIT_NONE {
             mut go = Vec3 {};
             if key_down(@SCREEN@, Key.W) { go.z -= 1; }
@@ -344,10 +507,10 @@ system __EditLook in __InspInput before __InspPointer {
             if key_down(@SCREEN@, Key.A) { go.x -= 1; }
             if key_down(@SCREEN@, Key.D) { go.x += 1; }
             if key_down(@SCREEN@, Key.Space) { go.y += 1; }
-            if __Edit.sink > 0.2 { go.y -= 1; }
+            if ctrl { go.y -= 1; }
             let length = dot(go, go);
-            if length > 0 && (!ctrl || __Edit.sink > 0.2) {
-                let fast = if key_down(@SCREEN@, Key.LeftShift) { 3.0f32 } else { 1.0f32 };
+            if length > 0 {
+                let fast = if key_down(@SCREEN@, Key.LeftShift) || key_down(@SCREEN@, Key.RightShift) { 3.0f32 } else { 1.0f32 };
                 t.position += rotation_y(__Edit.yaw) * go * (8 * fast * time.dt / sqrt(max(length, 1)));
             }
         }
@@ -366,6 +529,9 @@ system __EditMove in __InspInput after __InspPointer {
     if __Edit.look && !down {
         __Edit.look = false;
         if __Edit.moved <= __EDIT_STILL && !__Inspector.wait {
+            __Edit.twice = time.elapsed - __Edit.clicked < 400ms && distance(__Edit.last, __Edit.clicked_at) < __EDIT_STILL;
+            __Edit.clicked = time.elapsed;
+            __Edit.clicked_at = copy(__Edit.last);
             __Inspector.aim = __InspAim.Select;
             __ui_aim(@SCREEN@, __Edit.last.x, __Edit.last.y);
             __Inspector.wait = true;
@@ -377,8 +543,12 @@ system __EditMove in __InspInput after __InspPointer {
         __Edit.free = false;
         __Edit.held = __EDIT_NONE;
         __Edit.middle = Vec3 {};
+        __Edit.half = Vec3 {};
+        __Edit.boxed = false;
+        __Edit.copies = 0u32;
         __Edit.asked = false;
         __Edit.ask = 1u32;
+        if let &s = chosen[__Site] { for &o: __Site { if o.id == s.id { __Edit.copies += 1u32; } } }
         if let &s, &t = chosen[__Site, Transform3d] { __Edit.free = !__edit_computed(s.facts, __EDIT_POSITION); }
     }
     __edit_middle();
@@ -415,9 +585,13 @@ fn __edit_middle() {
         let x = __ui_framed(0u32);
         if x == x {
             __Edit.middle = Vec3 {x, __ui_framed(1u32), __ui_framed(2u32)} - world_pose(__Edit.id).position;
+            __Edit.half = Vec3 {__ui_framed(3u32), __ui_framed(4u32), __ui_framed(5u32)};
+            __Edit.boxed = true;
             __Edit.asked = false;
         }
     }
+    // The inspector can change the size.
+    if __Edit.quiet > 0u32 && __Edit.ask == 0u32 && !__Edit.asked { __Edit.ask = 1u32; }
     if __Edit.ask == 0u32 || __Edit.held != __EDIT_NONE { return; }
     __Edit.ask -= 1u32;
     if __Edit.ask == 0u32 && __Edit.id != __insp_none { __ui_frame(__Edit.id); __Edit.asked = true; }
@@ -448,6 +622,7 @@ fn __edit_arrows() {
     }
     if __insp_within(__Edit.last.x, __Edit.last.y) || __Edit.look { near = __EDIT_NONE; }
     if __Edit.near != near { __Edit.near = near; }
+    __edit_box();
     for &a: __EditArrow, &mut c: Color, &mut v: Visible {
         if v.shown != shown { v.shown = shown; }
         let paint = __edit_paint(a.axis);
@@ -462,5 +637,27 @@ fn __edit_draw(at: Vec3, size: f32) {
         let scale = if a.tip { Vec3 {0.11, 0.24, 0.11} * size } else { Vec3 {0.026, 0.78, 0.026} * size };
         let turn = __edit_turn(d);
         if t.position != place || t.scale != scale || t.rotation != turn { t.position = place; t.scale = scale; t.rotation = turn; }
+    }
+}
+
+fn __edit_box() {
+    let shown = __Edit.boxed && __Edit.id != __insp_none;
+    let at = if shown { __edit_heart() } else { Vec3 {} };
+    mut eye = Vec3 {};
+    if let &t = __edit_eye[Transform3d] { eye = copy(t.position); }
+    let half = copy(__Edit.half);
+    for &e: __EditEdge, &mut t: Transform3d, &mut v: Visible {
+        if v.shown != shown { v.shown = shown; }
+        if !shown { continue; }
+        let axis = e.at / 4u32;
+        let a = if e.at & 1u32 == 0u32 { -1.0f32 } else { 1.0f32 };
+        let b = if e.at & 2u32 == 0u32 { -1.0f32 } else { 1.0f32 };
+        let side = if axis == 0u32 { Vec3 {0, a, b} } else if axis == 1u32 { Vec3 {a, 0, b} } else { Vec3 {a, b, 0} };
+        let place = at + Vec3 {side.x * half.x, side.y * half.y, side.z * half.z};
+        // A long edge comes closer than its middle.
+        let near = distance(place, eye) - (if axis == 0u32 { half.x } else if axis == 1u32 { half.y } else { half.z });
+        let thick = max(near, distance(place, eye) * 0.3) * 0.0022;
+        let scale = Vec3 {if axis == 0u32 { half.x * 2 + thick } else { thick }, if axis == 1u32 { half.y * 2 + thick } else { thick }, if axis == 2u32 { half.z * 2 + thick } else { thick }};
+        if t.position != place || t.scale != scale { t.position = place; t.scale = scale; }
     }
 }

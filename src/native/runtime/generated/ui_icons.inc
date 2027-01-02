@@ -1216,5 +1216,103 @@ static void ui_icon_path(cairo_t *cr, uint8_t name)
         cairo_curve_to(cr, 6.06275, 4, 2, 8.06275, 2, 13);
         cairo_close_path(cr);
         break;
+    case 64:
+/* icon Camera */
+        cairo_move_to(cr, 13.997, 4);
+        cairo_curve_to(cr, 14.731, 3.99999, 15.4083, 4.40407, 15.757, 5.05);
+        cairo_line_to(cr, 16.243, 5.95);
+        cairo_curve_to(cr, 16.5917, 6.59593, 17.269, 7.00001, 18.003, 7);
+        cairo_line_to(cr, 20, 7);
+        cairo_curve_to(cr, 21.0972, 7, 22, 7.90283, 22, 9);
+        cairo_line_to(cr, 22, 18);
+        cairo_curve_to(cr, 22, 19.0972, 21.0972, 20, 20, 20);
+        cairo_line_to(cr, 4, 20);
+        cairo_curve_to(cr, 2.90283, 20, 2, 19.0972, 2, 18);
+        cairo_line_to(cr, 2, 9);
+        cairo_curve_to(cr, 2, 7.90283, 2.90283, 7, 4, 7);
+        cairo_line_to(cr, 5.997, 7);
+        cairo_curve_to(cr, 6.73024, 7.00004, 7.40698, 6.59685, 7.756, 5.952);
+        cairo_line_to(cr, 8.245, 5.048);
+        cairo_curve_to(cr, 8.59402, 4.40315, 9.27076, 3.99996, 10.004, 4);
+        cairo_line_to(cr, 13.997, 4);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 9, 13);
+        cairo_curve_to(cr, 9, 14.6458, 10.3542, 16, 12, 16);
+        cairo_curve_to(cr, 13.6458, 16, 15, 14.6458, 15, 13);
+        cairo_curve_to(cr, 15, 11.3542, 13.6458, 10, 12, 10);
+        cairo_curve_to(cr, 10.3542, 10, 9, 11.3542, 9, 13);
+        cairo_close_path(cr);
+        break;
+    case 65:
+/* icon Box */
+        cairo_move_to(cr, 21, 8);
+        cairo_curve_to(cr, 20.9993, 7.28708, 20.6174, 6.62646, 20, 6.27);
+        cairo_line_to(cr, 13, 2.27);
+        cairo_curve_to(cr, 12.382, 1.91318, 11.618, 1.91318, 11, 2.27);
+        cairo_line_to(cr, 4, 6.27);
+        cairo_curve_to(cr, 3.3826, 6.62646, 3.00073, 7.28708, 3, 8);
+        cairo_line_to(cr, 3, 16);
+        cairo_curve_to(cr, 3.00073, 16.7129, 3.3826, 17.3735, 4, 17.73);
+        cairo_line_to(cr, 11, 21.73);
+        cairo_curve_to(cr, 11.618, 22.0868, 12.382, 22.0868, 13, 21.73);
+        cairo_line_to(cr, 20, 17.73);
+        cairo_curve_to(cr, 20.6174, 17.3735, 20.9993, 16.7129, 21, 16);
+        cairo_line_to(cr, 21, 8);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 3.3, 7);
+        cairo_line_to(cr, 12, 12);
+        cairo_line_to(cr, 20.7, 7);
+        cairo_move_to(cr, 12, 22);
+        cairo_line_to(cr, 12, 12);
+        break;
+    case 66:
+/* icon Folder */
+        cairo_move_to(cr, 20, 20);
+        cairo_curve_to(cr, 21.0972, 20, 22, 19.0972, 22, 18);
+        cairo_line_to(cr, 22, 8);
+        cairo_curve_to(cr, 22, 6.90283, 21.0972, 6, 20, 6);
+        cairo_line_to(cr, 12.1, 6);
+        cairo_curve_to(cr, 11.421, 6.00666, 10.7834, 5.6671, 10.41, 5.1);
+        cairo_line_to(cr, 9.6, 3.9);
+        cairo_curve_to(cr, 9.23044, 3.33883, 8.60193, 3.00011, 7.93, 3);
+        cairo_line_to(cr, 4, 3);
+        cairo_curve_to(cr, 2.90283, 3, 2, 3.90283, 2, 5);
+        cairo_line_to(cr, 2, 18);
+        cairo_curve_to(cr, 2, 19.0972, 2.90283, 20, 4, 20);
+        cairo_line_to(cr, 20, 20);
+        cairo_close_path(cr);
+        break;
+    case 67:
+/* icon Type */
+        cairo_move_to(cr, 12, 4);
+        cairo_line_to(cr, 12, 20);
+        cairo_move_to(cr, 4, 7);
+        cairo_line_to(cr, 4, 5);
+        cairo_curve_to(cr, 4, 4.45142, 4.45142, 4, 5, 4);
+        cairo_line_to(cr, 19, 4);
+        cairo_curve_to(cr, 19.5486, 4, 20, 4.45142, 20, 5);
+        cairo_line_to(cr, 20, 7);
+        cairo_move_to(cr, 9, 20);
+        cairo_line_to(cr, 15, 20);
+        break;
+    case 68:
+/* icon AppWindow */
+        cairo_move_to(cr, 14, 4);
+        cairo_line_to(cr, 14, 8);
+        cairo_move_to(cr, 18, 4);
+        cairo_line_to(cr, 18, 8);
+        cairo_move_to(cr, 2, 8);
+        cairo_line_to(cr, 22, 8);
+        cairo_move_to(cr, 4, 4);
+        cairo_line_to(cr, 20, 4);
+        cairo_curve_to(cr, 21.0972, 4, 22, 4.90283, 22, 6);
+        cairo_line_to(cr, 22, 18);
+        cairo_curve_to(cr, 22, 19.0972, 21.0972, 20, 20, 20);
+        cairo_line_to(cr, 4, 20);
+        cairo_curve_to(cr, 2.90283, 20, 2, 19.0972, 2, 18);
+        cairo_line_to(cr, 2, 6);
+        cairo_curve_to(cr, 2, 4.90283, 2.90283, 4, 4, 4);
+        cairo_close_path(cr);
+        break;
     }
 }

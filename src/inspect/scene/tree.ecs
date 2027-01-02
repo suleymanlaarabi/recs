@@ -1,0 +1,365 @@
+
+// The left pane of `recs edit`: the entities as a tree, then the prefabs, the
+// components and the resources. One list of lines serves the four tabs: a group
+// opens on its entities, and an entity on its children.
+enum __TreeTab { Entities, Prefabs, Components, Resources }
+enum __TreeKind { Entity, Prefab, Component, Resource }
+// What a line is at a glance: its icon and its color.
+enum __TreeLook { Group, Made, Shape, Camera, Light, Words, Window, Component, Resource }
+
+struct __TreeLine(kind: __TreeKind = __TreeKind.Entity, at: u32 = 0u32, id: entity = __insp_none, depth: u32 = 0u32)
+// A line of the pool, which follows the scroll.
+struct __TreeRow(slot: u32, kind: __TreeKind = __TreeKind.Entity, at: u32 = 0u32, id: entity = __insp_none, depth: u32 = 0u32, text: string = "", note: string = "",
+    look: __TreeLook = __TreeLook.Group, opens: bool = false, open: bool = false, active: bool = false)
+struct __TreeAt(slot: u32)
+struct __TreeTurn(tab: __TreeTab)
+
+resource __Tree(
+    tab: __TreeTab = __TreeTab.Entities,
+    search: string = "",
+    lines: Buffer<__TreeLine> = [],
+    // The open entities, and the open group of the tab.
+    open: Buffer<entity> = [],
+    group: u32 = __INSP_NONE,
+    // Ticks before the lines are written again.
+    stale: u32 = 3u32,
+    // A search reads some entities at a time.
+    from: u32 = __INSP_NONE,
+    // The selection that the tree shows. One made in the scene opens the tree.
+    seen: entity = __insp_none,
+    follow: bool = false,
+    // The line under the pointer.
+    hot: u32 = __INSP_NONE,
+)
+query __TreeSites(id: entity, s: __Site)
+
+fn __tree_turn(tab: __TreeTab) {
+    __Tree.tab = tab;
+    __Tree.search = "";
+    __Tree.group = __INSP_NONE;
+    __Tree.stale = 1u32;
+    __Tree.seen = __insp_none;
+    for id: entity, &v: __InspView, &mut s: UiScroll { if v.area == 1u32 { s.offset_y = 0; } }
+    __insp_refresh();
+}
+
+fn __tree_name(id: entity) -> string {
+    let name = __insp_named_entity(id);
+    return if name == "" { "Group" } else { name };
+}
+
+fn __tree_opened(id: entity) -> u32 {
+    mut n = 0u32;
+    while n < __Tree.open.count { if __Tree.open[n] == id { return n; } n += 1u32; }
+    return __INSP_NONE;
+}
+
+fn __tree_kids(id: entity) -> bool {
+    for kid: entity, __Site, (ChildOf, = id) { return true; }
+    return false;
+}
+
+fn __insp_member(id: entity) { __Tree.lines.push(__TreeLine {id: id, depth: 1u32}); }
+
+// Adds the entities in the order of the source, which is close to the one they
+// are found in.
+fn __tree_sort(from: u32) {
+    mut n = from + 1u32;
+    while n < __Tree.lines.count {
+        let id = __Tree.lines[n].id;
+        let key = __ui_index(id);
+        mut at = n;
+        while at > from && __ui_index(__Tree.lines[at - 1u32].id) > key {
+            let moved = __Tree.lines[at - 1u32].id;
+            __Tree.lines[at].id = moved;
+            at -= 1u32;
+        }
+        __Tree.lines[at].id = id;
+        n += 1u32;
+    }
+}
+
+// The children of an open entity go right after it.
+fn __tree_grow() {
+    mut out: Buffer<__TreeLine> = [];
+    mut stack: Buffer<__TreeLine> = [];
+    mut n = __Tree.lines.count;
+    while n > 0u32 { n -= 1u32; stack.push(copy(__Tree.lines[n])); }
+    while stack.count > 0u32 {
+        let line = copy(stack[stack.count - 1u32]);
+        stack.truncate(stack.count - 1u32);
+        out.push(copy(line));
+        if line.kind != __TreeKind.Entity || __tree_opened(line.id) == __INSP_NONE { continue; }
+        __Tree.lines.clear();
+        for kid: entity, __Site, (ChildOf, = line.id) { __Tree.lines.push(__TreeLine {id: kid, depth: line.depth + 1u32}); }
+        if __Tree.lines.count > 1u32 { __tree_sort(0u32); }
+        n = __Tree.lines.count;
+        while n > 0u32 { n -= 1u32; stack.push(copy(__Tree.lines[n])); }
+    }
+    __Tree.lines.clear();
+    for line in out { __Tree.lines.push(copy(line)); }
+}
+
+fn __tree_group(kind: __TreeKind, at: u32, name: string) {
+    if !__ui_match(&name, &__Tree.search) { return; }
+    __Tree.lines.push(__TreeLine {kind: kind, at: at});
+}
+
+fn __insp_prefab(at: u32, name: string, count: u32) {
+    if count == 0u32 { return; }
+    __tree_group(__TreeKind.Prefab, at, name);
+    if __Tree.group == at && __ui_match(&name, &__Tree.search) { let from = __Tree.lines.count; __insp_makes(at); __tree_sort(from); }
+}
+
+// The first component is the mark of the editor itself.
+fn __insp_type(at: u32, name: string, note: string, icon: u32) {
+    if icon == 2u32 { if __Tree.tab == __TreeTab.Resources { __tree_group(__TreeKind.Resource, at, name); } return; }
+    if __Tree.tab != __TreeTab.Components || at == 0u32 || __insp_group_count(false, at) == 0u32 { return; }
+    __tree_group(__TreeKind.Component, at, name);
+    if __Tree.group == at && __ui_match(&name, &__Tree.search) { let from = __Tree.lines.count; __insp_members(at); __tree_sort(from); }
+}
+
+fn __tree_write() {
+    __Tree.lines.clear();
+    __Tree.from = __INSP_NONE;
+    match __Tree.tab {
+        Entities => {
+            if __Tree.search != "" { __Tree.from = 0u32; return; }
+            for id: entity, __Site, !(ChildOf, _) { __Tree.lines.push(__TreeLine {id: id}); }
+            if __Tree.lines.count > 1u32 { __tree_sort(0u32); }
+        }
+        Prefabs => { __insp_prefabs(); }
+        _ => { __insp_kinds(); }
+    }
+    __tree_grow();
+}
+
+fn __tree_find() {
+    let end = __Tree.from + 2000u32;
+    mut last = true;
+    for i, id, s in __TreeSites {
+        if i as u32 < __Tree.from { continue; }
+        if i as u32 >= end || __Tree.lines.count >= 2000u32 { last = __Tree.lines.count >= 2000u32; break; }
+        let name = __tree_name(id);
+        if __ui_match(&name, &__Tree.search) { __Tree.lines.push(__TreeLine {id: id}); }
+    }
+    __Tree.from = if last { __INSP_NONE } else { end };
+    __insp_refresh();
+}
+
+// Opens what holds the selected entity, and brings its line in sight.
+fn __tree_follow() {
+    if __Inspector.world || __Inspector.seen == __Tree.seen { return; }
+    __Tree.seen = __Inspector.seen;
+    let asked = __Tree.follow;
+    __Tree.follow = false;
+    if __Tree.seen == __insp_none { return; }
+    if asked && (__Tree.tab != __TreeTab.Entities || __Tree.search != "") {
+        __Tree.tab = __TreeTab.Entities;
+        __Tree.search = "";
+        __Tree.group = __INSP_NONE;
+        __Tree.stale = 1u32;
+    }
+    if __Tree.tab != __TreeTab.Entities || __Tree.search != "" { return; }
+    mut up = __edit_up(__Tree.seen);
+    while up != __insp_none {
+        if __tree_opened(up) == __INSP_NONE { __Tree.open.push(up); __Tree.stale = 1u32; }
+        up = __edit_up(up);
+    }
+    if __Tree.stale > 0u32 { __Tree.stale = 0u32; __tree_write(); }
+    mut n = 0u32;
+    while n < __Tree.lines.count {
+        if __Tree.lines[n].id == __Tree.seen && __Tree.lines[n].kind == __TreeKind.Entity { __Inspector.spot = n; __Inspector.reveal = 4u32; break; }
+        n += 1u32;
+    }
+}
+
+fn __insp_side() {
+    __tree_follow();
+    if __Tree.stale > 0u32 {
+        __Tree.stale -= 1u32;
+        if __Tree.stale == 0u32 { __tree_write(); } else { __insp_refresh(); }
+    }
+    if __Tree.from != __INSP_NONE { __tree_find(); }
+    __Inspector.total = __Tree.lines.count;
+    for &mut r: __TreeRow {
+        let n = __Inspector.first + r.slot;
+        if n >= __Tree.lines.count { continue; }
+        let line = copy(__Tree.lines[n]);
+        let single = line.kind == __TreeKind.Entity;
+        let text = if single { __tree_name(line.id) } else { __insp_group_name(line.kind == __TreeKind.Prefab, line.at) };
+        let kind = if single { __tree_type(line.id) } else { "" };
+        let look = __tree_look(line.kind, &kind, single && __insp_made(line.id) != "");
+        let note = if single { if kind == text { "" } else { copy(kind) } } else if line.kind == __TreeKind.Resource { "" } else { "{__insp_group_count(line.kind == __TreeKind.Prefab, line.at)}" };
+        let open = if single { __tree_opened(line.id) != __INSP_NONE } else { __Tree.group == line.at };
+        let opens = if single { __tree_kids(line.id) } else { line.kind != __TreeKind.Resource };
+        let active = if single { !__Inspector.world && line.id == __Inspector.seen } else { line.kind == __TreeKind.Resource && __Inspector.world && __Inspector.kind == line.at };
+        if r.kind != line.kind { r.kind = line.kind; }
+        if r.at != line.at { r.at = line.at; }
+        if r.id != line.id { r.id = line.id; }
+        if r.depth != line.depth { r.depth = line.depth; }
+        if r.text != text { r.text = text; }
+        if r.note != note { r.note = note; }
+        if r.look != look { r.look = look; }
+        if r.open != open { r.open = open; }
+        if r.opens != opens { r.opens = opens; }
+        if r.active != active { r.active = active; }
+    }
+}
+
+fn __tree_toggle(slot: u32) {
+    for &r: __TreeRow {
+        if r.slot != slot { continue; }
+        if r.kind == __TreeKind.Entity {
+            let at = __tree_opened(r.id);
+            if at == __INSP_NONE { __Tree.open.push(r.id); }
+            else {
+                __Tree.open[at] = __Tree.open[__Tree.open.count - 1u32];
+                __Tree.open.truncate(__Tree.open.count - 1u32);
+            }
+        } else if r.kind == __TreeKind.Resource { __tree_resource(r.at); return; }
+        else { __Tree.group = if __Tree.group == r.at { __INSP_NONE } else { r.at }; }
+        __Tree.stale = 1u32;
+        __insp_refresh();
+    }
+}
+
+fn __tree_resource(at: u32) {
+    __insp_leave();
+    __insp_turn_to(0);
+    __Inspector.world = true;
+    __Inspector.kind = at;
+}
+
+fn __tree_take(slot: u32) {
+    for &r: __TreeRow {
+        if r.slot != slot { continue; }
+        if r.kind != __TreeKind.Entity { __tree_toggle(slot); return; }
+        __Edit.inside = __insp_none;
+        // The line is already in sight.
+        __Tree.seen = r.id;
+        __insp_choose(r.id);
+    }
+}
+
+// The prefab of the entity, else what it draws.
+fn __tree_type(id: entity) -> string {
+    let made = __insp_made(id);
+    return if made != "" { made } else { __insp_part(id) };
+}
+
+fn __tree_look(kind: __TreeKind, part: &string, made: bool) -> __TreeLook {
+    match kind {
+        Prefab => { return __TreeLook.Made; }
+        Component => { return __TreeLook.Component; }
+        Resource => { return __TreeLook.Resource; }
+        Entity => {}
+    }
+    if made { return __TreeLook.Made; }
+    if part == "" || part == "Node" { return __TreeLook.Group; }
+    if part == "Camera3d" { return __TreeLook.Camera; }
+    if part == "DirectionalLight" || part == "PointLight" || part == "SpotLight" { return __TreeLook.Light; }
+    if part == "Text3d" || part == "Text" { return __TreeLook.Words; }
+    if part == "Window" || part == "Interface" { return __TreeLook.Window; }
+    return __TreeLook.Shape;
+}
+
+fn __tree_icon(look: __TreeLook) -> IconName {
+    match look {
+        Group => { return IconName.Folder; }
+        Made => { return IconName.Package; }
+        Shape => { return IconName.Box; }
+        Camera => { return IconName.Camera; }
+        Light => { return IconName.Sun; }
+        Words => { return IconName.Type; }
+        Window => { return IconName.AppWindow; }
+        Component => { return IconName.Columns3; }
+        Resource => { return IconName.Settings; }
+    }
+}
+
+fn __tree_color(look: __TreeLook) -> UiPaint {
+    match look {
+        Made => { return #58c9b0ff; }
+        Shape => { return #8fb4d9ff; }
+        Camera => { return #c49af0ff; }
+        Light => { return #f0c35aff; }
+        Words => { return #f09a7aff; }
+        _ => { return #8396a2ff; }
+    }
+}
+
+// A line from the icon of an open entity down to its children.
+prefab __TreeGuide(level: u32) : Node {
+    width: 1 height: 30 shrink: 0 margin: {0, 0, 0, 15} background: bind if __TreeRow.active { #26323a00 } else { #26323aff } hit: None
+    shown: bind __TreeRow.depth > level
+}
+
+prefab __TreePick(slot: u32) : Row {
+    __TreeRow: {slot: slot}
+    height: 30 shrink: 0 width: 100% align: Center radius: 6 gap: 0
+    // Follows the scroll at once: a list shorter for one tick would jump.
+    shown: bind __Inspector.first + __TreeRow.slot < __Inspector.total
+    background: bind if __TreeRow.active { #1f4540 } else if __Tree.hot == __TreeRow.slot { #1e272d } else { #1e272d00 }
+    for level in 0..8 { __TreeGuide(level: level) {} }
+    Button {
+        __TreeAt: {slot: slot}
+        variant: Quiet density: Compact grow: 1 basis: 0 min_width: 0 height: 30 min_height: 0 radius: 6 direction: Row align: Center justify: Start gap: 8
+        padding: {0, 4, 0, 8}
+        background: #00000000 accessible_name: bind __TreeRow.text
+        UiHover: {background: #00000000, mask: 1} UiPressed: {background: #00000000, mask: 1}
+        Icon { name: bind __tree_icon(__TreeRow.look) size: 15 hit: None color: bind __tree_color(__TreeRow.look) }
+        Text { value: bind __TreeRow.text hit: None grow: 1 basis: 0 min_width: 0 size: 13 weight: 500 wrap: NoWrap max_lines: 1 ellipsis: true color: bind if __TreeRow.active { #ffffff } else { #dfe7eb } }
+        Text { value: bind __TreeRow.note hit: None shrink: 0 size: 11 weight: 400 wrap: NoWrap color: bind if __TreeRow.active { #a8d5ca } else { #687c88 } }
+        on HoverEnter { __tree_hover(self, true); }
+        on HoverLeave { __tree_hover(self, false); }
+        on Activate { if __insp_touch() { if let &a = self[__TreeAt] { __tree_take(a.slot); } } }
+    }
+    Button {
+        __TreeAt: {slot: slot}
+        label: "" accessible_name: "Open" variant: Quiet density: Compact width: 28 height: 30 min_height: 0 padding: 0 shrink: 0 radius: 5
+        direction: Row align: Center justify: Center background: #00000000 shown: bind __TreeRow.kind != __TreeKind.Resource
+        UiHover: {background: #00000000, mask: 1} UiPressed: {background: #00000000, mask: 1}
+        Icon { name: bind if __TreeRow.open { IconName.ChevronDown } else { IconName.ChevronRight } size: 14 hit: None shown: bind __TreeRow.opens color: bind if __TreeRow.active || __Tree.hot == __TreeRow.slot { #dfe7eb } else { #6f8492 } }
+        on HoverEnter { __tree_hover(self, true); }
+        on HoverLeave { __tree_hover(self, false); }
+        on Activate { if __insp_touch() { if let &a = self[__TreeAt] { __tree_toggle(a.slot); } } }
+    }
+}
+
+fn __tree_hover(id: entity, over: bool) {
+    if let &a = id[__TreeAt] {
+        if over { __Tree.hot = a.slot; } else if __Tree.hot == a.slot { __Tree.hot = __INSP_NONE; }
+    }
+}
+
+prefab __TreeTabs(tab: __TreeTab, label: string) : Column {
+    grow: 1 height: 36 min_width: 0
+    Button {
+        __TreeTurn: {tab: tab}
+        label: label variant: Quiet density: Compact width: 100% height: 34 padding: {0, 4} radius: 0 size: 12 weight: 600 background: #00000000
+        color: bind if __Tree.tab == tab { #f0f5f7 } else { #8396a2 }
+        on Activate { if __insp_touch() { if let &t = self[__TreeTurn] { __tree_turn(t.tab); } } }
+    }
+    Node { height: 2 width: 100% background: bind if __Tree.tab == tab { #58c9b0ff } else { #58c9b000 } }
+}
+
+prefab __EditTree : Column {
+    grow: 1 basis: 0 min_width: 0 min_height: 0
+    Row {
+        shrink: 0 padding: {2, 6, 0, 6} background: #11171b
+        __TreeTabs(tab: __TreeTab.Entities, label: "Entities") {}
+        __TreeTabs(tab: __TreeTab.Prefabs, label: "Prefabs") {}
+        __TreeTabs(tab: __TreeTab.Components, label: "Components") {}
+        __TreeTabs(tab: __TreeTab.Resources, label: "Resources") {}
+    }
+    Column {
+        grow: 1 basis: 0 min_height: 0 gap: 8 padding: {10, 4, 8, 10}
+        Row {
+            shrink: 0 padding: {0, 8, 0, 0}
+            __InspSearch(search: 0u32) { value: bind __Tree.search accessible_name: "Search" hint: "Search" grow: 1 on EditRequested(e) { __Tree.search = copy(e.value); __Tree.stale = 1u32; __insp_refresh(); } }
+        }
+        __InspArea(area: 1u32) { for i in 0..96 { __TreePick(slot: i) {} } }
+    }
+}
+fn __insp_sought() -> string { return copy(__Tree.search); }

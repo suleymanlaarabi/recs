@@ -110,7 +110,8 @@ Each step ends with something that works and its measurements written in section
 
 - [x] `recs edit FILE`, edit build, game systems stopped, free camera.
 - [x] Viewport in the middle pane with selection.
-- [ ] Outline of the selection. The arrows show it for now.
+- [x] Box around the selection.
+- [x] A click selects the object, a double click goes inside, `Part` mode selects the exact piece.
 - [x] Move handle on three axes.
 - [x] Origins for entities written on a line of a scene, of a prefab or of a loop.
 - [x] `position` written back to the file, comments and layout kept.
@@ -122,7 +123,7 @@ Each step ends with something that works and its measurements written in section
 
 ### Step 2. Hierarchy and entities
 
-- [ ] Lazy tree with names, prefabs, search, and selection shared with the viewport.
+- [x] Lazy tree with names, prefabs, search, and selection shared with the viewport.
 - [ ] Add, delete, duplicate, rename, change the parent.
 - [ ] Turn and scale handles, snapping, local and world axes, multiple selection.
 
@@ -148,7 +149,7 @@ Each step ends with something that works and its measurements written in section
 
 ## 7. Results
 
-Code: `src/inspect/scene.rs` (edit build, changes of the text), `scene/text.rs` (values as text), `scene.ecs` (window, camera, arrows, gestures), `editor/saved.rs` (functions that keep, restore and print each field), `floating.ecs` (the place of the panel of `--inspect`), `editor.ecs` (the inspector of both).
+Code: `src/inspect/scene.rs` (edit build, changes of the text), `scene/text.rs` (values as text), `scene.ecs` (window, camera, arrows, panes, selection), `scene/tree.ecs` (tabs and tree on the left), `editor/saved.rs` (functions that keep, restore and print each field), `floating.ecs` (the place of the panel of `--inspect`), `editor.ecs` (the inspector of both).
 
 The process prints the values of a component before and after a gesture (`@edit was`, `@edit set SITE KIND FIELD`). Only the values that differ are written.
 
@@ -156,7 +157,7 @@ The process prints the values of a component before and after a gesture (`@edit 
 
 - A small scene with text, enum, bool, duration, vector, number, entity, tag, a state with fields, a prefab and a loop: each change wrote one value or one line, the file still passed `recs check`, and undoing all of it gave the same file back.
 - Port-Soleil: 140,270 entities can be edited, none folded. It opens in 70 s at `-O0`. A drag of an arrow and of a scale on a wind turbine changed one line of `main.ecs`, which still passed `recs check`.
-- Not checked: a real window, the wheel, redo, typed text, and the frame time.
+- Not checked: a real window, redo, typed text, and the frame time.
 
 Known limits: resources, buffers and relations are read only. A value computed by code is locked as a whole field: `{i * 1.5, 2, 0}` locks the three axes. A component that no entity of the scene has is not offered. A file changed by another program stops the writing until the editor starts again.
 
